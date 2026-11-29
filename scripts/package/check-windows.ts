@@ -9,7 +9,8 @@
 //   5 app/：迁移文件和源码一字不差，claude-runner.LICENSE 是 packages/claude-runner/LICENSE
 //   6 许可证（9.1、9.3）：COPYING、claude-runner.LICENSE、THIRD_PARTY_NOTICES.txt（模块清单里每个包一节、node\LICENSE；
 //     Inno 那一节压缩包版没有、安装版有，给了 --inno-license 时附的是它的原文）、SOURCE.txt、源码包
-//   7 产物扫描（3.2 第 3 步，第 13 节第 3、6 条）：四个 .mjs 照 build.ts 的规则再扫一遍（lib/scan.ts），runner 只含自己的代码
+//   7 产物扫描（3.2 第 3 步，第 13 节第 3、6 条）：五个 .mjs 照 build.ts 的规则再扫一遍（lib/scan.ts），runner 只含自己的代码；
+//     传到 SSH 服务器上的助手 remote-helper.mjs 照 build.ts 做来源审计（m7-spec 3.5、21 B1：只含允许的来源、只 import Node 内置模块）
 //   8 给了 --linux-tarball、commit 一样时：app/ 下除 build.json 以外的、许可证、源码包和 Linux 包逐字节一样
 //     （Linux 包跑过冒烟，一样就说明 Windows 包里的 .mjs 是被冒烟过的那一份）
 //
@@ -31,6 +32,7 @@ import { readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { helperForeignFindings } from "../../packages/remote-helper/scripts/build-lib.ts";
 import { VERSION } from "../../packages/server/src/version.ts";
 import { extractStripTop, listTree } from "./lib/archive.ts";
 import { assemblyRefs } from "./lib/csharp.ts";
@@ -211,7 +213,7 @@ async function main(argv: string[]): Promise<number> {
     const migSrc = join(REPO, "packages", "server", "src", "db", "migrations");
     const migrations = (await listTree(migSrc)).filter((f) => f.endsWith(".sql"));
     report(
-      `顶层 OpenDots.exe、odjob.exe、node\\、app\\、licenses\\、source\\，${args.installed ? "安装版有 unins000.exe、unins000.dat" : "没有 unins000.*"}；app\\ 四个 .mjs 和 .map、${migrations.length} 个迁移、web\\（没有 .vite\\）`,
+      `顶层 OpenDots.exe、odjob.exe、node\\、app\\、licenses\\、source\\，${args.installed ? "安装版有 unins000.exe、unins000.dat" : "没有 unins000.*"}；app\\ 五个 .mjs 和 .map（含 SSH 服务器上的助手 remote-helper.mjs）、${migrations.length} 个迁移、web\\（没有 .vite\\）`,
       checkWinLayout(entries, { version: VERSION, channel, migrations }),
     );
 
@@ -323,10 +325,15 @@ async function main(argv: string[]): Promise<number> {
     section("7 产物扫描（3.2 第 3 步，第 13 节第 3、6 条）");
     const findings: Finding[] = [];
     for (const m of manifests) findings.push(...scanBundle({ manifest: m, code: readFileSync(join(root, "app", m.artifact), "utf8"), repoRoot: REPO_SLASH }));
-    report(`四个 .mjs 没有 SDK 的模块和特征串、import.meta.main、主模块判断、指向 .ts 的路径、按产物位置拼的 new URL`, formatFindings(findings).map((l) => l.trim()));
+    report(`五个 .mjs 没有 SDK 的模块和特征串、import.meta.main、主模块判断、指向 .ts 的路径、按产物位置拼的 new URL`, formatFindings(findings).map((l) => l.trim()));
     const runner = manifests.find((m) => m.artifact === "claude-runner.mjs") as BundleManifest;
     const foreign = runnerForeignSources(runner, REPO_SLASH);
     report(`claude-runner.mjs 的 ${runner.sources.filter((s) => s !== null).length} 个来源都在 packages/claude-runner/src/ 下（只含 MIT 的 runner 代码）`, foreign.map((s) => `runner 以外的模块：${s}`));
+    const helper = manifests.find((m) => m.artifact === "remote-helper.mjs") as BundleManifest;
+    report(
+      `remote-helper.mjs 的 ${helper.sources.filter((s) => s !== null).length} 个来源都是允许的（助手自己的代码、zod、server 包里复用的那几个文件），只 import Node 内置模块`,
+      formatFindings(helperForeignFindings(helper, readFileSync(join(root, "app", helper.artifact), "utf8"))).map((l) => l.trim()),
+    );
 
     // ---- 8 和 Linux 包对照 ----
     section("8 和 Linux 包对照");

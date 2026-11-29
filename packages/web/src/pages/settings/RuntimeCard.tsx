@@ -59,6 +59,7 @@ import {
 } from "./runtimeForm.ts";
 import type { LevelForm } from "./runtimeForm.ts";
 import { canRecheckDotTools, dotToolCheckText, dotToolCheckView, showDotToolCheck } from "./dotToolCheck.ts";
+import { isRemoteRuntime, remoteOf, remotePatch, remotePathProblem, remoteRtText } from "./remoteRuntime.ts";
 
 type UpdateBody = Omit<InputOf<"runtime.update">, "runtimeId">;
 type CodexSettings = Settings["codex"];
@@ -950,7 +951,62 @@ function AcpConfig({ rt, env, probe }: { rt: AgentRuntime; env: RuntimeCardEnv; 
   );
 }
 
+/**
+ * 服务器上的条目（m7-spec 8.1、13.2）：只有 remote 的三项（程序路径、配置目录、Claude 的"读服务器上的用户设置"），
+ * 没有模型接口、密钥。改了重新检测（core 的 runtime.update 按 remote 变了排检测）。
+ */
+function RemoteConfig({ rt, probe }: { rt: AgentRuntime; probe: ProbeMark }) {
+  const remote = remoteOf(rt);
+  const readUser = useRuntimeUpdate(rt, probe);
+  const kindName = rt.kind === "claude" ? "claude" : "codex";
+  const send = (patch: Parameters<typeof remotePatch>[1]) => {
+    probe.mark();
+    return remotePatch(rt, patch);
+  };
+  return (
+    <>
+      <NoteRow>{remoteRtText.noModelApi}</NoteRow>
+      <RtTextRow
+        rt={rt}
+        probe={probe}
+        label={remoteRtText.executable}
+        hint={remoteRtText.executableHint(kindName)}
+        mono
+        placeholder={`/usr/local/bin/${kindName}`}
+        value={remote.executable ?? ""}
+        validate={remotePathProblem}
+        toBody={(v) => send({ executable: v.trim() || null })}
+      />
+      <RtTextRow
+        rt={rt}
+        probe={probe}
+        label={remoteRtText.configDir(rt.kind)}
+        hint={remoteRtText.configDirHint(rt.kind)}
+        mono
+        value={remote.configDir ?? ""}
+        validate={remotePathProblem}
+        toBody={(v) => send({ configDir: v.trim() || null })}
+      />
+      {rt.kind === "claude" && (
+        <FieldRow label={withSaved(remoteRtText.readUserSettings, readUser.saved)} hint={remoteRtText.readUserSettingsHint} error={readUser.error ? errorMessage(readUser.error) : undefined}>
+          <Switch
+            checked={remote.readUserSettings === true}
+            label={remoteRtText.readUserSettings}
+            disabled={readUser.isPending}
+            onChange={(on) => {
+              readUser.reset();
+              probe.mark();
+              readUser.send(remotePatch(rt, { readUserSettings: on }));
+            }}
+          />
+        </FieldRow>
+      )}
+    </>
+  );
+}
+
 function ConfigRows({ rt, env, probe }: { rt: AgentRuntime; env: RuntimeCardEnv; probe: ProbeMark }) {
+  if (isRemoteRuntime(rt)) return <RemoteConfig rt={rt} probe={probe} />;
   if (rt.kind === "codex") return <CodexConfig env={env} />;
   if (rt.kind === "claude") return <ClaudeConfig rt={rt} env={env} probe={probe} />;
   if (isDeepseekHarness(rt)) return <DshConfig rt={rt} env={env} probe={probe} />;
@@ -985,6 +1041,8 @@ export function RuntimeCard({ rt, env, open }: { rt: AgentRuntime; env: RuntimeC
   const failed = phase.kind === "failed" ? phase.message : null;
   const attention = failed ? null : attentionText(rt);
   const tag = kindTag(rt);
+  // 内置的不能删；服务器上的条目删服务器时一起删（m7-spec 8.1），这里只能停用
+  const removable = rt.source !== "builtin" && !isRemoteRuntime(rt);
   const action = installing ? "install" : headerAction(rt);
   const busy = probe.probing || probeCmd.isPending || installing;
   const headError = enable.error ?? probeCmd.error;
@@ -1022,8 +1080,8 @@ export function RuntimeCard({ rt, env, open }: { rt: AgentRuntime; env: RuntimeC
             label={rtText.menu(rt.name)}
             items={[
               { label: probeLabel(rt), icon: "activity", disabled: busy, onSelect: runProbe },
-              rt.source !== "builtin" && "separator",
-              rt.source !== "builtin" && {
+              removable && "separator",
+              removable && {
                 label: rtText.remove,
                 icon: "trash",
                 danger: true,

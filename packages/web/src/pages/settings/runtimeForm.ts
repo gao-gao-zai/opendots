@@ -70,6 +70,8 @@ export function canInstall(rt: Pick<AgentRuntime, "id" | "kind" | "launch">): bo
  * 别的时候检测收在"…"菜单里。
  */
 export function headerAction(rt: AgentRuntime): "install" | "probe" | null {
+  // 服务器上的条目（m7-spec 8.1）：不在本机装，Claude 的 SDK 在机器页让服务器装；没装的只给检测
+  if (rt.machineId) return rt.enabled && ["not_installed", "error", "needs_auth"].includes(rt.status.state) ? "probe" : null;
   const fresh = rt.source === "registry" && rt.status.state === "unknown" && rt.status.probedAt === null;
   if (fresh && canInstall(rt)) return "install";
   if (!rt.enabled) return null;
@@ -90,13 +92,16 @@ export function probeLabel(rt: Pick<AgentRuntime, "status">): string {
 }
 
 /** 默认模型一行：启用着、检测出了结果（可用、要登录、出错）才露；没装、没检测过的选了也没用。 */
-export function showModelRow(rt: Pick<AgentRuntime, "enabled" | "status">): boolean {
+export function showModelRow(rt: Pick<AgentRuntime, "enabled" | "status"> & Partial<Pick<AgentRuntime, "kind" | "machineId">>): boolean {
+  // 服务器上的 Codex：默认模型照本机的在设置里（settings.codex，A1），在本机 Codex 的卡片上改，这里不另放一份
+  if (rt.machineId && rt.kind === "codex") return false;
   return rt.enabled && rt.status.state !== "unknown" && rt.status.state !== "not_installed";
 }
 
 /** 要选模型密钥、还没选的（启用前要选好，m4-spec 9.2）。 */
-export function needsSecret(rt: Pick<AgentRuntime, "kind" | "modelApi" | "claude">): boolean {
-  if (rt.kind === "codex") return false;
+export function needsSecret(rt: Pick<AgentRuntime, "kind" | "modelApi" | "claude"> & Partial<Pick<AgentRuntime, "machineId">>): boolean {
+  // 服务器上的条目没有密钥（m7-spec 8.1：登录由你在服务器上管）
+  if (rt.kind === "codex" || rt.machineId) return false;
   if (rt.kind === "claude") return rt.claude?.auth !== "subscription" && !rt.modelApi?.secretName;
   return !!rt.modelApi && !rt.modelApi.secretName;
 }

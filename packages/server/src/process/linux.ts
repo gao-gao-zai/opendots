@@ -5,6 +5,7 @@
 // 进程先由一个 sh 包装进入 cgroup、经 fd 3 报告所在的 cgroup，再 exec 成真正的命令，所以真正的命令一开始就在容器里。
 import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
+import { appendFileSync } from "node:fs";
 import { access, mkdir, readFile } from "node:fs/promises";
 import * as path from "node:path";
 import type { ChildProcess } from "node:child_process";
@@ -24,6 +25,24 @@ import { createPgroupBackend, spawnChild } from "./pgroup.ts";
 import { linuxProcTable } from "./proctable.ts";
 
 export type LinuxStrategy = "systemd" | "cgroup" | "pgroup";
+
+/**
+ * 测试收尾用的环境变量（packages/testkit/src/vitest-systemd-units.ts）：给了一个绝对路径时，
+ * 第一次试 systemd 之前把本实例的实例键追加一行写进去。systemd-run 按名字建的 slice 在 systemd 里一直留着，
+ * 测试用的是临时数据目录、每次一个新实例键，测试文件跑完照这份名单停掉自己建的单元。
+ * 测试进程起的子进程（服务端、助手）继承这个变量，也记进同一份名单。正常运行时没有这个变量，什么都不做。
+ */
+export const TEST_UNIT_KEYS_ENV = "OPENDOTS_TEST_UNIT_KEYS_FILE";
+
+function noteInstanceKeyForTests(key: string): void {
+  const file = process.env[TEST_UNIT_KEYS_ENV];
+  if (!file || !path.isAbsolute(file)) return;
+  try {
+    appendFileSync(file, `${key}\n`);
+  } catch {
+    // 名单只用来收尾，写不进去不影响起进程。
+  }
+}
 
 export interface LinuxBackendOptions {
   /** 数据目录，用来算本实例的名字，几个实例互不干扰。给了 instanceKey 时不用。 */
@@ -192,6 +211,8 @@ export function createLinuxBackend(opts: LinuxBackendOptions): Backend {
       if (process.env.DBUS_SESSION_BUS_ADDRESS) busEnv.DBUS_SESSION_BUS_ADDRESS = process.env.DBUS_SESSION_BUS_ADDRESS;
     }
     const slice = `opendots-${K}.slice`;
+    // 下面的探测就会建出 slice（探测失败也留着），所以在这之前记。
+    noteInstanceKeyForTests(K);
     const mode: Extract<Mode, { kind: "systemd" }> = {
       kind: "systemd",
       run,

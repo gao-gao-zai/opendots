@@ -23,8 +23,9 @@ export function canRecheckDotTools(rt: Pick<AgentRuntime, "status">): boolean {
 }
 
 /** 只有启用着的 Codex 条目有这一行。 */
-export function showDotToolCheck(rt: Pick<AgentRuntime, "kind" | "enabled">): boolean {
-  return rt.kind === "codex" && rt.enabled;
+export function showDotToolCheck(rt: Pick<AgentRuntime, "kind" | "enabled"> & Partial<Pick<AgentRuntime, "machineId">>): boolean {
+  // 服务器上的 Codex 不能给 Dot 当大脑（m7-spec 1.2），不核对
+  return rt.kind === "codex" && rt.enabled && !rt.machineId;
 }
 
 /** 这一行的状态点和文字。probing：刚点了检测、结果还没回来；rechecking：点了"重新核对"、还没核对完。 */

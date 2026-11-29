@@ -54,6 +54,8 @@ function base(): Record<string, string | Buffer> {
     helper_installed: "no",
     runsh_installed: "no",
     runner_installed: "none",
+    claude_sdk_dir: "",
+    claude_sdk_ver: "",
     node_link: NODE,
   };
 }
@@ -89,6 +91,12 @@ describe("探测事实", () => {
     ]);
     expect(f.installed).toEqual({ helper: false, runSh: false, runner: null });
     expect(f.diskFreeKiB).toBe(123456);
+    expect(f.claudeSdk).toBeNull();
+  });
+
+  it("服务器自己装的 SDK（8.2）：目录和版本都有时记下", () => {
+    const f = run({ claude_sdk_dir: "/home/me/.opendots-remote/claude-sdk/0.3.326", claude_sdk_ver: "0.3.326" });
+    expect(f.claudeSdk).toEqual({ dir: "/home/me/.opendots-remote/claude-sdk/0.3.326", version: "0.3.326" });
   });
 
   it.each([
@@ -126,6 +134,10 @@ describe("探测事实", () => {
     ["代理一栏混进别的变量", { proxies: "OPENAI_API_KEY\tsk" }, "proxies"],
     ["缺一项", { kernel: undefined }, "kernel"],
     ["libc 不认识", { libc: "bionic" }, "libc"],
+    ["SDK 只有目录没有版本", { claude_sdk_dir: "/home/me/.opendots-remote/claude-sdk/0.3.326" }, "claude_sdk_dir"],
+    ["SDK 只有版本没有目录", { claude_sdk_ver: "0.3.326" }, "claude_sdk_dir"],
+    ["SDK 版本不是 x.y.z", { claude_sdk_dir: "/home/me/.opendots-remote/claude-sdk/x", claude_sdk_ver: "0.3.326-beta" }, "claude_sdk_ver"],
+    ["SDK 目录不规范", { claude_sdk_dir: "/home/me/.opendots-remote/claude-sdk/../x", claude_sdk_ver: "0.3.326" }, "claude_sdk_dir"],
   ])("%s", (_name, over, fact) => {
     expect(factOf(over)).toBe(fact);
   });

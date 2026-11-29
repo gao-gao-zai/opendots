@@ -13,7 +13,7 @@ import { hrefFor, links, navigate } from "../../lib/router.ts";
 import type { AgentFilter, Route } from "../../lib/router.ts";
 import { agentStatus, label, preset } from "../../i18n/zh.ts";
 import { DayTime, useWorkOrderNumbers } from "../work-orders/WorkOrderBits.tsx";
-import { AgentStatusDot } from "./AgentBits.tsx";
+import { AgentStatusDot, MachineTag } from "./AgentBits.tsx";
 import { AgentDetail } from "./AgentDetail.tsx";
 import { AgentForm } from "./AgentForm.tsx";
 import { hostPresetLabel } from "./agentForm.ts";
@@ -149,6 +149,7 @@ function AgentList({ filter }: { filter: AgentFilter }) {
                     <span className="aw-t-row">
                       <span className="t">{a.title}</span>
                       {a.executionKind === "host" && <Tag>电脑任务</Tag>}
+                      <MachineTag machineId={a.machineId} />
                       {isUntrackedAgent(a) && <Tag title="交给 Dot 接管、还没登记进任务单">未挂任务单</Tag>}
                     </span>
                     <span className="ag-sub">

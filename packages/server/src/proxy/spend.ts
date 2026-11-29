@@ -242,8 +242,11 @@ export function createSpendService(deps: BlockDeps): SpendService {
     const start = reportedAtStart.get(turn.id) ?? null;
     const rt = store.get("agentRuntimes", a.runtimeId);
     if (!rt) return null;
-    const subscription = rt.kind === "claude" && rt.claude?.auth === "subscription";
-    const proxied = !!rt.modelApi?.useProxy && !subscription;
+    // 服务器上的 Claude（m7-spec 8.2）：条目的 claude 为 null，看驱动从初始化消息读出的认证来源（随 session.updated 来）：
+    // 订阅 unmetered、API 密钥 agent_reported、读不出来（或者老驱动没给）unknown_auth。不经 /p/（D-355）。
+    const remoteSource: SpendSource | null = rt.kind === "claude" && rt.machineId ? (agentSources.get(turn.agentId)?.source ?? "unknown_auth") : null;
+    const subscription = remoteSource !== null ? remoteSource !== "agent_reported" : rt.kind === "claude" && rt.claude?.auth === "subscription";
+    const proxied = remoteSource === null && !!rt.modelApi?.useProxy && !subscription;
     // 走代理的以代理读到的为准；代理没读到（没请求、读不出）的不拿自报的补，免得两份都算。
     if (proxied || rt.kind === "codex") return null;
     // 会话重开后累计值从零算：比开始时小的，整个当作这一轮的。
@@ -259,7 +262,7 @@ export function createSpendService(deps: BlockDeps): SpendService {
       cacheWrite1hTokens: 0,
       model: a.model,
       costUsd: subscription ? null : delta,
-      source: subscription ? "unmetered" : "agent_reported",
+      source: remoteSource ?? (subscription ? "unmetered" : "agent_reported"),
       priceRef: null,
       complete: true,
     };

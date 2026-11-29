@@ -7,6 +7,8 @@
 // 平台 git（git.run）和文件操作（fs.*，fs.list 也给本机现列拒绝读取清单，8.4）由 G1 接进来：git.run 用进程管理的后端的平台容器。
 // Dot 读服务器上的文件（ws.read、ws.docDiff、ws.probeProject）由 D1 接进来，复用 S/workspace/read.ts。
 // hostEnv.*：服务器上的电脑任务环境（O1，11.2）。
+// claude.installSdk：服务器自己用 npm 装 Claude Agent SDK（A2，8.2），npm 照 4.2 记运行记录，断线时由进程管理的收尾杀掉。
+import { ClaudeSdkService, type ClaudeSdkServiceOptions } from "./claude-sdk.ts";
 import { CloneService, type CloneServiceOptions } from "./clone.ts";
 import { IngressForwarder } from "./forward/ingress.ts";
 import { hostEnvHandlers } from "./hostenv.ts";
@@ -25,6 +27,8 @@ export interface RuntimeOptions extends Omit<HelperOptions, "prepare" | "handler
   process?: Omit<ProcessServiceOptions, "layout" | "log">;
   /** clone 的额外选项（测试用：服务器环境、进度间隔）。 */
   clone?: Omit<CloneServiceOptions, "service" | "root" | "log">;
+  /** 装 SDK 的额外选项（测试用：时限）。 */
+  claudeSdk?: Omit<ClaudeSdkServiceOptions, "service" | "root" | "log" | "procfs">;
   /** 服务器上平台自己的环境（ws.* 里的平台 git 从里面挑白名单变量）。默认助手的 process.env（测试给临时 home）。 */
   env?: Readonly<Record<string, string | undefined>>;
   /** 转发端口能不能用（测试用；默认 1024～65535、不在 fetch 的禁用表里）。 */
@@ -37,12 +41,13 @@ export function createHelperRuntime(opts: RuntimeOptions): {
   git: () => GitRunner | null;
   ingress: IngressForwarder;
 } {
-  const { root, process: procOpts, clone: cloneOpts, env, ingressPortOk, ...rest } = opts;
+  const { root, process: procOpts, clone: cloneOpts, claudeSdk: sdkOpts, env, ingressPortOk, ...rest } = opts;
   const layout = instanceLayout(root, opts.instanceId);
   const service = new ProcessService({ ...procOpts, layout, log: opts.log });
   const ingress = new IngressForwarder({ log: opts.log, ...(ingressPortOk ? { portOk: ingressPortOk } : {}) });
   const clone = new CloneService({ ...cloneOpts, service, root, log: opts.log });
   const fsOps = new FsOps(layout, opts.log);
+  const claudeSdk = new ClaudeSdkService({ ...sdkOpts, service, root, procfs: service.procfs, log: opts.log });
   let git: GitRunner | null = null;
   let probe: SandboxProbe | null = null;
   // 这次助手起来的时刻（服务器的时钟）：ws.unlockIndex 的 stale 模式只认早于它的锁（6.4）。
@@ -92,6 +97,8 @@ export function createHelperRuntime(opts: RuntimeOptions): {
         "project.clone": clone.handler({ hello, emit }),
         // O1（11.2）：服务器上的电脑任务环境
         ...hostEnvHandlers(layout.instanceDir),
+        // A2（8.2）：服务器自己装 Claude Agent SDK
+        "claude.installSdk": claudeSdk.handler({ emit }),
       };
     },
     // 4.3：先关转发端口（第 1 步）；沙箱探测、平台 git 结束、清平台容器，再交给进程管理收尾（它最后放锁）

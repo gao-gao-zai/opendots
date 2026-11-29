@@ -171,6 +171,125 @@ When no browser has been paired, the service prints a pairing link to standard o
 
 For a computer task, choose **New Agent → Computer task** (`新建 Agent` → `电脑任务`); no project is needed. To delegate through a Dot, create one from the **Computer Assistant** (`电脑助手`) specialist template, which prefers an available, tool-checked Codex brain and its existing default model, so an API key is not required. For an existing specialist Dot, enable **Allow computer tasks** (`允许电脑任务`, `allowHostAgents`) in its settings and replace any older session with a new one to use the current tools (computer tasks require at least V6; Skills use V7).
 
+## Projects on an SSH server (in development)
+
+This section covers milestone 7 on main. It is not in the 0.1.0 packages. The code is written but has not yet been accepted on a real server.
+
+OpenDots stays installed on your computer. After you register a Linux server you can log in to with an SSH key, projects and Agents can live on that server: code, environment and compute are on the server, while Dots, the event store, memory and secrets stay on your computer. Nothing is installed on the server. Each time OpenDots connects, it sends a temporary helper over. When the connection drops, the helper stops every process it started and exits.
+
+The interface is Chinese only; button names are given in parentheses.
+
+### Requirements
+
+- The server runs Linux on x64 or arm64, and you are its only user.
+- Your local `ssh` logs in with a key without asking for a passphrase (ssh-agent is fine). Passwords, keys with a passphrase and interactive two-factor login are not supported.
+- The server needs Node 22 or later and git 2.38 or later. For Codex, install codex and log in. For Claude, the server needs the Claude Agent SDK (the machine page can have the server install it).
+
+### Registering a machine
+
+1. Settings → Machines (机器) → Add machine (添加机器). Fill in:
+   - Name: lowercase letters, digits and `-`. It cannot be changed later. The server's external agents are called "Codex@name" and "Claude@name".
+   - ssh alias: a Host from `~/.ssh/config`, or `user@host`.
+   - Port: optional; empty means ssh's own default.
+2. Tick "only I use this server" (这台服务器只有我一个人用). You cannot add the machine without it: other users on the same server could reach the port the helper opens on 127.0.0.1 and see the process list.
+3. After you click Add, OpenDots fetches the host key fingerprints with an ssh that does not log in.
+
+OpenDots does not read your `~/.ssh`. `ssh` resolves the alias, jump hosts and keys from your own configuration.
+
+### Confirming the host key
+
+The page lists the fingerprints it got, one per key type. Run this on the server and compare each line:
+
+```bash
+for f in /etc/ssh/ssh_host_*_key.pub; do ssh-keygen -lf "$f"; done
+```
+
+When they all match, click "fingerprints match" (指纹对得上). The keys go into OpenDots's own `known_hosts` (`<data dir>/remote/known_hosts`), and every later connection checks them strictly.
+
+- If the host key changes, the connection is refused and the page shows old and new fingerprints. OpenDots will not connect again until you confirm.
+- If the server's identity (a hash of machine-id, and the uid) changes, for example after a reinstall or when the alias points somewhere else, you also have to confirm. Until then nothing is dispatched and write locks stay held.
+
+### The detection table
+
+After you confirm the fingerprints, OpenDots connects once and runs checks. Each row of the table on the machine page:
+
+| Row | Requirement | If it fails |
+| --- | --- | --- |
+| System | Linux, x64 or arm64 | Cannot connect |
+| Node | 22 or later | Cannot connect. If Node is installed but not found (for example via nvm), put the absolute path of node in the machine settings |
+| git | 2.38 or later | Install or upgrade notes are shown; projects cannot be registered with an older git |
+| codex | Same version rules as on your computer | Without it, Codex@this-machine cannot be used; untested versions get a notice |
+| claude | 2.1.261 or later, or the one bundled with the SDK | Optional; the SDK's bundled one works |
+| Claude Agent SDK | 0.3.326, installed by the server itself from npm | Click "let the server install the SDK" (让服务器装 SDK) |
+| bubblewrap | Present (the Codex sandbox needs it) | Yellow notice; the sandbox row usually fails too |
+| Sandbox | The `codex sandbox` probe passes | Codex on this machine can only run with full access, and every dispatch needs you to approve a card that states the risk; project checks do not run. Codex is not dispatched until the probe finishes; a failed probe is retried automatically |
+| Process isolation | systemd user scope, system systemd scope (root login), a delegated cgroup, or a process group | Process group only: yellow notice. Processes that leave the group are tracked by an environment marker and descendant records |
+| Proxy | From the machine settings, or from the server's environment | Informational only. Proxy values from the server's environment do not come back to your computer |
+
+Each missing item comes with a command to run on the server, with a copy button. Commands that have not been checked on a real server are not shown, only a documentation link. After changing something on the server, click "check again" (重新检测).
+
+Codex and Claude login status is not in the table yet.
+
+### What to install on the server
+
+OpenDots does not use sudo for you and does not install system packages. Run these yourself on the server.
+
+| What | Command |
+| --- | --- |
+| git | Debian, Ubuntu: `sudo apt-get install -y git`. If the distribution's git is older than 2.38, Ubuntu can use the [git-core PPA](https://launchpad.net/~git-core/+archive/ubuntu/ppa) |
+| bubblewrap | Debian, Ubuntu: `sudo apt-get install -y bubblewrap` |
+| Node 22 or later | Distribution packages are usually too old. Use the [NodeSource](https://github.com/nodesource/distributions) repositories, or without sudo install [nvm](https://github.com/nvm-sh/nvm) in your home; follow their documentation. Then put the absolute path of node in the machine settings |
+| codex | `npm install -g @openai/codex`. npm's global directory must be writable (root, or Node installed with nvm). Then log in to codex on the server |
+| claude (optional) | Install it following the [official documentation](https://code.claude.com/docs/en/setup), or skip it and use the SDK's bundled one |
+| Claude Agent SDK | Click "let the server install the SDK" on the machine page. The server installs it with its own npm under `~/.opendots-remote/claude-sdk/`, through this machine's proxy. The SDK is covered by Anthropic's commercial terms, and OpenDots does not distribute it |
+
+For Fedora, RHEL and similar, and other distributions, the page gives documentation links only, except for the codex command.
+
+### Login and model APIs
+
+You set up Codex and Claude login and model APIs on the server yourself. OpenDots only checks that they work, and does not carry credentials over from your computer. [CC Switch](https://github.com/farion1231/cc-switch) is a good way to manage them in one place.
+
+If your Codex configuration needs an environment variable (for example the one `env_key` names in `config.toml`), add its name under "environment variables to inherit" in the machine settings. The helper on the server takes the value from your login environment; the value never comes back to your computer.
+
+### Registering a project
+
+Projects → New, then choose which machine:
+
+- An existing directory on the server: give its absolute path on the server. It must be a git repository, and the machine must be connected.
+- Clone on the server: give the repository URL and a target directory. The clone uses the server's own git credentials, progress shows on the page, and the project is registered when it finishes.
+
+Workspaces and Agents then work as they do locally. Agent lists say which machine an Agent is on; while the machine is offline, Agents wait in the queue for it.
+
+### When the connection drops
+
+A dropped connection stops the work; nothing keeps running on the server:
+
+- Running and finishing Agents become "failed", with the reason "the connection to the server dropped". Idle Agents keep their state; their session ends with the connection and is reopened the next time you message them.
+- The Dots that manage those Agents get a message. Dots do not re-dispatch automatically.
+- The helper on the server notices the disconnect, kills every process it started, and exits.
+- Your computer cannot confirm the processes are gone, so the workspaces' write locks stay held. The machine page shows "N processes not confirmed cleaned up".
+- A banner appears at the top of the page, and there is a system notification in the "machine connection" category.
+
+Reconnecting: OpenDots reconnects in the background with backoff, or you can click Connect on the machine page. The new helper first cleans up what the previous one left behind and confirms each process is gone; then the write locks are released and the Dots are told. Whether to continue is the Dot's call: messaging an Agent continues it in its original session.
+
+On a normal shutdown, OpenDots asks the helper to stop its processes and waits at most 10 seconds. If OpenDots crashes or is killed, the ssh connection drops and the server cleans up anyway; after a restart, write locks are released once the machine connects and the cleanup is confirmed.
+
+### Abandoning processes on a machine
+
+Use "abandon the processes on this machine" (放弃这台机器上的进程) when write locks stay held and no confirmation is coming:
+
+- The server has been unreachable for a long time (taken offline, reinstalled).
+- It is connected, but the last cleanup reported processes it could not kill or could not identify.
+
+Rules:
+
+- Only you can do this, in the web page. Dots and external program tokens cannot.
+- While the machine is unreachable, it abandons every process still recorded as running there. While connected, it only abandons the ones the last cleanup could not confirm; processes started on the current connection are never touched.
+- Before you confirm, the page states the count, the kinds and the risk: these processes may still be running and changing the workspace; after abandoning them the write locks are released, and a new Agent may write to the same workspace at the same time. If you can reach the server, check with `ps` first.
+- The run records on the server are left alone and are cleaned up on the next connection.
+
+A machine can only be deleted when it has no unconfirmed processes; wait for the cleanup or abandon them first. Deleting a machine does not delete files on the server; the page shows the directory and command for removing them by hand.
+
 ## Development
 
 You need Node 24.15 or newer (development uses Node 26), pnpm (the version in the `packageManager` field of `package.json`), git 2.38 or newer, and the Codex CLI.
@@ -247,8 +366,8 @@ The design documents and implementation notes are written mainly in Chinese.
 | --- | --- |
 | [`docs/design.md`](docs/design.md) | The overall design: what OpenDots does and why. The source of truth |
 | [`docs/decisions.md`](docs/decisions.md) | Decision log (D-01 onward): every decision, its reasoning, and whether it was later revised |
-| `docs/m1-spec.md` … `docs/m6-spec.md` | Detailed design for each milestone: interfaces, state machines, commands and events, tables, API, test plan |
-| `docs/m1-impl-notes.md` … `docs/m5-impl-notes.md` | Implementation notes: where the code differs from the spec, review fixes, real-model acceptance results, known gaps |
+| `docs/m1-spec.md` … `docs/m7-spec.md` | Detailed design for each milestone: interfaces, state machines, commands and events, tables, API, test plan |
+| `docs/m1-impl-notes.md` … `docs/m5-impl-notes.md`, `docs/m7-impl-notes.md` | Implementation notes: where the code differs from the spec, review fixes, real-model acceptance results, known gaps |
 | [`docs/handoff.md`](docs/handoff.md) | Handoff document: current state, how to run things, the development process |
 | [`docs/spikes/`](docs/spikes) | Results of technical spikes (pi-agent-core, Codex App Server, Windows, Claude Agent SDK, ACP, Node SEA) and pre-milestone checks |
 | [`docs/research/`](docs/research) | Notes from studying T3 Code's source |

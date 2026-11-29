@@ -28,6 +28,8 @@ describe.skipIf(process.platform === "win32")("G2：连上以后的清理做完�
         if (hold) await hold;
       },
       onSettled: (id) => settledEvents.push(id),
+      // 照实用沙箱探测（不等它跑完）：这里数的是清理完的通知，等探测跑完会多出探测完的那一次
+      realSandbox: true,
     });
     await w.connect();
     await until(() => w!.reg.settled(w!.m), 10_000, "第一次连上清理完");

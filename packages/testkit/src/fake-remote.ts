@@ -24,6 +24,7 @@ import { createInterface } from "node:readline";
 import type { Dir, FaultCommand, FaultSpec, FromFakeSsh, RunDecision, ToFakeSsh } from "./fake-remote/control.ts";
 import { splitFrame } from "./fake-remote/frame-util.ts";
 import { checkSshArgv, REMOTE_COMMANDS, type SshArgvCheck, sshEnvProblems } from "./fake-remote/ssh-argv.ts";
+import { stopInstanceUnits } from "./systemd-units.ts";
 import { addTripwirePrefix, realFs } from "./tripwire.ts";
 
 export * from "./fake-remote/ssh-argv.ts";
@@ -287,7 +288,116 @@ export interface RemoteProcess {
   cmdline: string[];
 }
 
-export class FakeRemote {
+/**
+ * 测试里的"服务器"：假远端（FakeRemote，假 ssh）和本机 sshd（LocalSshd，真 ssh，m7-spec 15.2）都有的那些。
+ * 测试台（m7-p1-world.ts）只用这些，换哪一种都照样跑。
+ */
+export interface RemoteTestHost {
+  /** 服务器上的进程都带的环境变量 FAKE_REMOTE_MARKER 的值。 */
+  readonly id: string;
+  /** 临时 home（服务器上的 ~）。 */
+  readonly home: string;
+  /** 远端 PATH 最前面的目录。 */
+  readonly binDir: string;
+  /** 本机这一侧当 ssh 用的程序。 */
+  readonly sshPath: string;
+  readonly alias: string;
+  installBin(name: string, content: string): string;
+  readFile(rel: string): string | null;
+  processes(): RemoteProcess[];
+  helperProcesses(): RemoteProcess[];
+  killHelper(signal?: NodeJS.Signals): number;
+  waitNoProcesses(ms?: number, filter?: (p: RemoteProcess) => boolean): Promise<RemoteProcess[]>;
+  dispose(): Promise<void>;
+}
+
+/** 带 `FAKE_REMOTE_MARKER=<id>` 的活进程（扫 /proc；僵尸不算，测试进程自己不算）。 */
+export function markedProcesses(id: string): RemoteProcess[] {
+  const fs = realFs();
+  const out: RemoteProcess[] = [];
+  const mark = `${FAKE_REMOTE_MARKER}=${id}`;
+  let entries: string[];
+  try {
+    entries = fs.readdirSync("/proc");
+  } catch {
+    return out;
+  }
+  for (const e of entries) {
+    if (!/^[0-9]+$/.test(e)) continue;
+    const pid = Number(e);
+    if (pid === process.pid) continue;
+    try {
+      const env = fs.readFileSync(`/proc/${e}/environ`, "latin1").split("\0");
+      if (!env.includes(mark)) continue;
+      const stat = fs.readFileSync(`/proc/${e}/stat`, "latin1");
+      // 僵尸进程不算
+      if (/\) Z /.test(stat)) continue;
+      const cmdline = fs.readFileSync(`/proc/${e}/cmdline`, "utf8").split("\0").filter((s) => s !== "");
+      out.push({ pid, cmdline });
+    } catch {
+      // 没了或读不了
+    }
+  }
+  return out;
+}
+
+/** 命令行里有 helper.mjs / remote-helper.mjs 的（服务器上的助手）。 */
+export function isHelperProcess(p: RemoteProcess): boolean {
+  return p.cmdline.some((a) => /(^|\/)(remote-)?helper\.mjs$/.test(a));
+}
+
+/** 给每个进程发信号，返回发出去了几个。 */
+export function killAll(ps: readonly RemoteProcess[], signal: NodeJS.Signals = "SIGKILL"): number {
+  let n = 0;
+  for (const p of ps) {
+    try {
+      process.kill(p.pid, signal);
+      n++;
+    } catch {
+      // 已经没了
+    }
+  }
+  return n;
+}
+
+/** 等到没有带标记的进程（最多 ms 毫秒），返回还剩下的。 */
+export async function waitNoMarked(id: string, ms = 5000, filter: (p: RemoteProcess) => boolean = () => true): Promise<RemoteProcess[]> {
+  const until = Date.now() + ms;
+  for (;;) {
+    const left = markedProcesses(id).filter(filter);
+    if (left.length === 0 || Date.now() >= until) return left;
+    await new Promise((r) => setTimeout(r, 25));
+  }
+}
+
+/** 服务器上的助手按实例编号起的 systemd slice 的名字前缀（和 remote-helper 的 helperInstanceKey 一样算，m7-spec 4.1）。 */
+export function helperSliceKey(instanceId: string): string {
+  return `r${createHash("sha256").update(instanceId).digest("hex").slice(0, 8)}`;
+}
+
+/** 临时 home 里 clients/ 下面的实例编号（读不到时为空）。 */
+export function helperInstanceIds(home: string): string[] {
+  try {
+    return realFs()
+      .readdirSync(join(home, ".opendots-remote", "clients"))
+      .filter((i) => /^[A-Za-z0-9_-]{1,128}$/.test(i));
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * 收掉这些实例的助手建的 systemd 单元（`opendots-<键>.slice`、`opendots-<键>-platform.slice`、下面的 scope）。
+ * root 下助手用系统的 systemd scope，scope 随进程结束，slice 不会自己没；不收的话每跑一次测试留两个空 slice。
+ * 假 ssh / 本机 sshd 后面的助手不继承测试进程的环境，不记进 vitest-systemd-units.ts 的名单，所以这里按实例编号停
+ * （只停这几个实例的，见 systemd-units.ts）。没有 systemd 时什么都不做。出错不抛。
+ */
+export async function stopHelperSlices(instanceIds: readonly string[]): Promise<void> {
+  if (instanceIds.length === 0) return;
+  await stopInstanceUnits(instanceIds.map((i) => helperSliceKey(i)));
+}
+
+export class FakeRemote implements RemoteTestHost {
   readonly id: string;
   /** 临时 home（服务器上的 ~）。 */
   readonly home: string;
@@ -394,61 +504,22 @@ export class FakeRemote {
 
   /** 这台假远端上还活着的进程（按环境变量标记扫 /proc）。 */
   processes(): RemoteProcess[] {
-    const fs = realFs();
-    const out: RemoteProcess[] = [];
-    const mark = `${FAKE_REMOTE_MARKER}=${this.id}`;
-    let entries: string[];
-    try {
-      entries = fs.readdirSync("/proc");
-    } catch {
-      return out;
-    }
-    for (const e of entries) {
-      if (!/^[0-9]+$/.test(e)) continue;
-      const pid = Number(e);
-      if (pid === process.pid) continue;
-      try {
-        const env = fs.readFileSync(`/proc/${e}/environ`, "latin1").split("\0");
-        if (!env.includes(mark)) continue;
-        const stat = fs.readFileSync(`/proc/${e}/stat`, "latin1");
-        // 僵尸进程不算
-        if (/\) Z /.test(stat)) continue;
-        const cmdline = fs.readFileSync(`/proc/${e}/cmdline`, "utf8").split("\0").filter((s) => s !== "");
-        out.push({ pid, cmdline });
-      } catch {
-        // 没了或读不了
-      }
-    }
-    return out;
+    return markedProcesses(this.id);
   }
 
   /** 服务器上的助手进程（命令行里有 helper.mjs / remote-helper.mjs）。 */
   helperProcesses(): RemoteProcess[] {
-    return this.processes().filter((p) => p.cmdline.some((a) => /(^|\/)(remote-)?helper\.mjs$/.test(a)));
+    return this.processes().filter(isHelperProcess);
   }
 
   /** 杀掉服务器上的助手（默认 SIGKILL，"助手被 SIGKILL"的用例）。返回杀了几个。 */
   killHelper(signal: NodeJS.Signals = "SIGKILL"): number {
-    let n = 0;
-    for (const p of this.helperProcesses()) {
-      try {
-        process.kill(p.pid, signal);
-        n++;
-      } catch {
-        // 已经没了
-      }
-    }
-    return n;
+    return killAll(this.helperProcesses(), signal);
   }
 
   /** 等到服务器上没有带标记的进程（最多 ms 毫秒）。返回还剩下的。 */
-  async waitNoProcesses(ms = 5000, filter: (p: RemoteProcess) => boolean = () => true): Promise<RemoteProcess[]> {
-    const until = Date.now() + ms;
-    for (;;) {
-      const left = this.processes().filter(filter);
-      if (left.length === 0 || Date.now() >= until) return left;
-      await new Promise((r) => setTimeout(r, 25));
-    }
+  waitNoProcesses(ms = 5000, filter: (p: RemoteProcess) => boolean = () => true): Promise<RemoteProcess[]> {
+    return waitNoMarked(this.id, ms, filter);
   }
 
   /** 杀掉这台假远端上起的所有进程（假 ssh、远端 shell 的进程组、带标记的），删临时目录。 */
@@ -469,10 +540,13 @@ export class FakeRemote {
     }
     for (const s of this.sockets) s.destroy();
     await new Promise<void>((r) => this.server.close(() => r()));
+    // 助手按实例编号建的 systemd 单元，先记下实例编号再删 home
+    const instanceIds = helperInstanceIds(this.home);
     const fs = realFs();
     fs.rmSync(this.home, { recursive: true, force: true });
     fs.rmSync(this.sshDir, { recursive: true, force: true });
     this.untrip();
+    await stopHelperSlices(instanceIds);
   }
 
   private accept(sock: Socket): void {
@@ -657,9 +731,12 @@ let bundlePromise: Promise<HelperBundle> | null = null;
  * 真的 remote-helper.mjs（m7-spec 15.1"testkit 全局准备时打一次包"）：打到 <仓库>/node_modules/.cache/opendots-testkit/remote-helper/<sha256>/，
  * 记下打进去的每个来源文件的哈希；下次（别的测试进程也一样）来源都没变就直接用，变了才重打。同一进程里只打一次。
  * 打出来扫描有发现就抛错。
+ *
+ * vitest 的全局准备（vitest-global-setup.ts）在开跑前调一次，把缓存备好；各测试进程再调时直接命中缓存，不会几个进程同时打。
+ * env 是跑 tsdown 的环境（全局准备在主进程里跑，没换过 HOME，给一个不指到真主目录的），默认 process.env；只在这个进程第一次调用时用。
  */
-export function ensureHelperBundle(): Promise<HelperBundle> {
-  bundlePromise ??= buildOrReuse().catch((err: unknown) => {
+export function ensureHelperBundle(opts: { env?: NodeJS.ProcessEnv } = {}): Promise<HelperBundle> {
+  bundlePromise ??= buildOrReuse(opts.env).catch((err: unknown) => {
     bundlePromise = null;
     throw err;
   });
@@ -671,7 +748,7 @@ interface Stamp {
   sources: Record<string, string>;
 }
 
-async function buildOrReuse(): Promise<HelperBundle> {
+async function buildOrReuse(env: NodeJS.ProcessEnv | undefined): Promise<HelperBundle> {
   const lib = await import("@opendots/remote-helper/build");
   const fs = realFs();
   const cacheRoot = join(lib.REPO, "node_modules", ".cache", "opendots-testkit", "remote-helper");
@@ -696,7 +773,7 @@ async function buildOrReuse(): Promise<HelperBundle> {
   }
   const tmp = fs.mkdtempSync(join(cacheRoot, "tmp-"));
   try {
-    const r = await lib.buildHelper(tmp, { quiet: true });
+    const r = await lib.buildHelper(tmp, { quiet: true, ...(env !== undefined ? { env } : {}) });
     if (r.findings.length > 0) throw new Error(`助手单文件扫描有发现：\n${lib.formatFindings(r.findings).join("\n")}`);
     const { readManifest } = await import("../../../scripts/package/lib/manifest.ts");
     const manifest = readManifest(join(tmp, `${lib.ARTIFACT}.map`), lib.ARTIFACT);

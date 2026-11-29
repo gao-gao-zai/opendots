@@ -23,7 +23,7 @@ import { createProcessManager } from "../../server/src/process/manager.ts";
 import type { Backend } from "../../server/src/process/backend.ts";
 import { MachineRegistry } from "../../server/src/remote/registry.ts";
 import { RemoteProcessManager } from "../../server/src/remote/backend.ts";
-import { ensureHelperBundle, FAKE_REMOTE_MARKER, type FakeRemote, type HelperBundle, realFs, startFakeRemote } from "../src/index.ts";
+import { ensureHelperBundle, FAKE_REMOTE_MARKER, type FakeRemote, type HelperBundle, realFs, type RemoteTestHost, startFakeRemote } from "../src/index.ts";
 
 export const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 export async function until(cond: () => boolean, timeoutMs = 20_000, what = "条件"): Promise<void> {
@@ -52,9 +52,9 @@ export interface Submitted {
   outcome: CommandOutcome;
 }
 
-export interface P1World {
+export interface P1World<R extends RemoteTestHost = FakeRemote> {
   s: CoreSim;
-  remote: FakeRemote;
+  remote: R;
   /** 连接管理、远端进程管理、进程管理器：restart() 之后换成新的一套。 */
   reg: MachineRegistry;
   rpm: RemoteProcessManager;
@@ -64,6 +64,8 @@ export interface P1World {
   remoteWs: string;
   repo: string;
   submitted: Submitted[];
+  /** 测试台的总线（命令照 CoreSim 跑，记进 submitted）：监工、执行器的 sink 用它。 */
+  bus: { submit(cmd: Command): Promise<CommandOutcome> };
   /** 拿指纹 → 确认 → 连上（走 core 的 machine.probe、machine.confirm_host_key、machine.connect 动作）。 */
   connect(): Promise<void>;
   /** 派一个服务器上的 Agent（默认只读），返回 agentId；agent.start 动作留着。 */
@@ -109,15 +111,31 @@ function remoteRuntime(s: CoreSim, machineId: string): AgentRuntime {
   return rt;
 }
 
-export async function p1World(
+/** 起"服务器"的函数（默认假远端；S1 换成本机 sshd，local-sshd.ts）。 */
+export type StartRemote<R extends RemoteTestHost> = (o: { alias: string; machineId: string; env?: Record<string, string> }) => Promise<R>;
+
+export async function p1World<R extends RemoteTestHost = FakeRemote>(
   opts: {
+    /** S1（m7-spec 15.2）：换一种"服务器"。默认假远端（startFakeRemote）。 */
+    remote?: StartRemote<R>;
     platform?: NodeJS.Platform;
     backoffMs?: number[];
     /** G2：重连清理之后、这条连接算清理完之前（6.4 的陈旧锁在这里处理）。 */
     afterCleanup?: (machineId: string, info: { gone: string[] }) => Promise<void>;
     onSettled?: (machineId: string) => void;
+    /**
+     * N1：连上后照实用沙箱探测的结果（W1 的用例）。默认等探测跑完（假远端默认没有 codex，探测报"用不了"），
+     * 再当它能用：没探测完、或者没有沙箱的服务器上 core 不派不是完全访问的 Codex（m7-spec 8.3）。
+     */
+    realSandbox?: boolean;
+    /** 随助手传过去的 claude-runner.mjs（A2：测试里换成假的；参数是假远端的 home）。默认不传。 */
+    runner?: (home: string) => Buffer;
+    /** 假远端的环境里另加的（登录环境里的变量）。 */
+    remoteEnv?: Record<string, string>;
+    /** 本机密钥库里的值（RemoteProcessManager 的绊线，8.4）。 */
+    localSecrets?: () => { name: string; value: string }[];
   } = {},
-): Promise<P1World> {
+): Promise<P1World<R>> {
   const b = await helperBundle();
   const fs = realFs();
   const s = new CoreSim(new Date().toISOString());
@@ -162,7 +180,8 @@ export async function p1World(
   s.run("runtime", { type: "runtime.ensure_builtin", payload: {} });
   const m = (s.run("user", { type: "machine.create", payload: { name: "box", sshAlias: "box", singleUserAck: true } } as CommandBodyInput).result as { machineId: string }).machineId;
 
-  const remote = await startFakeRemote({ alias: "box", machineId: m });
+  const remoteOpts = { alias: "box", machineId: m, ...(opts.remoteEnv ? { env: opts.remoteEnv } : {}) };
+  const remote = (opts.remote ? await opts.remote(remoteOpts) : await startFakeRemote(remoteOpts)) as R;
   remote.installBin("getent", `#!/bin/sh\nprintf 'x:x:%s:0::%s:/bin/sh\\n' "$(id -u)" '${remote.home}'\n`);
   const localDir = fs.mkdtempSync(join(tmpdir(), "odr-p1-local-"));
   const repo = posix.join(remote.home, "repo");
@@ -184,7 +203,7 @@ export async function p1World(
       knownHostsPath: join(localDir, "remote", "known_hosts"),
       pendingKeysPath: join(localDir, "remote", "pending_known_hosts"),
       tmpDir: join(localDir, "tmp"),
-      payload: async () => ({ helper: fs.readFileSync(b.file), runner: null }),
+      payload: async () => ({ helper: fs.readFileSync(b.file), runner: opts.runner ? opts.runner(remote.home) : null }),
       sshProgram: () => remote.sshPath,
       newId: () => `id${++n}`,
       tuning: { backoffMs: opts.backoffMs ?? [100], heartbeat: null },
@@ -203,6 +222,7 @@ export async function p1World(
       lateLost: (id, session, processIds) => reg.reportLateLost(id, session, processIds),
       streamCloseTimeoutMs: 2_000,
       terminateTimeoutMs: 5_000,
+      ...(opts.localSecrets ? { localSecrets: opts.localSecrets } : {}),
     });
     rpmRef = rpm;
     const pm = createProcessManager({
@@ -220,7 +240,7 @@ export async function p1World(
   const ctx = { attempt: 1, signal: new AbortController().signal } as never;
   let remoteWs = "";
 
-  const w: P1World = {
+  const w: P1World<R> = {
     s,
     remote,
     get reg() {
@@ -239,6 +259,7 @@ export async function p1World(
     },
     repo,
     submitted,
+    bus,
     async connect() {
       const reg = parts.reg;
       const probe = s.one("machine.probe");
@@ -252,6 +273,12 @@ export async function p1World(
       s.succeed(conn);
       await until(() => reg.get(m)?.status === "ready" && s.get("machines", m).link.state === "ready", 30_000, "连上");
       remoteRuntime(s, m);
+      if (opts.realSandbox !== true) {
+        // 等连上后的那次沙箱探测跑完，再当它能用（见 realSandbox）
+        await until(() => s.get("machines", m).facts?.sandbox != null, 30_000, "沙箱探测完");
+        const facts = s.get("machines", m).facts!;
+        s.state.applyEvent({ type: "machine.updated", payload: { ...s.get("machines", m), facts: { ...facts, sandbox: { state: "ok" } } } });
+      }
       const prj = s.run("user", { type: "project.create", payload: { name: "远端", rootPath: repo, isGitRepo: true, machineId: m } }).result as { projectId: string; workspaceId: string };
       s.run("user", { type: "dot.update", payload: { dotId, projectIds: [local.projectId, prj.projectId] } });
       remoteWs = prj.workspaceId;

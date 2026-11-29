@@ -89,7 +89,7 @@ export interface SdkOptions {
   cwd: string;
   env: Record<string, string>;
   pathToClaudeCodeExecutable?: string;
-  settingSources: never[];
+  settingSources: "user"[];
   strictMcpConfig: boolean;
   includePartialMessages: boolean;
   model?: string;

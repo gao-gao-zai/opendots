@@ -9,8 +9,9 @@ import { pathToFileURL } from "node:url";
 import { DotRunnerSession } from "./dot-session.ts";
 import { claudeShimMessage, cliVersion as defaultCliVersion, envValue, findWindowsShim, readSdkVersion, resolveClaudeExecutable } from "./install-info.ts";
 import { runOneshot } from "./oneshot.ts";
-import { ALWAYS_DISALLOWED_TOOLS, isCacheTtl, isDotToolName, NO_BACKGROUND_ENV, systemPromptAppend, TRAFFIC_ENV } from "./options.ts";
+import { ALWAYS_DISALLOWED_TOOLS, inheritedEnv, isCacheTtl, isDotToolName, NO_BACKGROUND_ENV, systemPromptAppend, TRAFFIC_ENV } from "./options.ts";
 import {
+  classifyClaudeAccount,
   DOT_MCP_SERVER,
   RUNNER_ERRORS,
   RUNNER_FEATURES,
@@ -26,13 +27,14 @@ import {
   type ProbeParams,
   type ProbeResult,
   type RunnerNotificationMap,
+  type SessionOpenParams,
   type SessionAppendParams,
   type SessionCompactParams,
   type TurnInterruptParams,
   type TurnStartParams,
 } from "./protocol.ts";
 import type { SdkModule, SdkOptions } from "./sdk-types.ts";
-import { errorText, MessageQueue, RunnerError, RunnerSession, type Timers } from "./session.ts";
+import { accountInfoOf, errorText, MessageQueue, RunnerError, RunnerSession, type Timers } from "./session.ts";
 
 export const RUNNER_VERSION = "0.1.0";
 
@@ -45,7 +47,10 @@ export interface RunnerDeps {
   write(line: string): void;
   /** 等已写的输出送出去后结束进程。 */
   exit(code: number): void;
-  /** runner 自己的环境变量，只用来在 PATH 里找 `claude`。 */
+  /**
+   * runner 自己的环境变量：在 PATH 里找 `claude`；服务器上的会话（remote）还从这里挑要继承的变量（m7-spec 8.2，临时助手从服务器的登录环境填的）。
+   * 本机的会话不从这里拿任何值。
+   */
   env: Record<string, string | undefined>;
   /** 测试用：按哪个系统找 `claude`（默认 process.platform）。 */
   platform?: string;
@@ -172,6 +177,22 @@ function dotHookParams(p: Record<string, unknown>): HookRespondParams {
   return { hookRequestId: p.hookRequestId, text: p.text };
 }
 
+/**
+ * 服务器上的（m7-spec 8.2）：`remote` 不给或为 null 是本机的，configDir 必须有值；给了就核对继承的名字、前缀和开关，configDir 可以为 null
+ * （不设 CLAUDE_CONFIG_DIR，claude 用 ~/.claude）。
+ */
+export function validateRemote(p: Record<string, unknown>, what: string): void {
+  const r = p.remote;
+  if (r === undefined || r === null) {
+    if (!isStr(p.configDir) || p.configDir === "") throw bad(`${what} 的 configDir 不对`);
+    return;
+  }
+  if (!isRecord(r) || typeof r.readUserSettings !== "boolean") throw bad(`${what} 的 remote 不对`);
+  const ie = r.inheritEnv;
+  if (!isRecord(ie) || !isStrList(ie.names) || !isStrList(ie.prefixes) || ie.prefixes.some((x) => x === "")) throw bad(`${what} 的 remote.inheritEnv 不对`);
+  if (p.configDir !== null && (!isStr(p.configDir) || p.configDir === "")) throw bad(`${what} 的 configDir 不对`);
+}
+
 /** oneshot.run 的参数（m5-spec 4.2）。 */
 export function validateOneshot(p: Record<string, unknown>): OneshotRunParams {
   if (p.model !== null && !isStr(p.model)) throw bad("model 不对");
@@ -277,12 +298,15 @@ export class Runner {
       case RUNNER_METHODS.initialize:
         return this.initialize(p as unknown as InitializeParams);
       case RUNNER_METHODS.probe:
+        if (p.remote !== undefined && p.remote !== null) validateRemote(p, "probe");
         return this.probe(p as unknown as ProbeParams);
       case RUNNER_METHODS.sessionOpen: {
         this.requireReady();
         if (this.session || this.dot || this.oneshotRunning) throw new RunnerError(RUNNER_ERRORS.invalidRequest, "这个 runner 已经打开过会话");
         if (p.role === "dot") return this.openDot(validateDotOpen(p));
         if (p.role !== undefined && p.role !== "agent") throw new RunnerError(RUNNER_ERRORS.invalidParams, `role 只能是 agent 或 dot：${String(p.role)}`);
+        validateRemote(p, "session.open");
+        const remote = (p as unknown as SessionOpenParams).remote ?? null;
         this.session = new RunnerSession({
           sdk: this.sdk!,
           executablePath: this.executable,
@@ -297,6 +321,7 @@ export class Runner {
           ...(this.deps.timers ? { timers: this.deps.timers } : {}),
           ...(this.deps.realpath ? { realpath: this.deps.realpath } : {}),
           ...(this.deps.uuid ? { uuid: this.deps.uuid } : {}),
+          ...(remote ? { inherited: inheritedEnv(remote, this.deps.env) } : {}),
         });
         return this.session.open(p as never);
       }
@@ -443,18 +468,23 @@ export class Runner {
   /** 开一个不发消息的 query，读模型列表和认证状态，然后关掉。不调模型（m4-spec 5.4、12.3）。 */
   private async probe(p: ProbeParams): Promise<ProbeResult> {
     this.requireReady();
+    const remote = p.remote ?? null;
     const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "opendots-claude-probe-"));
-    const configDir = p.configDir ?? path.join(scratch, "config");
+    // 服务器上的：配置目录只听条目的（为空不设，claude 用 ~/.claude），不建临时的
+    const configDir = remote ? p.configDir : (p.configDir ?? path.join(scratch, "config"));
     const cwd = path.join(scratch, "work");
     fs.mkdirSync(cwd, { recursive: true });
-    if (!p.configDir) fs.mkdirSync(configDir, { recursive: true });
+    if (!remote && !p.configDir && configDir) fs.mkdirSync(configDir, { recursive: true });
     const env: Record<string, string> = {};
     for (const [k, v] of Object.entries(p.env ?? {})) {
       if (k.startsWith("ANTHROPIC_") || k === "CLAUDE_CONFIG_DIR") continue;
       env[k] = v;
     }
-    Object.assign(env, TRAFFIC_ENV, NO_BACKGROUND_ENV, { CLAUDE_CONFIG_DIR: configDir });
-    if (p.auth === "api_key") {
+    // 服务器上的用服务器自己的登录和密钥（助手从登录环境填进 runner 的环境）：不填假密钥，认证方式按账号信息判断（8.2）
+    if (remote) Object.assign(env, inheritedEnv(remote, this.deps.env));
+    Object.assign(env, TRAFFIC_ENV, NO_BACKGROUND_ENV);
+    if (configDir) env.CLAUDE_CONFIG_DIR = configDir;
+    if (!remote && p.auth === "api_key") {
       env.ANTHROPIC_API_KEY = PROBE_API_KEY;
       env.ANTHROPIC_BASE_URL = PROBE_BASE_URL;
     }
@@ -462,7 +492,7 @@ export class Runner {
     const options: SdkOptions = {
       cwd,
       env,
-      settingSources: [],
+      settingSources: remote?.readUserSettings ? ["user"] : [],
       strictMcpConfig: true,
       includePartialMessages: false,
       permissionMode: "default",
@@ -474,7 +504,7 @@ export class Runner {
       stderr: (d) => this.deps.stderr(d),
     };
     if (this.executable) options.pathToClaudeCodeExecutable = this.executable;
-    if (p.auth === "subscription") options.settings = { autoMemoryEnabled: false };
+    if (p.auth === "subscription" || remote) options.settings = { autoMemoryEnabled: false };
     const q = this.sdk!.query({ prompt: queue, options });
     // 消息流要有人读，不然 CLI 的输出会堵住；探测期间不该有消息。
     const drain = (async () => {
@@ -495,6 +525,21 @@ export class Runner {
       }));
       const apiKeySource = acct.apiKeySource ?? null;
       const tokenSource = acct.tokenSource ?? null;
+      if (remote) {
+        const account = accountInfoOf({ ...(init.account ?? {}), ...acct }) ?? { apiKeySource: null, tokenSource: null, apiProvider: null, subscriptionType: null };
+        const kind = classifyClaudeAccount(account);
+        return {
+          models: list,
+          apiKeySource: account.apiKeySource,
+          tokenSource: account.tokenSource,
+          authenticated: kind !== "unknown",
+          message:
+            kind === "unknown"
+              ? "服务器上的 Claude 没有登录：在服务器上跑 claude 然后 /login，或者在登录环境（~/.profile 之类）里设 ANTHROPIC_API_KEY，再点重新检测"
+              : null,
+          account,
+        };
+      }
       const authenticated = p.auth === "api_key" ? apiKeySource === "ANTHROPIC_API_KEY" : tokenSource !== null && tokenSource !== "" && tokenSource !== "none";
       let message: string | null = null;
       if (!authenticated) {

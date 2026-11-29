@@ -23,17 +23,8 @@ export class LocalSecretInRemoteSpawnError extends Error {
   }
 }
 
-/** 查一遍；有就抛 LocalSecretInRemoteSpawnError。 */
-export function assertNoLocalSecrets(spec: Pick<SpawnSpec, "command" | "args" | "cwd" | "env">, secrets: Iterable<LocalSecret>): void {
-  const fields: [string, string][] = [
-    ["命令", spec.command],
-    ["工作目录", spec.cwd],
-    ...spec.args.map((a, i): [string, string] => [`第 ${i + 1} 个参数`, a]),
-    ...Object.entries(spec.env).flatMap(([k, v]): [string, string][] => [
-      [`环境变量名 ${k}`, k],
-      [`环境变量 ${k}`, v],
-    ]),
-  ];
+/** 在 fields（[位置, 文字]）里找密钥值；有就抛 LocalSecretInRemoteSpawnError。 */
+function assertNoneIn(fields: readonly [string, string][], secrets: Iterable<LocalSecret>): void {
   const names = new Set<string>();
   const where = new Set<string>();
   for (const s of secrets) {
@@ -41,8 +32,37 @@ export function assertNoLocalSecrets(spec: Pick<SpawnSpec, "command" | "args" | 
     for (const [label, text] of fields) {
       if (!text.includes(s.value)) continue;
       names.add(s.name);
-      where.add(label.startsWith("环境变量名 ") ? "环境变量名" : label);
+      where.add(label);
     }
   }
   if (names.size > 0) throw new LocalSecretInRemoteSpawnError([...names].sort(), [...where]);
+}
+
+function envFields(env: Readonly<Record<string, string>>, prefix: string): [string, string][] {
+  return Object.entries(env).flatMap(([k, v]): [string, string][] => [
+    [`${prefix}环境变量名`, k],
+    [`${prefix}环境变量 ${k}`, v],
+  ]);
+}
+
+/** 查一遍；有就抛 LocalSecretInRemoteSpawnError。 */
+export function assertNoLocalSecrets(spec: Pick<SpawnSpec, "command" | "args" | "cwd" | "env">, secrets: Iterable<LocalSecret>): void {
+  assertNoneIn(
+    [["命令", spec.command], ["工作目录", spec.cwd], ...spec.args.map((a, i): [string, string] => [`第 ${i + 1} 个参数`, a]), ...envFields(spec.env, "")],
+    secrets,
+  );
+}
+
+/**
+ * 不经 proc.spawn、由本机拼好交给服务器上的进程的环境（A2 复核第 2 条）：runner 的 session.open、probe 里给 claude 的 env，
+ * 装 SDK 的 claude.installSdk 的 env 和要继承的名字。查的是本机拼的原始 env（runnerProcessEnv 过滤之前的）。
+ * `what` 写进位置（"session.open 的环境变量 X"）。
+ */
+export function assertNoLocalSecretsInEnv(
+  env: Readonly<Record<string, string>>,
+  secrets: Iterable<LocalSecret>,
+  what: string,
+  names: readonly string[] = [],
+): void {
+  assertNoneIn([...envFields(env, `${what} 的`), ...names.map((n): [string, string] => [`${what} 要继承的变量名`, n])], secrets);
 }

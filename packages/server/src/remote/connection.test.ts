@@ -23,6 +23,7 @@ import {
 import { type ProbeFacts, validateProbeFields } from "./facts.ts";
 import { awaitHelperBanner, buildLocalHello, closeReasonText, isolationOf } from "./mux.ts";
 import { MachineRegistry } from "./registry.ts";
+import { sampleFacts } from "./test-fixtures.ts";
 
 const INSTANCE = "0123456789abcdef0123456789abcdef";
 const FP = `SHA256:${"A".repeat(43)}`;
@@ -86,6 +87,8 @@ function probeFields(): Record<string, string> {
     helper_installed: "yes",
     runsh_installed: "yes",
     runner_installed: "none",
+    claude_sdk_dir: "",
+    claude_sdk_ver: "",
     node_link: "/usr/bin/node",
   };
 }
@@ -457,6 +460,21 @@ describe("一台机器的连接", () => {
     c.connect({ manual: true });
     await c.settled();
     expect(r.dials).toBe(1);
+  });
+
+  it("重新连上：上次的沙箱探测结果不沿用，提交成\"还没探测完\"（N1 复核第 1 条：探测完之前不派这台机器上的 Codex）", async () => {
+    const w = world({ facts: sampleFacts({ sandbox: { state: "ok" } }) });
+    const r = rig();
+    const ctx = ctxOf(w, inProcDialer(r));
+    const c = conn(ctx);
+    const ready = new Promise((res) => c.once("ready", res));
+    c.connect({ manual: true });
+    await ready;
+    const sent = w.commands.find((x) => x.body.type === "machine.facts");
+    expect(sent?.body.type === "machine.facts" && sent.body.payload.facts.sandbox).toBeNull();
+    expect(w.machines.get("mch_1")!.facts?.sandbox).toBeNull();
+    // 提交事实在报 ready 之前
+    expect(w.commands.findIndex((x) => x.body.type === "machine.facts")).toBeLessThan(w.commands.findIndex((x) => x.body.type === "machine.link" && x.body.payload.state === "ready"));
   });
 
   it("助手报的版本不是传过去的那一版：unsupported，不自动重试", async () => {

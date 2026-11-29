@@ -5,7 +5,7 @@
 // 写操作都是命令（contracts/routes.ts 的 COMMAND_ROUTES，只认网页会话，D-352）。
 import type { AgentStatus, Machine, MachineActivity, MachineUnconfirmedProcess, MachineView } from "@opendots/contracts";
 import type { Context, Hono } from "hono";
-import { machineDetectionTable } from "../remote/install-hints.ts";
+import { machineDetectionTable, type SandboxProbeFailureInfo } from "../remote/install-hints.ts";
 import type { ReadStore } from "../types.ts";
 import type { HttpAppDeps } from "./deps.ts";
 import { notFound } from "./errors.ts";
@@ -55,12 +55,15 @@ export function machineActivity(store: MachineStore, machineId: string): Machine
   return out;
 }
 
-export function machineView(store: MachineStore, m: Machine): MachineView {
+/** 这台机器这次连上后的沙箱探测出错（只在内存里，registry 给）；不给时当没有。 */
+export type SandboxProbeFailureOf = (machineId: string) => SandboxProbeFailureInfo | null;
+
+export function machineView(store: MachineStore, m: Machine, probeFailure?: SandboxProbeFailureOf): MachineView {
   const runningProcesses = store.find("processes", { machineId: m.id, status: "running" }).length;
   const liveAgents = store.find("agents", { machineId: m.id }).filter((a) => LIVE_ON_MACHINE.includes(a.status) || a.sessionLoaded).length;
   return {
     ...m,
-    checks: machineDetectionTable(m),
+    checks: machineDetectionTable(m, { sandboxProbeFailure: probeFailure?.(m.id) ?? null }),
     unconfirmed: unconfirmedProcesses(store, m),
     runningProcesses,
     liveAgents,
@@ -70,15 +73,15 @@ export function machineView(store: MachineStore, m: Machine): MachineView {
 }
 
 /** prefix 是 API_PREFIX（reads.ts 传进来）。按登记先后排。 */
-export function registerMachineReadRoutes(app: Hono, deps: Pick<HttpAppDeps, "store">, prefix: string): void {
-  const { store } = deps;
+export function registerMachineReadRoutes(app: Hono, deps: Pick<HttpAppDeps, "store" | "sandboxProbeFailure">, prefix: string): void {
+  const { store, sandboxProbeFailure } = deps;
   app.get(`${prefix}/machines`, (c: Context) => {
-    const items = store.find("machines", {}, { orderBy: "createdAt" }).map((m) => machineView(store, m));
+    const items = store.find("machines", {}, { orderBy: "createdAt" }).map((m) => machineView(store, m, sandboxProbeFailure));
     return c.json({ items, nextCursor: null });
   });
   app.get(`${prefix}/machines/:id`, (c: Context) => {
     const m = store.get("machines", c.req.param("id") ?? "");
     if (!m) throw notFound("没有这台服务器");
-    return c.json(machineView(store, m));
+    return c.json(machineView(store, m, sandboxProbeFailure));
   });
 }

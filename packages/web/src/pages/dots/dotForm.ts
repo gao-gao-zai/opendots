@@ -25,6 +25,11 @@ export interface DotFormState {
   contextWindow: number | null;
   projectIds: string[];
   allowHostAgents: boolean;
+  /**
+   * 里程碑 7（m7-spec 11.1、13.2）：这个 Dot 能在哪几台服务器上派电脑任务（机器编号）。只有你在网页上改（dot.update），
+   * 新建时没有（core 建成空的），建好后在设置里选。
+   */
+  hostMachineIds: string[];
   skillIds: string[];
   workflowPolicy: WorkflowPolicy;
   permissionCeiling: AgentPreset;
@@ -63,6 +68,7 @@ export const EMPTY_DOT_FORM: DotFormState = {
   contextWindow: null,
   projectIds: [],
   allowHostAgents: false,
+  hostMachineIds: [],
   skillIds: ["model-routing", "claude-design-codex-build"],
   workflowPolicy: "ask_before_design_build",
   permissionCeiling: "workspace_write",
@@ -122,6 +128,7 @@ export function formFromDot(dot: Dot): DotFormState {
     contextWindow: model?.contextWindow ?? null,
     projectIds: [...dot.projectIds],
     allowHostAgents: dot.allowHostAgents ?? false,
+    hostMachineIds: [...(dot.hostMachineIds ?? [])],
     skillIds: [...(dot.skillIds ?? ["model-routing", "claude-design-codex-build"])],
     workflowPolicy: dot.workflowPolicy ?? "off",
     permissionCeiling: dot.permissionCeiling,
@@ -339,6 +346,7 @@ export function dotUpdateBody(dot: Dot, f: DotFormState): Omit<InputOf<"dot.upda
   const chief = dot.role === "chief";
   if (!chief && !sameList(f.projectIds, dot.projectIds)) body.projectIds = f.projectIds;
   if (!chief && f.allowHostAgents !== (dot.allowHostAgents ?? false)) body.allowHostAgents = f.allowHostAgents;
+  if (!chief && !sameList(f.hostMachineIds, dot.hostMachineIds ?? [])) body.hostMachineIds = f.hostMachineIds;
   if (!sameList(f.skillIds, dot.skillIds ?? ["model-routing", "claude-design-codex-build"])) body.skillIds = f.skillIds;
   if (!chief && f.workflowPolicy !== (dot.workflowPolicy ?? "off")) body.workflowPolicy = f.workflowPolicy;
   if (!chief && f.permissionCeiling !== dot.permissionCeiling) body.permissionCeiling = f.permissionCeiling;
@@ -348,4 +356,37 @@ export function dotUpdateBody(dot: Dot, f: DotFormState): Omit<InputOf<"dot.upda
   const budget = budgetPatch(dotBudgetOf(dot), f);
   if (budget) body.budget = budget;
   return Object.keys(body).length ? body : null;
+}
+
+/** "能在哪些服务器上派电脑任务"的一行（m7-spec 11.1、13.2）。stale：选着、机器却删了的（取消勾选后才能保存）。 */
+export interface HostMachineChoice {
+  id: string;
+  label: string;
+  hint: string;
+  checked: boolean;
+  stale: boolean;
+}
+
+/** 登记的机器按机器页的顺序列；选着、机器已经删了的排在后面，标出来让你取消（core 不收不存在的机器）。 */
+export function hostMachineChoices(
+  machines: readonly { id: string; name: string; sshAlias: string; enabled: boolean }[],
+  selected: readonly string[],
+): HostMachineChoice[] {
+  const picked = new Set(selected);
+  const out: HostMachineChoice[] = machines.map((m) => ({
+    id: m.id,
+    label: `服务器 ${m.name}`,
+    hint: `ssh ${m.sshAlias}${m.enabled ? "" : "（已停用）"}`,
+    checked: picked.has(m.id),
+    stale: false,
+  }));
+  const known = new Set(machines.map((m) => m.id));
+  for (const id of selected) if (!known.has(id)) out.push({ id, label: id, hint: "这台服务器已经删了：取消勾选后才能保存", checked: true, stale: true });
+  return out;
+}
+
+/** 勾上、取消一台：保持原来的顺序，不重复。 */
+export function toggleHostMachine(selected: readonly string[], id: string, on: boolean): string[] {
+  if (on) return selected.includes(id) ? [...selected] : [...selected, id];
+  return selected.filter((x) => x !== id);
 }

@@ -678,6 +678,12 @@ export const Agent = z.object({
    * 和现在的编号相同时，下一次开一轮（或插话）照常放行，放行一次就清掉；别的情况都等继续以后。
    */
   userActedInPause: z.string().nullable().optional(),
+  // ---- 里程碑 7（m7-spec 8.3，D-349） ----
+  /**
+   * 你在网页上直接新建它时，这台服务器上 Codex 的沙箱已经探测成"用不了"（提交表单就是认了这条风险）。
+   * 只有这种不另要批写明风险的卡片；新建时还没探测完、后来才探测成"用不了"的，照样要你批。
+   */
+  noSandboxRiskAccepted: z.boolean().optional(),
 });
 export type Agent = z.infer<typeof Agent>;
 

@@ -7,16 +7,19 @@
 // 合并记录的标题写任务单的编号和标题（没挂任务单的写分支名的最后一段），不写平台起的分支名（里面有内部编号）。
 import { useState } from "react";
 import type { ReactNode } from "react";
-import type { Agent, InfoTask, Merge, WorkOrder } from "@opendots/contracts";
+import type { Agent, InfoTask, Merge, Project, WorkOrder } from "@opendots/contracts";
 import { commands, useCommand } from "../../../api/commands.ts";
 import { qk } from "../../../api/keys.ts";
+import { useMachineNames } from "../../../api/machines.ts";
+import { useProjects } from "../../../api/queries.ts";
 import { Button } from "../../../components/Button.tsx";
 import { ConfirmDialog } from "../../../components/Dialog.tsx";
 import type { IconName } from "../../../components/icons.tsx";
 import { Row } from "../../../components/Layout.tsx";
 import { DotName } from "../../../components/links.tsx";
 import { StatusDot } from "../../../components/Status.tsx";
-import { infoMode, infoTaskStatus, label, mergeSkip, mergeStatus, preset, queuedReason, workOrderStatus } from "../../../i18n/zh.ts";
+import { infoMode, infoTaskStatus, label, mergeSkip, mergeStatus, preset, workOrderStatus } from "../../../i18n/zh.ts";
+import { machineNameOf, onMachineOf, queuedReasonText } from "../../../lib/machineRefs.ts";
 import { links } from "../../../lib/router.ts";
 import { AgentStatusDot } from "../../agents/AgentBits.tsx";
 import { hostPresetLabel } from "../../agents/agentForm.ts";
@@ -64,13 +67,15 @@ export function WorkOrderRow({ wo, idx, showDot, compact }: { wo: WorkOrder; idx
 }
 
 export function AgentRow({ a, compact }: { a: Agent; compact?: boolean }) {
+  const machineNames = useMachineNames();
   const sub = [
     a.executionKind === "host" ? "电脑任务" : null,
+    onMachineOf(machineNames, a.machineId),
     a.executionKind === "host" ? hostPresetLabel[a.preset] : label(preset, a.preset),
     a.executionKind === "host" && a.hostEnvironment ? hostEnvironmentLabel(a.hostEnvironment.state) : null,
     a.effectiveNetwork ? "联网" : null,
     // 等你批准派出的不写：右边的状态已经写着"等你批准派出"
-    a.status === "queued" && a.queuedReason && a.queuedReason !== "spawn_approval" ? label(queuedReason, a.queuedReason) : null,
+    a.queuedReason !== "spawn_approval" ? queuedReasonText(a, machineNames) : null,
     a.lastActivityAt ? friendlyTime(a.lastActivityAt) : null,
   ]
     .filter(Boolean)
@@ -107,6 +112,12 @@ export function InfoRow({ t }: { t: InfoTask }) {
       titleAttr={t.question}
     />
   );
+}
+
+/** 合并的项目在哪台服务器上（名字）；本机的、项目找不到的为 null。 */
+export function mergeSkipMachine(m: Pick<Merge, "projectId">, projects: readonly Pick<Project, "id" | "machineId">[], names: ReadonlyMap<string, string>): string | null {
+  const machineId = projects.find((p) => p.id === m.projectId)?.machineId ?? null;
+  return machineId ? machineNameOf(names, machineId) : null;
 }
 
 /** 合并停在 blocked、等你点"不跑检查直接合并"（m4-spec 第 10 节）。 */
@@ -146,13 +157,17 @@ function mergeIcon(status: Merge["status"]): IconName {
 /** 一句为什么没合并、一个"不跑检查直接合并"按钮，点了先弹确认框（红色只在框里）。 */
 function SkipChecks({ m, subject }: { m: Merge; subject: string }) {
   const [open, setOpen] = useState(false);
+  // 里程碑 7（m7-spec 8.3）：服务器上的项目，检查没跑是因为那台服务器上的沙箱用不了
+  const projects = useProjects();
+  const machineNames = useMachineNames();
+  const machine = mergeSkipMachine(m, projects.data?.items ?? [], machineNames);
   const skip = useCommand(() => commands.mergeSkipChecks(m.id), {
     invalidate: () => [qk.merges({}), qk.merge(m.id)],
     onSuccess: () => setOpen(false),
   });
   return (
     <>
-      <p className="cv-merge-msg">{mergeSkip.why}</p>
+      <p className="cv-merge-msg">{machine ? mergeSkip.whyOn(machine) : mergeSkip.why}</p>
       <div className="cv-merge-act">
         <Button size="sm" disabled={skip.isPending} onClick={() => setOpen(true)}>
           {mergeSkip.button}
@@ -170,7 +185,7 @@ function SkipChecks({ m, subject }: { m: Merge; subject: string }) {
           setOpen(false);
         }}
       >
-        <p>{mergeSkip.confirmBody(subject, m.targetBranch)}</p>
+        <p>{mergeSkip.confirmBody(subject, m.targetBranch, machine)}</p>
       </ConfirmDialog>
     </>
   );

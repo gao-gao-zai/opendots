@@ -5,8 +5,11 @@
 import { MISSING_LICENSE } from "./licenses.ts";
 import type { BundleManifest } from "./manifest.ts";
 
-/** 四个入口（和 build.ts、tsdown.config.ts 一致）。 */
-export const ENTRY_NAMES = ["server", "info-worker", "claude-runner", "opendots-mcp"] as const;
+/**
+ * app/ 里的五个 .mjs（和 build.ts 的 ENTRIES 一致）：tsdown.config.ts 打的四个入口，加上传到 SSH 服务器上的助手
+ * remote-helper.mjs（m7-spec 3.5、21 B1；它在 Linux 服务器上跑，Windows 包里也带）。
+ */
+export const ENTRY_NAMES = ["server", "info-worker", "claude-runner", "opendots-mcp", "remote-helper"] as const;
 
 /** Windows 包的两种：压缩包版（2.2）和安装版（2.1，多了 Inno 的卸载程序）。 */
 export type WinChannel = "zip" | "installer";

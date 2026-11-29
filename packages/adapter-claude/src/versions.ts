@@ -105,6 +105,39 @@ export function claudeVersionProblem(init: InitializeResult, executable: string 
   return null;
 }
 
+/**
+ * 服务器上的条目（m7-spec 8.2）：版本问题的提示换成服务器上的做法（SDK 由服务器自己装，claude 装在服务器上），
+ * 另要 runner 支持 remote（随助手传过去的就是这一版，对不上说明服务器上的 runner 是旧的）。
+ */
+export function claudeRemoteVersionProblem(
+  init: InitializeResult,
+  executable: string | null,
+  machineName: string,
+): { state: "error" | "not_installed"; message: string } | null {
+  const p = claudeVersionProblem(init, executable);
+  if (p) {
+    if (p.state === "not_installed" && init.cliVersion === null) {
+      return {
+        state: "not_installed",
+        message: `服务器 ${machineName} 上找不到 claude：PATH 里没有，SDK 自带的也没装上。请在服务器上装好 claude（机器页的检测表里有装法）后点"重新检测"，或者在机器页点"让服务器装 SDK"重装一次（服务器上没有 claude 时会连自带的一起装）`,
+      };
+    }
+    if (p.state === "error" && init.protocolVersion !== CLAUDE_RUNNER_PROTOCOL_VERSION) {
+      return { state: "error", message: `服务器 ${machineName} 上的 claude-runner 版本不对（协议 ${init.protocolVersion}），断开再连一次会重新传` };
+    }
+    return p;
+  }
+  if (!init.features?.includes("remote")) {
+    return { state: "error", message: `服务器 ${machineName} 上的 claude-runner 太旧，不支持服务器上的会话，断开再连一次会重新传` };
+  }
+  return null;
+}
+
+/** 服务器上还没装 SDK 时的提示（m7-spec 8.2）。 */
+export function claudeRemoteSdkMissing(machineName: string): string {
+  return `服务器 ${machineName} 上还没有装 Claude Agent SDK：在机器页点"让服务器装 SDK"（看过 Anthropic 的商业条款后由服务器自己用 npm 装）`;
+}
+
 // ---------- 日志 ----------
 
 /** 适配器用的日志接口；server 的 Logger（warn、error）直接满足它。和 adapter-codex 的一样。 */

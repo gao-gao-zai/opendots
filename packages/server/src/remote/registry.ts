@@ -13,6 +13,7 @@ import type { Host } from "../host/api.ts";
 import type { Logger } from "../runtime/basics.ts";
 import { tmpName } from "../runtime/tmp.ts";
 import { EffectFatalError, type Clock, type CommandSink, type EffectHandlers, type ReadStore } from "../types.ts";
+import { remoteCodexHome } from "./agent-env.ts";
 import { BootstrapError, helperVersionOf, type InstallPayload, newNonce, runProbe } from "./bootstrap.ts";
 import {
   connectBlocker,
@@ -80,6 +81,26 @@ export interface MachineRegistryDeps {
   onSettled?: (machineId: string) => void;
   /** 沙箱探测的时限（测试调小）。 */
   sandboxProbeTimeoutMs?: number;
+  /** 沙箱探测出错后自动再试的间隔（第 1、2……次出错后等多久，最后一个一直用；测试调小）。 */
+  sandboxProbeRetryMs?: readonly number[];
+}
+
+/** 沙箱探测出错（助手请求超时、回复格式不对等，不是连接断了）后自动再试的间隔：10 秒、30 秒、1、2 分钟，以后每 5 分钟。 */
+const SANDBOX_PROBE_RETRY_MS: readonly number[] = [10_000, 30_000, 60_000, 120_000, 300_000];
+
+/** 这条连接上沙箱探测最近一次出错（8.3）：机器页写出来；连接换了、探测成功了就清掉。 */
+export interface SandboxProbeFailure {
+  error: string;
+  at: string;
+  /** 这条连接上连着出错的次数。 */
+  attempts: number;
+  /** 下一次自动再试的时间；正在再试时为 null。 */
+  nextRetryAt: string | null;
+}
+
+interface ProbeFailureEntry extends SandboxProbeFailure {
+  session: LocalMuxSession;
+  timer: ReturnType<typeof setTimeout> | null;
 }
 
 /** 连接管理要用的远端进程管理的那一半。 */
@@ -108,6 +129,8 @@ export class MachineRegistry {
   private readonly settledSessions = new WeakSet<LocalMuxSession>();
   /** 每台机器正在跑的沙箱探测（8.3）；跑着时又要探测的，跑完再来一次。 */
   private readonly probing = new Map<string, { run: Promise<void>; again: boolean }>();
+  /** 每台机器这条连接上沙箱探测最近一次出错和自动再试的定时器（8.3）。 */
+  private readonly probeFailures = new Map<string, ProbeFailureEntry>();
   private readonly deps: MachineRegistryDeps;
 
   constructor(deps: MachineRegistryDeps) {
@@ -289,6 +312,7 @@ export class MachineRegistry {
   /** 正常关闭（2.8、4.10）：每条连接关 stdin，最多等 10 秒（一起等），再关 ssh。 */
   async shutdown(graceMs = SHUTDOWN_GRACE_MS): Promise<void> {
     this.stopped = true;
+    this.dropProbeRetries();
     for (const id of this.gateways.keys()) this.closeGateway(id);
     await Promise.all([...this.conns.values()].map((c) => c.shutdown(graceMs).catch((e: unknown) => this.deps.logger.warn("关闭服务器连接出错", { machineId: c.machineId, error: String(e) }))));
   }
@@ -296,11 +320,12 @@ export class MachineRegistry {
   /** 模拟崩溃：马上杀掉所有 ssh，不提交任何东西。 */
   kill(): void {
     this.stopped = true;
+    this.dropProbeRetries();
     for (const id of this.gateways.keys()) this.closeGateway(id);
     for (const c of this.conns.values()) c.kill();
   }
 
-  /** 机器的动作（12.2）：拿指纹、重新探测、连接和断开。装 SDK 归 A2 块。 */
+  /** 机器的动作（12.2）：拿指纹、重新探测、连接和断开。装 SDK 在 remote/claude.ts（A2），app.ts 接。 */
   handlers(): Pick<EffectHandlers, "machine.probe" | "machine.connect"> {
     return {
       "machine.probe": async (e) => {
@@ -430,11 +455,11 @@ export class MachineRegistry {
       throw e;
     }
     const hello = this.get(m.id)?.hello ?? null;
-    // 沙箱的结果先沿用上次的，紧接着重新探测（8.3：你装好 bubblewrap 后点"重新检测"，过了就恢复正常档位）
-    const latest = this.deps.store.get("machines", m.id);
+    // 沙箱的结果清掉、当"还没探测完"，紧接着重新探测（8.3：你装好 bubblewrap 后点"重新检测"，过了就恢复正常档位）。
+    // 不沿用上次的：探测完之前 core 不派这台机器上的 Codex（N1 复核第 1 条）
     await this.submitFacts(m.id, {
       ...toMachineFacts(facts, { isolation: hello ? isolationOf(hello.isolation) : (m.facts?.isolation ?? null), probedAt: this.deps.clock.now() }),
-      sandbox: latest?.facts?.sandbox ?? null,
+      sandbox: null,
     });
     await this.probeSandbox(m.id);
   }
@@ -470,6 +495,8 @@ export class MachineRegistry {
   /**
    * 跑一次沙箱探测，结果写进 facts.sandbox（只改这一项，别的事实照库里最新的）。连不上、连接中途断了的不提交，下次连上再探测。
    * 同一台机器一次只跑一个；跑着时又要探测的（比如你点了"重新检测"），跑完再来一次。返回这一轮（含补的那次）跑完。
+   * 连接还在、探测本身出错的（助手请求超时、回复格式不对……）：不提交（结果不可信，照旧当"还没探测完"，不派这台机器上的 Codex），
+   * 记下错误给机器页写出来，过一会儿自动再试（SANDBOX_PROBE_RETRY_MS），不用等重连或者你点"重新检测"。
    */
   probeSandbox(machineId: string): Promise<void> {
     const cur = this.probing.get(machineId);
@@ -477,39 +504,116 @@ export class MachineRegistry {
       cur.again = true;
       return cur.run;
     }
+    this.cancelProbeRetry(machineId);
     const entry = { run: Promise.resolve(), again: false };
     entry.run = (async () => {
       do {
         entry.again = false;
-        await this.probeOnce(machineId).catch((e: unknown) => this.deps.logger.warn("沙箱探测没做完", { machineId, error: String(e) }));
+        const session = this.get(machineId)?.current ?? null;
+        try {
+          if (await this.probeOnce(machineId)) this.clearProbeFailure(machineId);
+        } catch (e) {
+          this.deps.logger.warn("沙箱探测没做完", { machineId, error: String(e) });
+          this.noteProbeFailure(machineId, session, e);
+        }
       } while (entry.again && !this.stopped);
+      this.scheduleProbeRetry(machineId);
     })().finally(() => this.probing.delete(machineId));
     this.probing.set(machineId, entry);
     return entry.run;
   }
 
-  private async probeOnce(machineId: string): Promise<void> {
-    if (this.stopped) return;
+  /** 这条连接上沙箱探测最近一次出错（机器页的检测表写出来）；没出错、连接已经换了的为 null。 */
+  sandboxProbeFailure(machineId: string): SandboxProbeFailure | null {
+    const f = this.probeFailures.get(machineId);
+    if (!f || !this.probeFailureLive(machineId, f.session)) return null;
+    return { error: f.error, at: f.at, attempts: f.attempts, nextRetryAt: f.nextRetryAt };
+  }
+
+  private probeFailureLive(machineId: string, session: LocalMuxSession | null): session is LocalMuxSession {
+    return !this.stopped && session !== null && !session.isClosed && this.get(machineId)?.current === session;
+  }
+
+  private noteProbeFailure(machineId: string, session: LocalMuxSession | null, e: unknown): void {
+    if (!this.probeFailureLive(machineId, session)) return;
+    const prev = this.probeFailures.get(machineId);
+    if (prev?.timer) clearTimeout(prev.timer);
+    const raw = (e instanceof Error ? e.message : String(e)).replace(/\s+/g, " ").trim() || "未知错误";
+    const text = this.deps.redact ? this.deps.redact(raw) : raw;
+    this.probeFailures.set(machineId, {
+      session,
+      attempts: prev?.session === session ? prev.attempts + 1 : 1,
+      error: text.length <= 300 ? text : `${text.slice(0, 299)}…`,
+      at: this.deps.clock.now(),
+      nextRetryAt: null,
+      timer: null,
+    });
+  }
+
+  private clearProbeFailure(machineId: string): void {
+    this.cancelProbeRetry(machineId);
+    this.probeFailures.delete(machineId);
+  }
+
+  /** 停掉等着的自动再试（马上要探测了），出错记录留着（探测成功了才清）。 */
+  private cancelProbeRetry(machineId: string): void {
+    const f = this.probeFailures.get(machineId);
+    if (f?.timer) clearTimeout(f.timer);
+    if (f) {
+      f.timer = null;
+      f.nextRetryAt = null;
+    }
+  }
+
+  private scheduleProbeRetry(machineId: string): void {
+    const f = this.probeFailures.get(machineId);
+    if (!f || f.timer) return;
+    if (!this.probeFailureLive(machineId, f.session)) {
+      this.probeFailures.delete(machineId);
+      return;
+    }
+    const steps = this.deps.sandboxProbeRetryMs ?? SANDBOX_PROBE_RETRY_MS;
+    const delay = steps[Math.min(f.attempts, steps.length) - 1] ?? 300_000;
+    f.nextRetryAt = new Date(this.deps.clock.nowMs() + delay).toISOString();
+    f.timer = setTimeout(() => {
+      f.timer = null;
+      f.nextRetryAt = null;
+      if (this.probeFailures.get(machineId) !== f || !this.probeFailureLive(machineId, f.session)) return;
+      void this.probeSandbox(machineId);
+    }, delay);
+    f.timer.unref?.();
+  }
+
+  private dropProbeRetries(): void {
+    for (const f of this.probeFailures.values()) if (f.timer) clearTimeout(f.timer);
+    this.probeFailures.clear();
+  }
+
+  /** 跑一次；提交了结果返回 true，连不上、中途断了没提交的返回 false，探测本身出错的抛出。 */
+  private async probeOnce(machineId: string): Promise<boolean> {
+    if (this.stopped) return false;
     const session = this.get(machineId)?.current ?? null;
     const m = this.deps.store.get("machines", machineId);
     const instanceId = this.instanceId();
-    if (session === null || session.isClosed || !m || m.facts === null || instanceId === null) return;
+    if (session === null || session.isClosed || !m || m.facts === null || instanceId === null) return false;
     const sandbox = await probeRemoteSandbox({
       machine: m,
       host: this.host(machineId),
       instanceId,
       claudeConfigDir: this.deps.store.get("agentRuntimes", remoteRuntimeId("claude", machineId))?.remote?.configDir ?? null,
+      codexHome: remoteCodexHome(m, this.deps.store.get("agentRuntimes", remoteRuntimeId("codex", machineId)) ?? null),
       request: (op, params) => session.request(op, params),
       ...(this.deps.redact ? { redactText: this.deps.redact } : {}),
       ...(this.deps.sandboxProbeTimeoutMs !== undefined ? { timeoutMs: this.deps.sandboxProbeTimeoutMs } : {}),
     });
     // 探测期间连接断了：结果不一定可信（可能是被断线打断的），不提交
-    if (session.isClosed || this.get(machineId)?.current !== session) return;
+    if (session.isClosed || this.get(machineId)?.current !== session) return false;
     const latest = this.deps.store.get("machines", machineId);
-    if (!latest || latest.facts === null) return;
+    if (!latest || latest.facts === null) return false;
     if (sandbox.state === "unavailable") this.deps.logger.warn("服务器上 Codex 的沙箱用不了", { machineId, reason: sandbox.reason });
     await this.submitFacts(machineId, { ...latest.facts, sandbox });
     this.deps.onSettled?.(machineId);
+    return true;
   }
 
   /** 报清理结果；返回确认没了、提交了 process.exited 的进程记录编号。 */
@@ -568,6 +672,11 @@ export class MachineRegistry {
       observedHostKeys: r.observedHostKeys,
       observedIdentity: r.observedIdentity,
     });
+  }
+
+  /** 别处（装好 SDK，8.2）改了事实后提交 machine.facts。 */
+  submitMachineFacts(machineId: string, facts: MachineFacts): Promise<void> {
+    return this.submitFacts(machineId, facts);
   }
 
   private async submitFacts(machineId: string, facts: MachineFacts): Promise<void> {

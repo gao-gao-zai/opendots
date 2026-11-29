@@ -14,6 +14,8 @@ export {
   CLAUDE_TESTED_CLI_VERSION,
   CLAUDE_TESTED_SDK_VERSION,
   claudeCapabilities,
+  claudeRemoteSdkMissing,
+  claudeRemoteVersionProblem,
   claudeVersionLabel,
   claudeVersionMessage,
   claudeVersionProblem,
@@ -31,10 +33,11 @@ export {
   runnerArgs,
   runnerProcessEnv,
   type ClaudeDriverDeps,
+  type ClaudeRemoteLaunch,
   type ProbeChild,
   type ProbeSpawn,
 } from "./launch.ts";
-export { ClaudeSession, InvalidResponseError, RequestNotLiveError } from "./session.ts";
+export { ClaudeSession, InvalidResponseError, remoteClaudeCostSource, RequestNotLiveError } from "./session.ts";
 export {
   CLAUDE_DOT_CAPABILITIES,
   CLAUDE_DOT_CHECK_TEXT,
@@ -65,7 +68,9 @@ export {
   DOT_MCP_SERVER,
   DOT_TOOL_PREFIX,
   RESEED_FALLBACK_TEXT,
+  classifyClaudeAccount,
   RUNNER_ERRORS,
+  RUNNER_FEATURE_REMOTE,
   RUNNER_FEATURES,
   RUNNER_METHODS,
   RUNNER_PROTOCOL_VERSION,

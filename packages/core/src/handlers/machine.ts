@@ -329,7 +329,9 @@ export const machineHandlers: H = {
     if (m.pendingIdentity === null) reject("invalid_state", `服务器 ${m.name} 没有等你确认的身份`);
     if (!sameIdentity(m.pendingIdentity, p.identity)) reject("conflict", `服务器 ${m.name} 的身份又变了，请重新核对`);
     const link = m.link.state === "identity_changed" ? { state: "unknown" as const, reason: null, since: d.now } : m.link;
-    const next = save(d, m, { identity: { ...m.pendingIdentity }, pendingIdentity: null, link });
+    // 身份变了可能是另一台机器（重装了、别名指到了别处）：上一台的沙箱探测结果不算，连上后重新探测完才派 Codex（8.3，N1 复核第 1 条）
+    const facts = m.facts === null ? null : { ...m.facts, sandbox: null };
+    const next = save(d, m, { identity: { ...m.pendingIdentity }, pendingIdentity: null, link, facts });
     if (!connectBlocker(next)) connectEffect(d, m.id, "reconnect");
     d.result = { machineId: m.id };
   },
@@ -548,8 +550,8 @@ export const machineHandlers: H = {
       return;
     }
     save(d, m, { facts: p.facts });
-    // 连上并探测过后自动建这台机器的两个条目（m7-spec 8.1），已经有的不动；Codex 的每次报事实都重新检测一次（检测经助手，3.2）。
-    // Claude 的检测归 A2，这里不排。
+    // 连上并探测过后自动建这台机器的两个条目（m7-spec 8.1），已经有的不动；两个条目每次报事实都重新检测一次（检测经助手，3.2）：
+    // 服务器上装好 SDK、装了 claude 之后报的事实也走这里，Claude 条目跟着重测（8.2）。
     const created: string[] = [];
     for (const kind of REMOTE_RUNTIME_KINDS) {
       const id = remoteRuntimeId(kind, m.id);
@@ -560,8 +562,10 @@ export const machineHandlers: H = {
       d.put("agentRuntimes", rt);
       created.push(id);
     }
-    const codex = d.get("agentRuntimes", remoteRuntimeId("codex", m.id));
-    if (codex?.enabled) queueProbe(d, codex.id);
+    for (const kind of REMOTE_RUNTIME_KINDS) {
+      const rt = d.get("agentRuntimes", remoteRuntimeId(kind, m.id));
+      if (rt?.enabled) queueProbe(d, rt.id);
+    }
     d.result = { machineId: m.id, createdRuntimes: created };
   },
 

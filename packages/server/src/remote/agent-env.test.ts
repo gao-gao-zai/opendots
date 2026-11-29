@@ -18,6 +18,7 @@ import {
   REMOTE_PROXY_VARS,
   type RemoteDirEntry,
 } from "./agent-env.ts";
+import { remoteDenyReadEntries } from "./deny-read.ts";
 
 const INST = "0123456789abcdef0123456789abcdef";
 const OTHER = "fedcba9876543210fedcba9876543210";
@@ -97,16 +98,23 @@ describe("remote/agent-env：拒绝读取清单（8.4）", () => {
       [clients]: [
         { name: INST, type: "dir" },
         { name: OTHER, type: "dir" },
+        { name: "stray.txt", type: "file" },
+      ],
+      [`${clients}/${INST}`]: [
+        { name: "helper.sock", type: "other" },
+        { name: "worktrees", type: "dir" },
       ],
     });
     const out = await remoteDenyRead({ home: HOME, instanceId: INST, codexHome: null, claudeConfigDir: null, list: l.list });
-    expect(l.asked.sort()).toEqual([`${HOME}/.codex`, clients].sort());
+    expect(l.asked.sort()).toEqual([`${HOME}/.codex`, clients, `${clients}/${INST}`].sort());
     for (const p of [
       `${HOME}/.ssh`,
       `${HOME}/.aws`,
       `${HOME}/.config/gh`,
       `${HOME}/.git-credentials`,
       `${HOME}/.claude`,
+      // Claude 的全局配置（MCP 的令牌、可能的 primaryApiKey），不在 ~/.claude 里（A2 复核第 4 条）
+      `${HOME}/.claude.json`,
       `${HOME}/.codex/auth.json`,
       `${HOME}/.codex/sessions`,
       `${HOME}/.codex/archived_sessions`,
@@ -114,6 +122,8 @@ describe("remote/agent-env：拒绝读取清单（8.4）", () => {
       `${HOME}/.codex/state_5.sqlite-wal`,
       `${clients}/${INST}/runs`,
       `${clients}/${INST}/helper.lock`,
+      `${clients}/${INST}/helper.pid`,
+      `${clients}/${INST}/helper.sock`,
       `${clients}/${INST}/instance.json`,
       `${clients}/${OTHER}`,
     ]) {
@@ -121,6 +131,8 @@ describe("remote/agent-env：拒绝读取清单（8.4）", () => {
     }
     // 自己的实例目录（worktree 在里面）、config.toml、目录不拒绝
     expect(out).not.toContain(`${clients}/${INST}`);
+    expect(out).not.toContain(`${clients}/stray.txt`);
+    expect(new Set(out).size).toBe(out.length);
     expect(out).not.toContain(`${HOME}/.codex/config.toml`);
     expect(out).not.toContain(`${HOME}/.codex/logs.sqlite`);
     // 本机的路径一条都没有
@@ -131,6 +143,45 @@ describe("remote/agent-env：拒绝读取清单（8.4）", () => {
     const out = await remoteDenyRead({ home: HOME, instanceId: INST, codexHome: "/data/ch", claudeConfigDir: "/data/claude", list: async () => null });
     expect(out).toContain("/data/ch/auth.json");
     expect(out).toContain("/data/claude");
+    // 照本机清单：条目换了配置目录，默认位置的登录凭据、home 下的全局配置照样拒绝（服务器上原来用 ~/.claude 登录过的）
+    expect(out).toContain(`${HOME}/.claude/.credentials.json`);
+    expect(out).toContain(`${HOME}/.claude.json`);
     expect(out).not.toContain(`${HOME}/.claude`);
+    // Codex 同理（A2 复核第 2 条）：条目换了 CODEX_HOME，~/.codex 里原来的登录凭据照样拒绝
+    expect(out).toContain(`${HOME}/.codex/auth.json`);
+    expect(out).not.toContain(`${HOME}/.codex`);
+  });
+
+  it("项目检查、沙箱探测用的 remoteDenyReadEntries 和 Codex Agent 用的是同一份清单", async () => {
+    const clients = `${HOME}/.opendots-remote/clients`;
+    const dirs: Record<string, RemoteDirEntry[]> = {
+      [`${HOME}/.codex`]: [{ name: "state_5.sqlite", type: "file" }],
+      [clients]: [
+        { name: INST, type: "dir" },
+        { name: OTHER, type: "symlink" },
+      ],
+      [`${clients}/${INST}`]: [{ name: "helper.sock", type: "other" }],
+    };
+    const host = {
+      fs: {
+        list: async (dir: string) => {
+          const d = dirs[dir];
+          if (!d) throw new Error("ENOENT");
+          return d;
+        },
+      },
+    } as unknown as Parameters<typeof remoteDenyReadEntries>[0]["host"];
+    for (const claudeConfigDir of [null, "/data/claude"]) {
+      const a = await remoteDenyReadEntries({ facts: { home: HOME, codexHome: null }, host, instanceId: INST, claudeConfigDir });
+      const b = await remoteDenyRead({ home: HOME, instanceId: INST, codexHome: null, claudeConfigDir, list: async (dir) => dirs[dir] ?? null });
+      expect(a).toEqual(b);
+    }
+    // Codex 条目填了配置目录（A2 复核第 1 条）：两条路都按条目的 CODEX_HOME，探测到的 CODEX_HOME 的 auth.json 照样拒绝
+    dirs["/data/ch"] = [{ name: "logs_2.sqlite", type: "file" }];
+    const a = await remoteDenyReadEntries({ facts: { home: HOME, codexHome: "/env/ch" }, host, instanceId: INST, codexHome: "/data/ch" });
+    const b = await remoteDenyRead({ home: HOME, instanceId: INST, codexHome: "/data/ch", claudeConfigDir: null, otherCodexHomes: ["/env/ch"], list: async (dir) => dirs[dir] ?? null });
+    expect(a).toEqual(b);
+    expect(a).toEqual(expect.arrayContaining(["/data/ch/auth.json", "/data/ch/logs_2.sqlite", "/env/ch/auth.json", `${HOME}/.codex/auth.json`]));
+    expect(a).not.toContain(`${HOME}/.codex/state_5.sqlite`);
   });
 });

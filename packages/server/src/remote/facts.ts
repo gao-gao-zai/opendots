@@ -63,6 +63,8 @@ export interface ProbeFacts {
   diskFreeKiB: number | null;
   proxies: ProxyFact[];
   installed: { helper: boolean; runSh: boolean; runner: boolean | null };
+  /** 服务器自己 npm 装的 Claude Agent SDK（8.2）：正式目录（realpath 过）和 package.json 的版本；没装为 null。 */
+  claudeSdk: { dir: string; version: string } | null;
 }
 
 // ---------- 单项规则 ----------
@@ -206,6 +208,16 @@ export function validateProbeFields(fields: ReadonlyMap<string, Buffer>): ProbeF
   const runnerText = line("runner_installed", get("runner_installed"), 8);
   if (runnerText !== "yes" && runnerText !== "no" && runnerText !== "none") throw new FactError("runner_installed", "应是 yes、no 或 none");
 
+  // 服务器上的 SDK（8.2）：目录和版本要么都有、要么都没有；目录在 <根>/claude-sdk/ 下面的不再核对（本机只拿来拼入口文件，助手是你的账号）
+  const sdkDirRaw = get("claude_sdk_dir");
+  const sdkVerText = line("claude_sdk_ver", get("claude_sdk_ver"), 100);
+  let claudeSdk: ProbeFacts["claudeSdk"] = null;
+  if (sdkDirRaw.length > 0 || sdkVerText !== "") {
+    if (sdkDirRaw.length === 0 || sdkVerText === "") throw new FactError("claude_sdk_dir", "SDK 的目录和版本要么都有、要么都没有");
+    if (!/^\d{1,6}\.\d{1,6}\.\d{1,6}$/.test(sdkVerText)) throw new FactError("claude_sdk_ver", "应是 x.y.z");
+    claudeSdk = { dir: pathFact("claude_sdk_dir", sdkDirRaw), version: sdkVerText };
+  }
+
   const osLine = (k: string) => optional(get(k), (b) => line(k, b, 256));
   const idLike = osLine("os_id_like");
 
@@ -237,6 +249,7 @@ export function validateProbeFields(fields: ReadonlyMap<string, Buffer>): ProbeF
       runSh: yesNo("runsh_installed", get("runsh_installed")),
       runner: runnerText === "none" ? null : runnerText === "yes",
     },
+    claudeSdk,
   };
 }
 
