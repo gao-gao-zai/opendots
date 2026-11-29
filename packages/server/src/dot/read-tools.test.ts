@@ -22,7 +22,7 @@ function ctx(): ReadToolContext {
     nonce: "n0nce",
     nowMs: env.host.clock.nowMs(),
     workspaceRead: async () => "结构",
-    docDiff: async (_a, path) => `--- a/${path}\n+++ b/${path}\n+新的一行`,
+    docDiff: async (_a, path) => ({ text: `--- a/${path}\n+++ b/${path}\n+新的一行`, nextOffset: null }),
     readTextFile: async (path) => `汇报全文 ${path}`,
   };
 }
@@ -110,6 +110,47 @@ describe("查询类工具（3.5）", () => {
     expect(d).toContain(`source=external kind=doc_diff agent=${a} path=docs/guide.md`);
     expect(d).toContain("+新的一行");
     await expect(agentRead(ctx(), { agentId: "ag_other", what: "messages" })).rejects.toThrow(/只能看自己派出的 Agent/);
+  });
+
+  test("doc_diff 按 cursor 翻页：cursor 里的偏移原样传给 docDiff，下一页的偏移原样放回 cursor（m7-spec 7.6）", async () => {
+    const a = spawn("改长文档");
+    const full = "😀字".repeat(10);
+    const seen: number[] = [];
+    const c: ReadToolContext = {
+      ...ctx(),
+      docDiff: async (_a, _path, offset) => {
+        seen.push(offset);
+        const chars = [...full];
+        const end = offset + 7;
+        return { text: chars.slice(offset, end).join(""), nextOffset: end < chars.length ? end : null };
+      },
+    };
+    const bodies: string[] = [];
+    let cursor: string | undefined;
+    for (let i = 0; i < 10; i++) {
+      const out = await agentRead(c, { agentId: a, what: "doc_diff", path: "docs/guide.md", ...(cursor ? { cursor } : {}) });
+      bodies.push(/kind=doc_diff[^\n]*>>\n([\s\S]*?)\n<<od:n0nce:end>>/.exec(out)![1]!);
+      const m = /cursor="([^"]+)"/.exec(out);
+      if (!m) {
+        expect(out).toContain("（已经是最后一页）");
+        break;
+      }
+      expect(out).not.toContain("offset=");
+      cursor = m[1]!;
+    }
+    expect(seen).toEqual([0, 7, 14]);
+    // 按码点切，emoji 不会被切成半个代理对；三页拼起来就是全文
+    expect(bodies.join("")).toBe(full);
+    // 换了路径的 cursor 不能用
+    await expect(agentRead(c, { agentId: a, what: "doc_diff", path: "docs/other.md", cursor: cursor! })).rejects.toThrow(/游标无效/);
+  });
+
+  test("doc_diff 没有改动时说没有改动", async () => {
+    const a = spawn("没改文档");
+    const c: ReadToolContext = { ...ctx(), docDiff: async () => ({ text: "", nextOffset: null }) };
+    const out = await agentRead(c, { agentId: a, what: "doc_diff", path: "docs/guide.md" });
+    expect(out).toContain("（没有改动）");
+    expect(out).toContain("（已经是最后一页）");
   });
 
   test("work_order_read、capabilities、workspace_read", async () => {

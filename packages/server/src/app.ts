@@ -5,6 +5,7 @@ import { randomBytes as nodeRandomBytes } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { readFile, readdir } from "node:fs/promises";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import type { StreamFn } from "@earendil-works/pi-agent-core";
 import type { Model } from "@earendil-works/pi-ai";
 import {
@@ -45,6 +46,7 @@ import type { BlockDeps } from "./wiring.ts";
 import { createEffectHandlers, type SandboxOptions } from "./effects/registry.ts";
 import { codexRuntimeStatus, createRuntimeEffectHandlers, defaultNpmCommand, probeFailureStatus, type RuntimeInstallOutcome } from "./effects/runtimes.ts";
 import { EffectExecutor, SqliteEffectStore, type Scheduler } from "./executor/index.ts";
+import { effectMachineId } from "./remote/effect-machine.ts";
 import { Git } from "./git/index.ts";
 import { HttpError, PairingManager, createHttpApp, startHttpServer, type RunningHttpServer } from "./http/index.ts";
 import { createAcpRegistryCache, listRuntimes } from "./http/runtimes.ts";
@@ -99,6 +101,8 @@ import { installInfo, layout as processLayout, layoutLogFields, type Layout } fr
 import { checkInstallLocation, type InstallMovedNotice } from "./runtime/install-record.ts";
 import { docDiffFor, probeProjectDir, workspaceReadFor } from "./runtime/workspace-io.ts";
 import { VERSION } from "./version.ts";
+import { MachineRegistry, type MachineRegistryDeps } from "./remote/registry.ts";
+import { createOdjobProvider } from "./process/windows.ts";
 
 // 版本号挪到了 version.ts（m6-spec 4.5：control/early.ts 只能引用它），这里照旧导出。构建脚本读 version.ts（m6-spec 3.4）。
 export { VERSION };
@@ -205,6 +209,11 @@ export interface OpenDotsOptions {
    * （control/handlers.ts 的 TrayServices.trayInfo）；不给是没有托盘：{connected: false, trayVersion: null}。
    */
   trayInfo?: () => { connected: boolean; trayVersion: string | null };
+  /**
+   * 里程碑 7（m7-spec 3.2）：连接管理的替换项（测试用）。helperFile 是要传到服务器上的 remote-helper.mjs，
+   * 不给时打包版用 app/remote-helper.mjs，开发版用 packages/remote-helper/dist/remote-helper.mjs（pnpm -F @opendots/remote-helper build）。
+   */
+  remote?: Partial<Pick<MachineRegistryDeps, "dialer" | "sshProgram" | "tuning">> & { helperFile?: string };
 }
 
 /**
@@ -259,6 +268,8 @@ export interface OpenDots {
   readonly spend: SpendService;
   /** 外部程序的令牌在服务端的部分（D 块）。 */
   readonly apiTokens: ApiTokenService;
+  /** 里程碑 7（m7-spec 3.2）：SSH 服务器的连接管理。 */
+  readonly machines: MachineRegistry;
   readonly git: Git;
   readonly clock: Clock;
   readonly ids: IdGen;
@@ -989,10 +1000,35 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
     installEnv,
   });
   const acpRegistry = createAcpRegistryCache({ fetchRegistry: () => bindings.fetchAcpRegistry(opts.fetch ?? globalThis.fetch), nowMs: () => clock.nowMs() });
+  // 里程碑 7（m7-spec 3.2、3.5）：SSH 服务器的连接管理。本机的 known_hosts、拿指纹的临时目录在数据目录里。
+  const remoteHelperFile =
+    opts.remote?.helperFile ?? (L.appDir !== null ? join(L.appDir, "remote-helper.mjs") : fileURLToPath(new URL("../../remote-helper/dist/remote-helper.mjs", import.meta.url)));
+  const machines = new MachineRegistry({
+    store,
+    bus,
+    clock,
+    logger,
+    platform,
+    hostEnv: hostEnv as NodeJS.ProcessEnv,
+    knownHostsPath: join(paths.dataDir, "remote", "known_hosts"),
+    pendingKeysPath: join(paths.dataDir, "remote", "pending_known_hosts"),
+    tmpDir: paths.tmpDir,
+    // claude-runner 的上传归 A2 块，先不传
+    payload: async () => ({ helper: await readFile(remoteHelperFile), runner: null }),
+    ...(platform === "win32"
+      ? { odjob: createOdjobProvider({ dataDir: paths.dataDir, ...(L.odjobExe ? { odjobPath: L.odjobExe } : {}), hostEnv: hostEnv as NodeJS.ProcessEnv }), dataDir: paths.dataDir }
+      : {}),
+    redact: redactText,
+    newId: () => idGen.newId("event"),
+    ...(opts.remote?.dialer ? { dialer: opts.remote.dialer } : {}),
+    ...(opts.remote?.sshProgram ? { sshProgram: opts.remote.sshProgram } : {}),
+    ...(opts.remote?.tuning ? { tuning: opts.remote.tuning } : {}),
+  });
   const handlers = createEffectHandlers({
     store,
     paths,
     git,
+    machines: machines.handlers(),
     memory: memoryRepos,
     processes,
     supervisor,
@@ -1011,6 +1047,7 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
     clock,
     maxAttempts: () => settings().executor.maxAttempts,
     canStart: (effect) => hostEffectWriteBlockers(store, effect).length === 0 && workflowEffectBlockers(store, effect.body).length === 0,
+    machineOf: (effect) => effectMachineId(store, effect),
     ...(opts.executor?.backoff ? { backoff: opts.executor.backoff } : {}),
     ...(opts.executor?.scheduler ? { scheduler: opts.executor.scheduler } : {}),
     logger,
@@ -1349,6 +1386,9 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
     executor.start();
     timers.start();
     watchdog?.start();
+    // 里程碑 7（m7-spec 2.8、4.10）：重启前记成连着的服务器先记成连不上，再自动连。不等连上。
+    stillStarting();
+    await machines.start().catch((e: unknown) => logger.warn("启动服务器的连接管理失败", { error: String(e) }));
     // 令牌在服务端的部分（D 块）：关口打开之前（关口没开时外部程序的请求在认证之前就挡掉了）。
     await apiTokens.start();
     // 换了安装位置、有生效的令牌：提醒你重新复制 opendots-mcp 的命令（m6-spec 4.9 第 2 点）。不挡启动。
@@ -1388,6 +1428,8 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
     for (const p of store.find("processes", { status: "running" })) {
       await processes.terminate(p.id, "restart_cleanup").catch((e: unknown) => logger.warn("关闭时结束进程失败", { processId: p.id, error: String(e) }));
     }
+    // 里程碑 7（m7-spec 2.8、4.10）：每条服务器连接关 stdin（助手读到 EOF 结束所有进程），最多等 10 秒，再关 ssh。
+    await machines.shutdown().catch((e: unknown) => logger.warn("关闭服务器连接失败", { error: String(e) }));
     await processes.cleanupPlatformContainer().catch(() => {});
     await processes.releaseInstance?.().catch(() => {});
     await mcp.stop().catch(() => {});
@@ -1407,6 +1449,7 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
     for (const off of offs.splice(0)) off();
     if (app.http) await app.http.close().catch(() => {});
     app.http = null;
+    machines.kill();
     await executor.stop({ abort: true });
     await dots.stop().catch(() => {});
     await externalDots.stop({ crash: true }).catch(() => {});
@@ -1438,6 +1481,7 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
     proxyTokens,
     externalDots,
     spend,
+    machines,
     apiTokens,
     git,
     clock,

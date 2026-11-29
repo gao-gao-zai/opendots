@@ -19,8 +19,8 @@ export const OPENDOTS_TOOL_SERVER = "opendots";
  */
 export const PLATFORM_TOOL_SERVERS: readonly string[] = [OPENDOTS_TOOL_SERVER, "opendots_agent", "opendots_dot"];
 
-/** 工具集的当前版本（contracts 的 TOOLSET_VERSION）；V6 支持电脑任务。 */
-export const TOOLSET_VERSION = 7;
+/** 工具集的当前版本（contracts 的 TOOLSET_VERSION）；V6 支持电脑任务，V8 的电脑任务可以指定服务器（m7-spec 11.1）。 */
+export const TOOLSET_VERSION = 8;
 /** 能接总 Dot 的单、消息和交接的最低工具集版本（contracts 的 DOT_WORK_MIN_TOOLSET，m3-spec 5.1）。 */
 export const DOT_WORK_MIN_TOOLSET = 2;
 

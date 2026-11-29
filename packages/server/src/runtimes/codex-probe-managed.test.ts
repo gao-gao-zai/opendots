@@ -170,7 +170,7 @@ describe("closableProbeProcesses", () => {
     };
     return { pm, specs, terminated, hold: (p: Promise<void>) => (gate = p) };
   }
-  const spec: SpawnSpec = { owner: { kind: "runtime", id: CODEX_RUNTIME_ID }, agentId: null, generation: 0, command: "codex", args: [], cwd: "/tmp", env: {} };
+  const spec: SpawnSpec = { machine: { kind: "local" }, owner: { kind: "runtime", id: CODEX_RUNTIME_ID }, agentId: null, generation: 0, command: "codex", args: [], cwd: "/tmp", env: {} };
 
   it("关上以前照常起；关上时结束在跑的；之后一律报 ProbesClosedError，不再交给进程管理器", async () => {
     const f = fakePm();

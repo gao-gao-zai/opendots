@@ -6,7 +6,13 @@
   "license": "GPL-3.0-or-later",
   "exports": {
     ".": "./src/index.ts",
-    "./testing": "./src/info/testing/index.ts"
+    "./testing": "./src/info/testing/index.ts",
+    "./process/linux": "./src/process/linux.ts",
+    "./process/cgroup": "./src/process/cgroup.ts",
+    "./process/pgroup": "./src/process/pgroup.ts",
+    "./process/proctable": "./src/process/proctable.ts",
+    "./process/backend": "./src/process/backend.ts",
+    "./process/resolve": "./src/process/resolve.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit -p ."
@@ -24,6 +30,7 @@
     "@opendots/adapter-codex": "workspace:*",
     "@opendots/contracts": "workspace:*",
     "@opendots/core": "workspace:*",
+    "@opendots/remote-helper": "workspace:*",
     "hono": "4.13.18",
     "ipaddr.js": "2.5.0",
     "isomorphic-git": "1.44.14",

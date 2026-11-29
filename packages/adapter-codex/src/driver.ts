@@ -86,6 +86,7 @@ export function createCodexDriver(deps: CodexDriverDeps): AgentDriver {
       throw new CodexOpenError("Windows 上没有选定 Codex 沙箱实现（mxc 或 elevated），或者沙箱的就绪检查没通过，见设置里的 Codex 状态", "");
     }
     const child = await deps.processManager.spawn({
+      machine: { kind: "local" },
       owner: { kind: "agent", id: input.agentId },
       agentId: input.agentId,
       generation: input.generation,

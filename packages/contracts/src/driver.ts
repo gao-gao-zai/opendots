@@ -239,7 +239,15 @@ export interface DriverFactories {
 
 // ---------- 进程管理器（4.5） ----------
 
+/**
+ * 进程在哪台机器上起（m7-spec 12.3、12.4 第 1 条）：没有默认值，所有调用点（驱动、检查、平台 git、探测）都要显式写。
+ * ProcessManager 在最外层按它分派：本机照旧；远端交给 RemoteProcessManager，不经本机的 resolveArgv、windowsJoin、selectBackend。
+ */
+export type SpawnMachine = { kind: "local" } | { kind: "remote"; machineId: string };
+
 export interface SpawnSpec {
+  /** 必填，没有默认值（m7-spec 12.3）。 */
+  machine: SpawnMachine;
   owner: { kind: E.ProcessOwnerKind; id: string };
   agentId: string | null;
   generation: number;

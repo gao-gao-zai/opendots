@@ -26,8 +26,13 @@ import { linuxProcTable } from "./proctable.ts";
 export type LinuxStrategy = "systemd" | "cgroup" | "pgroup";
 
 export interface LinuxBackendOptions {
-  /** 数据目录，用来算本实例的名字，几个实例互不干扰。 */
+  /** 数据目录，用来算本实例的名字，几个实例互不干扰。给了 instanceKey 时不用。 */
   dataDir: string;
+  /**
+   * 直接给本实例的短名字（服务器上的临时助手用：按实例编号算，m7-spec 4.1"实例键"）。
+   * 只许小写字母和数字（slice 名字里的横线表示层级）。
+   */
+  instanceKey?: string;
   logger?: Logger;
   /** 指定方案（测试用）；不给就自动探测。 */
   force?: LinuxStrategy;
@@ -150,7 +155,8 @@ function collect(stream: Readable): () => string {
 
 export function createLinuxBackend(opts: LinuxBackendOptions): Backend {
   const root = opts.cgroupRoot ?? CGROUP_ROOT;
-  const K = instanceKey(opts.dataDir);
+  if (opts.instanceKey !== undefined && !/^[a-z0-9]{1,32}$/.test(opts.instanceKey)) throw new Error(`实例键不合格：${opts.instanceKey}`);
+  const K = opts.instanceKey ?? instanceKey(opts.dataDir);
   const logger = opts.logger;
   const table = linuxProcTable();
   const pgroup = createPgroupBackend({ table, platform: "linux", logger, name: "pgroup" });

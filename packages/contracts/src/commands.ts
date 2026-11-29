@@ -5,7 +5,7 @@ import { WorkflowProposeInput, WorkflowAdvanceInput, WorkflowCancelInput } from 
 import { z } from "zod";
 import * as E from "./enums.ts";
 import { AgentEvent } from "./driver.ts";
-import { AgentTarget, validateAgentTarget } from "./agent-target.ts";
+import { AgentTargetV8, validateAgentTarget } from "./agent-target.ts";
 import {
   AgentSpend,
   BoardSnapshot,
@@ -24,6 +24,17 @@ import {
   ScheduleInput,
   WorkOrderRefs,
 } from "./entities.ts";
+import { posixAbsPath } from "./abs-path.ts";
+import {
+  HostKeyFingerprint,
+  MachineFacts,
+  MachineIdentity,
+  MachineLinkState,
+  MachineName,
+  MachineSettings,
+  SshAlias,
+  SshPort,
+} from "./machine.ts";
 
 const S = z.string();
 
@@ -141,6 +152,11 @@ export const CommandBody = z.discriminatedUnion("type", [
       /** 由 server 在提交前探测（git rev-parse），网页不用填。 */
       isGitRepo: z.boolean().default(false),
       defaultBranch: S.default("main"),
+      /**
+       * 里程碑 7（m7-spec 2.4、12.2）：项目在哪台服务器上（Machine.id），默认 null 是本机。登记后不能改。
+       * 远端的 rootPath 由 server 经助手 realpath 过，按 (machineId, rootPath) 判重。
+       */
+      machineId: S.min(1).nullable().default(null),
     }),
   ),
   cmd(
@@ -454,7 +470,8 @@ export const CommandBody = z.discriminatedUnion("type", [
       dotId: S,
       workOrderId: S.nullable().default(null),
       workspaceId: S.min(1).optional(),
-      target: AgentTarget.optional(),
+      /** 里程碑 7（m7-spec 11.1）：host 目标可以带 machineId（工具集 V8 的 agent_spawn、网页的派活表单）。 */
+      target: AgentTargetV8.optional(),
       title: S,
       brief: S,
       preset: E.AgentPreset,
@@ -481,7 +498,8 @@ export const CommandBody = z.discriminatedUnion("type", [
     "agent.create",
     z.object({
       workspaceId: S.min(1).optional(),
-      target: AgentTarget.optional(),
+      /** 里程碑 7（m7-spec 11.1）：host 目标可以带 machineId（工具集 V8 的 agent_spawn、网页的派活表单）。 */
+      target: AgentTargetV8.optional(),
       title: S,
       brief: S,
       preset: E.AgentPreset,
@@ -675,6 +693,8 @@ export const CommandBody = z.discriminatedUnion("type", [
       startedAtOs: S,
       commandLine: S,
       container: S,
+      /** 里程碑 7（m7-spec 12.3、4.2）：进程在哪台服务器上；null 是本机。远端的 container 是 remote:<机器编号>:...。 */
+      machineId: S.nullable().default(null),
     }),
   ),
   cmd(
@@ -857,6 +877,112 @@ export const CommandBody = z.discriminatedUnion("type", [
       /** 失败时的原文（npm 的输出等），网页上显示。 */
       message: S.nullable().default(null),
       launch: RuntimeLaunch.nullable().default(null),
+    }),
+  ),
+  // ---- 里程碑 7：SSH 服务器（m7-spec 12.2） ----
+  // 除了最后四条平台内部的，全部只有你能发（放进 USER_ONLY_COMMANDS，不进 CLIENT_COMMAND_SCOPE，管理员令牌也发不了，D-352）。
+  /**
+   * 登记机器（2.1）：名字登记后不能改，"Codex@<名字>""Claude@<名字>"不能和已有条目名撞（8.1）；必须勾"只有我一个人用"。
+   * 第一次 machine.create 时 core 生成实例编号，同一批事件里带一条 remote.instance_created（3.4）。
+   */
+  cmd(
+    "machine.create",
+    z.object({
+      name: MachineName,
+      sshAlias: SshAlias,
+      port: SshPort.nullable().default(null),
+      singleUserAck: z.literal(true),
+      settings: MachineSettings.prefault({}),
+    }),
+  ),
+  /** 改 ssh 别名、端口、启用开关、机器设置；不给的不改。名字不能改（D-347）。settings 里给的那几组整组替换。 */
+  cmd(
+    "machine.update",
+    z.object({
+      machineId: S,
+      sshAlias: SshAlias.optional(),
+      port: SshPort.nullable().optional(),
+      enabled: z.boolean().optional(),
+      settings: z
+        .object({
+          paths: MachineSettings.shape.paths.optional(),
+          proxy: MachineSettings.shape.proxy.optional(),
+          inheritEnv: MachineSettings.shape.inheritEnv.optional(),
+          maxConcurrentHostAgents: MachineSettings.shape.maxConcurrentHostAgents.optional(),
+        })
+        .optional(),
+    }),
+  ),
+  /** 删机器（4.5 末）：这台机器上有 running 的进程记录就拒绝。服务器上的 clients/<实例编号>/ 不删（第 20 节第 9 题）。 */
+  cmd("machine.delete", z.object({ machineId: S })),
+  /** 把 pendingHostKeys 转成 hostKeys（2.2）。fingerprints 是你确认时看到的那几行，和 pendingHostKeys 对不上就拒绝。 */
+  cmd("machine.confirm_host_key", z.object({ machineId: S, fingerprints: z.array(HostKeyFingerprint).min(1) })),
+  /** 把 pendingIdentity 转成 identity（3.5）。identity 是你确认时看到的新身份，和 pendingIdentity 对不上就拒绝。 */
+  cmd("machine.confirm_identity", z.object({ machineId: S, identity: MachineIdentity })),
+  /** 手动连接（重置退避，4.7）、断开。 */
+  cmd("machine.connect", z.object({ machineId: S })),
+  cmd("machine.disconnect", z.object({ machineId: S })),
+  /**
+   * 放弃这台机器上的进程（4.5）：processIds 是你确认时看到的进程记录编号，core 只放弃这份列表和 4.5 那张表的范围都包含的。
+   * 记成退出，terminateReason 是 machine_lost。
+   */
+  cmd("machine.abandon_processes", z.object({ machineId: S, processIds: z.array(S).min(1) })),
+  /** 让服务器用自己的 npm 装 Claude Agent SDK（8.2）：网页先提示 Anthropic 的商业条款，你点了才发。 */
+  cmd("machine.install_claude_sdk", z.object({ machineId: S })),
+  /** 重新探测（2.3 的"重新检测"）。 */
+  cmd("machine.refresh", z.object({ machineId: S })),
+  /** 在服务器上 clone（第 10 节，D-354）：地址只收 https、ssh、scp 写法（10.2 的校验由 L1 块在 core 里做）。 */
+  cmd(
+    "project.clone",
+    z.object({
+      machineId: S,
+      url: S.min(1).max(2048),
+      targetPath: posixAbsPath(),
+      branch: S.min(1).max(255).optional(),
+      name: S.min(1).max(200).optional(),
+    }),
+  ),
+  // 平台内部：连接管理报结果（m7-spec 12.2），只由平台提交。
+  /** 拿主机指纹的结果（14.2）：成功时 fingerprints 进 pendingHostKeys，等你确认；失败写原因。 */
+  cmd(
+    "machine.host_key_result",
+    z.object({
+      machineId: S,
+      ok: z.boolean(),
+      fingerprints: z.array(HostKeyFingerprint).default([]),
+      message: S.nullable().default(null),
+    }),
+  ),
+  /**
+   * 连接状态变了（4.6、4.7）。offline 带 lostProcessIds：这台机器上本机库里 running 的进程记录（4.6 第 1 条）。
+   * host_key_changed 带看到的新指纹（进 pendingHostKeys）；identity_changed 带握手里报的新身份（进 pendingIdentity）；
+   * ready 带握手里报的身份（第一次连上时记成 identity）。
+   */
+  cmd(
+    "machine.link",
+    z.object({
+      machineId: S,
+      state: MachineLinkState,
+      reason: S.nullable().default(null),
+      lostProcessIds: z.array(S).default([]),
+      observedHostKeys: z.array(HostKeyFingerprint).nullable().default(null),
+      observedIdentity: MachineIdentity.nullable().default(null),
+    }),
+  ),
+  /** 最近一次探测的事实（3.5，本机已逐项核对过）。 */
+  cmd("machine.facts", z.object({ machineId: S, facts: MachineFacts })),
+  /**
+   * 重连后清理上一次留下的进程的结果（4.4 第 5 条）：gone 之后另对每个提交 process.exited；
+   * stuck、unknown、unmentioned（这台机器上 running、助手一个字没提的）记进 Machine.pendingCleanup。
+   */
+  cmd(
+    "machine.cleaned",
+    z.object({
+      machineId: S,
+      gone: z.array(S).default([]),
+      stuck: z.array(S).default([]),
+      unknown: z.array(S).default([]),
+      unmentioned: z.array(S).default([]),
     }),
   ),
   // ---- 设置和密钥 ----

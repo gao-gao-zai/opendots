@@ -244,7 +244,7 @@ describe("令牌档位（m5-spec 5.2、5.4、5.6）", () => {
 
 describe("工具集第 5 版（m5-spec 7.3、6.7）", () => {
   it("两种 Dot 都有 schedule_request；任务单加 budgetUsd", () => {
-    expect(TOOLSET_VERSION).toBe(7);
+    expect(TOOLSET_VERSION).toBe(8);
     expect(SpecialistDotTools.schedule_request).toBe(ChiefDotTools.schedule_request);
     const p = SpecialistDotTools.schedule_request.parameters;
     expect(p.safeParse({ action: "create", title: "t", instruction: "i", schedule: { kind: "once", at: "2026-11-20T09:00" }, reason: "r" }).success).toBe(true);

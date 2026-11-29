@@ -18,6 +18,7 @@ import {
   type DeliverySource,
   type Dot,
   type DotRole,
+  type ManagedProcess,
   type NotificationKind,
   type Request,
   type WorkOrder,
@@ -134,15 +135,40 @@ export function freeSlots(d: Draft): number {
 /** 这个 Agent 能不能拿到工作区的写锁（6.1）。只读预设不受限；allowSharedWrite 的放开单写者规则。 */
 export function writeLockFree(d: Draft, agent: Agent): boolean {
   if (agent.executionKind === "host" || agent.preset === "read_only" || agent.allowSharedWrite) return true;
-  return !d
+  if (!agent.workspaceId) return true;
+  const byStatus = d
     .find("agents", { workspaceId: agent.workspaceId, status: [...AGENT_HOLDS_WRITE_LOCK] })
     .some((o) => o.id !== agent.id && o.preset !== "read_only");
+  return !byStatus && workspaceLockProcesses(d, agent.workspaceId, agent.id).length === 0;
 }
 
 /** 工作区的写锁是不是空着（合并时检查签出目标分支的工作区，6.6）。 */
 export function workspaceWriteLockHeld(d: Draft, workspaceId: string): boolean {
   if (d.find("workflows", { workspaceId }).some((w) => { const op = w.operations.find((o) => o.id === w.activeOperationId); return op && !(op.status === "reserved" && op.agentId === null) && !["cancelled", "completed", "failed", "awaiting_approval"].includes(w.state); })) return true;
-  return d.find("agents", { workspaceId, status: [...AGENT_HOLDS_WRITE_LOCK] }).some((o) => o.preset !== "read_only");
+  if (d.find("agents", { workspaceId, status: [...AGENT_HOLDS_WRITE_LOCK] }).some((o) => o.preset !== "read_only")) return true;
+  return workspaceLockProcesses(d, workspaceId, null).length > 0;
+}
+
+/**
+ * 进程记录占写锁（m7-spec 4.6 第 4 条，D-345）：工作区里还有 running 的进程记录，写锁就算被占着，本机也一样
+ * （本机重启后没确认清掉的进程记录本来就该挡住新写入者，reconcile.ts）。断线时远端的进程记录照旧 running，所以写锁不放。
+ * 例外：只读 Agent 的进程（照 Agent 状态那条规则，它不占写锁）；except 自己的进程；会话还加载着的 Agent 的进程
+ * ——那是平台管着的活会话（空闲时 app-server 还在，D-150 第 3 点），写锁照它的状态算；断线、重启以后 sessionLoaded 置成 false，
+ * 它的进程就是"没确认清掉的"，照这条占着。
+ * 进程归哪个工作区：Agent 的进程看 Agent，检查的看检查记录，工作区初始化的就是那个工作区。
+ */
+export function workspaceLockProcesses(d: Draft, workspaceId: string, except: string | null): ManagedProcess[] {
+  return d.find("processes", { status: "running" }).filter((proc) => {
+    if (except && proc.agentId === except) return false;
+    const a = proc.agentId ? d.get("agents", proc.agentId) : null;
+    if (proc.ownerKind === "agent") {
+      if (!a) return false;
+      return a.workspaceId === workspaceId && a.executionKind !== "host" && a.preset !== "read_only" && !a.sessionLoaded;
+    }
+    if (proc.ownerKind === "check_run") return d.get("checkRuns", proc.ownerId)?.workspaceId === workspaceId;
+    if (proc.ownerKind === "workspace") return proc.ownerId === workspaceId;
+    return false;
+  });
 }
 
 export function isResumableIdle(s: AgentStatus): boolean {

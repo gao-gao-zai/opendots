@@ -37,7 +37,7 @@ export function unknownStatus(rt: Pick<AgentRuntime, "id" | "kind" | "launch">):
  * Codex 的配置仍在 settings.codex，条目只记启用开关、名字和检测结果（2.2）。
  */
 export function builtinRuntime(id: string, now: string): AgentRuntime | null {
-  const base = { source: "builtin" as const, accountId: accountIdFor(id), defaultModel: null, launch: null, modelApi: null, claude: null, createdAt: now, updatedAt: now };
+  const base = { source: "builtin" as const, accountId: accountIdFor(id), defaultModel: null, launch: null, modelApi: null, claude: null, machineId: null, remote: null, createdAt: now, updatedAt: now };
   let rt: Omit<AgentRuntime, "status">;
   switch (id) {
     case CODEX_RUNTIME_ID:

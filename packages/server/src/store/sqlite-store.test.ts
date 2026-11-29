@@ -117,6 +117,15 @@ function seedEvents(): EventBody[] {
     { type: "model_profile.updated", payload: fx.modelProfile() },
     { type: "workflow.updated", payload: fx.workflow() },
     { type: "workflow_artifact.recorded", payload: fx.workflowArtifact() },
+    // 里程碑 7：服务器（一台删掉）、服务器上的项目、工作区、Agent、进程记录、远端条目。
+    { type: "machine.updated", payload: fx.machine() },
+    { type: "machine.updated", payload: fx.machine({ id: "mch_gone", name: "gone" }) },
+    { type: "machine.deleted", payload: { id: "mch_gone" } },
+    { type: "project.created", payload: fx.project({ id: "prj_r", rootPath: "/repo", machineId: "mch_1" }) },
+    { type: "workspace.updated", payload: fx.workspace({ id: "ws_r", projectId: "prj_r", path: "/home/u/.opendots-remote/clients/x/worktrees/prj_r/ws_r", kind: "worktree", machineId: "mch_1" }) },
+    { type: "agent.updated", payload: fx.agent({ id: "ag_r", workspaceId: "ws_r", machineId: "mch_1" }) },
+    { type: "process.updated", payload: fx.process({ id: "prc_r", machineId: "mch_1", container: `remote:mch_1:${"a".repeat(32)}:scope` }) },
+    { type: "runtime.updated", payload: fx.agentRuntime({ id: "rt:codex@mch_1", kind: "codex", name: "Codex@gpu-1", source: "machine", accountId: "acc:codex@mch_1", launch: null, machineId: "mch_1", remote: { executable: null, configDir: null, readUserSettings: null } }) },
   ];
 }
 
@@ -154,6 +163,7 @@ const SCHEMAS: Record<Collection, { parse(x: unknown): unknown }> = {
   modelProfiles: C.ModelProfile,
   workflows: C.Workflow,
   workflowArtifacts: C.WorkflowArtifact,
+  machines: C.Machine,
 };
 
 describe("fixtures", () => {
@@ -236,6 +246,18 @@ describe("SqliteStore 和内存读模型一致", () => {
     ["agentRuntimes", { enabled: true, kind: "acp" }],
     ["agentRuntimes", { name: "Claude Code" }],
     ["accounts", { runtimeId: "rt:codex" }],
+    // 里程碑 7：列里本机是空串，筛选按 null 找本机的（NULLIF）。
+    ["projects", { machineId: null }],
+    ["projects", { machineId: "mch_1" }],
+    ["projects", { machineId: ["mch_1", null] }],
+    ["workspaces", { machineId: "mch_1", status: "ready" }],
+    ["agents", { machineId: null, status: ["queued", "running"] }],
+    ["agents", { machineId: "mch_1" }],
+    ["processes", { machineId: "mch_1" }],
+    ["agentRuntimes", { machineId: "mch_1" }],
+    ["agentRuntimes", { machineId: null }],
+    ["machines", {}],
+    ["machines", { name: "gpu-1" }],
   ];
 
   it.each(queries)("find %s %j %j", (c, where, opts) => {

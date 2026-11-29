@@ -13,6 +13,7 @@ import { answerFormatText, formatAnswers, parseAnswers, questionsOf } from "./qu
 import { stopAgent } from "./lifecycle.ts";
 import { markUserActedInPause } from "./platform.ts";
 import { reinitWorkspace } from "./workspace.ts";
+import { projectMachineId } from "./machine.ts";
 
 type H = Pick<HandlerMap, "request.respond" | "request.cancel">;
 
@@ -94,7 +95,9 @@ function respondPlatform(d: Draft, r: Request, optionId: string | null, text: st
       resolvePlatform(d, r, { decision: dec, note: text });
       if (dec === "approve") {
         // 这个目录已经是一个在用的工作区（比如项目目录本身）：直接告诉 Dot 用它。
-        const same = d.find("workspaces", { path: String(data.path) }).find((w) => w.status !== "removed" && w.status !== "removing");
+        // 里程碑 7（m7-spec 12.5）：按机器找，别的机器上的同一个路径不是同一个目录。项目或它的机器不在了就拒绝，不回落本机。
+        const machineId = projectMachineId(d, String(data.projectId));
+        const same = d.find("workspaces", { path: String(data.path), machineId }).find((w) => w.status !== "removed" && w.status !== "removing");
         if (same) {
           d.put("requests", { ...d.get("requests", r.id)!, data: { ...data, workspaceId: same.id } });
           replyToDot(d, r, `你批准了使用目录 ${String(data.path)}。它已经是工作区 ${same.id}，直接用它。${text ? `\n说明：${text}` : ""}`);
@@ -117,6 +120,8 @@ function respondPlatform(d: Draft, r: Request, optionId: string | null, text: st
           artifacts: [],
           createdAt: d.now,
           updatedAt: d.now,
+          // 冗余，从项目来（m7-spec 12.3）。
+          machineId,
         });
         d.put("requests", { ...d.get("requests", r.id)!, data: { ...data, workspaceId: wsId } });
         replyToDot(d, r, `你批准了使用目录 ${String(data.path)}，工作区编号 ${wsId}。${text ? `\n说明：${text}` : ""}`);

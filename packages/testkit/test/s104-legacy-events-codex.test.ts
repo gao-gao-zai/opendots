@@ -47,6 +47,14 @@ const M14_EVENT_KEYS: [string, readonly string[]][] = [
   ["work_order.updated", ["executionPolicy"]],
 ];
 
+/** 里程碑 7（015_machines.sql，m7-spec 12.5）：机器、实例编号的事件，各实体的 machineId、Dot 的 hostMachineIds。 */
+const M7_EVENT_TYPES = ["machine.updated", "machine.deleted", "remote.instance_created"];
+const M7_EVENT_KEYS: [string, readonly string[]][] = [
+  ["project.created", ["machineId"]], ["project.updated", ["machineId"]],
+  ["workspace.updated", ["machineId"]], ["agent.updated", ["machineId"]], ["process.updated", ["machineId"]],
+  ["dot.created", ["hostMachineIds"]], ["dot.updated", ["hostMachineIds"]],
+];
+
 let m: M4Scenario | null = null;
 afterEach(async () => {
   await m?.sc.close();
@@ -72,12 +80,14 @@ function downgradeToM3(dataDir: string): void {
       db.run("DELETE FROM events WHERE event_type IN ('runtime.updated', 'runtime.deleted')");
       for (const t of M5_EVENT_TYPES) db.run("DELETE FROM events WHERE event_type = ?", t);
       for (const t of M14_EVENT_TYPES) db.run("DELETE FROM events WHERE event_type = ?", t);
+      for (const t of M7_EVENT_TYPES) db.run("DELETE FROM events WHERE event_type = ?", t);
       const strip: [string, readonly string[]][] = [
         ["agent.updated", M4_AGENT_KEYS],
         ["account.updated", M4_ACCOUNT_KEYS],
         ["merge.updated", ["checkSkip"]],
         ...M5_EVENT_KEYS,
         ...M14_EVENT_KEYS,
+        ...M7_EVENT_KEYS,
       ];
       for (const [type, keys] of strip) {
         for (const r of db.all<{ sequence: number; payload_json: string }>("SELECT sequence, payload_json FROM events WHERE event_type = ?", type)) {
@@ -86,6 +96,16 @@ function downgradeToM3(dataDir: string): void {
           db.run("UPDATE events SET payload_json = ? WHERE sequence = ?", JSON.stringify(p), r.sequence);
         }
       }
+      // 里程碑 7 的迁移 015 最先撤：machines 表、各表的 machine_id 列和索引，projects 改回 root_path 全局唯一。
+      db.exec("DROP TABLE machines");
+      for (const t of ["workspaces", "agents", "processes"]) {
+        db.exec(`DROP INDEX ${t}_by_machine`);
+        db.exec(`ALTER TABLE ${t} DROP COLUMN machine_id`);
+      }
+      db.exec("CREATE TABLE projects_m6 (project_id TEXT PRIMARY KEY, root_path TEXT NOT NULL UNIQUE, updated_at TEXT NOT NULL, payload_json TEXT NOT NULL) STRICT");
+      db.exec("INSERT INTO projects_m6 SELECT project_id, root_path, updated_at, payload_json FROM projects");
+      db.exec("DROP TABLE projects");
+      db.exec("ALTER TABLE projects_m6 RENAME TO projects");
       // 里程碑 5 的迁移（009～012）先撤：新表、agent_turns 的新列和索引；requests 去掉 schedule_request，processes 去掉 'dot'。
       for (const t of ["scheduled_tasks", "api_tokens", "api_token_usage", "platform_state"]) db.exec(`DROP TABLE ${t}`);
       for (const t of M14_TABLES) db.exec(`DROP TABLE ${t}`);
@@ -128,6 +148,8 @@ function downgradeToM3(dataDir: string): void {
     expect(db.get<{ sql: string }>("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'requests'")!.sql).not.toContain("workflow_approval");
     expect(db.all("SELECT name FROM sqlite_master WHERE name IN ('scheduled_tasks', 'api_tokens', 'api_token_usage', 'platform_state')")).toEqual([]);
     for (const table of M14_TABLES) expect(db.get("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?", table)).toBeUndefined();
+    expect(db.get("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'machines'")).toBeUndefined();
+    for (const table of ["projects", "workspaces", "agents", "processes"]) expect(columns(db, table), table).not.toContain("machine_id");
     for (const type of M14_EVENT_TYPES) expect(db.get<{ n: number }>("SELECT COUNT(*) AS n FROM events WHERE event_type = ?", type)?.n).toBe(0);
     for (const [type, keys] of M14_EVENT_KEYS) for (const row of db.all<{ payload_json: string }>("SELECT payload_json FROM events WHERE event_type = ?", type)) {
       const payload = JSON.parse(row.payload_json) as Record<string, unknown>;
@@ -210,9 +232,9 @@ test("场景 104：里程碑 3 的老事件重放成 rt:codex、Codex 的能力�
   sc = next;
   await sc.settle();
 
-  // 迁移 007～014 跑过、读模型按事件重建了（投影版本是现在的）。
+  // 迁移 007～015 跑过、读模型按事件重建了（投影版本是现在的）。
   const raw = sc.app.db;
-  expect(raw.all<{ version: number }>("SELECT version FROM schema_migrations ORDER BY version").map((r) => Number(r.version))).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]);
+  expect(raw.all<{ version: number }>("SELECT version FROM schema_migrations ORDER BY version").map((r) => Number(r.version))).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]);
   expect(projectionMeta(raw)?.schemaVersion).toBe(PROJECTION_SCHEMA_VERSION);
 
   // ---- 老 Agent 投影成 rt:codex、Codex 的能力常量 ----

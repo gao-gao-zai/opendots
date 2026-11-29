@@ -119,6 +119,37 @@ describe("插话合并", () => {
   });
 });
 
+describe("SqliteEffectStore：机器连不上（m7-spec 4.8）", () => {
+  it("requeue 带 refundAttempt 时退回这次认领的尝试，不低于 0", () => {
+    const h = seeded();
+    h.add("eff:a");
+    h.store.claim("eff:a", T0);
+    h.store.requeue("eff:a", T1, "machine down", T0, { refundAttempt: true });
+    expect(h.store.get("eff:a")).toMatchObject({ status: "pending", attemptCount: 0, availableAt: T1, lastError: "machine down" });
+    h.store.claim("eff:a", T0);
+    h.store.requeue("eff:a", T1, "boom", T0);
+    expect(h.store.get("eff:a")).toMatchObject({ attemptCount: 1 });
+    h.db.exec("UPDATE effects SET status = 'running', attempt_count = 0 WHERE effect_id = 'eff:a'");
+    h.store.requeue("eff:a", T1, "x", T0, { refundAttempt: true });
+    expect(h.store.get("eff:a")).toMatchObject({ status: "pending", attemptCount: 0 });
+  });
+
+  it("bringForward 只提前还在 pending、时间更晚的", () => {
+    const h = seeded();
+    const T2 = "2026-01-01T00:10:00.000Z";
+    h.store.insert({ effectId: "eff:later", commandId: "cmd:x", queueKey: "machine:mch_1", body, availableAt: T2, createdAt: T0 });
+    h.store.insert({ effectId: "eff:due", commandId: "cmd:x", queueKey: "machine:mch_1", body, availableAt: T0, createdAt: T0 });
+    h.store.insert({ effectId: "eff:run", commandId: "cmd:x", queueKey: "machine:mch_1", body, availableAt: T2, createdAt: T0 });
+    h.store.claim("eff:run", T0);
+    expect(h.store.bringForward("eff:later", T1, T1)).toBe(true);
+    expect(h.store.get("eff:later")).toMatchObject({ availableAt: T1, updatedAt: T1 });
+    expect(h.store.bringForward("eff:due", T1, T1)).toBe(false);
+    expect(h.store.get("eff:due")?.availableAt).toBe(T0);
+    expect(h.store.bringForward("eff:run", T1, T1)).toBe(false);
+    expect(h.store.get("eff:run")?.availableAt).toBe(T2);
+  });
+});
+
 describe("defaultBackoff", () => {
   it("1、2、4 秒……最多 60 秒", () => {
     expect([1, 2, 3, 4, 6, 7, 20].map(defaultBackoff)).toEqual([1000, 2000, 4000, 8000, 32000, 60000, 60000]);

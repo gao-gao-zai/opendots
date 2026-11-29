@@ -238,6 +238,15 @@ importers:
         specifier: workspace:*
         version: link:../contracts
 
+  packages/remote-helper:
+    dependencies:
+      '@opendots/server':
+        specifier: workspace:*
+        version: link:../server
+      zod:
+        specifier: 4.6.7
+        version: 4.6.7
+
   packages/server:
     dependencies:
       '@earendil-works/pi-agent-core':
@@ -276,6 +285,9 @@ importers:
       '@opendots/core':
         specifier: workspace:*
         version: link:../core
+      '@opendots/remote-helper':
+        specifier: workspace:*
+        version: link:../remote-helper
       hono:
         specifier: 4.13.18
         version: 4.13.18
@@ -325,6 +337,9 @@ importers:
       '@opendots/core':
         specifier: workspace:*
         version: link:../core
+      '@opendots/remote-helper':
+        specifier: workspace:*
+        version: link:../remote-helper
       '@opendots/server':
         specifier: workspace:*
         version: link:../server

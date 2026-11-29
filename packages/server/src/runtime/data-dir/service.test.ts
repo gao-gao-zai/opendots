@@ -11,6 +11,10 @@ import { createOpenDots, type OpenDots, type RestartRequest } from "../../app.ts
 import { createProcessManager } from "../../process/index.ts";
 import { assertStartable, readMovedTo, readPointer } from "./location.ts";
 import { readRecord } from "./records.ts";
+import type { EventBody } from "@opendots/contracts";
+import { appendEvent } from "../../store/event-log.ts";
+import { fx } from "../../store/fixtures.ts";
+import { Projector } from "../../store/projector.ts";
 import type { DataDirContext } from "./service.ts";
 
 const QUIET = { info() {}, warn() {}, error() {} };
@@ -472,5 +476,35 @@ describe("手动搬的、复制的（10.6）", { timeout: 30_000 }, () => {
     expect(st?.moveId).toMatch(/^mov_/);
     // 旧目录不在了：不用拒绝读取
     expect(b.dataDirService.denyReadExtra()).toEqual([]);
+  });
+});
+
+describe("服务器上的工作区（m7-spec 12.5）", { timeout: 30_000 }, () => {
+  it("搬家不复制、不核对、不 repair 服务器上的 worktree，哪怕路径和本机的数据目录同名；读模型里的路径不改", async () => {
+    const e = env();
+    const A = join(e.root, "a");
+    const B = join(e.root, "b");
+    const a0 = makeApp(e, A);
+    await a0.start();
+    // 服务器上的项目和 worktree 工作区：路径碰巧在本机的数据目录下，本机上并没有这个目录
+    const remotePath = join(A, "worktrees", "prj_r", "ws_r");
+    const bodies: EventBody[] = [
+      { type: "machine.updated", payload: fx.machine() },
+      { type: "project.created", payload: fx.project({ id: "prj_r", rootPath: "/srv/repo", machineId: "mch_1" }) },
+      { type: "workspace.updated", payload: fx.workspace({ id: "ws_r", projectId: "prj_r", kind: "worktree", status: "ready", path: remotePath, machineId: "mch_1" }) },
+    ];
+    const projector = new Projector(a0.db);
+    a0.db.tx(() => {
+      bodies.forEach((body, i) => projector.apply(appendEvent(a0.db, { eventId: `evt_k2_${i}`, commandId: `cmd_k2_${i}`, occurredAt: "2026-11-29T00:00:00.000Z", body })));
+    });
+    expect(existsSync(remotePath)).toBe(false);
+    await a0.stop();
+
+    const { a, req } = await relocateViaHttp(e, A, B);
+    const b = await restartInto(e, a, req);
+    await b.start();
+    expect(b.store.get("workspaces", "ws_r")?.path).toBe(remotePath);
+    expect(b.store.get("workspaces", "ws_r")?.status).toBe("ready");
+    expect(b.store.find("notifications", {}).map((n) => n.kind)).not.toContain("workspace_repair_failed");
   });
 });

@@ -52,6 +52,7 @@ export function addProject(host: FakeHost, f: Partial<Project> & { id: string })
   host.mutate((d) => {
     out = d.put("projects", {
       name: f.id,
+      machineId: null,
       rootPath: `/tmp/opendots-e2/${f.id}`,
       defaultBranch: "main",
       description: "",
@@ -70,6 +71,7 @@ export function addWorkspace(host: FakeHost, f: Partial<Workspace> & { id: strin
   let out!: Workspace;
   host.mutate((d) => {
     out = d.put("workspaces", {
+      machineId: null,
       path: `/tmp/opendots-e2/${f.id}`,
       kind: "project_root",
       status: "ready",

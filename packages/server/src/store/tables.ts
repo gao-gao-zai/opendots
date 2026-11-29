@@ -105,6 +105,19 @@ const dotMessages: TableSpec = (() => {
   };
 })();
 
+/**
+ * 里程碑 7（015_machines.sql，m7-spec 12.5）：实体在哪台机器上。列里本机写空串（UNIQUE (machine_id, root_path) 要它不是 NULL），
+ * 实体里本机是 null；筛选按 NULLIF 换回 null，和内存读模型的语义一样（machineId: null 找本机的）。
+ */
+function withMachine(spec: TableSpec): TableSpec {
+  spec.columns.machine_id = (e) => {
+    const v = e.machineId;
+    return typeof v === "string" ? v : "";
+  };
+  spec.fields.machineId = "NULLIF(t.machine_id, '')";
+  return spec;
+}
+
 const dotSessions: TableSpec = (() => {
   const spec = payloadTable("dotSessions", "dot_sessions", "dot_session_id", {
     dot_id: "dotId",
@@ -119,18 +132,20 @@ const dotSessions: TableSpec = (() => {
 })();
 
 export const TABLES: { [C in Collection]: TableSpec } = {
-  projects: payloadTable("projects", "projects", "project_id", { root_path: "rootPath", updated_at: "updatedAt" }),
+  projects: withMachine(payloadTable("projects", "projects", "project_id", { root_path: "rootPath", updated_at: "updatedAt" })),
   commandConfigs: payloadTable("commandConfigs", "command_configs", "command_config_id", {
     project_id: "projectId",
     kind: "kind",
     status: "status",
   }),
-  workspaces: payloadTable("workspaces", "workspaces", "workspace_id", {
-    project_id: "projectId",
-    path: "path",
-    kind: "kind",
-    status: "status",
-  }),
+  workspaces: withMachine(
+    payloadTable("workspaces", "workspaces", "workspace_id", {
+      project_id: "projectId",
+      path: "path",
+      kind: "kind",
+      status: "status",
+    }),
+  ),
   dots: (() => {
     const spec = payloadTable("dots", "dots", "dot_id", {
       status: "status",
@@ -175,7 +190,7 @@ export const TABLES: { [C in Collection]: TableSpec } = {
     created_at: "createdAt",
     based_on_work_order_id: "basedOnWorkOrderId",
   }),
-  agents: payloadTable("agents", "agents", "agent_id", {
+  agents: withMachine(payloadTable("agents", "agents", "agent_id", {
     dot_id: "dotId",
     work_order_id: "workOrderId",
     workspace_id: "workspaceId",
@@ -193,7 +208,7 @@ export const TABLES: { [C in Collection]: TableSpec } = {
     capabilities: "capabilities",
     state_dir: "stateDir",
     cost_usd: "costUsd",
-  }),
+  })),
   agentTurns: (() => {
     const spec = payloadTable("agentTurns", "agent_turns", "turn_id", {
       agent_id: "agentId",
@@ -295,7 +310,7 @@ export const TABLES: { [C in Collection]: TableSpec } = {
     spec.fields["usage.costUsd"] = "t.cost_usd";
     return spec;
   })(),
-  processes: payloadTable("processes", "processes", "process_id", {
+  processes: withMachine(payloadTable("processes", "processes", "process_id", {
     owner_kind: "ownerKind",
     owner_id: "ownerId",
     agent_id: "agentId",
@@ -306,7 +321,7 @@ export const TABLES: { [C in Collection]: TableSpec } = {
     container: "container",
     status: "status",
     updated_at: "updatedAt",
-  }),
+  })),
   // ---- 里程碑 3（006_memory_compaction.sql） ----
   memories: payloadTable("memories", "memories", "memory_id", {
     dot_id: "dotId",
@@ -365,7 +380,7 @@ export const TABLES: { [C in Collection]: TableSpec } = {
       updated_at: "updatedAt",
     });
     spec.columns.state = (e) => sqlValue((e.status as { state?: unknown } | null | undefined)?.state ?? "unknown");
-    return spec;
+    return withMachine(spec);
   })(),
   // ---- 里程碑 5（010_budget_schedules.sql、011_api_tokens.sql） ----
   apiTokens: payloadTable("apiTokens", "api_tokens", "token_id", {
@@ -391,6 +406,8 @@ export const TABLES: { [C in Collection]: TableSpec } = {
     workflow_id: "workflowId", dot_id: "dotId", revision: "revision", operation_id: "operationId", kind: "kind", version: "version",
     source_agent_id: "sourceAgentId", source_turn_id: "sourceTurnId", created_at: "createdAt",
   }),
+  // ---- 里程碑 7（015_machines.sql） ----
+  machines: payloadTable("machines", "machines", "machine_id", { name: "name", updated_at: "updatedAt" }),
 };
 
 /** 投影写入的所有读模型表（重建时清空，D-129）。web_sessions、api_token_usage 不是投影，不在这里。 */

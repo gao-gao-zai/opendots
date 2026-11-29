@@ -101,6 +101,20 @@ export const EffectBody = z.discriminatedUnion("type", [
   eff("runtime.probe", z.object({ runtimeId: S })),
   /** 安装一个条目要的东西（SDK、dsh、注册表的包）。执行器把结果作为 runtime.install_result 命令提交。 */
   eff("runtime.install", z.object({ runtimeId: S, confirmNoChecksum: z.boolean().default(false) })),
+  // ---- 里程碑 7（m7-spec 12.2、4.8）：机器的动作，连接管理（S/remote/）执行，队列键 machine:<机器编号>。 ----
+  // 结果不在动作结果里，由连接管理另提交平台内部的命令（machine.host_key_result、machine.facts、machine.link），照 runtime.probe。
+  /**
+   * 探测：host_key 是用一个不登录的 ssh 拿主机指纹（2.1 第 3 步、14.2），结果走 machine.host_key_result；
+   * facts 是经连着的助手重新探测（2.3 的"重新检测"，facts.refresh），结果走 machine.facts。
+   */
+  eff("machine.probe", z.object({ machineId: S, what: z.enum(["host_key", "facts"]) })),
+  /**
+   * 连接（4.7）：connect 马上试、重置退避；disconnect 断开、不再自动重连（机器删了、停用了也是它）；
+   * reconnect 断开后马上重连（确认了新身份，3.5）。机器记录已经不在时也照样执行（断开）。
+   */
+  eff("machine.connect", z.object({ machineId: S, action: z.enum(["connect", "disconnect", "reconnect"]) })),
+  /** 让服务器用自己的 npm 装 Claude Agent SDK（8.2），进度经 EVT 显示在网页上。 */
+  eff("machine.install_sdk", z.object({ machineId: S })),
 ]);
 export type EffectBody = z.infer<typeof EffectBody>;
 export type EffectType = EffectBody["type"];
@@ -123,9 +137,38 @@ export function isProcessBound(type: EffectType): boolean {
   return PROCESS_BOUND_EFFECTS.includes(type);
 }
 
+// ---------- 按机器排队（m7-spec 4.8、12.2） ----------
+
+/** 远端动作的排队键前缀：一台机器一个队列，一台卡住不挡别的。 */
+export const MACHINE_QUEUE_PREFIX = "machine:";
+
+/**
+ * 排在 `machine:<机器编号>` 队列里的动作（m7-spec 12.2）。payload 必须带 machineId。
+ * 这里用字符串列：这几种动作由 K3、C2、L1 加进 EffectBody，加进来时只要 payload 带 machineId 就自动按机器排队。
+ */
+export const MACHINE_QUEUED_EFFECT_TYPES: readonly string[] = ["machine.probe", "machine.connect", "machine.install_sdk", "project.clone"];
+
+/** 一台机器的排队键。 */
+export function machineQueueKey(machineId: string): string {
+  if (!machineId || machineId.includes(":")) throw new Error(`机器编号不合格：${machineId}`);
+  return `${MACHINE_QUEUE_PREFIX}${machineId}`;
+}
+
+/** 排队键是 `machine:<机器编号>` 时返回机器编号，否则 null。 */
+export function machineIdOfQueueKey(queueKey: string): string | null {
+  if (!queueKey.startsWith(MACHINE_QUEUE_PREFIX)) return null;
+  const id = queueKey.slice(MACHINE_QUEUE_PREFIX.length);
+  return id && !id.includes(":") ? id : null;
+}
+
 /** 排队键（5.5、5.7）。 */
 export function effectQueueKey(body: EffectBody, effectId: string): string {
   const p = body.payload as Record<string, unknown>;
+  if (MACHINE_QUEUED_EFFECT_TYPES.includes(body.type)) {
+    // 没带机器编号就是写错了：不能悄悄排进 "machine:undefined" 或别的队列。
+    if (typeof p.machineId !== "string") throw new Error(`${body.type} 缺 machineId，排不了队`);
+    return machineQueueKey(p.machineId);
+  }
   switch (body.type) {
     case "workflow.capture_artifact":
       return `workflow:${String(p.workflowId)}`;
@@ -158,6 +201,10 @@ export function effectQueueKey(body: EffectBody, effectId: string): string {
     case "runtime.probe":
     case "runtime.install":
       return `runtime:${String(p.runtimeId)}`;
+    case "machine.probe":
+    case "machine.connect":
+    case "machine.install_sdk":
+      return `machine:${String(p.machineId)}`;
     default:
       return `agent:${String(p.agentId)}`;
   }
@@ -290,6 +337,9 @@ export const EffectResults = {
   "dot.compact": z.object({}),
   "runtime.probe": z.object({}),
   "runtime.install": z.object({}),
+  "machine.probe": z.object({}),
+  "machine.connect": z.object({}),
+  "machine.install_sdk": z.object({}),
   /** 处理函数永不抛错（m2-spec 4.1 第 4 条）：完成带结果；失败、停下带部分结果（可能为 null）。 */
   "info.run": z.discriminatedUnion("status", [
     z.object({ status: z.literal("completed"), result: InfoResult, usage: InfoUsage, mcpChanged: z.array(InfoMcpChange).optional() }),

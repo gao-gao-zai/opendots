@@ -126,11 +126,12 @@ async function firstExisting(files: readonly string[]): Promise<string | null> {
   return null;
 }
 
-export function createWindowsBackend(opts: WindowsBackendOptions): Backend {
+/**
+ * 拿 odjob.exe 的路径：给了预编译好的就用它，不给就在数据目录里编译一次（同一个 provider 只编一次，失败了下次再试）。
+ * 进程后端和 ssh（m7-spec 14.1：ssh.exe 也放进"关闭即结束"的 Job）共用。
+ */
+export function createOdjobProvider(opts: { dataDir: string; odjobPath?: string; hostEnv?: NodeJS.ProcessEnv }): () => Promise<string> {
   const hostEnv = opts.hostEnv ?? process.env;
-  const K = instanceKey(opts.dataDir);
-  const logger = opts.logger;
-  const platformJob = jobName(K, "platform");
   let exePromise: Promise<string> | null = null;
 
   const buildOdjob = async (): Promise<string> => {
@@ -171,13 +172,21 @@ export function createWindowsBackend(opts: WindowsBackendOptions): Backend {
       await rm(cs, { force: true }).catch(() => {});
     }
   };
-  const odjob = () => {
+  return () => {
     exePromise ??= buildOdjob().catch((e) => {
       exePromise = null;
       throw e;
     });
     return exePromise;
   };
+}
+
+export function createWindowsBackend(opts: WindowsBackendOptions): Backend {
+  const hostEnv = opts.hostEnv ?? process.env;
+  const K = instanceKey(opts.dataDir);
+  const logger = opts.logger;
+  const platformJob = jobName(K, "platform");
+  const odjob = createOdjobProvider(opts);
 
   const killJob = async (name: string, root?: { pid: number; createdAt: string }): Promise<void> => {
     const exe = await odjob();

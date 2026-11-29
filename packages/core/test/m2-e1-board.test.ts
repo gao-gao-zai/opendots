@@ -39,6 +39,7 @@ class World {
       id,
       name: `名字 ${id}`,
       charter: "职责",
+      hostMachineIds: [],
       model: { provider: "faux", modelId: "m", reasoning: null, baseUrl: null, apiKeySecret: null, contextWindow: null },
       projectIds: [],
       skillIds: [],

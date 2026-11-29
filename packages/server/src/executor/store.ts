@@ -12,10 +12,20 @@ export interface EffectStore {
   get(effectId: string): EffectRecord | null;
   /** pending → running，attempt_count 加一，返回更新后的记录；已经不是 pending 的返回 null。 */
   claim(effectId: string, now: string): EffectRecord | null;
-  /** running → pending：退避重试，或者重启后重新排队。 */
-  requeue(effectId: string, availableAt: string, lastError: string | null, now: string): void;
+  /**
+   * running → pending：退避重试，或者重启后重新排队。refundAttempt：退回 claim 时加的那次尝试
+   * （机器连不上，m7-spec 4.8：不算尝试次数）。
+   */
+  requeue(effectId: string, availableAt: string, lastError: string | null, now: string, opts?: RequeueOptions): void;
+  /** 还在 pending、availableAt 晚于 availableAt 的提到 availableAt（机器连上，m7-spec 4.8）。返回改了没有。 */
+  bringForward(effectId: string, availableAt: string, now: string): boolean;
   /** pending / running → 结束。已经结束的（比如被总线取消）不动。 */
   finish(effectId: string, status: EffectFinalStatus, lastError: string | null, now: string): void;
+}
+
+export interface RequeueOptions {
+  /** 退回这次认领加的尝试次数（不低于 0）。 */
+  refundAttempt?: boolean;
 }
 
 /** 总线插入一条动作时的字段（5.1 的事务里写入）。 */
@@ -107,10 +117,18 @@ export class SqliteEffectStore implements EffectStore {
     return Number(res.changes) === 1 ? this.get(effectId) : null;
   }
 
-  requeue(effectId: string, availableAt: string, lastError: string | null, now: string): void {
+  requeue(effectId: string, availableAt: string, lastError: string | null, now: string, opts: RequeueOptions = {}): void {
+    const refund = opts.refundAttempt ? 1 : 0;
     this.stmt(
-      "UPDATE effects SET status = 'pending', available_at = ?, last_error = ?, updated_at = ? WHERE effect_id = ? AND status = 'running'",
-    ).run(availableAt, lastError, now, effectId);
+      "UPDATE effects SET status = 'pending', attempt_count = MAX(attempt_count - ?, 0), available_at = ?, last_error = ?, updated_at = ? WHERE effect_id = ? AND status = 'running'",
+    ).run(refund, availableAt, lastError, now, effectId);
+  }
+
+  bringForward(effectId: string, availableAt: string, now: string): boolean {
+    const res = this.stmt(
+      "UPDATE effects SET available_at = ?, updated_at = ? WHERE effect_id = ? AND status = 'pending' AND available_at > ?",
+    ).run(availableAt, now, effectId, availableAt);
+    return Number(res.changes) === 1;
   }
 
   finish(effectId: string, status: EffectFinalStatus, lastError: string | null, now: string): void {

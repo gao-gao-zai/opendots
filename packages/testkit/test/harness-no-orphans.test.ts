@@ -110,6 +110,7 @@ function hangingToolCheck(): NonNullable<OpenDotsOptions["dotBrains"]> {
       bundledModels: async () => JSON.stringify({ models: [{ slug: "gpt-5.5", display_name: "GPT-5.5", shell_type: "local", tool_mode: "default" }] }),
       runToolCheck: async (o) => {
         await o.processes.spawn({
+          machine: { kind: "local" },
           owner: { kind: "runtime", id: CODEX_RUNTIME_ID },
           agentId: null,
           generation: 0,

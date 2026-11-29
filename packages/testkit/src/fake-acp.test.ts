@@ -154,7 +154,7 @@ describe("FakeAcp", () => {
     const pm = childProcesses();
     const fake = new FakeAcp({ driverDeps: { checkReport: async () => ({ ok: true }) } });
     const wrapped = fake.wrap(pm, dshRuntime());
-    const child = await wrapped.spawn({ owner: { kind: "agent", id: "agt_9" }, agentId: "agt_9", generation: 1, command: "dsh", args: [], cwd: dir, env: {} });
+    const child = await wrapped.spawn({ machine: { kind: "local" }, owner: { kind: "agent", id: "agt_9" }, agentId: "agt_9", generation: 1, command: "dsh", args: [], cwd: dir, env: {} });
     await wrapped.terminate(child.processId, "stop");
     expect(await child.exited).toEqual({ code: null, signal: "SIGTERM" });
     expect(fake.terminated).toEqual([{ processId: child.processId, reason: "stop" }]);

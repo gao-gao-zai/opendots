@@ -42,7 +42,7 @@ export async function setup(opts: { driver?: FakeBrainDriver; deps?: Partial<Ext
     ids: host.ids,
     randomBytes: (n) => new Uint8Array(n).fill(++bytes),
     driver: (kind) => (kind === driver.kind ? driver : null),
-    tools: { workspaceRead: async () => "", docDiff: async () => "", readTextFile: async () => "" },
+    tools: { workspaceRead: async () => "", docDiff: async () => ({ text: "", nextOffset: null }), readTextFile: async () => "" },
     mcp: {
       url: () => "http://127.0.0.1:7999/dot-mcp",
       issue: (b) => {

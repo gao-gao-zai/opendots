@@ -266,6 +266,7 @@ export class AgentSupervisor {
   private async open(agentId: string, generation: number, resume: string | null, sessionId?: string): Promise<Live> {
     const { a, cwd, writeRoots, hostTmpDir, environmentGeneration } = await this.agentAndCwd(agentId);
     if (a.generation !== generation) throw new EffectFatalError("config_mismatch", "Agent 进程代数已变化，未启动旧效果");
+    this.rejectRemoteWorkflow(a);
     if (resume && environmentGeneration !== undefined && a.nativeThreadEnvironmentGeneration !== environmentGeneration) throw new EffectFatalError("no_session", "原生线程属于其他工作环境，请新开会话");
     if (environmentGeneration !== undefined) this.verifyHostCurrent(agentId, generation, environmentGeneration);
     const workflowInput = await workflowInputForAgent(this.deps.store, this.deps.paths, a, this.deps.clock.now());
@@ -458,12 +459,26 @@ export class AgentSupervisor {
   private async workflowText(agentId: string, text: string): Promise<string> {
     const a = this.deps.store.get("agents", agentId);
     if (!a) throw new EffectFatalError("no_session", "Agent 进程不在");
+    this.rejectRemoteWorkflow(a);
     const input = await workflowInputForAgent(this.deps.store, this.deps.paths, a, this.deps.clock.now());
     if (a.workspaceId) {
       const workspace = this.deps.store.get("workspaces", a.workspaceId);
       if (workspace) await this.verifyWorkflowWorkspace(a, workspace.path);
     }
     return input ? `${input.instructions}\n\n${text}` : text;
+  }
+
+  /**
+   * 里程碑 7（m7-spec 1.2，第 20 节第 4 题）：工作流这一版不用在服务器上的项目上（每一步的 git 和文件操作都按本机做）。
+   * core 已经拒绝远端的 workflow.propose、workflow.advance；带着 workflowId 的远端 Agent 开会话、发消息时这里兜底。
+   */
+  private rejectRemoteWorkflow(a: Agent): void {
+    if (!a.workflowId) return;
+    const ws = a.workspaceId ? this.deps.store.get("workspaces", a.workspaceId) : null;
+    const project = ws ? this.deps.store.get("projects", ws.projectId) : null;
+    if (a.machineId != null || ws?.machineId != null || project?.machineId != null) {
+      throw new EffectFatalError("config_mismatch", "工作流这一版还不能用在服务器上的项目上");
+    }
   }
 
   private async verifyWorkflowWorkspace(agent: Agent, cwd: string): Promise<void> {

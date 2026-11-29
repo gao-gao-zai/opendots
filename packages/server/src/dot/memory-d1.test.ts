@@ -85,7 +85,7 @@ function ctxOf(host: FakeHost, dotId: string, role: "specialist" | "chief" = "sp
     nonce: "n0nce",
     nowMs: host.clock.nowMs(),
     workspaceRead: async () => "",
-    docDiff: async () => "",
+    docDiff: async () => ({ text: "", nextOffset: null }),
     readTextFile: async () => "",
   };
 }

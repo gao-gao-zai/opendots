@@ -21,7 +21,7 @@ import {
 
 describe("工具集版本（m3-spec 5.1，C9）", () => {
   it("当前是第 6 版；能接活、能被接管的最低是第 2 版", () => {
-    expect(TOOLSET_VERSION).toBe(7);
+    expect(TOOLSET_VERSION).toBe(8);
     expect(DOT_WORK_MIN_TOOLSET).toBe(2);
   });
 

@@ -717,7 +717,20 @@ export function markUnconfirmedHostCommands(d: Draft, a: Agent): void {
 
 // ---------- 进程意外退出（4.8） ----------
 
-export function onUnexpectedExit(d: Draft, agentId: string): void {
+/** 进程没了的说法：本机进程意外退出用默认的；和服务器的连接断了换成 4.6 那段话（m7-spec 4.6、2.6）。 */
+export interface ExitWording {
+  /** Agent.failReason、这一轮 failure.message。 */
+  failReason: string;
+  /** 告诉 Dot 的那段话（后面照样拼上没送到的插话、这一轮交过的汇报）。 */
+  dotText: string;
+}
+
+const LOCAL_EXIT: ExitWording = {
+  failReason: "Agent 进程意外退出",
+  dotText: "Agent 进程意外退出，已转为 failed。会话以后可以恢复：给它发消息即可。",
+};
+
+export function onUnexpectedExit(d: Draft, agentId: string, wording: ExitWording = LOCAL_EXIT): void {
   const a = must(d, "agents", agentId);
   markUnconfirmedHostCommands(d, a);
   const source = a.currentTurnId ? d.get("agentTurns", a.currentTurnId) : null;
@@ -734,7 +747,7 @@ export function onUnexpectedExit(d: Draft, agentId: string): void {
           ...turn,
           status: "failed",
           completedAt: d.now,
-          failure: { kind: "other", message: "Agent 进程意外退出" },
+          failure: { kind: "other", message: wording.failReason },
           ...(lost.length > 0 ? { queuedSteers: [] } : {}),
         });
         // 规则检查（m2-spec 5.4）：这一轮不经过 ingest 的 turn.terminal，这里照样计入同一个错误反复出现、连续失败的轮次，
@@ -748,10 +761,10 @@ export function onUnexpectedExit(d: Draft, agentId: string): void {
           payload: { agentId: a.id, workspaceId: a.workspaceId, turnId: turn.id, turnOrdinal: turn.ordinal, marker: "stop" },
         });
       }
-      const next = setAgent(d, a.id, { status: "failed", failReason: "Agent 进程意外退出", sessionLoaded: false, ...(a.executionKind === "host" ? { briefSent: true, pendingIntent: null } : {}) });
+      const next = setAgent(d, a.id, { status: "failed", failReason: wording.failReason, sessionLoaded: false, ...(a.executionKind === "host" ? { briefSent: true, pendingIntent: null } : {}) });
       const report = turn?.report ? `\n这一轮交过汇报：\n${formatReport(turn.report, turn.reportFile)}` : "";
       const steers = lost.length > 0 ? `\n这些插话进了 Agent 的队列、还没被处理，没有送到：\n${lost.map((m) => `- ${clip(m.text, 300)}`).join("\n")}` : "";
-      deliverToAgentDot(d, next, "agent_error", "platform", `Agent 进程意外退出，已转为 failed。会话以后可以恢复：给它发消息即可。${steers}${report}`);
+      deliverToAgentDot(d, next, "agent_error", "platform", `${wording.dotText}${steers}${report}`);
       return;
     }
     case "finishing": {
@@ -770,6 +783,72 @@ export function onUnexpectedExit(d: Draft, agentId: string): void {
     default:
       releaseLiveRequests(d, a.id, "Agent 进程已退出");
       setAgent(d, a.id, { sessionLoaded: false });
+  }
+}
+
+// ---------- 和服务器的连接断了（m7-spec 4.6 第 2 条） ----------
+
+/** 断线时 Agent 落到了哪一类（machine.link 拿来写通知的数量）。 */
+export type MachineLostOutcome = "stopped" | "stopping" | "idle" | "untouched";
+
+/**
+ * 和服务器的连接断了（m7-spec 4.6 第 2 条、2.6）：不管什么状态，先把 sessionLoaded 置成 false，再按状态处理。
+ * - starting、running、waiting：照 onUnexpectedExit，原因换成 4.6 那段话；
+ * - finishing：不等收尾，直接记失败、放出名额，告诉 Dot（带上这一轮交过的汇报）；已经排着的检查点照旧排着（4.6 第 5 条推迟），
+ *   结果回来时 Agent 已不在收尾，results.ts 只记下提交；
+ * - stopping：照现有分支，等重连确认（machine.cleaned 之后的 process.exited）后到 stopped；
+ * - 空闲的：只改 sessionLoaded，告诉 Dot 下次发消息时重开。
+ * 进程记录不改（4.6 第 3 条），写锁照旧不放。
+ */
+export function onMachineLost(d: Draft, agentId: string, machineName: string): MachineLostOutcome {
+  const a0 = must(d, "agents", agentId);
+  const wasLoaded = a0.sessionLoaded;
+  const a = a0.sessionLoaded ? setAgent(d, a0.id, { sessionLoaded: false }) : a0;
+  switch (a.status) {
+    case "starting":
+    case "running":
+    case "waiting": {
+      const why = `和服务器 ${machineName} 的连接断了，Agent 已停下。服务器上的进程要等重新连上后才能确认已清掉，这之前工作区的写锁不放。`;
+      onUnexpectedExit(d, a.id, { failReason: why, dotText: `${why}会话以后可以恢复：重新连上后给它发消息即可。` });
+      return "stopped";
+    }
+    case "finishing": {
+      markUnconfirmedHostCommands(d, a);
+      releaseLiveRequests(d, a.id, "和服务器的连接断了");
+      const turn = a.finishing ? d.get("agentTurns", a.finishing.turnId) : a.currentTurnId ? d.get("agentTurns", a.currentTurnId) : null;
+      if (turn) workflowTurnFinished(d, a, turn, false);
+      const why = `和服务器 ${machineName} 的连接断了，收尾没做完`;
+      const next = setAgent(d, a.id, {
+        status: "failed",
+        failReason: why,
+        finishing: null,
+        ...(a.executionKind === "host" ? { briefSent: true, pendingIntent: null } : {}),
+      });
+      const report = turn?.report ? `\n这一轮交过汇报：\n${formatReport(turn.report, turn.reportFile)}` : "\n这一轮没有交汇报。";
+      deliverToAgentDot(
+        d,
+        next,
+        "agent_error",
+        "platform",
+        `${why}，Agent 已转为 failed，项目检查的结果不再等。服务器上的进程要等重新连上后才能确认已清掉，这之前工作区的写锁不放。${report}`,
+        turn ? { turn: turn.id } : undefined,
+      );
+      return "stopped";
+    }
+    case "stopping":
+      continueStop(d, a.id);
+      return "stopping";
+    default:
+      if (!wasLoaded) return "untouched";
+      releaseLiveRequests(d, a.id, "和服务器的连接断了");
+      deliverToAgentDot(
+        d,
+        a,
+        "platform_notice",
+        "platform",
+        `Agent「${oneLine(a.title, 120)}」（${a.id}）在服务器 ${machineName} 上的会话随连接断了，下次给它发消息时重开。`,
+      );
+      return "idle";
   }
 }
 

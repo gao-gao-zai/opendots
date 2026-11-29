@@ -39,6 +39,8 @@ export const ID_PREFIX = {
   apiToken: "tok",
   scheduledTask: "sch",
   move: "mov",
+  // 里程碑 7（m7-spec 12.1）：登记的 SSH 服务器。
+  machine: "mch",
 } as const;
 export type IdKind = keyof typeof ID_PREFIX;
 
@@ -78,6 +80,7 @@ export const RuntimeId = idSchema("runtime");
 export const ApiTokenId = idSchema("apiToken");
 export const ScheduledTaskId = idSchema("scheduledTask");
 export const MoveId = idSchema("move");
+export const MachineId = idSchema("machine");
 
 // ---------- 外部智能体条目（m4-spec 2.2、2.3） ----------
 

@@ -132,6 +132,9 @@ export function createProcessManager(deps: ProcessManagerDeps): PlatformProcessM
   };
 
   const spawn = async (spec: SpawnSpec): Promise<ManagedChild> => {
+    // 里程碑 7（m7-spec 3.2、12.4）：远端进程要交给 RemoteProcessManager（P1 块），在这之前一律拒绝，
+    // 绝不走下面本机的 resolveArgv、windowsJoin、selectBackend。
+    if (spec.machine.kind !== "local") throw new Error(`本机的进程管理器不起服务器上的进程（机器 ${spec.machine.machineId}）`);
     const processId = deps.ids.newId("process");
     const argv = resolveArgv(spec.command, spec.args, spec.env, spec.cwd);
     const commandLine = win ? windowsJoin(argv) : posixJoin(argv);
@@ -193,6 +196,8 @@ export function createProcessManager(deps: ProcessManagerDeps): PlatformProcessM
           startedAtOs: handle.startedAtOs,
           commandLine,
           container: handle.container,
+          // 本机的进程管理器只起本机进程（远端的由 RemoteProcessManager 提交，P1 块）。
+          machineId: null,
         },
       });
     } catch (e) {

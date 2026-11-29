@@ -89,6 +89,8 @@ const SNAPSHOT_EVENT: { [C in Collection]: (isNew: boolean, e: Entities[C]) => E
   modelProfiles: () => "model_profile.updated",
   workflows: () => "workflow.updated",
   workflowArtifacts: () => "workflow_artifact.recorded",
+  // 里程碑 7（m7-spec 12.2）：删除不是快照，处理函数用 d.emit 发 machine.deleted。
+  machines: () => "machine.updated",
 };
 
 function snapshotEvent<C extends Collection>(c: C, isNew: boolean, e: Entities[C]): EventBody {
@@ -298,6 +300,8 @@ export class Draft implements StateView {
     // 里程碑 6（m6-spec 4.7）：全局暂停的标记。
     if (body.type === "platform.paused") this.platformOverride.paused = body.payload;
     if (body.type === "platform.resumed") this.platformOverride.paused = null;
+    // 里程碑 7（m7-spec 3.4）：实例编号只认第一条，和投影一样（memory.ts 的 keepExisting）。
+    if (body.type === "remote.instance_created" && this.platformState("remote_instance") === null) this.platformOverride.remote_instance = body.payload;
     if (body.type === "conflict_check.recorded") {
       for (const x of body.payload.conflicts) this.conflicts.add(`${body.payload.projectId}\0${x.branchA}\0${x.branchB}\0${x.fingerprint}`);
     }

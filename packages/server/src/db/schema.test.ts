@@ -90,6 +90,7 @@ const EXPECTED: Record<string, readonly (string | number)[]> = {
   "dot_compactions.status": CompactionStatus.options,
   // 里程碑 4（007_agent_runtimes.sql）
   "agent_runtimes.kind": RuntimeKind.options,
+  // 里程碑 7（015_machines.sql）加了 machine。
   "agent_runtimes.source": RuntimeSource.options,
   "agent_runtimes.enabled": [0, 1],
   "agent_runtimes.state": RuntimeState.options,

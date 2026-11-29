@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // workspace_read（m1-spec 6.5，D-99）和 agent_read 的 doc_diff（D-107）。只给结构信息和文档，不读源码。
-// 路径一律在工作区内解析，拒绝 `..` 和符号链接跳出。返回的文字由调用方用 source=external 的信封包起来（3.3）。
-import { lstat, readFile, realpath } from "node:fs/promises";
+// 路径一律在工作区内解析，拒绝 `..`、`.git` 和符号链接跳出。返回的文字由调用方用 source=external 的信封包起来（3.3）。
+// 读文档（doc_toc、doc_section、doc_diff 的未跟踪文件）不跟随符号链接、不读硬链接、有大小上限，读前读后核对 dev/ino（m7-spec 7.6、7.2）。
+import { Buffer } from "node:buffer";
+import { constants, type Stats } from "node:fs";
+import { lstat, open, readlink, realpath } from "node:fs/promises";
 import path from "node:path";
 import type { Git, GitRepo } from "../git/git.ts";
 import { DIFF_SAFE, GitError } from "../git/git.ts";
@@ -75,20 +78,34 @@ function cut(text: string, max: number, offset = 0): { text: string; truncated: 
   return { text: slice, truncated: end < chars.length || offset > 0, next: end < chars.length ? end : null };
 }
 
+/** 平台不支持的打开标志取 0（Windows 没有 O_NONBLOCK、O_NOFOLLOW、O_NOCTTY）。 */
+const O_NONBLOCK = (constants as Record<string, number | undefined>).O_NONBLOCK ?? 0;
+const O_NOFOLLOW = (constants as Record<string, number | undefined>).O_NOFOLLOW ?? 0;
+const O_NOCTTY = (constants as Record<string, number | undefined>).O_NOCTTY ?? 0;
+
+/** 路径里有没有 `.git` 这一段（大小写不分：不区分大小写的文件系统上 `.GIT` 就是 `.git`，多拒不少拒）。 */
+const hasGitSeg = (segs: readonly string[]) => segs.some((s) => s.toLowerCase() === ".git");
+
 /**
- * 把调用方给的相对路径解析到工作区里。拒绝绝对路径、`..`、`.git`；按 realpath 核对没有经符号链接跳出。
- * 返回解析后（跟随符号链接之后）的相对路径。allowMissing 时文件可以不存在（比如已删除的文档），只核对父目录。
+ * 把调用方给的相对路径解析到工作区里。拒绝绝对路径、`..`、`.git`；按 realpath 核对没有经符号链接跳出，
+ * 解析后的路径也不能落进 `.git`。
+ * 返回解析后（跟随符号链接之后）的相对路径；lexical 是没跟随符号链接的写法（读文档时按它 O_NOFOLLOW 打开）。
+ * allowMissing 时文件可以不存在（比如已删除的文档），只核对父目录。
  */
-export async function resolveInside(root: string, rel: string, opts: { allowMissing?: boolean } = {}): Promise<{ abs: string; rel: string; exists: boolean }> {
+export async function resolveInside(
+  root: string,
+  rel: string,
+  opts: { allowMissing?: boolean } = {},
+): Promise<{ abs: string; lexical: string; rel: string; exists: boolean }> {
   const r = normalizeRel(rel.replace(/\\/g, "/")).replace(/\/+$/, "");
   if (r === "" || r === ".") {
     const realRoot = await realpath(root);
-    return { abs: realRoot, rel: "", exists: true };
+    return { abs: realRoot, lexical: realRoot, rel: "", exists: true };
   }
   if (path.isAbsolute(rel) || /^[A-Za-z]:/.test(rel)) throw new ReadError("invalid_path", "路径必须是工作区内的相对路径");
   const segs = r.split("/");
   if (segs.includes("..")) throw new ReadError("invalid_path", "路径里不能有 ..");
-  if (segs[0] === ".git") throw new ReadError("invalid_path", "不能读 .git");
+  if (hasGitSeg(segs)) throw new ReadError("invalid_path", "不能读 .git");
   const realRoot = await realpath(root);
   const abs = path.join(realRoot, ...segs);
   const within = (p: string) => p === realRoot || p.startsWith(realRoot + path.sep);
@@ -103,10 +120,69 @@ export async function resolveInside(root: string, rel: string, opts: { allowMiss
       if (parent === null) dir = path.dirname(dir);
     }
     if (parent === null || !within(parent)) throw new ReadError("invalid_path", `路径跳出了工作区：${r}`);
-    return { abs, rel: r, exists: false };
+    if (hasGitSeg(path.relative(realRoot, parent).split(path.sep))) throw new ReadError("invalid_path", `路径经符号链接指向 .git：${r}`);
+    return { abs, lexical: abs, rel: r, exists: false };
   }
   if (!within(real)) throw new ReadError("invalid_path", `路径经符号链接跳出了工作区：${r}`);
-  return { abs: real, rel: path.relative(realRoot, real).split(path.sep).join("/"), exists: true };
+  const realRel = path.relative(realRoot, real).split(path.sep).join("/");
+  if (hasGitSeg(realRel.split("/"))) throw new ReadError("invalid_path", `路径经符号链接指向 .git：${r}`);
+  return { abs: real, lexical: abs, rel: realRel, exists: true };
+}
+
+/**
+ * 安全地读一个工作区里的普通文件（文档）。lexical 是没跟随符号链接的路径，real 是它 realpath 之后的样子。
+ * - lstat：必须是普通文件（符号链接、目录、FIFO、设备都拒绝），nlink 为 1（硬链接可能指向工作区以外），不超过 maxBytes；
+ * - 只读 + O_NOFOLLOW + O_NONBLOCK + O_NOCTTY 打开，fstat 的 dev/ino 和 lstat 一致；Linux 上 /proc/self/fd/N 指向 real；
+ * - 最多读 maxBytes + 1 字节（文件在读的时候变大也不多读）；
+ * - 读完再 lstat 一次，还是同一个文件。
+ * 返回文字（UTF-8，去掉开头的 BOM）。
+ */
+async function readDocFile(lexical: string, real: string, display: string, maxBytes: number): Promise<string> {
+  const st = await lstat(lexical).catch((e: NodeJS.ErrnoException) => {
+    if (e.code === "ENOENT" || e.code === "ENOTDIR") throw new ReadError("not_found", `找不到 ${display}`);
+    throw e;
+  });
+  checkStat(st, display, maxBytes);
+  const fh = await open(lexical, constants.O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_NOCTTY).catch((e: NodeJS.ErrnoException) => {
+    if (e.code === "ELOOP" || e.code === "EMLINK") throw new ReadError("invalid_path", `${display} 在检查之后变成了符号链接，不读`);
+    if (e.code === "ENOENT" || e.code === "ENOTDIR") throw new ReadError("not_found", `找不到 ${display}`);
+    throw e;
+  });
+  try {
+    const fst = await fh.stat();
+    checkStat(fst, display, maxBytes);
+    const same = (x: Stats) => x.dev === st.dev && x.ino === st.ino;
+    if (!same(fst)) throw new ReadError("invalid_path", `${display} 在检查和打开之间被换掉了，不读`);
+    if (process.platform === "linux") {
+      const via = await readlink(`/proc/self/fd/${fh.fd}`).catch(() => null);
+      if (via !== null && via !== real) throw new ReadError("invalid_path", `${display} 在检查和打开之间被换掉了，不读`);
+    }
+    const chunks: Buffer[] = [];
+    let total = 0;
+    for (;;) {
+      // 读满 maxBytes 之后再要 1 个字节：读得到说明超了（文件在读的时候变大也不多读）
+      const want = Math.min(64 * 1024, maxBytes + 1 - total);
+      const b = Buffer.allocUnsafe(want);
+      const { bytesRead } = await fh.read(b, 0, want, null);
+      if (bytesRead === 0) break;
+      chunks.push(b.subarray(0, bytesRead));
+      total += bytesRead;
+      if (total > maxBytes) throw new ReadError("too_large", `${display} 太大（超过 ${maxBytes} 字节）`);
+    }
+    const after = await lstat(lexical).catch(() => null);
+    if (!after || !after.isFile() || after.nlink > 1 || !same(after)) throw new ReadError("invalid_path", `${display} 在读的时候被换掉了，不读`);
+    return Buffer.concat(chunks, total).toString("utf8").replace(/^\uFEFF/, "");
+  } finally {
+    await fh.close().catch(() => {});
+  }
+}
+
+function checkStat(st: Stats, display: string, maxBytes: number): void {
+  if (st.isSymbolicLink()) throw new ReadError("invalid_path", `${display} 是符号链接，不跟随；请直接读它指向的文档`);
+  if (st.isDirectory()) throw new ReadError("bad_request", `${display} 不是文件`);
+  if (!st.isFile()) throw new ReadError("bad_request", `${display} 不是普通文件，不读`);
+  if (st.nlink > 1) throw new ReadError("invalid_path", `${display} 是硬链接（同一个文件还有别的名字），不读：可能链接到工作区以外的文件`);
+  if (st.size > maxBytes) throw new ReadError("too_large", `${display} 太大（${st.size} 字节）`);
 }
 
 /** git 跟踪的文件加上未跟踪、没被忽略的文件（遵守 .gitignore）。 */
@@ -209,10 +285,7 @@ async function readDoc(root: string, rel: string | undefined, docRules: readonly
   if (!isDocPath(requested, docRules) || !isDocPath(r.rel, docRules)) {
     throw new ReadError("not_doc", `${requested} 不是文档，Dot 不读源码。要了解它，请派一个只读的 Agent 去读并交回摘要`);
   }
-  const st = await lstat(r.abs);
-  if (!st.isFile()) throw new ReadError("bad_request", `${requested} 不是文件`);
-  if (st.size > limits.maxDocBytes) throw new ReadError("too_large", `${requested} 太大（${st.size} 字节）`);
-  return { rel: r.rel, text: (await readFile(r.abs, "utf8")).replace(/^\uFEFF/, "") };
+  return { rel: r.rel, text: await readDocFile(r.lexical, r.abs, requested, limits.maxDocBytes) };
 }
 
 export interface WorkspaceReadInput {
@@ -300,33 +373,43 @@ export interface DocDiffInput {
   startCommit: string;
   path: string;
   docRules: readonly string[];
-  /** 分页：从第几个字开始。 */
+  /** 分页：从第几个字（码点）开始，取上一页的 nextOffset。 */
   offset?: number;
   limits?: Partial<ReadLimits>;
 }
 
-/** agent_read 的 doc_diff（D-107）：文档类文件从 Agent 起点到当前工作目录（含未提交的）的 diff。源码一律拒绝。 */
+/**
+ * agent_read 的 doc_diff（D-107）：文档类文件从 Agent 起点到当前工作目录（含未提交的）的 diff。源码一律拒绝。
+ * 一次回一页（diffChars 个码点），nextOffset 是下一页的起点（m7-spec 7.6，和远端的 ws.docDiff 一样按码点数）。
+ * 符号链接不跟随：请求的路径本身是符号链接时拒绝（不然 git diff 和读未跟踪文件都会按它指向的文件来）。
+ */
 export async function docDiff(input: DocDiffInput): Promise<ReadResult> {
   const limits = { ...DEFAULT_READ_LIMITS, ...input.limits };
   const repo = input.git.repo(input.workspacePath);
+  const offset = input.offset ?? 0;
+  if (!Number.isSafeInteger(offset) || offset < 0) return fail("bad_request", "offset 必须是不小于 0 的整数");
   try {
     const requested = normalizeRel(input.path.replace(/\\/g, "/"));
     const r = await resolveInside(input.workspacePath, input.path, { allowMissing: true });
     if (!isDocPath(requested, input.docRules) || !isDocPath(r.rel, input.docRules)) {
       return fail("not_doc", `${requested} 不是文档，不返回源码的 diff；审代码请派审查 Agent`);
     }
+    if (r.exists) {
+      const st = await lstat(r.lexical);
+      if (st.isSymbolicLink()) throw new ReadError("invalid_path", `${requested} 是符号链接，不跟随；请直接看它指向的文档`);
+    }
     const start = await rev(repo, input.startCommit);
     let out = await repo.out(["diff", ...DIFF_SAFE, start, "--", `:(literal)${r.rel}`]);
     if (out === "" && r.exists) {
       const untracked = splitZ(await repo.out(["ls-files", "-z", "--others", "--exclude-standard", "--", `:(literal)${r.rel}`]));
       if (untracked.length > 0) {
-        const text = await readFile(r.abs, "utf8");
+        const text = await readDocFile(r.lexical, r.abs, requested, limits.maxDocBytes);
         const lines = text.replace(/\n$/, "").split("\n");
         out = `--- /dev/null\n+++ b/${r.rel}\n@@ -0,0 +1,${lines.length} @@（新文件，未跟踪）\n${lines.map((l) => `+${l}`).join("\n")}\n`;
       }
     }
     if (out === "") return ok("（没有改动）");
-    const c = cut(out, limits.diffChars, input.offset ?? 0);
+    const c = cut(out, limits.diffChars, offset);
     return ok(c.text, c.truncated, c.next);
   } catch (e) {
     return toError(e);

@@ -4,6 +4,7 @@
 import {
   Account,
   Agent,
+  AgentRuntime,
   AgentTurn,
   DEFAULT_SETTINGS,
   Dot,
@@ -12,10 +13,13 @@ import {
   DotSession,
   DotTurn,
   Item,
+  ManagedProcess,
   Merge,
   Notification,
+  Project,
   Settings,
   WorkOrder,
+  Workspace,
   CODEX_RUNTIME_ID,
   checkRunOn,
   effectiveNetwork,
@@ -50,10 +54,13 @@ export type Projection =
   | { kind: "system"; system: SystemStatus }
   | { kind: "conflicts"; projectId: string; conflicts: { branchA: string; branchB: string; fingerprint: string }[] }
   | { kind: "secret"; name: string; deleted: boolean; ciphertext: string | null; nonce: string | null }
-  /** 从读模型里删掉一个实体（只有 runtime.deleted，m4-spec 13.1）。 */
+  /** 从读模型里删掉一个实体（runtime.deleted、model_profile.deleted；里程碑 7 的 machine.deleted）。 */
   | { kind: "delete"; collection: Collection; id: string }
   /** 平台自己的状态（m5-spec 13.4 的 platform_state 表）：vault.updated、data_dir.updated；里程碑 6 的 platform.paused、platform.resumed。 */
-  | { kind: "platform_state"; key: PlatformStateKey; value: PlatformState[PlatformStateKey] }
+  /**
+   * keepExisting：已经有这一行就不改（里程碑 7 的实例编号 remote_instance，m7-spec 3.4：只认第一条 remote.instance_created）。
+   */
+  | { kind: "platform_state"; key: PlatformStateKey; value: PlatformState[PlatformStateKey]; keepExisting?: true }
   /**
    * 数据目录搬了家（m5-spec 10.6、13.4）：读模型里存绝对路径的字段（contracts 的 ABS_PATH_REWRITE）从 from 换成 to。
    * SQLite 由 server/src/store/path-rewrite.ts 改写（E 块）；内存读模型同样要改（E 块）。
@@ -100,6 +107,8 @@ const EVENT_COLLECTION: Partial<Record<EventBody["type"], Collection>> = {
   "model_profile.updated": "modelProfiles",
   "workflow.updated": "workflows",
   "workflow_artifact.recorded": "workflowArtifacts",
+  // 里程碑 7（m7-spec 12.2）
+  "machine.updated": "machines",
 };
 
 export function projectionOf(e: EventBody): Projection {
@@ -132,6 +141,11 @@ export function projectionOf(e: EventBody): Projection {
       return { kind: "platform_state", key: "paused", value: e.payload };
     case "platform.resumed":
       return { kind: "platform_state", key: "paused", value: null };
+    // 里程碑 7（m7-spec 12.2、3.4）
+    case "machine.deleted":
+      return { kind: "delete", collection: "machines", id: e.payload.id };
+    case "remote.instance_created":
+      return { kind: "platform_state", key: "remote_instance", value: { instanceId: e.payload.instanceId }, keepExisting: true };
     default:
       return { kind: "none" };
   }
@@ -234,6 +248,19 @@ const SKILL_WORKFLOW_FIELDS: Partial<Record<Collection, { schema: ObjectSchema; 
   workOrders: { schema: WorkOrder, keys: ["executionPolicy"] },
 };
 
+/**
+ * 里程碑 7 给已有实体加的字段（m7-spec 12.3、12.5）。写法同 M2_FIELDS：迁移 015 的新列默认空串（本机），
+ * PROJECTION_SCHEMA_VERSION 升到 11，启动时按事件重建读模型；老事件补 machineId: null（本机）、hostMachineIds: []、remote: null。
+ */
+const M7_FIELDS: Partial<Record<Collection, { schema: ObjectSchema; keys: readonly string[] }>> = {
+  projects: { schema: Project, keys: ["machineId"] },
+  workspaces: { schema: Workspace, keys: ["machineId"] },
+  agents: { schema: Agent, keys: ["machineId"] },
+  agentRuntimes: { schema: AgentRuntime, keys: ["machineId", "remote"] },
+  processes: { schema: ManagedProcess, keys: ["machineId"] },
+  dots: { schema: Dot, keys: ["hostMachineIds"] },
+};
+
 /** 默认值要从同一个实体的别的字段推出来的新字段（zod 的默认值做不到）。 */
 const M4_DERIVED: Partial<Record<Collection, Record<string, (row: Record<string, unknown>) => unknown>>> = {
   // 老数据都是 Codex 派的：实际联网照新派的 Agent 一样用 effectiveNetwork 算（m4-spec 3.4、D-259）。
@@ -244,11 +271,11 @@ const M4_DERIVED: Partial<Record<Collection, Record<string, (row: Record<string,
 /** 老事件里的 Agent 都在 Codex 上（m4-spec 13.2）：算实际联网只看种类。 */
 const LEGACY_CODEX: LevelRuntime = { id: CODEX_RUNTIME_ID, kind: "codex", launch: null };
 
-/** 补上里程碑 2～5 的新字段（m2-spec 7.7、m3-spec 2.2、m4-spec 13.2、m5-spec 13.4）。字段都在时原样返回同一个对象。 */
+/** 补上里程碑 2～7 的新字段（m2-spec 7.7、m3-spec 2.2、m4-spec 13.2、m5-spec 13.4、m7-spec 12.5）。字段都在时原样返回同一个对象。 */
 export function upcastEntity<C extends Collection>(c: C, e: Entities[C]): Entities[C] {
   const row = e as Record<string, unknown>;
   let out: Record<string, unknown> | null = null;
-  for (const spec of [M2_FIELDS[c], M3_FIELDS[c], M4_FIELDS[c], M5_FIELDS[c], HOST_FIELDS[c], SKILL_WORKFLOW_FIELDS[c]]) {
+  for (const spec of [M2_FIELDS[c], M3_FIELDS[c], M4_FIELDS[c], M5_FIELDS[c], HOST_FIELDS[c], SKILL_WORKFLOW_FIELDS[c], M7_FIELDS[c]]) {
     if (!spec) continue;
     for (const k of spec.keys) {
       if ((out ?? row)[k] !== undefined) continue;
@@ -401,6 +428,7 @@ export class MemoryState implements StateView {
         this.table(p.collection).delete(p.id);
         break;
       case "platform_state":
+        if (p.keepExisting && this.platform[p.key] !== undefined) break;
         (this.platform as Record<string, unknown>)[p.key] = p.value;
         break;
       case "data_dir_moved":

@@ -149,6 +149,9 @@ export const NOTIFY_TEXT = {
     // 里程碑 6（m6-spec 4.9 第 2 点）
     install_moved: "安装位置变了",
     autostart_repointed: "自启改了指向",
+    // 里程碑 7（m7-spec 2.6、2.7）
+    machine_link: "服务器连接",
+    machine_cleaned: "服务器上的进程已清理",
   } satisfies Record<NotificationKind, string>,
   turnStatus: {
     running: "进行中",
