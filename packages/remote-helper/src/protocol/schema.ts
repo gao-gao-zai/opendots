@@ -234,6 +234,130 @@ export const RPC_ERROR = {
   failed: "failed",
 } as const;
 
+// ---- 进程（第 4 节，H2） ----
+
+/** 运行记录的 `kind`（4.2）。 */
+export const PROC_KINDS = ["agent", "check", "platform", "clone", "probe"] as const;
+export type ProcKind = (typeof PROC_KINDS)[number];
+
+const noNul = (max: number) =>
+  z
+    .string()
+    .max(max)
+    .refine((s) => !s.includes("\0"), "不能含 NUL");
+
+/** 本机分配的进程通道编号：奇数。 */
+export const procChannelIdSchema = z
+  .number()
+  .int()
+  .min(1)
+  .max(0xffff_ffff)
+  .refine((n) => n % 2 === 1, "进程通道编号应是奇数");
+
+/**
+ * 助手里的容器（4.2）：`cgroup:<cgroup 目录>`（systemd 的 scope 或自建的 cgroup）或 `pgid:<进程组号>`。
+ * 本机的进程记录写成 `remote:<机器编号>:<boot id>:<这个>`（12.4 第 2 条）。
+ */
+export const helperContainerSchema = z
+  .string()
+  .max(4200)
+  .refine((s) => /^pgid:[1-9]\d{0,9}$/.test(s) || (s.startsWith("cgroup:/sys/fs/cgroup/") && isCanonicalPosixPath(s.slice("cgroup:".length))), "容器不合格");
+
+/**
+ * `proc.spawn`：起一个受管进程（4.1、4.2）。
+ * - 命令按 `env.PATH` 在服务器上解析（posix，不在 cwd 里找）；不经 shell。
+ * - 三个通道是本机 `openChannel()` 开的奇数通道。stdin 通道：本机写、助手读（助手这头一开始就半关闭自己的写端，本机会收到一个 END，不用管）；
+ *   stdout、stderr 通道：助手写，读完发 END。本机不往 stdout、stderr 通道写，可以一开始就 end()。
+ * - 记录写好、fsync 之后才回成功。
+ * - 进程树确认结束、stdout 和 stderr 都发完 END 之后，发事件 `proc.exited`。记录留着，等本机发 `proc.forget`。
+ */
+export const procSpawnParamsSchema = z
+  .object({
+    processId: processIdSchema,
+    kind: z.enum(PROC_KINDS),
+    command: noNul(4096).min(1),
+    args: z.array(noNul(256 * 1024)).max(4096),
+    cwd: posixPathSchema,
+    /** 完整的环境变量（不继承助手的环境）。助手另加运行编号的标记 `OPENDOTS_RUN`（4.1）。 */
+    env: z.record(envNameSchema, noNul(128 * 1024)).refine((e) => Object.keys(e).length <= 4096, "环境变量太多"),
+    stdio: z
+      .object({ stdin: procChannelIdSchema, stdout: procChannelIdSchema, stderr: procChannelIdSchema })
+      .strict()
+      .refine((s) => new Set([s.stdin, s.stdout, s.stderr]).size === 3, "三个通道编号不能重复"),
+    /** clone 的临时目录（10.3）等：确认进程没了以后一起删。只许在 `clients/<实例编号>/` 下面。 */
+    scratch: posixPathSchema.nullable(),
+  })
+  .strict();
+export type ProcSpawnParams = z.infer<typeof procSpawnParamsSchema>;
+
+export const procSpawnResultSchema = z
+  .object({
+    pid: z.number().int().min(1).max(0x7fff_ffff),
+    /** /proc/<pid>/stat 的启动时间（开机以来的时钟滴答）。 */
+    startTicks: z.number().int().min(0).nullable(),
+    /** 折算成墙上时间，给本机的 `process.started.startedAtOs`。 */
+    startedAtOs: z.string().max(64),
+    container: helperContainerSchema,
+    bootId: bootIdHex,
+    /** 解析出来的命令的绝对路径（本机拼 commandLine 用）。 */
+    file: posixPathSchema,
+  })
+  .strict();
+export type ProcSpawnResult = z.infer<typeof procSpawnResultSchema>;
+
+/** `proc.terminate`：杀整棵树，最多等 `timeoutMs`（默认 10 秒）。`exited` 为真是确认整棵树没了。 */
+export const procTerminateParamsSchema = z
+  .object({ processId: processIdSchema, timeoutMs: z.number().int().min(0).max(120_000).optional() })
+  .strict();
+export const procTerminateResultSchema = z.object({ exited: z.boolean() }).strict();
+
+/** `proc.forget`：本机已经记了退出（`process.exited` 落库），删记录（连 scratch）。还在跑的回 `still_running`。 */
+export const procForgetParamsSchema = z.object({ processId: processIdSchema }).strict();
+export const procForgetResultSchema = z.object({ forgotten: z.boolean() }).strict();
+
+export const PROC_STATES = ["running", "exited"] as const;
+export const procListResultSchema = z
+  .object({
+    processes: z
+      .array(
+        z
+          .object({
+            processId: processIdSchema,
+            kind: z.enum(PROC_KINDS),
+            pid: z.number().int().min(1),
+            container: helperContainerSchema,
+            /** running：树还没确认结束；exited：已发过 `proc.exited`，等 `proc.forget`。 */
+            state: z.enum(PROC_STATES),
+          })
+          .strict(),
+      )
+      .max(10_000),
+  })
+  .strict();
+
+/** 事件 `proc.exited`：进程树确认结束（4.9 第 1 行）。 */
+export const procExitedEvtSchema = z
+  .object({
+    event: z.literal("proc.exited"),
+    processId: processIdSchema,
+    code: z.number().int().nullable(),
+    signal: z.string().max(32).nullable(),
+  })
+  .strict();
+export type ProcExitedEvt = z.infer<typeof procExitedEvtSchema>;
+
+/** `fs.pruneTmp`（D-170）：删本实例 `tmp/agents/`、`tmp/runs/` 下面不在保留名单上的目录。 */
+export const fsPruneTmpParamsSchema = z
+  .object({ agents: z.array(tmpNameSchema).max(10_000), runs: z.array(tmpNameSchema).max(10_000) })
+  .strict();
+export const fsPruneTmpResultSchema = z
+  .object({
+    /** 删掉的，`agents/<名字>`、`runs/<名字>`。 */
+    removed: z.array(z.string().max(300)).max(20_000),
+    failed: z.array(z.string().max(300)).max(20_000),
+  })
+  .strict();
+
 // ---- 各 op 的 schema ----
 
 export interface OpSchema {
@@ -248,6 +372,11 @@ export const OP_SCHEMAS: Partial<Record<Op, OpSchema>> = {
     params: z.object({ id: requestIdSchema }).strict(),
     result: z.object({ cancelled: z.boolean() }).strict(),
   },
+  "proc.spawn": { params: procSpawnParamsSchema, result: procSpawnResultSchema },
+  "proc.terminate": { params: procTerminateParamsSchema, result: procTerminateResultSchema },
+  "proc.forget": { params: procForgetParamsSchema, result: procForgetResultSchema },
+  "proc.list": { params: z.object({}).strict(), result: procListResultSchema },
+  "fs.pruneTmp": { params: fsPruneTmpParamsSchema, result: fsPruneTmpResultSchema },
 };
 
 /** 两边内置的限额（HELLO 里本机报的必须等于这个）。 */

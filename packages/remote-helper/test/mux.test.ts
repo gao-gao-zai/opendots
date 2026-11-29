@@ -54,7 +54,7 @@ describe("握手", () => {
     p.l2h.write(encodeFrame(FrameType.PING, 0, Buffer.alloc(8)));
     await pong;
     const c = closeOf(p.helper);
-    p.l2h.write(encodeFrame(FrameType.REQ, 0, json({ id: 1, op: "proc.list", params: {} })));
+    p.l2h.write(encodeFrame(FrameType.REQ, 0, json({ id: 1, op: "facts.refresh", params: {} })));
     expect((await c).kind).toBe("protocol");
   });
 
@@ -79,7 +79,7 @@ describe("握手", () => {
 
 describe("方向和编号", () => {
   it.each([
-    ["助手发 REQ", FrameType.REQ, { id: 1, op: "proc.list", params: {} }],
+    ["助手发 REQ", FrameType.REQ, { id: 1, op: "facts.refresh", params: {} }],
     ["助手发 PING", FrameType.PING, null],
   ])("%s：本机断开", async (_n, type, body) => {
     const p = pair();
@@ -93,7 +93,7 @@ describe("方向和编号", () => {
     const p = pair();
     await handshake(p);
     const rpc = new RpcClient(p.local);
-    const pending = rpc.request("proc.list", {});
+    const pending = rpc.request("facts.refresh", {});
     const c = closeOf(p.local);
     p.h2l.write(encodeFrame(FrameType.RES, 0, json({ id: 99, ok: true, result: null })));
     expect((await c).kind).toBe("protocol");
@@ -104,7 +104,7 @@ describe("方向和编号", () => {
     const p = pair();
     await handshake(p);
     const rpc = new RpcClient(p.local);
-    const first = rpc.request("proc.list", {});
+    const first = rpc.request("facts.refresh", {});
     p.h2l.write(encodeFrame(FrameType.RES, 0, json({ id: 1, ok: true, result: [] })));
     await expect(first).resolves.toEqual([]);
     const c = closeOf(p.local);
@@ -125,11 +125,11 @@ describe("方向和编号", () => {
   it("助手收到的 REQ 编号不递增：断开", async () => {
     const p = pair();
     await handshake(p);
-    new RpcServer(p.helper, { "proc.list": async () => [] });
-    p.l2h.write(encodeFrame(FrameType.REQ, 0, json({ id: 5, op: "proc.list", params: {} })));
+    new RpcServer(p.helper, { "facts.refresh": async () => [] });
+    p.l2h.write(encodeFrame(FrameType.REQ, 0, json({ id: 5, op: "facts.refresh", params: {} })));
     await tick();
     const c = closeOf(p.helper);
-    p.l2h.write(encodeFrame(FrameType.REQ, 0, json({ id: 5, op: "proc.list", params: {} })));
+    p.l2h.write(encodeFrame(FrameType.REQ, 0, json({ id: 5, op: "facts.refresh", params: {} })));
     expect((await c).kind).toBe("protocol");
   });
 });
@@ -139,13 +139,13 @@ describe("请求和回复", () => {
     const p = pair();
     await handshake(p);
     new RpcServer(p.helper, {
-      "proc.list": async () => [{ processId: "prc_1" }],
+      "facts.refresh": async () => [{ processId: "prc_1" }],
       "fs.realpath": async () => {
         throw new Error("没有这个文件");
       },
     });
     const rpc = new RpcClient(p.local);
-    await expect(rpc.request("proc.list", {})).resolves.toEqual([{ processId: "prc_1" }]);
+    await expect(rpc.request("facts.refresh", {})).resolves.toEqual([{ processId: "prc_1" }]);
     await expect(rpc.request("fs.realpath", { path: "/x" })).rejects.toMatchObject({ code: "failed", message: "没有这个文件" });
     await expect(rpc.request("git.run", {})).rejects.toMatchObject({ code: "unsupported_op" });
     await expect(rpc.request("cancel", { id: "x" })).rejects.toMatchObject({ code: "bad_params" });

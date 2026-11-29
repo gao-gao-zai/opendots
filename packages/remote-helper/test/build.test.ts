@@ -2,7 +2,7 @@
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -36,7 +36,13 @@ describe("打单文件", () => {
   });
 
   it("打出来的助手能跑：握手行、HELLO 里的助手版本就是文件的 sha256，stdin 关掉后退出码 0", async () => {
-    const child = spawn(process.execPath, [r.file, INSTANCE, NONCE], { stdio: ["pipe", "pipe", "pipe"] });
+    // 放到 <根>/bin/<助手版本>/helper.mjs（3.4），根目录由助手自己倒推
+    const root = tmp();
+    const verDir = join(root, "bin", r.sha256);
+    mkdirSync(verDir, { recursive: true });
+    const helperFile = join(verDir, "helper.mjs");
+    copyFileSync(r.file, helperFile);
+    const child = spawn(process.execPath, [helperFile, INSTANCE, NONCE], { stdio: ["pipe", "pipe", "pipe"] });
     try {
       const local = connectLocal(child.stdout, child.stdin);
       const got = once(local.mux, "hello");
@@ -46,6 +52,9 @@ describe("打单文件", () => {
       const exited = once(child, "exit");
       child.stdin.end();
       expect((await exited)[0]).toBe(0);
+      // 实例目录建在倒推出来的根目录下，退出时放了锁
+      expect(existsSync(join(root, "clients", INSTANCE, "instance.json"))).toBe(true);
+      expect(existsSync(join(root, "clients", INSTANCE, "helper.lock"))).toBe(false);
     } finally {
       if (child.exitCode === null) child.kill("SIGKILL");
     }

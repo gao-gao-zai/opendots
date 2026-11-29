@@ -12,5 +12,8 @@
     "typecheck": "tsc --noEmit -p .",
     "build": "node scripts/build.ts"
   },
-  "dependencies": { "zod": "4.6.7" }
+  "dependencies": {
+    "@opendots/server": "workspace:*",
+    "zod": "4.6.7"
+  }
 }

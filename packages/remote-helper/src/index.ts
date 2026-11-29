@@ -3,3 +3,8 @@
 export * from "./protocol/index.ts";
 export { Helper, type HelperOptions, type HandlerDeps, type PrepareResult, type ShutdownReason } from "./helper.ts";
 export { hashMachineId, parseBootId, readHelperFacts, type HelperFacts } from "./facts.ts";
+export { createHelperRuntime, type RuntimeOptions } from "./runtime.ts";
+export { ProcessService, PROC_ERROR, type ProcessServiceOptions } from "./proc/service.ts";
+export { instanceLayout, rootFromHelperPath, helperInstanceKey, type InstanceLayout } from "./proc/layout.ts";
+export { MARKER_ENV } from "./proc/kill.ts";
+export { runRecordSchema, type RunRecord } from "./proc/records.ts";

@@ -4,7 +4,7 @@
 //
 // 扫描：
 //   - scripts/package/lib/scan.ts 的全部规则（sdk-module、sdk-signature、import-meta-main、main-check、ts-path、new-url-relative）；
-//   - 来源：模块清单里每个模块都要在 ALLOWED_SOURCES 里（助手自己的代码、zod）。H2 引用 server 包的进程隔离代码时往这里加；
+//   - 来源：模块清单里每个模块都要在 ALLOWED_SOURCES 里（助手自己的代码、zod、server 包里复用的那几个进程隔离文件，3.5）；
 //   - 外部 import：产物里只许 import Node 内置模块（node: 开头），别的包都得打进来。
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -21,9 +21,15 @@ export const DEFAULT_OUT = join(PKG_DIR, "dist");
 export const ARTIFACT = "remote-helper.mjs";
 
 /** 允许打进助手的来源（绝对路径，正斜杠）。 */
+/** 助手复用的 server 包文件（m7-spec 3.5"助手的代码从哪来"），经 server 包 exports 的子路径引用。只许这几个。 */
+export const REUSED_SERVER_FILES: readonly string[] = ["backend", "cgroup", "linux", "pgroup", "proctable", "quote", "resolve"].map(
+  (n) => `${REPO_SLASH}/packages/server/src/process/${n}.ts`,
+);
+
 export const ALLOWED_SOURCES: readonly ((p: string) => boolean)[] = [
   (p) => p.startsWith(`${REPO_SLASH}/packages/remote-helper/src/`),
   (p) => /\/node_modules\/zod\//.test(p),
+  (p) => REUSED_SERVER_FILES.includes(p),
 ];
 
 function tsdownBin(): string {

@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { spawn } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { once } from "node:events";
 import { fileURLToPath } from "node:url";
 import { PassThrough } from "node:stream";
@@ -59,7 +62,7 @@ describe("助手的运行框架", () => {
       handlers: ({ emit }) => ({
         "proc.list": async () => {
           emit({ event: "proc.exited", processId: "prc_3" });
-          return [];
+          return { processes: [] };
         },
       }),
     });
@@ -69,7 +72,7 @@ describe("助手的运行框架", () => {
     expect(hello).toMatchObject({ isolation: "systemd-system", forwardPort: 40123, cleanup: { gone: ["prc_1"], unknown: ["prc_2"] } });
     const evt = once(t.local.mux, "evt");
     const rpc = new RpcClient(t.local.mux);
-    await expect(rpc.request("proc.list", {})).resolves.toEqual([]);
+    await expect(rpc.request("proc.list", {})).resolves.toEqual({ processes: [] });
     expect((await evt)[0]).toEqual({ event: "proc.exited", processId: "prc_3" });
     await expect(rpc.request("git.run", {})).rejects.toMatchObject({ code: "unsupported_op" });
   });
@@ -138,7 +141,8 @@ describe("身份事实的解析", () => {
 describe("助手进程（从源码跑）", () => {
   it("输出握手行、回 HELLO，stdin 关掉后退出码 0", async () => {
     const main = fileURLToPath(new URL("../src/main.ts", import.meta.url));
-    const child = spawn(process.execPath, [main, INSTANCE, NONCE], { stdio: ["pipe", "pipe", "pipe"] });
+    const root = mkdtempSync(join(tmpdir(), "odr-helper-src-"));
+    const child = spawn(process.execPath, [main, INSTANCE, NONCE, root], { stdio: ["pipe", "pipe", "pipe"] });
     let stderr = "";
     child.stderr.on("data", (b: Buffer) => (stderr += b.toString()));
     try {
@@ -158,6 +162,7 @@ describe("助手进程（从源码跑）", () => {
     } finally {
       if (child.exitCode === null) child.kill("SIGKILL");
       await tick(1);
+      rmSync(root, { recursive: true, force: true });
     }
   });
 

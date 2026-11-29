@@ -34,8 +34,8 @@ export interface HelperOptions {
   output: Writable;
   log: (line: string) => void;
   facts: () => Promise<HelperFacts>;
-  /** 回 HELLO 之前做的事（拿单实例锁、清理上一次留下的、开转发端口）。 */
-  prepare?: (hello: LocalHello) => Promise<PrepareResult>;
+  /** 回 HELLO 之前做的事（拿单实例锁、清理上一次留下的、开转发端口）。facts 是这次读到的身份事实（4.4 核对用）。 */
+  prepare?: (hello: LocalHello, facts: HelperFacts) => Promise<PrepareResult>;
   /** 各 op 的处理函数。握手过了之后建。 */
   handlers?: (deps: Omit<HandlerDeps, "rpc"> & { emit: RpcServer["emitEvent"] }) => Partial<Record<Op, Handler>>;
   /** 断线收尾（4.3 的 1～5 步）。 */
@@ -101,7 +101,9 @@ export class Helper {
       this.mux.protocolError(new ProtocolError("HELLO 里的限额和助手内置的不一样"));
       return;
     }
-    const [facts, prep] = await Promise.all([this.opts.facts(), (this.opts.prepare ?? DEFAULT_PREPARE)(hello)]);
+    const facts = await this.opts.facts();
+    if (this.mux.closed) return;
+    const prep = await (this.opts.prepare ?? DEFAULT_PREPARE)(hello, facts);
     if (this.mux.closed) return;
     const emitBox: { rpc: RpcServer | null } = { rpc: null };
     const handlers =
