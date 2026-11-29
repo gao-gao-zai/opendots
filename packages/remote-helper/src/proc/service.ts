@@ -938,10 +938,6 @@ export class ProcessService {
   // ---- 断线（4.3） ----
 
   /**
-   * 4.3 的 2～5 步：对每个还在跑的杀整棵树，最多等 10 秒；确认没了的删 scratch（记录留着，见文件头）；放开锁。
-   * 转发端口（第 1 步）由 R1 在调这里之前关。
-   */
-  /**
    * 断线了，马上记成"正在收尾"（收尾的其余几步之前：先关转发端口、等平台 git 都要时间）。
    * 断线同时会取消还没回的请求：clone、装 SDK 看到正在收尾就不自己杀、删，交给 shutdown 一起做，
    * 免得它们自己的清理还没做完，shutdown 已经因为进程结束了而跳过它、助手跟着退出。
@@ -952,6 +948,10 @@ export class ProcessService {
     this.tracker = null;
   }
 
+  /**
+   * 4.3 的 2～5 步：对每个还在跑的杀整棵树，最多等 10 秒；确认没了的删 scratch（记录留着，见文件头）；放开锁。
+   * 转发端口（第 1 步）由 R1 在调这里之前关。
+   */
   async shutdown(): Promise<void> {
     this.beginShutdown();
     if (this.preparing !== null) await this.preparing;

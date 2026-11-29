@@ -227,7 +227,8 @@ describe.runIf(isLinux)("project.clone（助手，10.3）", () => {
     const ac = new AbortController();
     const p = t.rpc.request("project.clone", { cloneId: cloneId(), url: "https://h.example/hang.git", targetPath: join(t.work, "r"), branch: null }, { signal: ac.signal });
     p.catch(() => {});
-    await waitFor(() => existsSync(join(t.binDir, "pid")));
+    // 等到换行：读到空文件会得到 pid 0，reaper 收尾时 kill(0) 会杀掉整个测试进程组
+    await waitFor(() => existsSync(join(t.binDir, "pid")) && readFileSync(join(t.binDir, "pid"), "utf8").endsWith("\n"));
     const pid = Number(readFileSync(join(t.binDir, "pid"), "utf8"));
     reaper.add(pid);
     expect(t.leftovers()).toHaveLength(1);
@@ -242,7 +243,8 @@ describe.runIf(isLinux)("project.clone（助手，10.3）", () => {
     const id = cloneId();
     const p = t.rpc.request("project.clone", { cloneId: id, url: "https://h.example/hang.git", targetPath: join(t.work, "r"), branch: null });
     p.catch(() => {});
-    await waitFor(() => existsSync(join(t.binDir, "pid")));
+    // 等到换行：读到空文件会得到 pid 0，reaper 收尾时 kill(0) 会杀掉整个测试进程组
+    await waitFor(() => existsSync(join(t.binDir, "pid")) && readFileSync(join(t.binDir, "pid"), "utf8").endsWith("\n"));
     const pid = Number(readFileSync(join(t.binDir, "pid"), "utf8"));
     reaper.add(pid);
     const rec = runRecordSchema.parse(JSON.parse(readFileSync(join(t.layout.runsDir, `${id}.json`), "utf8")));
