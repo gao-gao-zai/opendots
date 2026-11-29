@@ -19,6 +19,7 @@ const URLS = [
   "ssh://git@[::1]:2222/r",
   "https://h.example:8443/a/b",
   "https://bot@h.example/a",
+  "https://ghp_0123456789abcdefABCDEF0123456789abcd@github.com/acme/repo.git",
   "http://github.com/acme/repo.git",
   "file:///srv/repo.git",
   "ext::sh -c touch% /tmp/x",
@@ -47,7 +48,9 @@ const BRANCHES = ["main", "feature/x-1.2", "-x", "a..b", "a b", "a~1", "x.lock",
 describe("合同和助手的校验一致（10.2）", () => {
   it("地址：每一个都是同一个结论", () => {
     for (const u of URLS) expect(helper.cloneUrlProblem(u) === null, JSON.stringify(u)).toBe(contracts.cloneUrlProblem(u) === null);
-    expect(URLS.filter((u) => contracts.cloneUrlProblem(u) === null)).toEqual(URLS.slice(0, 6));
+    expect(URLS.filter((u) => contracts.cloneUrlProblem(u) === null)).toEqual(URLS.slice(0, 5));
+    // https 地址里把令牌当用户名的写法不收（会留在事件库和服务器上仓库的配置里）；ssh 的用户名照收
+    expect(contracts.cloneUrlProblem("https://ghp_0123456789abcdefABCDEF0123456789abcd@github.com/acme/repo.git")).toContain("不能带用户名");
   });
 
   it("分支、临时目录的标记、打码", () => {
@@ -87,7 +90,7 @@ function effect(over: Partial<{ url: string; branch: string | null }> = {}) {
   return {
     effectId: "eff_1",
     commandId: "cmd_1",
-    body: { type: "project.clone", payload: { machineId: "mch_1", url: "https://bot@h.example/acme/repo.git", targetPath: "/home/u/repo", branch: null, name: "repo", ...over } },
+    body: { type: "project.clone", payload: { machineId: "mch_1", url: "ssh://bot@h.example/acme/repo.git", targetPath: "/home/u/repo", branch: null, name: "repo", ...over } },
   } as unknown as EffectRecord & { body: { type: "project.clone"; payload: { machineId: string; url: string; targetPath: string; branch: string | null; name: string } } };
 }
 
@@ -115,11 +118,11 @@ describe("project.clone 动作（本机，10.3）", () => {
     const c = ctx();
     await expect(t.handler(effect({ branch: "trunk" }), c)).resolves.toEqual({ rootPath: "/data/u/repo", defaultBranch: "trunk" });
     expect(session.calls).toEqual([
-      { op: "project.clone", params: { cloneId: "clone_0123456789abcdef", url: "https://bot@h.example/acme/repo.git", targetPath: "/home/u/repo", branch: "trunk" }, signal: c.signal },
+      { op: "project.clone", params: { cloneId: "clone_0123456789abcdef", url: "ssh://bot@h.example/acme/repo.git", targetPath: "/home/u/repo", branch: "trunk" }, signal: c.signal },
     ]);
     expect(session.listeners.size).toBe(0);
     expect(t.tracker.list("mch_1")).toEqual([
-      expect.objectContaining({ effectId: "eff_1", commandId: "cmd_1", url: "https://***@h.example/acme/repo.git", state: "succeeded", percent: 100, rootPath: "/data/u/repo", message: null }),
+      expect.objectContaining({ effectId: "eff_1", commandId: "cmd_1", url: "ssh://***@h.example/acme/repo.git", state: "succeeded", percent: 100, rootPath: "/data/u/repo", message: null }),
     ]);
   });
 

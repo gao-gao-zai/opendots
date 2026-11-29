@@ -206,6 +206,23 @@ describe.skipIf(!linux)("探测", () => {
     }
   });
 
+  it("服务器环境里的 CODEX_HOME：realpath 过再报；没设、目录不在为 null（8.4，拒绝读取清单要按它算）", async () => {
+    const real = path.join(s.root, "codex-home-real");
+    const link = path.join(s.root, "codex-home-link");
+    await mkdir(real, { recursive: true });
+    await symlink(real, link);
+    try {
+      for (const shell of shells()) {
+        expect((await probe({}, { CODEX_HOME: `${link}/` }, shell)).codexHome, shell).toBe(await realpath(real));
+        expect((await probe({}, {}, shell)).codexHome, shell).toBeNull();
+        expect((await probe({}, { CODEX_HOME: path.join(s.root, "no-such-codex-home") }, shell)).codexHome, shell).toBeNull();
+      }
+    } finally {
+      await unlink(link);
+      await rm(real, { recursive: true, force: true });
+    }
+  });
+
   it("sshd 的工作目录不是 home：事实不合格（cwd），不按错开的路径往下走", async () => {
     const nonce = newNonce();
     const script = buildProbeScript({ nonce, instanceId: INST, helperVersion: "a".repeat(64), runnerHash: null, searchDirs: [] });

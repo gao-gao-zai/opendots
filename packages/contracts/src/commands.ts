@@ -28,6 +28,7 @@ import {
 import { posixAbsPath } from "./abs-path.ts";
 import {
   HostKeyFingerprint,
+  InheritEnvNames,
   MachineFacts,
   MachineIdentity,
   MachineLinkState,
@@ -900,7 +901,7 @@ export const CommandBody = z.discriminatedUnion("type", [
       sshAlias: SshAlias,
       port: SshPort.nullable().default(null),
       singleUserAck: z.literal(true),
-      settings: MachineSettings.prefault({}),
+      settings: MachineSettings.extend({ inheritEnv: InheritEnvNames.default([]) }).prefault({}),
     }),
   ),
   /** 改 ssh 别名、端口、启用开关、机器设置；不给的不改。名字不能改（D-347）。settings 里给的那几组整组替换。 */
@@ -915,7 +916,7 @@ export const CommandBody = z.discriminatedUnion("type", [
         .object({
           paths: MachineSettings.shape.paths.optional(),
           proxy: MachineSettings.shape.proxy.optional(),
-          inheritEnv: MachineSettings.shape.inheritEnv.optional(),
+          inheritEnv: InheritEnvNames.optional(),
           maxConcurrentHostAgents: MachineSettings.shape.maxConcurrentHostAgents.optional(),
         })
         .optional(),

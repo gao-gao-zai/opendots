@@ -97,6 +97,18 @@ export type RemoteIsolation = z.infer<typeof RemoteIsolation>;
 export const ENV_NAME_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
 export const EnvName = z.string().max(256).regex(ENV_NAME_PATTERN, "环境变量名只能用字母、数字和 _，不能以数字开头");
 
+/**
+ * 不许放进"要继承的环境变量"的名字（m7-spec 8.2、8.4）：它们会把 Codex、Claude 或 XDG 的配置目录换到别处，
+ * 拒绝读取清单还按 `~/.codex`、`~/.claude`、`~/.config` 算，沙箱里的命令就能读到那边的凭据。
+ * 配置目录要换，在服务器上的 Codex、Claude 条目里填（`remote.configDir`）。
+ */
+export const RESERVED_INHERIT_ENV_NAMES: readonly string[] = ["CODEX_HOME", "CLAUDE_CONFIG_DIR", "XDG_CONFIG_HOME"];
+
+/** 机器设置里"要继承的环境变量"能填的名字：环境变量名，且不是保留的那几个。只用在命令上（存着的旧记录照样能读，服务器拼环境时再滤掉）。 */
+export const InheritEnvNames = z
+  .array(EnvName.refine((n) => !RESERVED_INHERIT_ENV_NAMES.includes(n), { message: `${RESERVED_INHERIT_ENV_NAMES.join("、")} 不能继承（会换掉配置目录），配置目录在服务器上的 Codex、Claude 条目里填` }))
+  .max(64);
+
 /** 环境变量的值：不含 NUL、换行（m7-spec 3.5）。 */
 // eslint-disable-next-line no-control-regex
 const EnvValue = z.string().max(65_536).regex(/^[^\u0000\n\r]*$/, "环境变量的值里不能有 NUL 或换行");

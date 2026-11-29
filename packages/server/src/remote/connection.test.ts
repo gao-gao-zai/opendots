@@ -58,6 +58,7 @@ function probeFields(): Record<string, string> {
     env_user: "me",
     env_shell: "/bin/bash",
     env_lang: "C.UTF-8",
+    codex_home: "",
     boot_id: "3f2b6a1e-1d2c-4e5f-8a9b-0c1d2e3f4a5b",
     machine_id_hash: "a".repeat(64),
     env_names: "PATH\nHOME\nhttps_proxy\nNO_PROXY",
@@ -429,6 +430,10 @@ describe("HELLO 和事实", () => {
     expect(f).toMatchObject({ os: "linux", arch: "x64", uid: 1000, home: "/home/me", isolation: "systemd_system_scope", diskFreeBytes: 1000 * 1024 });
     expect(f.programs.node).toEqual({ path: "/usr/bin/node", version: "24.1.0" });
     expect(f.proxy).toEqual({ https: "proxy.example.com", http: null, all: null, noProxySet: true });
+    expect(f.codexHome).toBeNull();
+    // 探测到的 CODEX_HOME 写进 facts（拒绝读取清单、Codex 的配置目录按它算，8.4）
+    const withHome = toMachineFacts({ ...probe(), codexHome: "/data/ch" }, { isolation: "pgroup", probedAt: "2026-11-29T00:00:00.000Z" });
+    expect(withHome.codexHome).toBe("/data/ch");
     expect(isolationOf("systemd-user")).toBe("systemd_user_scope");
     expect(isolationOf("cgroup")).toBe("cgroup");
     expect(isolationOf("pgroup")).toBe("pgroup");

@@ -7,7 +7,7 @@
 //   2. 助手填的：本机只给名字和前缀（SpawnMachine.inheritEnv），值由助手从服务器的登录环境里填，不回本机。
 //      机器设置里"要继承的环境变量"的名字，加上没填代理时的代理变量名。
 import * as posix from "node:path/posix";
-import type { AgentRuntime, Machine, MachineFacts, RemoteInheritEnv } from "@opendots/contracts";
+import { type AgentRuntime, type Machine, type MachineFacts, RESERVED_INHERIT_ENV_NAMES, type RemoteInheritEnv } from "@opendots/contracts";
 import { remoteInstanceDir } from "./paths.ts";
 
 /** 本机的回环地址（和 runtime/env.ts 的 LOOPBACK_NO_PROXY 一样）：服务器上的 Agent 经助手的转发端口连回汇报服务。 */
@@ -73,9 +73,10 @@ export function remoteBaseEnv(facts: MachineFacts): Record<string, string> {
 /**
  * 要从服务器登录环境继承的变量（8.2、9.1）：机器设置里"要继承的环境变量"，联网的（network）再加代理变量（机器设置里填了代理时不继承，
  * 用本机拼的）。prefixes 是调用方另加的（Claude 的 ANTHROPIC_、CLAUDE_CODE_，归 A2）。
+ * 保留的名字（CODEX_HOME、CLAUDE_CONFIG_DIR、XDG_CONFIG_HOME）不继承：命令那头已经拒绝，这里再滤一次，挡住以前存下的设置。
  */
 export function remoteInheritEnv(m: Pick<Machine, "settings">, o: { network: boolean; prefixes?: readonly string[] }): RemoteInheritEnv {
-  const names = new Set<string>(m.settings.inheritEnv);
+  const names = new Set<string>(m.settings.inheritEnv.filter((n) => !RESERVED_INHERIT_ENV_NAMES.includes(n)));
   if (o.network && !hasMachineProxy(m)) for (const n of REMOTE_PROXY_VARS) names.add(n);
   return { names: [...names].sort(), prefixes: [...new Set(o.prefixes ?? [])].sort() };
 }

@@ -22,6 +22,7 @@ import {
   type Dialer,
   type LinkReport,
   MachineConnection,
+  refreshedFactsProblem,
   SHUTDOWN_GRACE_MS,
   toMachineFacts,
 } from "./connection.ts";
@@ -491,6 +492,10 @@ export class MachineRegistry {
       throw e;
     }
     const hello = this.get(m.id)?.hello ?? null;
+    // 身份、boot id、home 要和记下的、当前连接的对得上（3.5）：探测按库里现在的别名跑，连着时改过别名的会跑到另一个账号上
+    const latest = this.deps.store.get("machines", m.id) ?? m;
+    const problem = refreshedFactsProblem(facts, { identity: latest.identity, hello, home: hello === null ? null : (latest.facts?.home ?? null) });
+    if (problem !== null) throw new EffectFatalError("invalid_state", problem);
     // 沙箱的结果清掉、当"还没探测完"，紧接着重新探测（8.3：你装好 bubblewrap 后点"重新检测"，过了就恢复正常档位）。
     // 不沿用上次的：探测完之前 core 不派这台机器上的 Codex（N1 复核第 1 条）
     await this.submitFacts(m.id, {

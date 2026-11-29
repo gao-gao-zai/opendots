@@ -5,6 +5,7 @@ import {
   ENV_NAME_PATTERN,
   MACHINE_NAME_PATTERN,
   REMOTE_ROOT_DIR,
+  RESERVED_INHERIT_ENV_NAMES,
   REMOTE_RUNTIME_KINDS,
   posixAbsPathProblem,
   proxyUrlProblem,
@@ -269,6 +270,8 @@ export function settingsIssues(f: MachineSettingsForm): SettingsIssue[] {
   const names = envNamesOf(f.inheritEnv);
   const bad = names.filter((n) => n.length > 256 || !ENV_NAME_PATTERN.test(n));
   if (bad.length) out.push({ field: "inheritEnv", message: `环境变量名只能用字母、数字和 _，不能以数字开头：${bad.slice(0, 3).join("、")}` });
+  const reserved = names.filter((n) => RESERVED_INHERIT_ENV_NAMES.includes(n));
+  if (reserved.length) out.push({ field: "inheritEnv", message: `${reserved.join("、")} 不能继承（会换掉配置目录），配置目录在服务器上的 Codex、Claude 条目里填` });
   if (names.length > 64) out.push({ field: "inheritEnv", message: "要继承的环境变量最多 64 个" });
   const max = f.maxConcurrentHostAgents;
   if (max === null || !Number.isInteger(max) || max < 1 || max > 16) out.push({ field: "maxConcurrentHostAgents", message: "电脑任务并发上限要是 1～16 的整数" });

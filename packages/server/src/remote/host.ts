@@ -112,6 +112,15 @@ export function createRemoteHost(o: RemoteHostOptions): Host {
         throw e;
       }
     },
+    listChecked: async (dir) => {
+      try {
+        const r = (await call("fs.list", { path: canonRemotePath(dir) })) as { entries: HostDirent[]; truncated: boolean };
+        return { entries: r.entries, truncated: r.truncated };
+      } catch (e) {
+        if (e instanceof RemoteFsError && (e.code === "ENOENT" || e.code === "ENOTDIR")) return null;
+        throw e;
+      }
+    },
     mkdirp: async (dir) => {
       await call("fs.mkdirp", { path: canonRemotePath(dir) });
     },
