@@ -239,6 +239,12 @@ describe.skipIf(!linux)("探测", () => {
       await put("0.3.326", "0.3.999");
       expect((await probe({ claudeSdkVersion: "0.3.326" })).claudeSdk?.version).toBe("0.3.300");
       await rm(path.join(sdkRoot, "0.3.326"), { recursive: true });
+      // 要的版本不在时按版本号取最高的能用的（照 findClaudeSdk 的数字排序，不按 glob 的字典序取第一个）：
+      // 字典序是 0.100.0、0.20.1、0.3.300、0.9.9、1.0.0、2.0.0；2.0.0 缺入口文件不算，该取 1.0.0
+      for (const v of ["0.20.1", "0.100.0", "0.9.9", "1.0.0"]) await put(v, v);
+      await put("2.0.0", "2.0.0", false);
+      for (const shell of shells()) expect((await probe({ claudeSdkVersion: "0.3.326" }, {}, shell)).claudeSdk?.version, shell).toBe("1.0.0");
+      for (const d of ["0.20.1", "0.100.0", "0.9.9", "1.0.0", "2.0.0"]) await rm(path.join(sdkRoot, d), { recursive: true });
       // 符号链接的版本目录不认
       await rm(other, { recursive: true });
       const elsewhere = await put("../../sdk-elsewhere", "0.3.326");

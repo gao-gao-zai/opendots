@@ -279,6 +279,11 @@ describe("A2 复核的几条", () => {
     expect(() => remoteClaudeDriverDeps(claudeRuntime(), deps()).checkRemoteEnv!({ K: VAULT_VALUE }, "probe")).not.toThrow();
   });
 
+  it("驱动依赖：服务器上的 stderr、出错信息回本机之前去掉地址里的 user:pass@（复核第 3 条）", () => {
+    const d = remoteClaudeDriverDeps(claudeRuntime(), deps());
+    expect(d.redactRemoteOutput!("connect via http://bob:hunter2pw@proxy:3128 failed")).toBe("connect via http://***@proxy:3128 failed");
+  });
+
   it("会话的环境照本机的 externalAgentEnv 按 network 给代理（监工给 effectiveNetwork，Claude 总是 true）；会话总继承代理变量", () => {
     const d = remoteClaudeDriverDeps(claudeRuntime(), deps());
     expect(d.remote!().inheritEnv.names).toEqual(expect.arrayContaining(["HTTPS_PROXY", "https_proxy"]));

@@ -142,6 +142,11 @@ export interface RemoteDenyReadInput {
   codexHome: string | null;
   /** 这台机器上 Claude 条目实际用的配置目录；null 是 ~/.claude。 */
   claudeConfigDir: string | null;
+  /**
+   * 别的可能登录过的 CODEX_HOME（探测时服务器环境里的 `CODEX_HOME`）：条目换了配置目录时，它们的 auth.json 照样拒绝
+   * （和 `~/.codex/auth.json` 总是拒绝一个道理）。
+   */
+  otherCodexHomes?: readonly (string | null)[];
   /** 经助手的 fs.list 现列一层；目录不在返回 null。连不上抛 MachineUnavailableError。 */
   list(dir: string): Promise<RemoteDirEntry[] | null>;
 }
@@ -166,12 +171,15 @@ const HOME_DENY_ENTRIES: readonly (readonly string[])[] = [
   [".claude", ".credentials.json"],
   // Claude 的全局配置（没设 CLAUDE_CONFIG_DIR 时在 home 下、不在 ~/.claude 里）：MCP 服务的 env、headers 令牌，可能还有 primaryApiKey
   [".claude.json"],
+  // 同理：Codex 条目换了 CODEX_HOME，默认位置的 Codex 登录凭据照样拒绝（服务器上原来在 ~/.codex 跑过 codex login 的）
+  [".codex", "auth.json"],
 ];
 
 /**
  * 服务器上的拒绝读取清单（8.4，D-350 修订 D-166），全是 posix 路径。服务器沙箱里的 Codex（Agent、项目检查、沙箱探测）都用这一份
  * （deny-read.ts 的 remoteDenyReadEntries 也调它），改一处就够：
- * - home 下各 CLI 的凭据（照本机清单 env.ts，换成服务器的 home），加 `~/.claude/.credentials.json`、`~/.claude.json`；
+ * - home 下各 CLI 的凭据（照本机清单 env.ts，换成服务器的 home），加 `~/.claude/.credentials.json`、`~/.claude.json`、`~/.codex/auth.json`
+ *   和 otherCodexHomes 的 auth.json；
  * - Claude 条目实际用的配置目录，整个（填了别的目录时 `~/.claude` 的凭据照上一条照样拒绝；那个目录里的 `.claude.json` 随整个目录）；
  * - CODEX_HOME 的 auth.json、sessions/、archived_sessions/，和顶层现有的 sqlite 文件（每次现列，照 D-312）；
  * - 助手自己的文件：本实例的 runs/、instance.json、helper.lock、helper.pid 和现列出来的其他 helper.*；
@@ -191,6 +199,7 @@ export async function remoteDenyRead(input: RemoteDenyReadInput): Promise<string
   const list = [
     ...HOME_DENY_ENTRIES.map((segs) => j(h, ...segs)),
     claudeDir,
+    ...(input.otherCodexHomes ?? []).filter((d): d is string => !!d && d.startsWith("/")).map((d) => j(posix.normalize(d), "auth.json")),
     j(codexHome, "auth.json"),
     j(codexHome, "sessions"),
     j(codexHome, "archived_sessions"),

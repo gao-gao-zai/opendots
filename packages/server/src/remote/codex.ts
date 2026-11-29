@@ -180,7 +180,7 @@ export function createRemoteAgentAccess(deps: RemoteAgentAccessDeps): RemoteAgen
           return null;
         }
       };
-      const out = await remoteDenyRead({ home: m.facts.home, instanceId, codexHome, claudeConfigDir: claudeRt?.remote?.configDir ?? null, list });
+      const out = await remoteDenyRead({ home: m.facts.home, instanceId, codexHome, claudeConfigDir: claudeRt?.remote?.configDir ?? null, otherCodexHomes: [m.facts.codexHome], list });
       return codexHomeUnlisted ? [...out, effectiveCodexHome] : out;
     },
     agentEnv(machineId, network) {

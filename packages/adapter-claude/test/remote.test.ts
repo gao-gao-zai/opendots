@@ -280,3 +280,64 @@ describe("服务器上的 Claude：本机密钥绊线（A2 复核第 2 条）", 
     expect(spawned).toHaveLength(1);
   });
 });
+
+describe("服务器上的 Claude：stderr 回本机之前打码（A2 复核第 3 条）", () => {
+  const userinfo = (t: string) => t.replace(/([A-Za-z][A-Za-z0-9+.-]*:\/\/)[^/\s@]+@/g, "$1***@");
+
+  it("开会话失败：ClaudeOpenError 的 stderr、原因里地址的 user:pass@ 去掉；本机的条目不过这一道", async () => {
+    const mk = (remote: boolean) => {
+      const p = new FakeProcesses(() => {
+        const r = new InProcessRunner({ env: SERVER_ENV });
+        r.sdk.onQuery = (q) => {
+          q.initError = new Error("连不上 http://bob:hunter2pw@proxy.corp:3128");
+          r.writeStderr("claude: ECONNREFUSED via https://bob:hunter2pw@proxy.corp:3128/\n");
+        };
+        return r;
+      });
+      return remote
+        ? createClaudeDriver({ processes: p, runtime: remoteRuntime(), nodePath: "", runnerEntry: "", sdkEntry: null, remote: () => launch(), redactRemoteOutput: userinfo })
+        : createClaudeDriver({ processes: p, runtime: runtime(), nodePath: "/usr/bin/node", runnerEntry: "/r.ts", sdkEntry, redactRemoteOutput: userinfo });
+    };
+    const e = (await mk(true).openSession(input()).catch((x: unknown) => x)) as ClaudeOpenError;
+    expect(e).toBeInstanceOf(ClaudeOpenError);
+    expect(e.message).not.toContain("hunter2pw");
+    expect(e.stderr).toContain("https://***@proxy.corp:3128/");
+    expect(e.message).toContain("http://***@proxy.corp:3128");
+    const local = (await mk(false)
+      .openSession(input({ stateDir: path.join(dir, "st"), runtimeId: "rt:claude" }))
+      .catch((x: unknown) => x)) as ClaudeOpenError;
+    expect(local.stderr).toContain("bob:hunter2pw@");
+  });
+
+  it("检测失败：结果里的 stderr 和原因去掉 user:pass@；截断过的开头半行不要", async () => {
+    const dead = new InProcessRunner({ inbound: () => null });
+    const d: ClaudeDriverDeps = {
+      processes: new FakeProcesses(),
+      runtime: remoteRuntime(),
+      nodePath: "",
+      runnerEntry: "",
+      sdkEntry: null,
+      remote: () => launch(),
+      probeEnv: { PATH: "/usr/bin" },
+      redactRemoteOutput: userinfo,
+      probeSpawn: () => {
+        const c = dead.probeChild();
+        setImmediate(() => {
+          // 只留最后 4000 个字符：开头那个地址正好截成半个（`2pw@proxy…`，认不出是地址），后面再来一行完整的
+          const tail = "fetch failed: https://bob:hunter2pw@proxy.corp:3128/v1\n";
+          const kept = `2pw@proxy.corp:3128 ${"x".repeat(4000 - 20 - 1 - tail.length)}\n${tail}`;
+          expect(kept).toHaveLength(4000);
+          dead.writeStderr(`proxy http://bob:hunter${kept}`);
+          dead.kill(9, null);
+        });
+        return c;
+      },
+    };
+    const o = await probeClaudeRuntime(d);
+    expect(o.state).toBe("error");
+    expect(o.message).toContain("claude-runner 提前退出");
+    expect(o.message).toContain("fetch failed: https://***@proxy.corp:3128/v1");
+    expect(o.message).not.toContain("hunter2pw");
+    expect(o.message).not.toContain("2pw@");
+  });
+});

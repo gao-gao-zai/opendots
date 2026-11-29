@@ -61,6 +61,11 @@ export interface ClaudeDriverDeps {
    * A2 复核第 2 条）。查的是过滤前的原始 env；查到就抛（开会话失败、检测报错），不发。
    */
   checkRemoteEnv?: (env: Readonly<Record<string, string>>, what: "session.open" | "probe") => void;
+  /**
+   * 服务器上的条目：runner、claude 的 stderr 和出错信息回到本机之前先过一遍（m7-spec 8.2"带口令的代理地址不回本机"，A2 复核第 3 条）。
+   * server 给的是去掉地址里 `user:pass@` 的那个；本机的打码（密钥库、令牌）照旧在后面另做。只对服务器上的条目用。
+   */
+  redactRemoteOutput?: (text: string) => string;
 }
 
 /** 服务器上的 Claude 怎么起（m7-spec 8.2）。路径都是服务器上的 posix 路径。 */

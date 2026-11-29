@@ -113,6 +113,7 @@ import { RemoteProcessManager } from "./remote/backend.ts";
 import { createRemoteAgentDirs } from "./remote/dirs.ts";
 import { createRemoteHostEnvironments } from "./remote/host-env.ts";
 import { createRemoteAgentAccess, createRemoteCodexDriver, probeRemoteCodex } from "./remote/codex.ts";
+import { remoteCodexHome } from "./remote/agent-env.ts";
 import { createInstallSdkHandler, createRemoteClaudeDriver, probeRemoteClaude } from "./remote/claude.ts";
 import { createOdjobProvider } from "./process/windows.ts";
 
@@ -1195,6 +1196,8 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
         host: hostFor(machineId),
         instanceId,
         claudeConfigDir: store.get("agentRuntimes", remoteRuntimeId("claude", machineId))?.remote?.configDir ?? null,
+        // 和 Codex Agent 用同一个 CODEX_HOME（条目的配置目录 → 探测到的 → ~/.codex），拒绝读取清单按它算
+        codexHome: remoteCodexHome(machine, store.get("agentRuntimes", remoteRuntimeId("codex", machineId)) ?? null),
         redactText,
       });
     },

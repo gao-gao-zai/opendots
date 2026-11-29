@@ -312,11 +312,18 @@ od_sdk_try() {
   [ -n "$od_v" ] && [ "$od_v" = "$\{1##*/}" ] || return 1
   OD_SDKD=$(od_realdir "$1"); OD_SDKV=$od_v
 }
+# 版本号按数字比（照 findClaudeSdk 的 numeric 排序）：$1 比 $2 新为真
+od_vgt() {
+  awk -v a="$1" -v b="$2" 'BEGIN { n = split(a, x, "."); m = split(b, y, "."); if (m > n) n = m; for (i = 1; i <= n; i++) { if (x[i] + 0 > y[i] + 0) exit 0; if (x[i] + 0 < y[i] + 0) exit 1 } exit 1 }'
+}
 if [ -d "$R/claude-sdk" ] && [ ! -L "$R/claude-sdk" ]; then
   if ! od_sdk_try "$R/claude-sdk/$SDKV"; then
+    # 测过的版本用不了：照 findClaudeSdk 取能用的里版本最高的（不按 glob 的字典序取第一个）
+    od_bd=""; od_bv=""
     for od_d in "$R"/claude-sdk/[0-9]*; do
-      od_sdk_try "$od_d" && break
+      if od_sdk_try "$od_d" && { [ -z "$od_bv" ] || od_vgt "$OD_SDKV" "$od_bv"; }; then od_bd=$OD_SDKD; od_bv=$OD_SDKV; fi
     done
+    OD_SDKD=$od_bd; OD_SDKV=$od_bv
   fi
 fi
 f claude_sdk_dir "$OD_SDKD"

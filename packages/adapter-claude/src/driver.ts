@@ -70,6 +70,8 @@ export function createClaudeDriver(deps: ClaudeDriverDeps): AgentDriver {
     const what = input.resume ? "恢复 Claude 会话失败" : "打开 Claude 会话失败";
     // 服务器上的：每次现算（连不上时 remote() 抛 MachineUnavailableError，原样往外抛）
     const remote = deps.remote?.() ?? null;
+    // 服务器上的：stderr、出错信息回本机之前去掉地址里的 user:pass@（8.2）
+    const red = remote && deps.redactRemoteOutput ? deps.redactRemoteOutput : (t: string) => t;
     const sdkEntry = remote ? remote.sdkEntry : deps.sdkEntry;
     const executable = remote ? remote.executable : (deps.runtime.claude?.executable ?? null);
     if (!sdkEntry) throw new ClaudeOpenError(`${what}：${remote ? claudeRemoteSdkMissing(remote.machineName) : "还没有安装 Claude Agent SDK"}`, "");
@@ -105,6 +107,7 @@ export function createClaudeDriver(deps: ClaudeDriverDeps): AgentDriver {
       model: input.model,
       logger,
       remote: remote !== null,
+      ...(remote && deps.redactRemoteOutput ? { redactStderr: deps.redactRemoteOutput } : {}),
       ...(deps.uuid ? { uuid: deps.uuid } : {}),
     });
     const rpc = session.rpc;
@@ -115,7 +118,7 @@ export function createClaudeDriver(deps: ClaudeDriverDeps): AgentDriver {
     const open = async (): Promise<void> => {
       const init = await rpc.request("initialize", { protocolVersion: CLAUDE_RUNNER_PROTOCOL_VERSION, sdkPath: sdkEntry, executable });
       const problem = remote ? claudeRemoteVersionProblem(init, executable, remote.machineName) : claudeVersionProblem(init, executable);
-      if (problem) throw new ClaudeOpenError(`${what}：${problem.message}`, "");
+      if (problem) throw new ClaudeOpenError(red(`${what}：${problem.message}`), "");
       const r = await rpc.request(
         "session.open",
         sessionOpenParams(input, {
@@ -140,7 +143,7 @@ export function createClaudeDriver(deps: ClaudeDriverDeps): AgentDriver {
         // 已经关了
       }
       if (e instanceof ClaudeOpenError) throw e;
-      const reason = e instanceof RunnerClosedError ? "claude-runner 提前退出" : errorMessage(e);
+      const reason = red(e instanceof RunnerClosedError ? "claude-runner 提前退出" : errorMessage(e));
       logger.warn(what, { agentId: input.agentId, error: reason });
       throw new ClaudeOpenError(`${what}：${reason}`, session.stderrText());
     } finally {

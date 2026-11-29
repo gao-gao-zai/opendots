@@ -38,6 +38,8 @@ export interface ClaudeSessionOptions {
   stderrTailLines?: number;
   /** 服务器上的会话（m7-spec 8.2）：按 runner 在 session.updated 里带的账号信息定花费来源。 */
   remote?: boolean;
+  /** stderr 的每一行存下、记日志之前先过一遍（服务器上的会话：去掉地址里的 `user:pass@`，m7-spec 8.2）。 */
+  redactStderr?: (line: string) => string;
 }
 
 /** 服务器上的 Claude 的花费来源（m7-spec 8.2）：订阅不计费、API 密钥按 SDK 报的美元、读不出来未知。 */
@@ -56,6 +58,7 @@ export class ClaudeSession implements AgentSession {
   private threadId: string | null = null;
   private readonly model: string | null;
   private readonly remote: boolean;
+  private readonly redactStderr: (line: string) => string;
 
   private seq = 0;
   private readonly eventListeners: EventListener[] = [];
@@ -75,6 +78,7 @@ export class ClaudeSession implements AgentSession {
     this.child = opts.child;
     this.model = opts.model;
     this.remote = opts.remote ?? false;
+    this.redactStderr = opts.redactStderr ?? ((l) => l);
     this.logger = opts.logger;
     this.uuid = opts.uuid ?? randomUUID;
     this.stderrMax = opts.stderrTailLines ?? 40;
@@ -106,7 +110,7 @@ export class ClaudeSession implements AgentSession {
 
   /** 最近的 stderr，用在出错信息里。 */
   stderrText(): string {
-    return [...this.stderrTail, this.stderrPartial].filter((l) => l !== "").join("\n");
+    return [...this.stderrTail, this.redactStderr(this.stderrPartial)].filter((l) => l !== "").join("\n");
   }
 
   // ---------- 监听 ----------
@@ -246,8 +250,9 @@ export class ClaudeSession implements AgentSession {
   private onStderr(chunk: string): void {
     const parts = (this.stderrPartial + chunk).split("\n");
     this.stderrPartial = parts.pop() ?? "";
-    for (const line of parts) {
-      if (line.trim() === "") continue;
+    for (const raw of parts) {
+      if (raw.trim() === "") continue;
+      const line = this.redactStderr(raw);
       this.stderrTail.push(line);
       if (this.stderrTail.length > this.stderrMax) this.stderrTail.shift();
       this.logger.debug?.("claude stderr", { agentId: this.agentId, line });
