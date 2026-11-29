@@ -334,6 +334,9 @@ importers:
       '@opendots/core':
         specifier: workspace:*
         version: link:../core
+      '@opendots/remote-helper':
+        specifier: workspace:*
+        version: link:../remote-helper
       '@opendots/server':
         specifier: workspace:*
         version: link:../server

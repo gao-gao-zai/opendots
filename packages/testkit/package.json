@@ -14,6 +14,7 @@
     "@opendots/contracts": "workspace:*",
     "@opendots/core": "workspace:*",
     "@opendots/server": "workspace:*",
+    "@opendots/remote-helper": "workspace:*",
     "@opendots/adapter-acp": "workspace:*",
     "@opendots/adapter-codex": "workspace:*",
     "@opendots/adapter-claude": "workspace:*",
