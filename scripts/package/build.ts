@@ -24,7 +24,7 @@
 //   --iscc <ISCC.exe>      Windows 上直接跑的 ISCC（build-windows.ps1 用）
 //
 // 步骤（m6-spec v0.4 第 3.2 节的编号）：
-//   1 检查（工作区、commit、pnpm install） 2 Node 下载校验 3 tsdown 打四个入口 + 产物扫描 4 网页
+//   1 检查（工作区、commit、pnpm install） 2 Node 下载校验 3 tsdown 打五个入口（含 SSH 服务器上的助手）+ 产物扫描 4 网页
 //   5 两个 exe（Windows） 6 组装、许可证、对应源码 7 自检 8 出包（zip、tar.gz、Inno）、SHA256SUMS.txt
 //
 // 产物：release/<版本>/（OpenDots-<版本>-win-x64.zip、OpenDots-<版本>-setup-win-x64.exe、opendots-<版本>-linux-x64.tar.gz、
@@ -45,6 +45,7 @@ import { cp, mkdir, readdir, readFile, rm, stat, writeFile, chmod, copyFile } fr
 import { existsSync, readFileSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { bundleHelper, helperForeignFindings } from "../../packages/remote-helper/scripts/build-lib.ts";
 import { ODJOB_SOURCE } from "../../packages/server/src/process/odjob-source.ts";
 import { VERSION } from "../../packages/server/src/version.ts";
 import { extractStripTop, makeTarGz, makeZip } from "./lib/archive.ts";
@@ -67,8 +68,15 @@ const STAGE = join(RELEASE, ".stage");
 const CACHE = join(RELEASE, ".cache");
 const PKG_DIR = join(REPO, "scripts", "package");
 
-/** 四个入口（名字和 tsdown.config.ts 一致）。 */
-const ENTRIES = ["server", "info-worker", "claude-runner", "opendots-mcp"] as const;
+/** tsdown.config.ts 打的四个入口（名字和它一致）。 */
+const SERVICE_ENTRIES = ["server", "info-worker", "claude-runner", "opendots-mcp"] as const;
+/**
+ * 传到 SSH 服务器上的助手（m7-spec 3.5、21 B1）：照 packages/remote-helper/tsdown.config.ts 单独打（node22 目标，开发版也是这份配置），
+ * 打进同一个 bundle 目录。它是 JS、在 Linux 服务器上跑，Windows 包里也带。名字和 S/runtime/layout.ts 的 PACKAGED_FILES.remoteHelper 一致。
+ */
+const HELPER_ENTRY = "remote-helper";
+/** app/ 里的五个 .mjs（各带 .map）。 */
+const ENTRIES = [...SERVICE_ENTRIES, HELPER_ENTRY] as const;
 
 interface Options {
   targets: Target[];
@@ -245,7 +253,7 @@ async function main(argv: string[]): Promise<number> {
   await mkdir(STAGE, { recursive: true });
 
   // ---- 3 打服务 + 扫描 ----
-  step("3 tsdown 打四个入口");
+  step("3 tsdown 打五个入口");
   const bundleDir = join(STAGE, "bundle");
   await cleanStage(bundleDir);
   // 用 node 直接跑 tsdown 的 bin（Windows 上 node 不让不带 shell 起 .cmd）
@@ -254,9 +262,11 @@ async function main(argv: string[]): Promise<number> {
     env: { ...process.env, OPENDOTS_PACKAGE_OUT: bundleDir },
     inherit: true,
   });
+  // 助手：packages/remote-helper 自己的 tsdown 配置（和 pnpm -F @opendots/remote-helper build 打的是同一份），扫描在下面和四个入口一起做
+  await bundleHelper(bundleDir);
   const produced = (await readdir(bundleDir)).sort();
   const expected = ENTRIES.flatMap((e) => [`${e}.mjs`, `${e}.mjs.map`]).sort();
-  if (produced.join(",") !== expected.join(",")) throw new Error(`tsdown 的产物不是预期的 8 个文件（是不是切出了共享块？）：${produced.join(", ")}`);
+  if (produced.join(",") !== expected.join(",")) throw new Error(`tsdown 的产物不是预期的 ${expected.length} 个文件（是不是切出了共享块？）：${produced.join(", ")}`);
   const manifests = ENTRIES.map((e) => readManifest(join(bundleDir, `${e}.mjs.map`), `${e}.mjs`));
   const packages = bundledPackages(manifests);
   for (const e of ENTRIES) {
@@ -278,6 +288,9 @@ async function main(argv: string[]): Promise<number> {
       findings.push({ rule: "sdk-module", artifact: runner.artifact, line: null, text: `claude-runner.mjs 里有 runner 以外的模块：${s}`, sources: [s] });
     }
   }
+  // 助手的来源审计（m7-spec 3.5）：只许助手自己的代码、zod 和 server 包里复用的那几个文件；只 import Node 内置模块
+  const helper = manifests.find((m) => m.artifact === `${HELPER_ENTRY}.mjs`) as BundleManifest;
+  findings.push(...helperForeignFindings(helper, await readFile(join(bundleDir, helper.artifact), "utf8")));
   if (findings.length > 0) {
     console.error(`产物扫描有 ${findings.length} 处发现：`);
     for (const l of formatFindings(findings)) console.error(l);
@@ -553,6 +566,7 @@ async function selfCheck(ctx: BuildContext, root: string, target: Target): Promi
     "app/info-worker.mjs",
     "app/claude-runner.mjs",
     "app/opendots-mcp.mjs",
+    "app/remote-helper.mjs",
     "app/claude-runner.LICENSE",
     "app/build.json",
     "app/web/index.html",

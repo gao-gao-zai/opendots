@@ -41,6 +41,7 @@ function fakeInstall(opts: { omit?: string[]; build?: unknown; odjob?: boolean }
   file("app/info-worker.mjs");
   file("app/claude-runner.mjs");
   file("app/opendots-mcp.mjs");
+  file("app/remote-helper.mjs");
   file("app/server.mjs");
   if (opts.odjob) file("odjob.exe");
   return install;
@@ -87,6 +88,11 @@ describe("layout 的开发版（m6-spec 4.1）", () => {
     expect(existsSync(l.mcpShim)).toBe(true);
   });
 
+  it("传到服务器上的助手是 packages/remote-helper/dist/remote-helper.mjs（app.ts 原来的 ../../remote-helper/dist/remote-helper.mjs，m7-spec 3.5）", () => {
+    expect(l.remoteHelper).toBe(fileURLToPath(new URL("../../../remote-helper/dist/remote-helper.mjs", import.meta.url)));
+    expect(l.remoteHelper).toBe(fileURLToPath(new URL("../../remote-helper/dist/remote-helper.mjs", new URL("../app.ts", import.meta.url))));
+  });
+
   it("按注入的模块目录算，Node 也能换", () => {
     const dir = join("/repo", "packages", "server", "src", "runtime");
     const x = resolveLayout({ moduleDir: dir, execPath: "/opt/node/bin/node", platform: "linux", fs: emptyFs });
@@ -97,6 +103,7 @@ describe("layout 的开发版（m6-spec 4.1）", () => {
       infoWorker: join("/repo", "packages", "server", "src", "info", "worker.ts"),
       claudeRunnerEntry: join("/repo", "packages", "claude-runner", "src", "main.ts"),
       mcpShim: join("/repo", "packages", "server", "src", "cli", "mcp-shim-main.ts"),
+      remoteHelper: join("/repo", "packages", "remote-helper", "dist", "remote-helper.mjs"),
       odjobExe: null,
       nodeExe: "/opt/node/bin/node",
       installDir: null,
@@ -140,6 +147,7 @@ describe("layout 的打包版（m6-spec 2.1、4.1）", () => {
       infoWorker: join(app, "info-worker.mjs"),
       claudeRunnerEntry: join(app, "claude-runner.mjs"),
       mcpShim: join(app, "opendots-mcp.mjs"),
+      remoteHelper: join(app, "remote-helper.mjs"),
       odjobExe: null,
       nodeExe: join(install, "node", "bin", "node"),
       installDir: install,
@@ -182,6 +190,7 @@ describe("layout 的打包版（m6-spec 2.1、4.1）", () => {
     ["app/info-worker.mjs", "app/info-worker.mjs"],
     ["app/claude-runner.mjs", "app/claude-runner.mjs"],
     ["app/opendots-mcp.mjs", "app/opendots-mcp.mjs"],
+    ["app/remote-helper.mjs", "app/remote-helper.mjs"],
   ])("缺 %s：抛 InstallIncompleteError，name 固定、missing 是相对安装目录的路径、消息照 spec", (omit, missing) => {
     const install = fakeInstall({ omit: [omit] });
     let err: unknown;
@@ -235,7 +244,7 @@ describe("layout 的 Windows 路径（m6-spec 11.1）", () => {
   const app = win32.join(install, "app");
   function winFs(omit: string[] = []): LayoutFs {
     const files = new Set(
-      ["app\\build.json", "app\\web\\index.html", "app\\migrations\\001_init.sql", "app\\info-worker.mjs", "app\\claude-runner.mjs", "app\\opendots-mcp.mjs", "odjob.exe"]
+      ["app\\build.json", "app\\web\\index.html", "app\\migrations\\001_init.sql", "app\\info-worker.mjs", "app\\claude-runner.mjs", "app\\opendots-mcp.mjs", "app\\remote-helper.mjs", "odjob.exe"]
         .filter((f) => !omit.includes(f))
         .map((f) => win32.join(install, f)),
     );
@@ -263,6 +272,7 @@ describe("layout 的 Windows 路径（m6-spec 11.1）", () => {
       infoWorker: `${app}\\info-worker.mjs`,
       claudeRunnerEntry: `${app}\\claude-runner.mjs`,
       mcpShim: `${app}\\opendots-mcp.mjs`,
+      remoteHelper: `${app}\\remote-helper.mjs`,
       odjobExe: `${install}\\odjob.exe`,
       nodeExe: `${install}\\node\\node.exe`,
     });
@@ -271,6 +281,8 @@ describe("layout 的 Windows 路径（m6-spec 11.1）", () => {
   it("Windows 上缺 odjob.exe 拒绝启动；缺的文件按反斜杠写", () => {
     expect(() => resolveLayout({ moduleDir: app, platform: "win32", fs: winFs(["odjob.exe"]) })).toThrow(new InstallIncompleteError("odjob.exe"));
     expect(() => resolveLayout({ moduleDir: app, platform: "win32", fs: winFs(["app\\claude-runner.mjs"]) })).toThrow(new InstallIncompleteError("app\\claude-runner.mjs"));
+    // 助手在 Linux 服务器上跑，Windows 包里也得带（m7-spec 21 B1）
+    expect(() => resolveLayout({ moduleDir: app, platform: "win32", fs: winFs(["app\\remote-helper.mjs"]) })).toThrow(new InstallIncompleteError("app\\remote-helper.mjs"));
   });
 
   it("开发版的 Windows 路径", () => {
@@ -278,6 +290,7 @@ describe("layout 的 Windows 路径（m6-spec 11.1）", () => {
     const l = resolveLayout({ moduleDir: dir, execPath: "C:\\node\\node.exe", platform: "win32", fs: emptyFs });
     expect(l.mcpShim).toBe("D:\\src\\opendots\\packages\\server\\src\\cli\\mcp-shim-main.ts");
     expect(l.claudeRunnerEntry).toBe("D:\\src\\opendots\\packages\\claude-runner\\src\\main.ts");
+    expect(l.remoteHelper).toBe("D:\\src\\opendots\\packages\\remote-helper\\dist\\remote-helper.mjs");
     expect(l.webDir).toBe("D:\\src\\opendots\\packages\\web\\dist");
     expect(posix.isAbsolute(l.webDir)).toBe(false);
   });

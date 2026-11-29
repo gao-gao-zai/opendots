@@ -5,7 +5,6 @@ import { randomBytes as nodeRandomBytes } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { readFile, readdir } from "node:fs/promises";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
 import type { StreamFn } from "@earendil-works/pi-agent-core";
 import type { Model } from "@earendil-works/pi-ai";
 import {
@@ -224,7 +223,7 @@ export interface OpenDotsOptions {
   trayInfo?: () => { connected: boolean; trayVersion: string | null };
   /**
    * 里程碑 7（m7-spec 3.2）：连接管理的替换项（测试用）。helperFile 是要传到服务器上的 remote-helper.mjs，
-   * 不给时打包版用 app/remote-helper.mjs，开发版用 packages/remote-helper/dist/remote-helper.mjs（pnpm -F @opendots/remote-helper build）。
+   * 不给时用 layout 的 remoteHelper：打包版 app/remote-helper.mjs，开发版 packages/remote-helper/dist/remote-helper.mjs（pnpm -F @opendots/remote-helper build）。
    */
   remote?: Partial<Pick<MachineRegistryDeps, "dialer" | "sshProgram" | "tuning">> & {
     helperFile?: string;
@@ -1113,8 +1112,8 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
   });
   const acpRegistry = createAcpRegistryCache({ fetchRegistry: () => bindings.fetchAcpRegistry(opts.fetch ?? globalThis.fetch), nowMs: () => clock.nowMs() });
   // 里程碑 7（m7-spec 3.2、3.5）：SSH 服务器的连接管理。本机的 known_hosts、拿指纹的临时目录在数据目录里。
-  const remoteHelperFile =
-    opts.remote?.helperFile ?? (L.appDir !== null ? join(L.appDir, "remote-helper.mjs") : fileURLToPath(new URL("../../remote-helper/dist/remote-helper.mjs", import.meta.url)));
+  // 助手单文件按 layout（B1）：打包版 app/remote-helper.mjs，开发版 packages/remote-helper/dist/remote-helper.mjs
+  const remoteHelperFile = opts.remote?.helperFile ?? L.remoteHelper;
   const remoteRunnerFile = opts.remote?.runnerFile !== undefined ? opts.remote.runnerFile : L.appDir !== null ? join(L.appDir, "claude-runner.mjs") : null;
   const machines = new MachineRegistry({
     store,

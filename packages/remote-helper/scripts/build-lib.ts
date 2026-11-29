@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 打助手的单文件并扫描（m7-spec 3.5"上传前扫一遍，确认没混进 Claude Agent SDK（照 M6 的模块清单扫描）"）。
-// scripts/build.ts（pnpm -F @opendots/remote-helper build）和测试都调这里；B1 块打安装包时也照这个扫。
+// scripts/build.ts（pnpm -F @opendots/remote-helper build）、测试（testkit 全局准备时打一次）和打安装包（scripts/package/build.ts，
+// B1）都调这里：安装包用 bundleHelper 打进 release/.stage/bundle，和另外四个入口一起扫；来源审计用 helperForeignFindings。
 //
 // 扫描：
 //   - scripts/package/lib/scan.ts 的全部规则（sdk-module、sdk-signature、import-meta-main、main-check、ts-path、new-url-relative）；
@@ -11,7 +12,7 @@ import { createHash } from "node:crypto";
 import { readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { readManifest } from "../../../scripts/package/lib/manifest.ts";
+import { type BundleManifest, readManifest } from "../../../scripts/package/lib/manifest.ts";
 import { type Finding, formatFindings, scanBundle } from "../../../scripts/package/lib/scan.ts";
 
 export const REPO = fileURLToPath(new URL("../../../", import.meta.url)).replace(/[\\/]$/, "");
@@ -77,6 +78,13 @@ function run(cmd: string, args: string[], env: NodeJS.ProcessEnv, quiet: boolean
   });
 }
 
+export interface BundleOptions {
+  /** 不把 tsdown 的输出打到终端（失败时放进错误里）。 */
+  quiet?: boolean;
+  /** 跑 tsdown 的环境（testkit 全局准备时给一个不指到真主目录的）。默认 process.env。 */
+  env?: NodeJS.ProcessEnv;
+}
+
 export interface BuildResult {
   file: string;
   /** 内容的 sha256，就是助手版本（3.5）。 */
@@ -85,15 +93,23 @@ export interface BuildResult {
   findings: Finding[];
 }
 
-/** 打包到 outDir（旧的 remote-helper.mjs、.map 先删），然后扫描。 */
-export async function buildHelper(outDir = DEFAULT_OUT, opts: { quiet?: boolean } = {}): Promise<BuildResult> {
+/**
+ * 只打包到 outDir（旧的 remote-helper.mjs、.map 先删），核对只出了这两个文件，不扫描。返回 remote-helper.mjs 的路径。
+ * outDir 里别的文件不动（打安装包时和另外四个入口共用 release/.stage/bundle）。
+ */
+export async function bundleHelper(outDir = DEFAULT_OUT, opts: BundleOptions = {}): Promise<string> {
   for (const f of [ARTIFACT, `${ARTIFACT}.map`]) rmSync(join(outDir, f), { force: true });
-  await run(process.execPath, [tsdownBin(), "-c", join(PKG_DIR, "tsdown.config.ts")], { ...process.env, REMOTE_HELPER_OUT: outDir }, opts.quiet ?? false);
+  await run(process.execPath, [tsdownBin(), "-c", join(PKG_DIR, "tsdown.config.ts")], { ...(opts.env ?? process.env), REMOTE_HELPER_OUT: outDir }, opts.quiet ?? false);
   const produced = readdirSync(outDir).filter((f) => f.startsWith("remote-helper")).sort();
   if (produced.join(",") !== [ARTIFACT, `${ARTIFACT}.map`].join(",")) {
     throw new Error(`tsdown 的产物不是预期的两个文件（是不是切出了共享块？）：${produced.join(", ")}`);
   }
-  const file = join(outDir, ARTIFACT);
+  return join(outDir, ARTIFACT);
+}
+
+/** 打包到 outDir，然后扫描。 */
+export async function buildHelper(outDir = DEFAULT_OUT, opts: BundleOptions = {}): Promise<BuildResult> {
+  const file = await bundleHelper(outDir, opts);
   const code = readFileSync(file);
   return { file, sha256: createHash("sha256").update(code).digest("hex"), size: statSync(file).size, findings: scanHelperBundle(outDir) };
 }
@@ -106,19 +122,28 @@ export function externalImports(code: string): string[] {
   return [...out];
 }
 
-/** 扫 outDir 里的 remote-helper.mjs。空数组 = 通过。 */
+/** 扫 outDir 里的 remote-helper.mjs：scan.ts 的全部规则，加上来源审计（helperForeignFindings）。空数组 = 通过。 */
 export function scanHelperBundle(outDir: string): Finding[] {
   const manifest = readManifest(join(outDir, `${ARTIFACT}.map`), ARTIFACT);
   const code = readFileSync(join(outDir, ARTIFACT), "utf8");
-  const findings = scanBundle({ manifest, code, repoRoot: REPO_SLASH });
+  return [...scanBundle({ manifest, code, repoRoot: REPO_SLASH }), ...helperForeignFindings(manifest, code)];
+}
+
+/**
+ * 来源审计（不含 scan.ts 的通用规则）：模块清单里每个模块都要在 ALLOWED_SOURCES 里，产物只许 import Node 内置模块。
+ * 打安装包时（scripts/package/build.ts、check-windows.ts）通用规则和另外四个入口一起扫，这里只补助手特有的这两条。
+ * manifest 的来源要是这个仓库里的绝对路径（正斜杠），和 readManifest、manifestFromMap 给的一样。
+ */
+export function helperForeignFindings(manifest: BundleManifest, code: string): Finding[] {
+  const findings: Finding[] = [];
   for (const s of manifest.sources) {
     if (s !== null && !ALLOWED_SOURCES.some((ok) => ok(s))) {
-      findings.push({ rule: "sdk-module", artifact: ARTIFACT, line: null, text: `助手里有不该打进来的模块：${s}`, sources: [s] });
+      findings.push({ rule: "sdk-module", artifact: manifest.artifact, line: null, text: `助手里有不该打进来的模块：${s}`, sources: [s] });
     }
   }
   for (const spec of externalImports(code)) {
     if (!spec.startsWith("node:")) {
-      findings.push({ rule: "sdk-module", artifact: ARTIFACT, line: null, text: `助手 import 了外部模块：${spec}`, sources: [] });
+      findings.push({ rule: "sdk-module", artifact: manifest.artifact, line: null, text: `助手 import 了外部模块：${spec}`, sources: [] });
     }
   }
   return findings;
