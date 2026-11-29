@@ -90,8 +90,8 @@ const EXPECTED: Record<string, readonly (string | number)[]> = {
   "dot_compactions.status": CompactionStatus.options,
   // 里程碑 4（007_agent_runtimes.sql）
   "agent_runtimes.kind": RuntimeKind.options,
-  // 里程碑 7 K1 块先在合同里加了 "machine"，表的 CHECK 要等 K2 块的迁移 015 才放开；K2 改回 RuntimeSource.options。
-  "agent_runtimes.source": RuntimeSource.options.filter((s) => s !== "machine"),
+  // 里程碑 7（015_machines.sql）加了 machine。
+  "agent_runtimes.source": RuntimeSource.options,
   "agent_runtimes.enabled": [0, 1],
   "agent_runtimes.state": RuntimeState.options,
   "agents.level_requested": AgentPreset.options,

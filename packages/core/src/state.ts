@@ -20,6 +20,7 @@ import type {
   EffectRecord,
   InfoTask,
   Item,
+  Machine,
   ManagedProcess,
   Memory,
   MemoryRepo,
@@ -80,6 +81,8 @@ export interface Entities {
   modelProfiles: ModelProfile;
   workflows: Workflow;
   workflowArtifacts: WorkflowArtifact;
+  // 里程碑 7（m7-spec 12.1、12.5）：登记的 SSH 服务器。machine.deleted 从读模型里删掉。
+  machines: Machine;
 }
 export type Collection = keyof Entities;
 export const COLLECTIONS: readonly Collection[] = [
@@ -116,6 +119,7 @@ export const COLLECTIONS: readonly Collection[] = [
   "modelProfiles",
   "workflows",
   "workflowArtifacts",
+  "machines",
 ];
 
 /** 平台自己的状态（m5-spec 9.6、10.5，读模型 platform_state 表）：键 → 值。 */
@@ -127,6 +131,11 @@ export interface PlatformState {
    * 读出来是 null 就是没暂停：从没暂停过（没有这一行）和继续以后一样。
    */
   paused: PlatformPause | null;
+  /**
+   * 里程碑 7（m7-spec 3.4，D-351）：这个 OpenDots 实例在服务器上的实例编号，由 remote.instance_created 投影。
+   * 只认第一条：以后再有（不该有）也不覆盖，重放、重建读模型、搬数据目录后都不变。
+   */
+  remote_instance: { instanceId: string };
 }
 export type PlatformStateKey = keyof PlatformState;
 

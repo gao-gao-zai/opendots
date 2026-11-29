@@ -14,7 +14,7 @@
 import type { AgentRuntime, DataDirState } from "@opendots/contracts";
 import type { HandlerMap } from "../decide.ts";
 import type { Draft } from "../draft.ts";
-import { joinUnder, relativeUnder, relocatePath, rewriteEntityPaths } from "../path-rewrite.ts";
+import { isRemoteEntity, joinUnder, relativeUnder, relocatePath, rewriteEntityPaths } from "../path-rewrite.ts";
 import type { Collection, Entities } from "../state.ts";
 import { notify, reject } from "./helpers.ts";
 import { stateDirName } from "./runtime-records.ts";
@@ -31,7 +31,10 @@ type H = Pick<HandlerMap, "data_dir.record">;
 export function relocationNote(d: Draft, a: Entities["agents"]): string | null {
   const st = d.platformState("data_dir");
   if (!st || st.previous.length === 0) return null;
+  // 服务器上的 Agent、工作区（m7-spec 12.5）：工作目录不在本机的数据目录里，搬家和它们无关。
+  if (isRemoteEntity(a)) return null;
   const ws = (a.workspaceId ? d.get("workspaces", a.workspaceId) : null);
+  if (ws && isRemoteEntity(ws)) return null;
   if (!ws && a.executionKind !== "host") return null;
   const rel = ws ? relativeUnder(ws.path, st.path) : `host-work/${stateDirName(a.id)}/env-${a.hostEnvironment?.generation ?? 1}/work`;
   if (rel === null) return null;
@@ -81,8 +84,11 @@ function resetUnresumableSessions(d: Draft, from: string): number {
   let n = 0;
   for (const a of d.find("agents", {})) {
     if (a.status === "archived" || a.driver === "codex" || a.nativeThreadId === null) continue;
+    // 服务器上的 Agent（m7-spec 12.5）：工作目录在服务器上，没跟着搬，会话照常恢复。
+    if (isRemoteEntity(a)) continue;
     // 草稿里已经是新路径：看搬家前的路径是不是在旧目录下
     const base = (a.workspaceId ? d.base.get("workspaces", a.workspaceId) : null);
+    if (base && isRemoteEntity(base)) continue;
     if (a.executionKind !== "host" && (!base || relocatePath(base.path, from, "/") === null)) continue;
     d.put("agents", { ...a, nativeThreadId: null, nativeThreadEnvironmentGeneration: null, nativeThreadPending: false, updatedAt: d.now });
     n += 1;
