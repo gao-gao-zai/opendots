@@ -517,7 +517,11 @@ export const machineHandlers: H = {
     }
     if (state === "ready") patch.lastReadyAt = d.now;
     const wasReady = m.link.state === "ready";
-    patch.link = { state, reason, since: m.link.state === state ? m.link.since : d.now };
+    // 每条 ready 都是一次新的连接（连接管理每次连上只报一次）：ready → ready 说明 core 没看到中间的 offline（去抖压着、
+    // 被重连换掉了），since 照样从这次算起。不然 machine.cleaned 按 since 判"这次连接起的"会把上一次连接的进程当成这次的，
+    // 丢掉不清（P1 复核第 1 条）。
+    const fresh = state === "ready" && p.state === "ready";
+    patch.link = { state, reason, since: !fresh && m.link.state === state ? m.link.since : d.now };
     save(d, m, patch);
     let stopped = 0;
     let ignored: string[] = [];

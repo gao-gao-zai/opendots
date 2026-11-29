@@ -8,6 +8,7 @@ import { CloneService, type CloneServiceOptions } from "./clone.ts";
 import { Helper, type HelperOptions } from "./helper.ts";
 import { FsOps } from "./platform/fs.ts";
 import { GitRunner } from "./platform/git.ts";
+import { SandboxProbe } from "./platform/sandbox.ts";
 import { WsOps } from "./platform/ws.ts";
 import { instanceLayout } from "./proc/layout.ts";
 import { ProcessService, type ProcessServiceOptions } from "./proc/service.ts";
@@ -30,12 +31,20 @@ export function createHelperRuntime(opts: RuntimeOptions): { helper: Helper; ser
   const clone = new CloneService({ ...cloneOpts, service, root, log: opts.log });
   const fsOps = new FsOps(layout, opts.log);
   let git: GitRunner | null = null;
-  // Dot 读服务器上的文件（D1，m7-spec 第 7 节）：ws.read、ws.docDiff、ws.probeProject，平台 git 用 git.run 的同一个 GitRunner
-  const wsOps = new WsOps({ layout, runner: () => git, ...(env ? { env } : {}) });
+  let probe: SandboxProbe | null = null;
+  // 这次助手起来的时刻（服务器的时钟）：ws.unlockIndex 的 stale 模式只认早于它的锁（6.4）。
+  const startedAtMs = Date.now();
+  // 上一个助手的平台容器（它被 SIGKILL 时平台 git 可能还在）：prepare 里开始清，清完之前不跑平台 git。
+  // 清完了、确认都结束了才为真（进程组方式确认不了，为假：重连后一个锁都不删，照 6.7 本机的规则）。
+  let platformCleaned: Promise<boolean> = Promise.resolve(false);
   const helper = new Helper({
     ...rest,
     prepare: async (hello, facts) => {
       const r = await service.prepare(hello, facts);
+      platformCleaned = service.backend.cleanupPlatform().catch((e: unknown) => {
+        opts.log(`清上一次的平台容器失败：${e instanceof Error ? e.message : String(e)}`);
+        return false;
+      });
       return { isolation: r.isolation, forwardPort: null, cleanup: r.cleanup };
     },
     handlers: ({ mux, emit, hello }) => {
@@ -43,18 +52,35 @@ export function createHelperRuntime(opts: RuntimeOptions): { helper: Helper; ser
         backend: () => service.backend,
         log: opts.log,
         settingsGit: hello.settings.paths.git ?? null,
+        platformReady: platformCleaned,
+        ...(procOpts?.killWaitMs === undefined ? {} : { killWaitMs: procOpts.killWaitMs }),
+      });
+      // worktree 的操作（G2）和 Dot 读服务器上的文件（D1，m7-spec 第 7 节）都在 WsOps 里，平台 git 用 git.run 的同一个 GitRunner
+      const ws = new WsOps({ layout, git, log: opts.log, startedAtMs, platformClean: () => platformCleaned, ...(env ? { env } : {}) });
+      const runner = git;
+      probe = new SandboxProbe({
+        layout,
+        backend: () => service.backend,
+        git: () => runner,
+        killTree: (t, ms) => service.killTree(t, ms),
+        platformReady: platformCleaned,
+        log: opts.log,
         ...(procOpts?.killWaitMs === undefined ? {} : { killWaitMs: procOpts.killWaitMs }),
       });
       return {
         ...service.handlers({ mux, emit }),
         ...fsOps.handlers(),
-        ...wsOps.handlers(),
         "git.run": git.handler(mux),
+        ...ws.handlers(),
+        // W1（8.3）：沙箱探测
+        "sandbox.probe": probe.handler(),
         "project.clone": clone.handler({ hello, emit }),
       };
     },
     // 先等平台 git 结束、清平台容器，再交给进程管理收尾（它最后放锁）
     shutdown: async () => {
+      // 沙箱探测先停（它也在平台容器里跑），再等平台 git
+      await probe?.shutdown().catch((e: unknown) => opts.log(`沙箱探测收尾出错：${e instanceof Error ? e.message : String(e)}`));
       await git?.shutdown().catch((e: unknown) => opts.log(`平台 git 收尾出错：${e instanceof Error ? e.message : String(e)}`));
       await service.shutdown();
     },

@@ -114,6 +114,8 @@ function setup(host = false, opts: { headCommit?: (ws: { path: string }) => Prom
       denyRead: () => ["/secret"],
       agentEnv: (network): Record<string, string> => (network ? { HTTPS_PROXY: "http://proxy" } : {}),
       headCommit: opts.headCommit ?? (async (ws) => { heads.push(ws.path); return "head1"; }),
+      // 服务器上的 Agent（m7 P1）：临时目录按服务器算、由助手建；这里不给目录
+      remoteDirs: { agentTmpDir: () => null, mkdirp: async () => {} },
       workflowWorkspaceState: async () => workspaceState,
       agentTmpDir: (id, preset) => agentTmpDir(join(dataDir, "tmp"), "linux", id, preset),
     },

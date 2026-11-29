@@ -27,6 +27,7 @@ import {
   type SystemInfo,
   type Gate,
   type VaultState,
+  remoteRuntimeId,
 } from "@opendots/contracts";
 import { decide, hostEffectWriteBlockers, workflowEffectBlockers } from "@opendots/core";
 import { CodexOpenError, appServerEnv, createCodexDriver, readWindowsSandboxReadiness, setupWindowsSandbox } from "@opendots/adapter-codex";
@@ -47,6 +48,8 @@ import { createEffectHandlers, type SandboxOptions } from "./effects/registry.ts
 import { codexRuntimeStatus, createRuntimeEffectHandlers, defaultNpmCommand, probeFailureStatus, type RuntimeInstallOutcome } from "./effects/runtimes.ts";
 import { EffectExecutor, SqliteEffectStore, type Scheduler } from "./executor/index.ts";
 import { effectMachineId } from "./remote/effect-machine.ts";
+import { MachineUnavailableError } from "./remote/errors.ts";
+import { remoteSandboxOptions } from "./remote/sandbox.ts";
 import { Git, GitError } from "./git/index.ts";
 import { HttpError, PairingManager, createHttpApp, startHttpServer, type RunningHttpServer } from "./http/index.ts";
 import { createAcpRegistryCache, listRuntimes } from "./http/runtimes.ts";
@@ -82,7 +85,7 @@ import { RedactingOutputFeed } from "./secrets/output-redact.ts";
 import { DotOutputFeed } from "./dot/output.ts";
 import { createRedactor, type Redactor, type SecretValue } from "./secrets/redact.ts";
 import { SqliteStore, SqliteWebSessionStore, ensureProjections } from "./store/index.ts";
-import type { Clock, IdGen, Paths, WebSessionStore } from "./types.ts";
+import { EffectFatalError, type Clock, type IdGen, type Paths, type WebSessionStore } from "./types.ts";
 import { InMemoryActivityTracker, Timers, Watchdog, connectActivity } from "./watchdog/index.ts";
 import { agentEnvFrom, codexBaseEnv, denyReadFilesToCreate, ensureFilesExist, externalAgentEnv, hostHomeDir } from "./runtime/env.ts";
 import { pickEnv } from "./git/git.ts";
@@ -90,7 +93,7 @@ import { agentTmpDir, cleanupTmpOnStart, tmpName } from "./runtime/tmp.ts";
 import { assertMasterKeyPresent, existingMasterKeyFiles, masterKeyConfigDir, prepareMasterKeyFile } from "./runtime/master-key.ts";
 import { createWindowsSandboxRuntime } from "./runtime/windows-sandbox.ts";
 import { probeSandbox } from "./workspace/sandbox-probe.ts";
-import { handleStaleLocksOnStart } from "./runtime/stale-locks.ts";
+import { handleRemoteStaleLocks, handleStaleLocksOnStart } from "./runtime/stale-locks.ts";
 import { resolveDotModel } from "./runtime/models.ts";
 import { redactingLogger } from "./runtime/file-logger.ts";
 import { acquireInstanceLock, type InstanceLock } from "./runtime/instance-lock.ts";
@@ -106,6 +109,8 @@ import { MachineRegistry, type MachineRegistryDeps } from "./remote/registry.ts"
 import { CloneTracker, createProjectCloneHandler } from "./remote/clone.ts";
 import { createLocalHost } from "./host/local.ts";
 import type { Host } from "./host/api.ts";
+import { RemoteProcessManager } from "./remote/backend.ts";
+import { createRemoteAgentDirs } from "./remote/dirs.ts";
 import { createOdjobProvider } from "./process/windows.ts";
 
 // 版本号挪到了 version.ts（m6-spec 4.5：control/early.ts 只能引用它），这里照旧导出。构建脚本读 version.ts（m6-spec 3.4）。
@@ -526,6 +531,19 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
   if (nextRecovery.action === "renamed") vault.setNotice("上次的轮换已经提交，主密钥文件在这次启动时换上了");
 
   // 打包版的 Windows 只用安装目录里预编译的 odjob.exe（m6-spec 4.9 第 1 点、第 8 节）；开发版没有，照旧在数据目录里现编。
+  // 里程碑 7（m7-spec 3.2）：服务器上的进程经助手起（连接管理在下面建，这里按需取它的会话）。
+  const remoteProcesses = new RemoteProcessManager({
+    sink: bus,
+    ids: idGen,
+    clock,
+    logger,
+    session: (machineId) => machines.get(machineId)?.current ?? null,
+    linkSettled: async (machineId) => {
+      await machines.get(machineId)?.link.idle();
+    },
+    // 断线之后才登记上的进程：让连接管理补报 offline（P1 复核第 1 条）
+    lateLost: (machineId, session, processIds) => machines.reportLateLost(machineId, session, processIds),
+  });
   const processes = (opts.processManager ?? createProcessManager)({
     sink: bus,
     ids: idGen,
@@ -533,6 +551,7 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
     platform,
     paths,
     logger,
+    remote: remoteProcesses,
     ...(L.odjobExe ? { windows: { odjobPath: L.odjobExe } } : {}),
   });
   // 本机的 Host（m7-spec 3.3）：平台的 git 在本机的平台容器里跑。服务器上的 Host、Git 由 machines（S/remote/registry.ts）给，见 gitFor。
@@ -804,6 +823,13 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
       denyRead,
       agentEnv: (network) => agentEnvFrom(hostEnv, network),
       agentTmpDir: (agentId, preset) => agentTmpDir(paths.tmpDir, platform, agentId, preset),
+      // 里程碑 7（m7-spec 3.2、3.4）：服务器上的 Agent 的私有临时目录按服务器的 home 算，经助手建；本机的 fs 不碰
+      // fs.mkdirp 在助手那头的实现归 G1 块（3.6 的表）；没实现时开会话照 config_mismatch 失败，不白耗重试（remote/dirs.ts）
+      remoteDirs: createRemoteAgentDirs({
+        home: (machineId) => store.get("machines", machineId)?.facts?.home ?? null,
+        instanceId: () => machines.instanceId(),
+        session: (machineId) => machines.get(machineId)?.current ?? null,
+      }),
       redactText: redactText,
       // 按工作区所在的机器取 Git（m7-spec 7.3）：服务器连不上时抛 MachineUnavailableError，不当成"没有 HEAD"
       // （不然 startCommit 会悄悄变空、doc_diff 直接拒绝）。只有 git 自己说没有 HEAD（GitError）才是 null。
@@ -1052,12 +1078,32 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
     ...(opts.remote?.dialer ? { dialer: opts.remote.dialer } : {}),
     ...(opts.remote?.sshProgram ? { sshProgram: opts.remote.sshProgram } : {}),
     ...(opts.remote?.tuning ? { tuning: opts.remote.tuning } : {}),
+    // 重连时先等旧连接上没定下来的 process.started；清理结果不报这次连接起的（P1 复核第 1 条）
+    remoteProcesses: () => remoteProcesses,
+    // 6.4：远端项目的陈旧锁在这台机器每次连上、4.4 的清理确认之后处理；处理完把推迟的写索引的动作提到现在（4.8）
+    afterCleanup: async (machineId, { gone }) => {
+      await handleRemoteStaleLocks({
+        machineId,
+        host: machines.host(machineId),
+        git: machines.git(machineId),
+        store,
+        openEffects: () => effectStore.listOpen(),
+        gone,
+        logger,
+      });
+    },
+    onSettled: (machineId) => executorRef?.wakeMachine(machineId),
   });
   const cloneTracker = new CloneTracker(clock);
+  // 里程碑 7（m7-spec 3.2）：动作按工作区所在的机器拿 Git、Host、沙箱参数；null 是本机。
+  const gitFor = (machineId: string | null): Git => (machineId === null ? git : machines.git(machineId));
+  const hostFor = (machineId: string | null): Host => (machineId === null ? localHost : machines.host(machineId));
   const handlers = createEffectHandlers({
     store,
     paths,
-    git,
+    gitFor,
+    hostFor,
+    machineSettled: (machineId) => machines.settled(machineId),
     machines: {
       ...machines.handlers(),
       // L1（m7-spec 第 10 节）：在服务器上 clone，进度记在内存里
@@ -1067,7 +1113,21 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
     processes,
     supervisor,
     dots,
-    sandbox: sandboxOptions,
+    sandbox: (machineId) => {
+      if (machineId === null) return sandboxOptions();
+      // 服务器上的检查、初始化（6.6、8.3）：codex、CODEX_HOME、环境、拒绝读取、临时目录都按这台机器算，绝不在本机的沙箱里跑
+      const machine = store.get("machines", machineId);
+      if (!machine) throw new EffectFatalError("other", `服务器 ${machineId} 已经删了，这个动作没做`);
+      const instanceId = machines.instanceId();
+      if (instanceId === null) throw new MachineUnavailableError(machineId, `服务器 ${machine.name} 还没连上过`);
+      return remoteSandboxOptions({
+        machine,
+        host: hostFor(machineId),
+        instanceId,
+        claudeConfigDir: store.get("agentRuntimes", remoteRuntimeId("claude", machineId))?.remote?.configDir ?? null,
+        redactText,
+      });
+    },
     probe,
     runtimes: runtimeHandlers,
     info: infoDeps,
@@ -1525,8 +1585,8 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
     machines,
     apiTokens,
     git,
-    gitFor: (machineId: string | null) => (machineId === null ? git : machines.git(machineId)),
-    hostFor: (machineId: string | null) => (machineId === null ? localHost : machines.host(machineId)),
+    gitFor,
+    hostFor,
     clock,
     ids: idGen,
     startedAt,

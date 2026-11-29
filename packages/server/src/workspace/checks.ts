@@ -3,8 +3,9 @@
 // 命令一律在 Codex 沙箱里跑：检查默认断网，初始化允许联网；环境变量只带最少的，不注入密钥。
 import { existsSync } from "node:fs";
 import path from "node:path";
-import type { CommandConfig, EffectResultOf, ManagedChild, ProcessManager, ProcessOwnerKind } from "@opendots/contracts";
+import type { CommandConfig, EffectResultOf, ManagedChild, ProcessManager, ProcessOwnerKind, SpawnMachine } from "@opendots/contracts";
 import type { Git } from "../git/git.ts";
+import type { Host } from "../host/api.ts";
 import { gitStatus, untrackedFiles } from "../git/status.ts";
 import { addDetachedWorktree, removeWorktree } from "../git/worktree.ts";
 import { copyIgnoredFiles } from "./copy.ts";
@@ -38,6 +39,24 @@ export interface SandboxContext {
   unavailable?: string | null;
   /** 命令能看到的额外变量（不要放密钥）。 */
   env?: Record<string, string>;
+  /**
+   * 联网的命令用的代理变量（9.1）。不给时照旧从 hostEnv 里挑（本机）；服务器上由调用方按机器设置算好给
+   * （服务器的 hostEnv 是探测到的事实，里面没有代理的值）。
+   */
+  networkEnv?: Record<string, string>;
+  /**
+   * 在哪台机器上跑（m7-spec 6.6）：默认本机。服务器上 host 必须给（私有临时目录在服务器上，路径用它的 pathApi）。
+   */
+  machine?: SpawnMachine;
+  host?: Host;
+  /** 跑命令的平台（sh 还是 PowerShell、Windows 的补充变量）：默认 process.platform，服务器上是 linux。 */
+  platform?: NodeJS.Platform;
+  /**
+   * 已经知道没有沙箱（服务器上的沙箱探测没过、没装 codex，8.3）：一条都不跑，直接走"没有沙箱"的路（m4-spec 第 10 节）。
+   */
+  noSandbox?: boolean;
+  /** 没有沙箱时写的说明：不给用本机的（"本机没有装 Codex"）；服务器上按机器写（6.6）。 */
+  noSandboxText?: NoSandboxText;
   /** 完整输出存盘前脱敏（D-134 第 4 点）。 */
   redactText?: (text: string) => string;
   signal?: AbortSignal;
@@ -76,6 +95,13 @@ function skippedItem(cfg: CommandConfig, why = ""): CheckResultItem {
 export const NO_SANDBOX_NOTE = "跳过：没有沙箱（本机没有装 Codex，项目检查和初始化命令要在 codex sandbox 里跑）";
 /** 没跑初始化命令时写进派活结果和任务简报的话（m4-spec 第 10 节）。 */
 export const NO_SANDBOX_INIT_MESSAGE = "没有跑初始化命令，需要的依赖自己装（本机没有装 Codex，初始化命令要在 codex sandbox 里跑）";
+
+/** 没有沙箱时的两句话：每条命令的说明、没跑初始化命令时的话。服务器上的按机器写（m7-spec 6.6，S/remote/sandbox.ts）。 */
+export interface NoSandboxText {
+  note: string;
+  initMessage: string;
+}
+export const LOCAL_NO_SANDBOX_TEXT: NoSandboxText = { note: NO_SANDBOX_NOTE, initMessage: NO_SANDBOX_INIT_MESSAGE };
 
 /**
  * 启动沙箱的 codex 找不到（没装，或者设置里的路径不对）。
@@ -121,13 +147,23 @@ interface RunListInput extends SandboxContext {
 
 async function runList(input: RunListInput): Promise<{ items: CheckResultItem[]; noSandbox: boolean }> {
   const hostEnv = input.hostEnv ?? process.env;
-  const env = { ...windowsCoreExtras(hostEnv), ...(input.network ? proxyEnv(hostEnv) : {}), ...input.env };
+  const platform = input.platform ?? process.platform;
+  const remote = input.machine?.kind === "remote";
+  if (remote && !input.host) throw new Error("服务器上的检查要给那台机器的 Host");
+  const env = { ...windowsCoreExtras(hostEnv, platform), ...(input.network ? (input.networkEnv ?? proxyEnv(hostEnv)) : {}), ...input.env };
+  const note = (input.noSandboxText ?? LOCAL_NO_SANDBOX_TEXT).note;
+  const tmpDirFor = (i: number): string | null => {
+    if (!input.tmpRoot || input.preset !== "workspace_write") return null;
+    // 服务器上：clients/<实例编号>/tmp/runs/<作业>/（6.6），按服务器的路径规则拼
+    return input.host && remote ? runTmpDir(input.tmpRoot, platform, input.runId, i, input.host.pathApi) : runTmpDir(input.tmpRoot, platform, input.runId, i);
+  };
   const items: CheckResultItem[] = [];
   let stopped = false;
-  let noSandbox = false;
+  // 已经知道没有沙箱（服务器上的探测没过，8.3）：一条都不跑
+  let noSandbox = input.noSandbox === true && input.configs.length > 0;
   for (const [i, cfg] of input.configs.entries()) {
     if (noSandbox) {
-      items.push(skippedItem(cfg, NO_SANDBOX_NOTE));
+      items.push(skippedItem(cfg, note));
       continue;
     }
     if (stopped || input.signal?.aborted) {
@@ -154,7 +190,10 @@ async function runList(input: RunListInput): Promise<{ items: CheckResultItem[];
       agentId: input.agentId,
       generation: input.generation ?? 0,
       outputFile: outputFileFor(input.outputsDir, input.runId, i, cfg.name),
-      tmpDir: input.tmpRoot && input.preset === "workspace_write" ? runTmpDir(input.tmpRoot, process.platform, input.runId, i) : null,
+      tmpDir: tmpDirFor(i),
+      platform,
+      ...(input.machine ? { machine: input.machine } : {}),
+      ...(input.host ? { host: input.host } : {}),
       timeoutReason: input.timeoutReason,
       ...(input.signal ? { signal: input.signal } : {}),
       ...(input.codexBinary ? { codexBinary: input.codexBinary } : {}),
@@ -167,10 +206,10 @@ async function runList(input: RunListInput): Promise<{ items: CheckResultItem[];
       ...(input.redactText ? { redactText: input.redactText } : {}),
       });
     } catch (e) {
-      // 没有 Codex 就没有沙箱：这条和后面的都不跑（m4-spec 第 10 节）
-      if (!isCodexMissing(e, input.cwd)) throw e;
+      // 没有 Codex 就没有沙箱：这条和后面的都不跑（m4-spec 第 10 节）。服务器上的工作目录不在本机，不拿本机的文件系统核对
+      if (!isCodexMissing(e, remote ? undefined : input.cwd)) throw e;
       noSandbox = true;
-      items.push(skippedItem(cfg, NO_SANDBOX_NOTE));
+      items.push(skippedItem(cfg, note));
       continue;
     }
     items.push(itemFrom(cfg, r));
@@ -296,7 +335,8 @@ export async function runInit(input: RunInitInput): Promise<InitOutcome> {
   // 没有沙箱：跳过初始化，工作区照常建好，派活结果和任务简报里写明（m4-spec 第 10 节）。
   if (noSandbox) {
     const rest = initMessage([], copy);
-    return { status: "passed", results, message: rest ? `${NO_SANDBOX_INIT_MESSAGE}\n${rest}` : NO_SANDBOX_INIT_MESSAGE, copy, noSandbox: true };
+    const msg = (input.noSandboxText ?? LOCAL_NO_SANDBOX_TEXT).initMessage;
+    return { status: "passed", results, message: rest ? `${msg}\n${rest}` : msg, copy, noSandbox: true };
   }
   const status = overallStatus(results, input.signal?.aborted ?? false);
   return { status, results, message: initMessage(results, copy), copy };
@@ -333,7 +373,8 @@ export async function runMergeCheck(input: RunMergeCheckInput): Promise<MergeChe
     });
     // 没有沙箱：检查也跑不了，记为跳过；合并要你在网页上选"不跑检查直接合并"（m4-spec 第 10 节，核心按 noSandbox 处理）。
     if (init.noSandbox) {
-      return { status: "failed", results: [...init.results, ...input.checkConfigs.map((c) => skippedItem(c, NO_SANDBOX_NOTE))], phase: "check", noSandbox: true };
+      const note = (input.noSandboxText ?? LOCAL_NO_SANDBOX_TEXT).note;
+      return { status: "failed", results: [...init.results, ...input.checkConfigs.map((c) => skippedItem(c, note))], phase: "check", noSandbox: true };
     }
     if (init.status !== "passed") return { status: init.status, results: init.results, phase: "init" };
     const checks = await runChecks({

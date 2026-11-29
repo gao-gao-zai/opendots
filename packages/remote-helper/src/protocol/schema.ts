@@ -287,6 +287,11 @@ export const procSpawnParamsSchema = z
       .refine((s) => new Set([s.stdin, s.stdout, s.stderr]).size === 3, "三个通道编号不能重复"),
     /** clone 的临时目录（10.3）等：确认进程没了以后一起删。只许在 `clients/<实例编号>/` 下面。 */
     scratch: posixPathSchema.nullable(),
+    /**
+     * 时限（m7-spec 6.6，W1）：从起进程开始算，到点助手自己杀整棵树，本机的计时器丢了也不会跑过头。
+     * 本机照旧自己计时（记"超时"靠本机），这里只是兜底。不给就不限。
+     */
+    deadlineMs: z.number().int().min(1).max(7 * 24 * 3600_000).optional(),
   })
   .strict();
 export type ProcSpawnParams = z.infer<typeof procSpawnParamsSchema>;
@@ -626,6 +631,100 @@ export const wsProbeProjectResultSchema = z
   })
   .strict();
 export type WsProbeProjectResult = z.infer<typeof wsProbeProjectResultSchema>;
+// ---- worktree（G2：6.2、6.3、6.4） ----
+
+/** ws.* 的错误码。 */
+export const WS_ERROR = {
+  /** worktree 不在 `clients/<实例编号>/worktrees/` 下面（6.2）。 */
+  outsideWorktrees: "outside_worktrees",
+  /** 要删的目录证明不了是这个项目的 worktree（6.2）。 */
+  notProjectWorktree: "not_project_worktree",
+  /** 复制的目标经过符号链接跳出了 worktree。 */
+  escapes: "escapes_worktree",
+} as const;
+
+/** 助手自己跑平台 git 时要的两样：探测到的 git（照 git.run 的规则核对）和服务器的环境（探测到的事实，3.5）。 */
+const gitUseSchema = {
+  binary: posixPathSchema,
+  env: z.record(envNameSchema, noNul(128 * 1024)).refine((e) => Object.keys(e).length <= 64, "环境变量太多"),
+};
+
+const relListSchema = z.array(noNul(4096)).max(20_000);
+
+/**
+ * `ws.copyIgnored`（6.2）：在服务器上把项目里声明的、被 git 忽略的文件复制进 worktree（复用 S/workspace/copy.ts）。
+ * worktree 必须在 `clients/<实例编号>/worktrees/` 下面；复制的目标不许经过符号链接跳出 worktree。
+ */
+export const wsCopyIgnoredParamsSchema = z
+  .object({ ...gitUseSchema, projectRoot: posixPathSchema, worktreePath: posixPathSchema, patterns: z.array(noNul(4096)).max(1000) })
+  .strict();
+export const wsCopyIgnoredResultSchema = z.object({ copied: relListSchema, missing: relListSchema, skipped: relListSchema }).strict();
+
+/**
+ * `ws.removeWorktreeDir`（6.2）：删 `clients/<实例编号>/worktrees/` 下面的一个目录，并且得证明它确实是这个项目的 worktree：
+ * `git worktree list` 里有它，或者它的 `.git` 文件指回这个项目的 `worktrees/`，或者它是空目录（`git worktree add` 中途断了）。
+ * 目录不在不算错（`removed` 为假）。
+ */
+export const wsRemoveWorktreeDirParamsSchema = z.object({ ...gitUseSchema, projectRoot: posixPathSchema, path: posixPathSchema }).strict();
+export const wsRemoveWorktreeDirResultSchema = z.object({ removed: z.boolean() }).strict();
+
+/**
+ * `ws.unlockIndex`（6.3、6.4，D-174）：按服务器上的证据清一个工作目录的 index.lock，时间一律用服务器的时钟。
+ * - `owned`：运行中、重放检查点或快进之前。锁是这个助手跑的写索引的 git 被杀后留下的那个、这个目录里也没有别的平台 git 在跑，才删。
+ * - `stale`：重连、4.4 的清理确认之后（本机已经核对过这个工作区没有没确认结束的进程、上次连接时平台在这里干过活）。
+ *   只许 `clients/<实例编号>/worktrees/` 下面的；这次助手起来时确认了上一个助手的平台 git 都已结束（进程组方式确认不了，一个都不删）、
+ *   锁文件早于这次助手起来、这个目录里也没有平台 git 在跑，才删。
+ */
+export const WS_UNLOCK_MODES = ["owned", "stale"] as const;
+export const wsUnlockIndexParamsSchema = z.object({ path: posixPathSchema, mode: z.enum(WS_UNLOCK_MODES) }).strict();
+export const wsUnlockIndexResultSchema = z
+  .object({
+    /** 找到的锁文件（最多一个）。 */
+    found: z.array(posixPathSchema).max(1),
+    removed: z.array(posixPathSchema).max(1),
+    /** 找到了、没删的原因。 */
+    kept: z.string().max(1024).nullable(),
+  })
+  .strict();
+export type WsUnlockIndexResult = z.infer<typeof wsUnlockIndexResultSchema>;
+
+// ---- 沙箱探测（W1：8.3） ----
+
+/** sandbox.probe 的错误码。 */
+export const SANDBOX_ERROR = {
+  /** 探测要用的程序不是可执行的普通文件。 */
+  badProgram: "bad_program",
+} as const;
+
+/**
+ * `sandbox.probe`（m7-spec 8.3，照 D-165）：在 `clients/<实例编号>/tmp/` 下建一个临时 git 仓库，用服务器上的 codex 跑
+ * `codex sandbox -P opendots_check`（和项目检查同一份权限配置），确认能写工作区、写不了 `.git`、读不到拒绝读取清单里的诱饵文件、
+ * 断网时连不上助手自己开的本机端口；跑完在磁盘、端口上再核对一遍。诱饵文件由助手自己建、自己加进清单。
+ * 命令在平台容器里跑（命令是平台写的，不是不可信的），到 timeoutMs 杀整棵树。
+ */
+export const sandboxProbeParamsSchema = z
+  .object({
+    /** 服务器上的 codex、node、git（探测到的或者机器设置里填的，绝对路径）。 */
+    codex: posixPathSchema,
+    node: posixPathSchema,
+    git: posixPathSchema,
+    /** 起 codex 的环境（服务器的事实里挑的那几个，加 CODEX_HOME）。 */
+    env: z.record(envNameSchema, noNul(128 * 1024)).refine((e) => Object.keys(e).length <= 64, "环境变量太多"),
+    /** 和项目检查、Agent 用的同一份拒绝读取清单（8.4）。 */
+    denyRead: z.array(posixPathSchema).max(1000),
+    timeoutMs: z.number().int().min(1000).max(300_000),
+  })
+  .strict();
+export type SandboxProbeParams = z.infer<typeof sandboxProbeParamsSchema>;
+export const sandboxProbeResultSchema = z
+  .object({
+    ok: z.boolean(),
+    /** 没通过的原因；通过时为 null。 */
+    message: z.string().max(2000).nullable(),
+  })
+  .strict()
+  .refine((r) => r.ok === (r.message === null), "通过时 message 为 null，没通过时要有原因");
+export type SandboxProbeResult = z.infer<typeof sandboxProbeResultSchema>;
 
 // ---- 各 op 的 schema ----
 
@@ -657,6 +756,10 @@ export const OP_SCHEMAS: Partial<Record<Op, OpSchema>> = {
   "ws.read": { params: wsReadParamsSchema, result: wsReadResultSchema },
   "ws.docDiff": { params: wsDocDiffParamsSchema, result: wsReadResultSchema },
   "ws.probeProject": { params: wsProbeProjectParamsSchema, result: wsProbeProjectResultSchema },
+  "ws.copyIgnored": { params: wsCopyIgnoredParamsSchema, result: wsCopyIgnoredResultSchema },
+  "ws.removeWorktreeDir": { params: wsRemoveWorktreeDirParamsSchema, result: wsRemoveWorktreeDirResultSchema },
+  "ws.unlockIndex": { params: wsUnlockIndexParamsSchema, result: wsUnlockIndexResultSchema },
+  "sandbox.probe": { params: sandboxProbeParamsSchema, result: sandboxProbeResultSchema },
 };
 
 /** 两边内置的限额（HELLO 里本机报的必须等于这个）。 */

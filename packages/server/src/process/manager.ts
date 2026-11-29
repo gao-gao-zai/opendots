@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 进程管理器（m1-spec 4.5、5.2、5.8 第 1 步、6.7）：启动受管进程并登记（process.started），
 // 结束整棵进程树，确认结束后提交 process.exited；启动时清理残留；平台的 git 放进专用容器。
+// 里程碑 7（m7-spec 3.2、4.10、12.4）：在最外层按 SpawnSpec.machine 分派。本机照旧；远端的整个交给 RemoteProcessManager
+// （S/remote/backend.ts），resolveArgv、windowsJoin、selectBackend 一步都不走。启动时的清理跳过远端记录。
 import type {
   Command,
   CommandBody,
@@ -11,7 +13,7 @@ import type {
   SpawnSpec,
   TerminateReason,
 } from "@opendots/contracts";
-import { ids as cmdIds } from "@opendots/contracts";
+import { ids as cmdIds, isRemoteProcessContainer } from "@opendots/contracts";
 import type { Clock, CommandSink, IdGen, Paths } from "../types.ts";
 import { PlatformCommandError, type Logger, type PlatformProcessManager, type PlatformRunResult, type RunPlatformOptions } from "./api.ts";
 import { delay, waitExit, type Backend, type ContainerHandle, type Launched } from "./backend.ts";
@@ -36,6 +38,26 @@ export interface ProcessManagerDeps {
   windows?: Omit<WindowsBackendOptions, "dataDir" | "logger">;
   /** 进程树确认结束后，最多再等多久让输出管道关闭（毫秒）。 */
   streamCloseTimeoutMs?: number;
+  /**
+   * 服务器上的进程（m7-spec 3.2）：SpawnSpec.machine 是 remote 的交给它。不给时远端的一律拒绝。
+   * 给函数是因为连接管理在进程管理器之后才建（app.ts）。
+   */
+  remote?: RemoteProcesses | (() => RemoteProcesses | null);
+}
+
+/** 进程管理器分派给远端的那一半（RemoteProcessManager 的结构）。 */
+export interface RemoteProcesses {
+  spawn(spec: SpawnSpec): Promise<ManagedChild>;
+  terminate(processId: string, reason: TerminateReason): Promise<void>;
+  terminateOwner(ownerKind: ProcessOwnerKind, ownerId: string, reason: TerminateReason): Promise<string[]>;
+  has(processId: string): boolean;
+  /** 启动时清理残留：远端的在本机确认不了，返回 false；不是远端的记录抛错。 */
+  cleanupRecord(rec: ManagedProcess): Promise<boolean>;
+}
+
+/** 这条记录是不是服务器上的进程（container 以 remote: 开头，或者带 machineId）。 */
+export function isRemoteRecord(rec: Pick<ManagedProcess, "container"> & { machineId?: string | null }): boolean {
+  return isRemoteProcessContainer(rec.container) || (rec.machineId ?? null) !== null;
 }
 
 interface Entry {
@@ -85,6 +107,7 @@ export function createProcessManager(deps: ProcessManagerDeps): PlatformProcessM
   const entries = new Map<string, Entry>();
   const streamCloseTimeoutMs = deps.streamCloseTimeoutMs ?? 5_000;
   const win = deps.platform === "win32";
+  const remote = (): RemoteProcesses | null => (typeof deps.remote === "function" ? deps.remote() : (deps.remote ?? null));
 
   const submit = async (commandId: string, body: CommandBody): Promise<CommandOutcome> => {
     const cmd: Command = { commandId, actor: "process", issuedAt: deps.clock.now(), body };
@@ -132,9 +155,18 @@ export function createProcessManager(deps: ProcessManagerDeps): PlatformProcessM
   };
 
   const spawn = async (spec: SpawnSpec): Promise<ManagedChild> => {
-    // 里程碑 7（m7-spec 3.2、12.4）：远端进程要交给 RemoteProcessManager（P1 块），在这之前一律拒绝，
-    // 绝不走下面本机的 resolveArgv、windowsJoin、selectBackend。
-    if (spec.machine.kind !== "local") throw new Error(`本机的进程管理器不起服务器上的进程（机器 ${spec.machine.machineId}）`);
+    // 里程碑 7（m7-spec 3.2、12.4）：远端进程在这里就交给 RemoteProcessManager，
+    // 绝不走下面本机的 resolveArgv、windowsJoin、selectBackend（它们用本机的 fs、PATH 和平台）。
+    if (spec.machine.kind === "remote") {
+      const r = remote();
+      if (r === null) throw new Error(`还没接上服务器的进程管理，起不了服务器上的进程（机器 ${spec.machine.machineId}）`);
+      return r.spawn(spec);
+    }
+    if (spec.machine.kind !== "local") throw new Error("SpawnSpec.machine 不认识");
+    return spawnLocal(spec);
+  };
+
+  const spawnLocal = async (spec: SpawnSpec): Promise<ManagedChild> => {
     const processId = deps.ids.newId("process");
     const argv = resolveArgv(spec.command, spec.args, spec.env, spec.cwd);
     const commandLine = win ? windowsJoin(argv) : posixJoin(argv);
@@ -256,7 +288,11 @@ export function createProcessManager(deps: ProcessManagerDeps): PlatformProcessM
 
   const terminate = async (processId: string, reason: TerminateReason): Promise<void> => {
     const e = entries.get(processId);
-    if (!e) return;
+    if (!e) {
+      const r = remote();
+      if (r?.has(processId)) await r.terminate(processId, reason);
+      return;
+    }
     if (!e.rootExited && e.terminateReason === null) e.terminateReason = reason;
     if (e.handle) await e.handle.ensureGone(false);
     await e.settled;
@@ -266,8 +302,9 @@ export function createProcessManager(deps: ProcessManagerDeps): PlatformProcessM
     const targets = [...entries.values()].filter(
       (e) => (e.ownerKind === ownerKind && e.ownerId === ownerId) || (ownerKind === "agent" && e.ownerKind === "check_run" && e.agentId === ownerId),
     );
-    await Promise.all(targets.map((e) => terminate(e.processId, reason)));
-    return targets.filter((e) => e.started).map((e) => e.processId);
+    const r = remote();
+    const [, remoteIds] = await Promise.all([Promise.all(targets.map((e) => terminate(e.processId, reason))), r ? r.terminateOwner(ownerKind, ownerId, reason) : Promise.resolve([] as string[])]);
+    return [...targets.filter((e) => e.started).map((e) => e.processId), ...remoteIds];
   };
 
   const cleanupLeftovers = async (records: ManagedProcess[]): Promise<string[]> => {
@@ -276,6 +313,11 @@ export function createProcessManager(deps: ProcessManagerDeps): PlatformProcessM
         .filter((r) => r.status !== "exited" && !entries.has(r.id))
         .map(async (r) => {
           try {
+            // 远端记录（4.10）：本机后端不碰；要等那台机器连上、助手报清理结果（4.4）才确认，记录照旧 running
+            if (isRemoteRecord(r)) {
+              const rm = remote();
+              return rm !== null && (await rm.cleanupRecord(r)) ? r.id : null;
+            }
             return (await backend.cleanupRecord(r)) ? r.id : null;
           } catch (e) {
             logger.error("清理残留进程失败", { processId: r.id, container: r.container, error: errText(e) });

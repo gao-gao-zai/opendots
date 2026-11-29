@@ -134,7 +134,9 @@ async function fastForwardIn(input: ApplyMergeInput, where: string): Promise<Mer
   const owned = (await input.isPlatformDir?.(where)) ?? false;
   const tracker = input.git.locks;
   const host = input.git.host;
-  const lockPath = await indexLockPathOf(host, where);
+  // 服务器上读不了 `.git` 文件：git 目录由 git 自己找（锁在的时候 rev-parse 照样能跑）；
+  // 服务器上平台的锁的证据在助手那里（6.3），本机的 tracker 没有记录，所以下面认不出"平台上次快进留下的"，一律按残留的锁报。
+  const lockPath = host.worktree !== null ? host.pathApi.join(await wt.gitDir(), "index.lock") : await indexLockPathOf(host, where);
   if (lockPath && owned) await clearPlatformIndexLock(wt);
   const stamp = lockPath ? await stampOf(host.fs, lockPath) : null;
   if (lockPath && stamp) {

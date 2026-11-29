@@ -182,9 +182,11 @@ export async function clearStaleIndexLock(repo: GitRepo, opts: { platformGitAliv
  */
 export async function clearPlatformIndexLock(repo: GitRepo): Promise<LockScan> {
   const host = repo.git.host;
-  // 服务器上：平台 git 留下的锁由助手记着（git.run 的 lockEvidence），本机没有证据，这里什么都不删；
-  // 清服务器上的锁走助手的 `ws.unlockIndex`（6.3，G2 接）。锁还在的话，后面的 git add 照常报错。
-  if (host.kind === "remote") return { found: [], removed: [] };
+  // 服务器上：平台 git 留下的锁由助手记着（git.run 的 lockEvidence），本机没有证据：交给助手按 D-174 在服务器上判断（6.3）。
+  if (host.worktree !== null) {
+    const r = await host.worktree.unlockIndex({ path: repo.cwd, mode: "owned" });
+    return { found: r.found, removed: r.removed };
+  }
   const tracker = repo.git.locks;
   const lock = await indexLockPathOf(host, repo.cwd);
   const stamp = lock ? await stampOf(host.fs, lock) : null;

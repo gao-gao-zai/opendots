@@ -12,6 +12,7 @@ import {
   deliver,
   must,
   newRequest,
+  noSandboxWhere,
   noteAgentUpdate,
   notify,
   oneLine,
@@ -145,7 +146,7 @@ export function mergeChecksSkippedNoSandbox(d: Draft, mergeId: string): void {
     mergeId,
     "blocked",
     "merge_result",
-    "没有合并：本机没有装 Codex，合并前的项目检查没有沙箱可用，没有跑。要合并，得由用户在网页上点\"不跑检查直接合并\"，你不能代用户点；需要的话用 ask_user 跟用户说明。",
+    `没有合并：${noSandboxWhere(d, d.get("merges", mergeId)?.projectId)}，合并前的项目检查没有沙箱可用，没有跑。要合并，得由用户在网页上点"不跑检查直接合并"，你不能代用户点；需要的话用 ask_user 跟用户说明。`,
   );
 }
 

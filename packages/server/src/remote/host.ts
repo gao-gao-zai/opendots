@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 服务器的 Host（m7-spec 3.3、3.4、3.6）：文件操作经助手（fs.*），git 经助手（git.run），路径一律 path.posix。
-// 只在本机做得到的（读小文件、删文件、复制）抛 HostUnsupportedError：服务器上对应的事由助手的 ws.* 在服务器上做（第 6 节）。
+// 只在本机做得到的（读小文件、删文件、复制）抛 HostUnsupportedError：服务器上对应的事由助手的 ws.* 在服务器上做（第 6 节），
+// 经 Host.worktree（复制被忽略的文件、删 worktree 目录、清 index.lock）。
 // 连不上、连接中途断了：抛 MachineUnavailableError（4.8）。
 // 这里不碰本机的 fs、child_process、path，路径只用 node:path/posix（12.4 第 5 条）。
 import posix from "node:path/posix";
@@ -13,7 +14,7 @@ import {
   RemoteOpError,
 } from "@opendots/remote-helper/protocol";
 import type { Exec } from "../git/exec.ts";
-import { type Host, type HostDirent, type HostFs, type HostStat, HostUnsupportedError } from "../host/api.ts";
+import { type CopyIgnoredResult, type Host, type HostDirent, type HostFs, type HostStat, HostUnsupportedError, type HostWorktreeOps, type UnlockIndexResult } from "../host/api.ts";
 import { MachineUnavailableError } from "./errors.ts";
 import { createRemoteExec, type RemoteSessionSource } from "./exec.ts";
 
@@ -125,6 +126,26 @@ export function createRemoteHost(o: RemoteHostOptions): Host {
     copy: () => Promise.reject(new HostUnsupportedError("copy", "服务器上复制被忽略的文件走助手的 ws.copyIgnored")),
   };
 
+  // worktree 的几个操作整个交给助手（6.2–6.4）。git 的环境是服务器的事实（和 Host.env 一样），不是本机的 process.env。
+  const gitEnv = (): Record<string, string> => {
+    const out: Record<string, string> = {};
+    for (const [k, v] of Object.entries(o.env)) if (v !== undefined) out[k] = v;
+    return out;
+  };
+  const worktree: HostWorktreeOps = {
+    copyIgnored: async (x) =>
+      (await call("ws.copyIgnored", {
+        binary: x.binary,
+        env: gitEnv(),
+        projectRoot: canonRemotePath(x.projectRoot),
+        worktreePath: canonRemotePath(x.worktreePath),
+        patterns: [...x.patterns],
+      })) as CopyIgnoredResult,
+    removeWorktreeDir: async (x) =>
+      ((await call("ws.removeWorktreeDir", { binary: x.binary, env: gitEnv(), projectRoot: canonRemotePath(x.projectRoot), path: canonRemotePath(x.path) })) as { removed: boolean }).removed,
+    unlockIndex: async (x) => (await call("ws.unlockIndex", { path: canonRemotePath(x.path), mode: x.mode })) as UnlockIndexResult,
+  };
+
   return {
     kind: "remote",
     machineId: o.machineId,
@@ -134,5 +155,6 @@ export function createRemoteHost(o: RemoteHostOptions): Host {
     fs,
     env: o.env,
     dirs: { tmp: dirs.tmp, worktrees: dirs.worktrees, emptyHooks: dirs.emptyHooks, neutralCwd: () => o.home },
+    worktree,
   };
 }

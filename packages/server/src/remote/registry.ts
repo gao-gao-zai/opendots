@@ -5,7 +5,7 @@
 //
 // 本文件只处理服务器上的东西和 OpenDots 自己的 known_hosts：本机的路径（数据目录下的 known_hosts、临时目录）由调用方算好传进来，
 // 这里不 import node:fs、node:path、node:child_process（12.4 第 5 条）。
-import type { Command, CommandOutcome, EffectResultOf, Machine, MachineFacts, MachineLinkState } from "@opendots/contracts";
+import { remoteRuntimeId, type Command, type CommandOutcome, type EffectResultOf, type Machine, type MachineFacts, type MachineLinkState } from "@opendots/contracts";
 import type { HelperHello } from "@opendots/remote-helper/protocol";
 import { Git } from "../git/git.ts";
 import type { Host } from "../host/api.ts";
@@ -26,7 +26,8 @@ import {
 import { confirmHostKeys, fetchHostKeys, type HostKey, readHostKeys, removeHostKeys } from "./fingerprint.ts";
 import { MachineUnavailableError } from "./errors.ts";
 import { createRemoteHost } from "./host.ts";
-import { isolationOf } from "./mux.ts";
+import { isolationOf, type LocalMuxSession } from "./mux.ts";
+import { probeRemoteSandbox } from "./sandbox.ts";
 import { resolveSshProgram, type SshTarget } from "./ssh.ts";
 import { createRemoteWorkspaceIo, type RemoteWorkspaceIo } from "./ws-read.ts";
 
@@ -57,6 +58,30 @@ export interface MachineRegistryDeps {
   newId?: () => string;
   /** 测试调小的数字。 */
   tuning?: Pick<ConnectionContext, "backoffMs" | "linkDebounceMs" | "handshakeTimeoutMs" | "heartbeat">;
+  /**
+   * 服务器上的进程管理（RemoteProcessManager，P1 复核第 1 条）。给函数是因为它和连接管理互相引用（app.ts）。
+   * 重连时报 ready 之前等旧连接上还没定下来的 process.started；报清理结果时排除这次连接起的进程。
+   */
+  remoteProcesses?: () => RegistryRemoteProcesses | null;
+  /**
+   * 每次连上、4.4 的清理结果报完以后（6.4）：处理服务器上平台上次连接时留下的 index.lock（app 里是 handleRemoteStaleLocks）。
+   * gone 是这次确认没了、已经提交了 process.exited 的进程记录。做完（出错也算，自己记日志）这条连接才算"清理完了"（settled），
+   * 然后调 onSettled（执行器把推迟的写索引的动作提到现在）。
+   */
+  afterCleanup?: (machineId: string, info: { gone: string[] }) => Promise<void>;
+  /**
+   * 这条连接清理完了（settled）；W1 起，沙箱探测（8.3）做完、结果提交了以后也调一次：推迟的检查、初始化
+   * （沙箱还没探测完时推迟的）提到现在。
+   */
+  onSettled?: (machineId: string) => void;
+  /** 沙箱探测的时限（测试调小）。 */
+  sandboxProbeTimeoutMs?: number;
+}
+
+/** 连接管理要用的远端进程管理的那一半。 */
+export interface RegistryRemoteProcesses {
+  settleStarts(machineId: string): Promise<void>;
+  sessionProcessIds(session: LocalMuxSession): string[];
 }
 
 /** OpenDots 重启前留下的连接状态：重启后都当连不上（ssh 子进程不跟着本机重启，助手读到 EOF 已经清掉了）。 */
@@ -73,6 +98,10 @@ export class MachineRegistry {
   private seq = 0;
   /** 每台机器的 Host 和 Git（事实变了——git 换了路径、home 变了——就重建）。 */
   private readonly hosts = new Map<string, { key: string; host: Host; git: Git }>();
+  /** 清理和陈旧锁都处理完了的连接（6.4）。 */
+  private readonly settledSessions = new WeakSet<LocalMuxSession>();
+  /** 每台机器正在跑的沙箱探测（8.3）；跑着时又要探测的，跑完再来一次。 */
+  private readonly probing = new Map<string, { run: Promise<void>; again: boolean }>();
   private readonly deps: MachineRegistryDeps;
 
   constructor(deps: MachineRegistryDeps) {
@@ -108,9 +137,12 @@ export class MachineRegistry {
       }),
       submitLink: (id, r) => this.submitLink(id, r),
       submitFacts: (id, facts) => this.submitFacts(id, facts),
-      onReady: (id, hello) => this.reportCleanup(id, hello),
+      onReady: (id, hello) => this.settle(id, hello),
       onLost: (_id, lost) => {
         for (const p of lost) this.lostThisRun.add(p);
+      },
+      beforeReady: async (id) => {
+        await deps.remoteProcesses?.()?.settleStarts(id);
       },
       dial,
       nowMs: () => deps.clock.nowMs(),
@@ -182,6 +214,30 @@ export class MachineRegistry {
     const made = { key, host, git: new Git({ host, binary }) };
     this.hosts.set(machineId, made);
     return made;
+  }
+
+  /**
+   * 断线之后才登记上的进程（RemoteProcessManager 的 lateLost，P1 复核第 1 条）：交给这台机器的连接补报 offline。
+   * 这次运行里已经交代过的不再报。
+   */
+  reportLateLost(machineId: string, session: LocalMuxSession, processIds: string[]): void {
+    const fresh = processIds.filter((p) => !this.lostThisRun.has(p));
+    if (fresh.length === 0) return;
+    const c = this.conns.get(machineId);
+    if (c === undefined) {
+      for (const p of fresh) this.lostThisRun.add(p);
+      return;
+    }
+    c.reportLateLost(session, fresh);
+  }
+
+  /**
+   * 这台机器现在连着，并且这次连上以后上一次留下的进程的清理、陈旧锁的处理都做完了（4.4、6.4）。
+   * 没做完时写索引的动作（检查点、快进）推迟，免得撞上上次留下、还没清的 index.lock。
+   */
+  settled(machineId: string): boolean {
+    const s = this.get(machineId)?.current ?? null;
+    return s !== null && !s.isClosed && this.settledSessions.has(s);
   }
 
   instanceId(): string | null {
@@ -343,7 +399,13 @@ export class MachineRegistry {
       throw e;
     }
     const hello = this.get(m.id)?.hello ?? null;
-    await this.submitFacts(m.id, toMachineFacts(facts, { isolation: hello ? isolationOf(hello.isolation) : (m.facts?.isolation ?? null), probedAt: this.deps.clock.now() }));
+    // 沙箱的结果先沿用上次的，紧接着重新探测（8.3：你装好 bubblewrap 后点"重新检测"，过了就恢复正常档位）
+    const latest = this.deps.store.get("machines", m.id);
+    await this.submitFacts(m.id, {
+      ...toMachineFacts(facts, { isolation: hello ? isolationOf(hello.isolation) : (m.facts?.isolation ?? null), probedAt: this.deps.clock.now() }),
+      sandbox: latest?.facts?.sandbox ?? null,
+    });
+    await this.probeSandbox(m.id);
   }
 
   // ---- 握手后的清理结果（4.4 第 4、5 步） ----
@@ -353,10 +415,85 @@ export class MachineRegistry {
    * 提交 machine.cleaned（unmentioned = 这台机器上 running、助手一个字没提的）；接受了再对每个 gone 提交 process.exited：
    * 这次运行里断线时交代过的用 machine_lost，OpenDots 重启前留下的用 restart_cleanup。
    */
-  async reportCleanup(machineId: string, hello: HelperHello): Promise<void> {
+  /** 握手过了、报了 ready（4.4 第 4～6 步，6.4）：报清理结果，处理陈旧锁，然后这条连接算清理完了。 */
+  private async settle(machineId: string, hello: HelperHello): Promise<void> {
+    const session = this.get(machineId)?.current ?? null;
+    let gone: string[] = [];
+    try {
+      gone = await this.reportCleanup(machineId, hello);
+      if (this.deps.afterCleanup && session !== null && !session.isClosed) await this.deps.afterCleanup(machineId, { gone });
+    } catch (e) {
+      this.deps.logger.warn("连上之后的清理没做完", { machineId, error: String(e) });
+    } finally {
+      if (session !== null && !session.isClosed) {
+        this.settledSessions.add(session);
+        this.deps.onSettled?.(machineId);
+        // 8.3：每次连上跑一次沙箱探测（不挡别的动作：检查点、快进照常；检查在没探测过时推迟）
+        void this.probeSandbox(machineId);
+      }
+    }
+  }
+
+  // ---- 沙箱探测（8.3） ----
+
+  /**
+   * 跑一次沙箱探测，结果写进 facts.sandbox（只改这一项，别的事实照库里最新的）。连不上、连接中途断了的不提交，下次连上再探测。
+   * 同一台机器一次只跑一个；跑着时又要探测的（比如你点了"重新检测"），跑完再来一次。返回这一轮（含补的那次）跑完。
+   */
+  probeSandbox(machineId: string): Promise<void> {
+    const cur = this.probing.get(machineId);
+    if (cur !== undefined) {
+      cur.again = true;
+      return cur.run;
+    }
+    const entry = { run: Promise.resolve(), again: false };
+    entry.run = (async () => {
+      do {
+        entry.again = false;
+        await this.probeOnce(machineId).catch((e: unknown) => this.deps.logger.warn("沙箱探测没做完", { machineId, error: String(e) }));
+      } while (entry.again && !this.stopped);
+    })().finally(() => this.probing.delete(machineId));
+    this.probing.set(machineId, entry);
+    return entry.run;
+  }
+
+  private async probeOnce(machineId: string): Promise<void> {
+    if (this.stopped) return;
+    const session = this.get(machineId)?.current ?? null;
     const m = this.deps.store.get("machines", machineId);
-    if (!m) return;
-    const running = new Set(this.deps.store.find("processes", { machineId, status: "running" }).map((p) => p.id));
+    const instanceId = this.instanceId();
+    if (session === null || session.isClosed || !m || m.facts === null || instanceId === null) return;
+    const sandbox = await probeRemoteSandbox({
+      machine: m,
+      host: this.host(machineId),
+      instanceId,
+      claudeConfigDir: this.deps.store.get("agentRuntimes", remoteRuntimeId("claude", machineId))?.remote?.configDir ?? null,
+      request: (op, params) => session.request(op, params),
+      ...(this.deps.redact ? { redactText: this.deps.redact } : {}),
+      ...(this.deps.sandboxProbeTimeoutMs !== undefined ? { timeoutMs: this.deps.sandboxProbeTimeoutMs } : {}),
+    });
+    // 探测期间连接断了：结果不一定可信（可能是被断线打断的），不提交
+    if (session.isClosed || this.get(machineId)?.current !== session) return;
+    const latest = this.deps.store.get("machines", machineId);
+    if (!latest || latest.facts === null) return;
+    if (sandbox.state === "unavailable") this.deps.logger.warn("服务器上 Codex 的沙箱用不了", { machineId, reason: sandbox.reason });
+    await this.submitFacts(machineId, { ...latest.facts, sandbox });
+    this.deps.onSettled?.(machineId);
+  }
+
+  /** 报清理结果；返回确认没了、提交了 process.exited 的进程记录编号。 */
+  async reportCleanup(machineId: string, hello: HelperHello): Promise<string[]> {
+    const m = this.deps.store.get("machines", machineId);
+    if (!m) return [];
+    // 这次连接起的（报 ready 之后、到这里之间起的）不是"上一次留下的"（4.4 第 5 步），不报
+    const current = this.get(machineId)?.current ?? null;
+    const mine = new Set(current === null ? [] : (this.deps.remoteProcesses?.()?.sessionProcessIds(current) ?? []));
+    const running = new Set(
+      this.deps.store
+        .find("processes", { machineId, status: "running" })
+        .map((p) => p.id)
+        .filter((id) => !mine.has(id)),
+    );
     const taken = new Set<string>();
     const pick = (ids: readonly string[]): string[] => {
       const out: string[] = [];
@@ -373,14 +510,19 @@ export class MachineRegistry {
     const unmentioned = [...running].filter((id) => !taken.has(id));
     const dropped = [...hello.cleanup.gone, ...hello.cleanup.stuck, ...hello.cleanup.unknown].filter((id) => !running.has(id));
     if (dropped.length > 0) this.deps.logger.warn("助手报的清理结果里有本机不认识的进程编号，丢掉", { machineId, count: dropped.length, sample: dropped.slice(0, 5) });
-    if (running.size === 0 && m.pendingCleanup === null) return;
+    if (running.size === 0 && m.pendingCleanup === null) return [];
     const out = await this.submit("machine.cleaned", { machineId, gone, stuck, unknown, unmentioned });
-    if (out?.status !== "accepted") return;
+    if (out?.status !== "accepted") return [];
+    const exited: string[] = [];
     for (const processId of gone) {
       const reason = this.lostThisRun.has(processId) ? "machine_lost" : "restart_cleanup";
       const r = await this.submit("process.exited", { processId, exitCode: null, signal: null, terminateReason: reason });
-      if (r?.status === "accepted") this.lostThisRun.delete(processId);
+      if (r?.status === "accepted") {
+        this.lostThisRun.delete(processId);
+        exited.push(processId);
+      }
     }
+    return exited;
   }
 
   // ---- 提交 ----

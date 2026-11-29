@@ -49,7 +49,7 @@ import {
   clip,
   deliver,
   ensureAccount,
-  INIT_SKIPPED_TEXT,
+  initSkippedText,
   initSkippedNoSandbox,
   must,
   newRequest,
@@ -373,7 +373,7 @@ function planResult(d: Draft, plan: SpawnPlan, workspaceId: string | null): { ag
   return {
     ...(plan.rt.id !== CODEX_RUNTIME_ID ? { agent: plan.rt.name } : {}),
     ...(plan.note ? { level: plan.level, note: plan.note } : {}),
-    ...(workspaceId && initSkippedNoSandbox(d, workspaceId) ? { workspaceNote: INIT_SKIPPED_TEXT } : {}),
+    ...(workspaceId && initSkippedNoSandbox(d, workspaceId) ? { workspaceNote: initSkippedText(d, workspaceId) } : {}),
   };
 }
 
@@ -458,6 +458,21 @@ export function hostLevelSupported(caps: AgentCapabilities, level: AgentPreset):
   return level === "full_access" ? x?.hostFullAccess === true : level === "workspace_write" ? x?.hostWorkspaceWrite === true : x?.hostReadOnly === true;
 }
 
+/**
+ * 服务器上 Codex 的沙箱用不了（m7-spec 8.3，D-349 扩展 D-165）：这台机器上的 Codex 只给"完全访问"，另两档派活时拒绝；
+ * 每次派活都要你批准（D-135），不管 Dot 的最高权限怎么设、有没有别的自动批准（工作流的批准不算）。
+ * 返回批准卡上写的风险；不是这种情况返回 null。Claude 没有系统沙箱，和本机一样，不在这里管。
+ */
+export function noSandboxSpawnRisk(d: Draft, machineId: string | null, rt: Pick<AgentRuntime, "kind">, level: AgentPreset): string | null {
+  if (machineId === null || rt.kind !== "codex") return null;
+  const m = d.get("machines", machineId);
+  const sb = m?.facts?.sandbox ?? null;
+  if (!m || sb === null || sb.state !== "unavailable") return null;
+  const where = `服务器 ${m.name} 上 Codex 的沙箱用不了（${clip(sb.reason.replace(/\s+/g, " ").trim(), 300)}）`;
+  if (level !== "full_access") reject("invalid_state", `${where}，这台机器上的 Codex 只能用"完全访问"派活`);
+  return `${where}。这个 Agent 会用完全访问在服务器上跑，能读写你账号在服务器上能碰的所有文件，包括 OpenDots 的助手和别的 Agent 的汇报令牌；它也能改到这台服务器上别的工作区。`;
+}
+
 function requireHostPlan(plan: SpawnPlan): void {
   if (!hostLevelSupported(plan.capabilities, plan.level)) reject("invalid_state", `「${plan.rt.name}」尚不支持这个档位的电脑任务`);
 }
@@ -508,6 +523,7 @@ export const agentHandlers: H = {
     const rt = runtimeForMachine(d, chooseRuntime(d, p, fromLegacySession(d, cmd)), machineId, p.runtimeId !== undefined || p.runtimeName !== undefined);
     const plan = planSpawn(rt, p.preset, p.network, p.model);
     if (!ws) requireHostPlan(plan);
+    const noSandboxRisk = noSandboxSpawnRisk(d, machineId, rt, plan.level);
     const managed = managedSpawn(d, { ...p, preset: plan.level }, ws?.id ?? null, rt, cmd.actor === "runtime" && cmd.commandId.startsWith("cmd:workflow:"));
     if (managed.existingAgentId) {
       const existing = must(d, "agents", managed.existingAgentId, "Agent"); d.put("agents", existing);
@@ -518,19 +534,29 @@ export const agentHandlers: H = {
     const id = d.newId("agent");
     let approvalId: string | null = null;
     // 派出的 Agent 不经批准就能联网、或者能读到你所有的文件，就要你批准（m4-spec 3.5，第 15 节第 6 条）。
-    if (plan.needsApproval && !managed.approvalCovered) {
+    // 服务器上没有沙箱的 Codex 每次都要你批准，工作流的批准也不算（m7-spec 8.3）。
+    if ((plan.needsApproval && !managed.approvalCovered) || noSandboxRisk !== null) {
       approvalId = newRequest(d, {
         kind: "spawn_approval",
         responseCapability: "platform",
         dotId: dot.id,
         agentId: id,
         title: `批准派出 Agent：${title}（${spawnApprovalText(plan, p.network)}）`,
-        body: p.brief,
+        body: noSandboxRisk !== null ? `【风险】${noSandboxRisk}\n\n${p.brief}` : p.brief,
         options: [
           { id: "approve", label: "批准" },
           { id: "reject", label: "拒绝" },
         ],
-        data: { preset: plan.level, network: p.network, executionKind: target.kind === "host" ? "host" : "workspace", workspaceId: ws?.id ?? null, workspacePath: ws?.path ?? null, title, ...spawnApprovalData(plan, p.network) },
+        data: {
+          preset: plan.level,
+          network: p.network,
+          executionKind: target.kind === "host" ? "host" : "workspace",
+          workspaceId: ws?.id ?? null,
+          workspacePath: ws?.path ?? null,
+          title,
+          ...spawnApprovalData(plan, p.network),
+          ...(noSandboxRisk !== null ? { machineId, noSandboxRisk } : {}),
+        },
       }).id;
     }
     d.put(
@@ -717,6 +743,8 @@ export const agentHandlers: H = {
     const machineId = ws ? workspaceMachineId(d, ws) : null;
     const plan = planSpawn(runtimeForMachine(d, chooseRuntime(d, p, false), machineId, p.runtimeId !== undefined), p.preset, p.network, p.model);
     if (!ws) requireHostPlan(plan);
+    // 服务器上没有沙箱的 Codex（m7-spec 8.3）：只给完全访问；你在网页上提交就是批准，外部程序建的照样要你批
+    const noSandboxRisk = noSandboxSpawnRisk(d, machineId, plan.rt, plan.level);
     const resolvedModel = p.model ?? (plan.rt.kind === "codex" ? d.settings().codex.defaultModel ?? plan.rt.defaultModel : plan.rt.defaultModel);
     checkModel(plan.rt, resolvedModel);
     ensureAccount(d, { runtimeId: plan.rt.id, driver: plan.rt.kind });
@@ -726,19 +754,29 @@ export const agentHandlers: H = {
     const client = d.viaClient;
     const title = client ? checkTitle(p.title, "Agent") : p.title;
     let approvalId: string | null = null;
-    if (client && plan.needsApproval) {
+    if (client && (plan.needsApproval || noSandboxRisk !== null)) {
       approvalId = newRequest(d, {
         kind: "spawn_approval",
         responseCapability: "platform",
         dotId: null,
         agentId: id,
         title: `批准派出 Agent：${title}（外部程序「${oneLine(client.name, 60)}」新建；${spawnApprovalText(plan, p.network)}）`,
-        body: p.brief,
+        body: noSandboxRisk !== null ? `【风险】${noSandboxRisk}\n\n${p.brief}` : p.brief,
         options: [
           { id: "approve", label: "批准" },
           { id: "reject", label: "拒绝" },
         ],
-        data: { preset: plan.level, network: p.network, executionKind: target.kind === "host" ? "host" : "workspace", workspaceId: ws?.id ?? null, workspacePath: ws?.path ?? null, title, viaClient: client.name, ...spawnApprovalData(plan, p.network) },
+        data: {
+          preset: plan.level,
+          network: p.network,
+          executionKind: target.kind === "host" ? "host" : "workspace",
+          workspaceId: ws?.id ?? null,
+          workspacePath: ws?.path ?? null,
+          title,
+          viaClient: client.name,
+          ...spawnApprovalData(plan, p.network),
+          ...(noSandboxRisk !== null ? { machineId, noSandboxRisk } : {}),
+        },
       }).id;
     }
     d.put(

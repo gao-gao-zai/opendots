@@ -256,6 +256,11 @@ export interface SpawnSpec {
   cwd: string;
   /** 完整的环境变量（不继承平台的环境，4.4）。 */
   env: Record<string, string>;
+  /**
+   * 时限（毫秒，从起进程算）：服务器上的进程由助手到点自己杀整棵树，本机的计时器丢了也不会跑过头（m7-spec 6.6）。
+   * 只是兜底：调用方照旧自己计时、记"超时"。本机进程不看它。不给就不限。
+   */
+  deadlineMs?: number;
 }
 
 export interface ManagedChild {
@@ -265,8 +270,22 @@ export interface ManagedChild {
   closeStdin(): void;
   onStdout(listener: (chunk: string) => void): void;
   onStderr(listener: (chunk: string) => void): void;
-  /** 进程树确认结束后才 resolve（D-138）。 */
-  readonly exited: Promise<{ code: number | null; signal: string | null }>;
+  /**
+   * 进程树确认结束后才 resolve（D-138）。
+   * 里程碑 7（m7-spec 4.6 第 6 条）：远端进程在和服务器的连接断了时就 resolve，带 `lost: true`（code、signal 为 null），
+   * 驱动和监工能马上收尾；这时进程树还没确认结束，库里的 process.exited 要等重连确认（4.4）后才提交。本机进程不带 lost。
+   * 等 exited 拿结果、并按"进程树已经确认结束"往下做的调用方（记检查结果、删临时目录……）见到 lost 不能当成退出：
+   * 抛 MachineUnavailableError（server 的 remote/errors.ts 的 throwIfLost），等连上再做。
+   */
+  readonly exited: Promise<ManagedExit>;
+}
+
+/** ManagedChild.exited 的结果。 */
+export interface ManagedExit {
+  code: number | null;
+  signal: string | null;
+  /** 远端进程随连接断了（m7-spec 4.6 第 6 条）：进程树还没确认结束。 */
+  lost?: true;
 }
 
 export interface ProcessManager {

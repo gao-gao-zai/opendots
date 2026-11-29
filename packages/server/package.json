@@ -15,9 +15,14 @@
     "./process/resolve": "./src/process/resolve.ts",
     "./git/locks": "./src/git/locks.ts",
     "./host/local": "./src/host/local.ts",
+    "./host/api": "./src/host/api.ts",
     "./git/exec": "./src/git/exec.ts",
     "./git/git": "./src/git/git.ts",
-    "./workspace/read": "./src/workspace/read.ts"
+    "./git/worktree-list": "./src/git/worktree-list.ts",
+    "./workspace/copy": "./src/workspace/copy.ts",
+    "./workspace/read": "./src/workspace/read.ts",
+    "./workspace/sandbox-args": "./src/workspace/sandbox-args.ts",
+    "./workspace/sandbox-probe-cmd": "./src/workspace/sandbox-probe-cmd.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit -p ."

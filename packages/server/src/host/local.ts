@@ -75,5 +75,6 @@ export function createLocalHost(o: LocalHostOptions): Host {
     fs: nodeHostFs,
     env: o.env,
     dirs: { tmp: o.tmpDir, worktrees: o.worktreesDir, emptyHooks: o.emptyHooksDir, neutralCwd: () => process.cwd() },
+    worktree: null,
   };
 }

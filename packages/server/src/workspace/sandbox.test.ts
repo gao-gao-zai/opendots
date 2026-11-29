@@ -1,14 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 真实的 codex sandbox（不调模型）。本机没有 codex 时跳过。
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import type { AddressInfo } from "node:net";
-import { homedir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import path from "node:path";
-import type { ManagedChild } from "@opendots/contracts";
+import type { ManagedChild, ProcessManager } from "@opendots/contracts";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { initRepo, makeTestEnv } from "../git/test-helpers.ts";
+import { isMachineUnavailableError, type MachineUnavailableError, throwIfLost } from "../remote/errors.ts";
 import type { TestEnv } from "../git/test-helpers.ts";
 import { localProcessManager } from "./process.ts";
 import type { LocalProcessManager } from "./process.ts";
@@ -280,5 +281,53 @@ describe.skipIf(!hasCodex())("runSandboxed（真实 codex sandbox）", () => {
     ac.abort();
     expect(await p).toMatchObject({ status: "cancelled", exitCode: null });
     expect(pm.terminations.map((t) => t.reason)).toEqual(["stop"]);
+  });
+});
+
+// P1 复核第 2 条：exited 带 lost（远端进程随连接断了）时进程树没确认结束，不能记成检查失败、不能删临时目录。
+describe("进程随连接断了（exited 带 lost）", () => {
+  it("runSandboxed 不当成退出：抛错、临时目录留着", async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), "odr-sbx-lost-"));
+    try {
+      const tmp = path.join(dir, "tmp", "run1");
+      const pm: ProcessManager = {
+        async spawn(): Promise<ManagedChild> {
+          return { processId: "prc_l", pid: 1, write() {}, closeStdin() {}, onStdout() {}, onStderr() {}, exited: Promise.resolve({ code: null, signal: null, lost: true as const }) };
+        },
+        async terminate() {},
+      };
+      await expect(
+        runSandboxed({
+          cwd: dir,
+          commandLine: "true",
+          preset: "workspace_write",
+          network: false,
+          denyRead: [],
+          timeoutMs: 60_000,
+          processes: pm,
+          owner: { kind: "check_run", id: "chk_1" },
+          agentId: null,
+          outputFile: path.join(dir, "out", "1.log"),
+          hostEnv: {},
+          tmpDir: tmp,
+        }),
+      ).rejects.toThrow(/lost/);
+      expect(existsSync(tmp)).toBe(true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("throwIfLost：远端的抛 MachineUnavailableError（不算尝试次数，连上再做）；没 lost 的不抛", () => {
+    expect(() => throwIfLost({}, { kind: "remote", machineId: "mch_1" })).not.toThrow();
+    let e: unknown = null;
+    try {
+      throwIfLost({ lost: true }, { kind: "remote", machineId: "mch_1" });
+    } catch (x) {
+      e = x;
+    }
+    expect(isMachineUnavailableError(e)).toBe(true);
+    expect((e as MachineUnavailableError).machineId).toBe("mch_1");
+    expect(() => throwIfLost({ lost: true }, { kind: "local" })).toThrow(/本机进程/);
   });
 });

@@ -10,39 +10,13 @@
 import { realpath, stat } from "node:fs/promises";
 import { posix } from "node:path";
 import type { Readable } from "node:stream";
+import type { Exec, ExecResult } from "@opendots/server/git/exec";
 import { PlatformLockTracker, indexLockPathOf, stampOf, type LockHost, type LockStamp } from "@opendots/server/git/locks";
 import { nodeHostFs } from "@opendots/server/host/local";
 import { type Backend, type ContainerHandle, delay, type Launched, waitExit } from "@opendots/server/process/backend";
-import type { Exec, ExecOptions, ExecResult } from "@opendots/server/git/exec";
 import type { Channel, Mux } from "../protocol/mux.ts";
-import { type Handler, OpError } from "../protocol/rpc.ts";
+import { type Handler, type HandlerContext, OpError } from "../protocol/rpc.ts";
 import { FS_ERROR, GIT_RUN_MAX_STDERR, GIT_RUN_MAX_STDOUT, type GitRunParams, type GitRunResult, RPC_ERROR } from "../protocol/schema.ts";
-
-/** git 的输出往哪写：本机开的通道（git.run），或者助手自己收进内存（ws.*，D1）。Channel 满足这个样子。 */
-export interface OutSink {
-  readonly destroyed: boolean;
-  write(b: Buffer): boolean;
-  once(ev: "drain" | "close", f: () => void): unknown;
-}
-
-/** 收进内存的输出（助手自己跑的平台 git，ws.read 等用）。 */
-class MemorySink implements OutSink {
-  readonly destroyed = false;
-  readonly chunks: Buffer[] = [];
-  write(b: Buffer): boolean {
-    this.chunks.push(b);
-    return true;
-  }
-  once(): this {
-    return this;
-  }
-  text(): string {
-    return Buffer.concat(this.chunks).toString("utf8");
-  }
-}
-
-/** 跑一条平台 git 要的参数（git.run 的参数去掉通道）。 */
-type RunSpec = Omit<GitRunParams, "stdio">;
 
 /** 服务器自己的文件和路径（助手跑在服务器上）。 */
 export const SERVER_LOCK_HOST: LockHost = { fs: nodeHostFs, pathApi: posix };
@@ -56,6 +30,43 @@ export interface GitRunnerOptions {
   killWaitMs?: number;
   /** 进程树结束后最多再等多久让输出管道关闭。 */
   streamCloseTimeoutMs?: number;
+  /**
+   * 这次助手起来时清上一个助手的平台容器（G2：上一个助手被 SIGKILL 时，它的平台 git 可能还在）。
+   * 清完之前不跑任何平台 git：清理会把容器里的进程全杀掉，包括新起的。
+   */
+  platformReady?: Promise<unknown>;
+}
+
+/** 平台 git 的输出往哪写：本机开的通道（git.run），或者助手自己收在内存里（ws.*）。 */
+export interface OutSink {
+  readonly destroyed: boolean;
+  write(b: Buffer): boolean;
+  once(ev: "drain" | "close", f: () => void): unknown;
+}
+
+/** 收在内存里，最多留 max 字节。 */
+class MemSink implements OutSink {
+  readonly destroyed = false;
+  private readonly chunks: Buffer[] = [];
+  private kept = 0;
+  private readonly max: number;
+  constructor(max: number) {
+    this.max = max;
+  }
+  write(b: Buffer): boolean {
+    if (this.kept < this.max) {
+      const take = b.subarray(0, this.max - this.kept);
+      this.chunks.push(take);
+      this.kept += take.length;
+    }
+    return true;
+  }
+  once(): this {
+    return this;
+  }
+  text(): string {
+    return Buffer.concat(this.chunks).toString("utf8");
+  }
 }
 
 function errText(e: unknown): string {
@@ -95,7 +106,7 @@ export class GitRunner {
       // 本机不往这两个通道写，读端读空（对方的 END 才能让通道收掉）
       out.resume();
       err.resume();
-      const run = this.run(p, out, err, ctx.signal).finally(() => {
+      const run = this.run(p, out, err, ctx).finally(() => {
         out.end();
         err.end();
       });
@@ -124,10 +135,61 @@ export class GitRunner {
     this.okBinaries.add(binary);
   }
 
-  private async run(p: RunSpec, out: OutSink, err: OutSink, signal: AbortSignal): Promise<GitRunResult> {
+  /**
+   * 助手自己要跑的平台 git（ws.copyIgnored、ws.removeWorktreeDir 里复用 server 包的 Git）：规则和 git.run 一样——
+   * 只认探测到的 git、在平台容器里跑、进程树确认结束才回、写索引的被杀后记锁的账；输出收在内存里（stdout 最多 8 MiB）。
+   */
+  exec(signal: AbortSignal): Exec {
+    return async (file, args, opts): Promise<ExecResult> => {
+      const out = new MemSink(GIT_RUN_MAX_STDOUT);
+      const err = new MemSink(GIT_RUN_MAX_STDERR);
+      const sig = opts.signal ? AbortSignal.any([signal, opts.signal]) : signal;
+      const p: GitRunParams = {
+        binary: file,
+        args: [...args],
+        cwd: opts.cwd,
+        env: opts.env,
+        input: opts.input ?? null,
+        timeoutMs: opts.timeoutMs ?? 5 * 60_000,
+        maxStdout: GIT_RUN_MAX_STDOUT,
+        lockEvidence: opts.lockEvidence === true,
+        stdio: { stdout: 1, stderr: 3 },
+      };
+      const run = this.run(p, out, err, { id: 0, signal: sig });
+      const tracked = run.catch(() => {});
+      this.inflight.add(tracked);
+      void tracked.finally(() => this.inflight.delete(tracked));
+      const r = await run;
+      return { code: r.code, stdout: out.text(), stderr: err.text(), ...(r.timedOut ? { timedOut: true } : {}) };
+    };
+  }
+
+  /**
+   * Dot 读服务器上的文件（ws.read、ws.docDiff、ws.probeProject，D1，m7-spec 7.2）用的 Exec：和 exec 一样，
+   * 只是取消时按 git 的 Exec 接口 reject AbortError（server 包的读文件代码按它认"取消了"）。
+   */
+  capture(signal: AbortSignal): Exec {
+    const exec = this.exec(signal);
+    return async (file, args, opts): Promise<ExecResult> => {
+      try {
+        return await exec(file, args, opts);
+      } catch (e) {
+        if (e instanceof OpError && e.code === RPC_ERROR.cancelled) {
+          const a = new Error("操作已取消");
+          a.name = "AbortError";
+          throw a;
+        }
+        throw e;
+      }
+    };
+  }
+
+  private async run(p: GitRunParams, out: OutSink, err: OutSink, ctx: HandlerContext): Promise<GitRunResult> {
+    if (this.closing) throw new OpError(FS_ERROR.closing, "助手正在收尾");
+    await this.o.platformReady;
     if (this.closing) throw new OpError(FS_ERROR.closing, "助手正在收尾");
     await this.checkBinary(p.binary);
-    if (signal.aborted) throw new OpError(RPC_ERROR.cancelled, "本机取消了");
+    if (ctx.signal.aborted) throw new OpError(RPC_ERROR.cancelled, "本机取消了");
     const L = SERVER_LOCK_HOST;
     let before: LockStamp | null = null;
     if (p.lockEvidence) {
@@ -137,7 +199,7 @@ export class GitRunner {
     const leave = this.locks.enter(p.cwd);
     let stopped: "timeout" | "aborted" | "overflow" | null = null;
     try {
-      return await this.exec(p, out, err, signal, (k) => {
+      return await this.launch(p, out, err, ctx, (k) => {
         stopped ??= k;
       });
     } finally {
@@ -148,11 +210,11 @@ export class GitRunner {
     }
   }
 
-  private async exec(
-    p: RunSpec,
+  private async launch(
+    p: GitRunParams,
     out: OutSink,
     err: OutSink,
-    signal: AbortSignal,
+    ctx: HandlerContext,
     markStopped: (k: "timeout" | "aborted" | "overflow") => void,
   ): Promise<GitRunResult> {
     this.ran = true;
@@ -214,14 +276,14 @@ export class GitRunner {
     const timer = setTimeout(() => stop("timeout"), p.timeoutMs);
     timer.unref?.();
     const onAbort = (): void => stop("aborted");
-    signal.addEventListener("abort", onAbort, { once: true });
-    if (signal.aborted) onAbort();
+    ctx.signal.addEventListener("abort", onAbort, { once: true });
+    if (ctx.signal.aborted) onAbort();
     let st: { code: number | null; signal: string | null };
     try {
       st = await exitP;
     } finally {
       clearTimeout(timer);
-      signal.removeEventListener("abort", onAbort);
+      ctx.signal.removeEventListener("abort", onAbort);
     }
     // 根进程退出了：容器里剩下的后代也要确认结束（D-174：不能有平台的 git 还拿着锁）
     for (let attempt = 1; ; attempt++) {
@@ -255,44 +317,6 @@ export class GitRunner {
       timedOut: how === "timeout",
       stdoutBytes: Math.min(stdoutBytes, p.maxStdout),
       stderrTruncated: stderrBytes > GIT_RUN_MAX_STDERR,
-    };
-  }
-
-  /**
-   * 助手自己跑一条平台 git、输出收进内存（ws.read、ws.docDiff、ws.probeProject，m7-spec 7.2）：和 git.run 一样只认探测到的 git、
-   * 在平台容器里跑、进程树确认结束才回。符合 git 的 Exec 接口：超时回 timedOut、code 为 null；取消时 reject（AbortError）。
-   * stdout 上限和 git.run 一样 8 MiB，超了 reject（output_too_large）。
-   */
-  capture(signal: AbortSignal): Exec {
-    return async (file: string, args: readonly string[], o: ExecOptions): Promise<ExecResult> => {
-      const out = new MemorySink();
-      const err = new MemorySink();
-      const sig = o.signal ? AbortSignal.any([signal, o.signal]) : signal;
-      try {
-        const r = await this.run(
-          {
-            binary: file,
-            args: [...args],
-            cwd: o.cwd,
-            env: o.env,
-            input: o.input ?? null,
-            timeoutMs: o.timeoutMs ?? 5 * 60_000,
-            maxStdout: GIT_RUN_MAX_STDOUT,
-            lockEvidence: o.lockEvidence === true,
-          },
-          out,
-          err,
-          sig,
-        );
-        return { code: r.code, stdout: out.text(), stderr: err.text(), ...(r.timedOut ? { timedOut: true } : {}) };
-      } catch (e) {
-        if (e instanceof OpError && e.code === RPC_ERROR.cancelled) {
-          const a = new Error("操作已取消");
-          a.name = "AbortError";
-          throw a;
-        }
-        throw e;
-      }
     };
   }
 

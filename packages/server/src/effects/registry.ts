@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 动作的执行函数（5.5）：把执行器的每种动作接到对应的模块上。
 // 这里只做"按编号读实体 → 调用模块 → 返回结果"，判断都在决策函数里。
-import { join } from "node:path";
+// 里程碑 7（m7-spec 3.2、6.2–6.5、4.6 第 5 条）：动作按工作区（项目）所在的机器接线：gitFor(m)、hostFor(m)、sandbox(m)。
+// machineOf(ws) 是 工作区 → 项目 → machineId，项目找不到、机器记录不在都失败，绝不回落本机。
 import {
   AGENT_HOLDS_WRITE_LOCK,
   selectChecks,
@@ -28,11 +29,14 @@ import {
 } from "../git/index.ts";
 import { createInfoRunHandler, type InfoEffectDeps } from "../info/index.ts";
 import { MemoryRepoWriter } from "../memory/index.ts";
+import type { Host } from "../host/api.ts";
 import type { PlatformProcessManager } from "../process/index.ts";
+import { MachineUnavailableError } from "../remote/errors.ts";
+import { machineOfWorkspace, workspaceUnconfirmedProcesses } from "../remote/workspace-machine.ts";
 import { EffectFatalError, type EffectHandlers, type Paths, type ReadStore } from "../types.ts";
 import { coversChecks, pruneArtifacts, runChecks, runInit, runMergeCheck, type SandboxContext } from "../workspace/checks.ts";
-import { agentTmpDir, removeDir } from "../runtime/tmp.ts";
-import { isPlatformWorktreeDir } from "../runtime/stale-locks.ts";
+import { agentTmpDir, removeDir, tmpName } from "../runtime/tmp.ts";
+import { isPlatformWorktreeDirOn } from "../runtime/stale-locks.ts";
 import { captureWorkflowArtifact } from "../workflows/artifacts.ts";
 
 /** 跑沙箱命令时除了进程管理器、输出目录和中止信号以外的参数（denyRead、codex 的位置等）。 */
@@ -41,12 +45,22 @@ export type SandboxOptions = Omit<SandboxContext, "processes" | "outputsDir" | "
 export interface EffectRegistryDeps {
   store: ReadStore;
   paths: Paths;
-  git: Git;
+  /**
+   * 这台机器的 Git（m7-spec 3.2、6.1；null 是本机）。服务器还没连上过时抛 MachineUnavailableError（4.8），绝不回落本机。
+   */
+  gitFor: (machineId: string | null) => Git;
+  /** 这台机器的 Host（3.3），规则同 gitFor。 */
+  hostFor: (machineId: string | null) => Host;
   processes: PlatformProcessManager;
   supervisor: AgentSupervisor;
   dots: DotRuntimeManager;
-  /** 每次跑沙箱命令时取（Windows 上要等沙箱实现选完，所以可以是异步的）。 */
-  sandbox: () => SandboxOptions | Promise<SandboxOptions>;
+  /** 每次跑沙箱命令时按机器取（Windows 上要等沙箱实现选完，所以可以是异步的）。 */
+  sandbox: (machineId: string | null) => SandboxOptions | Promise<SandboxOptions>;
+  /**
+   * 这台服务器这次连上以后，上一次留下的进程的清理和陈旧锁的处理（4.4、6.4）做完了没有。没做完时写索引的动作
+   * （检查点、快进）推迟：不然会撞上上次连接留下、还没清的 index.lock。不给当做完了。
+   */
+  machineSettled?: (machineId: string) => boolean;
   /** 重新探测外部智能体并提交 system.status。 */
   probe: () => Promise<void>;
   /** Windows 上初始化 Codex 沙箱（D-164、D-165）；其他平台不会产生这个动作。 */
@@ -82,13 +96,61 @@ async function gitOp<T>(fn: () => Promise<T>): Promise<T> {
 }
 
 export function createEffectHandlers(deps: EffectRegistryDeps): EffectHandlers {
-  const { store, paths, git } = deps;
+  const { store, paths } = deps;
   const ws = (id: string): Workspace => need(store.get("workspaces", id), `工作区 ${id} `);
   const project = (id: string): Project => need(store.get("projects", id), `项目 ${id} `);
+  /** 机器记录在（删了的机器上的动作直接失败，4.8）。 */
+  const machineExists = (m: string | null): void => {
+    if (m !== null && !store.get("machines", m)) throw new EffectFatalError("other", `服务器 ${m} 已经删了，这个动作没做`);
+  };
+  /** machineOf(ws)（3.2）。 */
+  const machineOf = (w: Workspace): string | null => {
+    let m: string | null;
+    try {
+      m = machineOfWorkspace(store, w);
+    } catch (e) {
+      throw new EffectFatalError("other", (e as Error).message);
+    }
+    machineExists(m);
+    return m;
+  };
+  const machineOfProject = (prj: Project): string | null => {
+    const m = prj.machineId ?? null;
+    machineExists(m);
+    return m;
+  };
+  const gitOn = (m: string | null): Git => deps.gitFor(m);
+  const hostOn = (m: string | null): Host => deps.hostFor(m);
+  const machineName = (m: string): string => store.get("machines", m)?.name ?? m;
+  /** 服务器上写索引的动作：这次连上以后的清理和陈旧锁处理（4.4、6.4）还没做完时推迟。 */
+  const awaitSettled = (m: string | null): void => {
+    if (m === null || !deps.machineSettled || deps.machineSettled(m)) return;
+    throw new MachineUnavailableError(m, `服务器 ${machineName(m)} 刚连上（或者现在连不上），上一次留下的进程和锁还没清完，清完再做`);
+  };
   const configs = (projectId: string, kind: CommandConfigKind): CommandConfig[] =>
     store.find("commandConfigs", { projectId, kind, status: "approved" }, { orderBy: "createdAt" });
   const memory = deps.memory ?? new MemoryRepoWriter({ memoryDir: paths.memoryDir, store });
-  const sandbox = async (signal: AbortSignal): Promise<SandboxContext> => ({ ...(await deps.sandbox()), processes: deps.processes, outputsDir: paths.outputsDir, tmpRoot: paths.tmpDir, signal });
+  // 私有临时目录（D-170）：本机是数据目录的 tmp/；服务器上的（6.6：`clients/<实例编号>/tmp/runs/`、走 host.fs）由 deps.sandbox(m) 给。
+  // 输出照旧写本机的 outputs/checks/<runId>/（D-145），经通道流回来。
+  const sandbox = async (m: string | null, signal: AbortSignal): Promise<SandboxContext> => ({
+    ...(m === null ? { tmpRoot: paths.tmpDir } : {}),
+    ...(await deps.sandbox(m)),
+    processes: deps.processes,
+    outputsDir: paths.outputsDir,
+    signal,
+  });
+  /**
+   * 服务器上的检查、初始化（6.6）：这次连上以后的清理还没做完、或者工作区里还有没确认结束的进程（断线时在跑的检查、Agent）时推迟，
+   * 不算尝试次数；连上、确认清掉后执行器被叫醒，重新跑一次（检查随连接断了的也这样：记"连接断了，没跑完"，不算失败）。
+   */
+  const awaitRemoteRun = (m: string | null, workspaceId: string | null, what: string): void => {
+    if (m === null) return;
+    if (workspaceId !== null) {
+      const left = workspaceUnconfirmedProcesses(store, m, workspaceId);
+      if (left.length > 0) throw new MachineUnavailableError(m, `工作区在服务器 ${machineName(m)} 上还有 ${left.length} 个没确认结束的进程，等确认清掉后再${what}`);
+    }
+    awaitSettled(m);
+  };
   const environmentAgent = (agentId: string, environmentGeneration: number, states: readonly string[]) => {
     const a = need(store.get("agents", agentId), "Agent ");
     if (a.executionKind !== "host" || a.workspaceId !== null || !a.hostEnvironment || a.hostEnvironment.generation !== environmentGeneration || !states.includes(a.hostEnvironment.state)) throw new EffectFatalError("config_mismatch", "电脑任务工作环境代数或状态已变化，未执行旧效果");
@@ -104,7 +166,7 @@ export function createEffectHandlers(deps: EffectRegistryDeps): EffectHandlers {
     ...deps.supervisor.handlers(),
     ...dotEffectHandlers(deps.dots),
     "workflow.capture_artifact": async (e) => ({ artifact: await captureWorkflowArtifact({ store, paths, now: () => e.createdAt,
-      workspaceState: async (cwd) => { const repo = git.repo(cwd); return { head: await repo.head(), trackedDirty: (await repo.out(["status", "--porcelain=v1", "--untracked-files=no"])).trim().length > 0 }; },
+      workspaceState: async (cwd) => { const repo = deps.gitFor(null).repo(cwd); /* 本机：core 拒远端项目的工作流（m7-spec 1.2） */ return { head: await repo.head(), trackedDirty: (await repo.out(["status", "--porcelain=v1", "--untracked-files=no"])).trim().length > 0 }; },
       ...(deps.redactText ? { redactText: deps.redactText } : {}) }, e.body.payload) }),
     "agent.environment.prepare": async (e) => {
       const { agentId, environmentGeneration } = e.body.payload;
@@ -143,10 +205,21 @@ export function createEffectHandlers(deps: EffectRegistryDeps): EffectHandlers {
       const terminated = await deps.processes.terminateOwner(p.ownerKind, p.ownerId, p.reason);
       // 归档的 Agent 不再用它的私有临时目录（D-170），外部智能体的状态目录（dsh 的 home、Claude 的配置目录）也一起删掉
       // （m4-spec 4.2、5.3，第 15 节第 16 条）。这期间被重新打开了的不删（新会话正在用）；删不掉的下次启动时再清理。
-      if (p.ownerKind === "agent" && p.reason === "archive" && store.get("agents", p.ownerId)?.status === "archived" && !deps.supervisor.isLive(p.ownerId)) {
-        const dir = agentTmpDir(paths.tmpDir, process.platform, p.ownerId, "workspace_write");
-        if (dir) await removeDir(dir).catch(() => {});
-        await removeAgentStateDir(agentStateDir(paths.dataDir, p.ownerId)).catch(() => {});
+      const archived = p.ownerKind === "agent" ? store.get("agents", p.ownerId) : null;
+      if (archived && p.reason === "archive" && archived.status === "archived" && !deps.supervisor.isLive(p.ownerId)) {
+        const m = archived.machineId ?? null;
+        if (m !== null) {
+          // 服务器上的 Agent（4.4 末段）：私有临时目录由助手删（fs.removeManaged）；连不上就留给下次连上时的 fs.pruneTmp。
+          // 服务器上没有状态目录（8.1），本机的也不碰。
+          await (async () => {
+            const host = hostOn(m);
+            await host.fs.removeManaged(host.pathApi.join(host.dirs.tmp, "agents", tmpName(p.ownerId)));
+          })().catch(() => {});
+        } else {
+          const dir = agentTmpDir(paths.tmpDir, process.platform, p.ownerId, "workspace_write");
+          if (dir) await removeDir(dir).catch(() => {});
+          await removeAgentStateDir(agentStateDir(paths.dataDir, p.ownerId)).catch(() => {});
+        }
       }
       return { terminated };
     },
@@ -154,11 +227,14 @@ export function createEffectHandlers(deps: EffectRegistryDeps): EffectHandlers {
     "workspace.create_worktree": async (e) => {
       const w = ws(e.body.payload.workspaceId);
       const prj = project(w.projectId);
+      const m = machineOf(w);
+      // 服务器上放 `clients/<实例编号>/worktrees/<项目>/<工作区>`（6.2，D-351），路径按 posix 算好
+      const host = hostOn(m);
       return gitOp(() =>
         createWorktree({
-          git,
+          git: gitOn(m),
           projectRoot: prj.rootPath,
-          worktreesDir: paths.worktreesDir,
+          worktreesDir: host.dirs.worktrees,
           projectId: prj.id,
           workspaceId: w.id,
           workOrderId: w.workOrderId,
@@ -172,9 +248,11 @@ export function createEffectHandlers(deps: EffectRegistryDeps): EffectHandlers {
     "workspace.init": async (e, ctx) => {
       const w = ws(e.body.payload.workspaceId);
       const prj = project(w.projectId);
+      const m = machineOf(w);
+      awaitRemoteRun(m, w.id, "跑初始化");
       const r = await runInit({
-        ...(await sandbox(ctx.signal)),
-        git,
+        ...(await sandbox(m, ctx.signal)),
+        git: gitOn(m),
         workspacePath: w.path,
         projectRoot: prj.rootPath,
         copyIgnored: prj.copyIgnoredFiles,
@@ -191,7 +269,8 @@ export function createEffectHandlers(deps: EffectRegistryDeps): EffectHandlers {
       const w = ws(e.body.payload.workspaceId);
       if (w.kind === "worktree" && !w.path.startsWith("pending:")) {
         const prj = project(w.projectId);
-        await gitOp(() => removeWorktree(git, prj.rootPath, w.path));
+        const m = machineOf(w);
+        await gitOp(() => removeWorktree(gitOn(m), prj.rootPath, w.path));
       }
       return {};
     },
@@ -199,6 +278,17 @@ export function createEffectHandlers(deps: EffectRegistryDeps): EffectHandlers {
     "checkpoint.commit": async (e, ctx) => {
       const p = e.body.payload;
       const w = ws(p.workspaceId);
+      const m = machineOf(w);
+      if (m !== null) {
+        // 4.6 第 5 条：工作区里还有没确认结束的进程记录（断线时在跑的、重连清理报了杀不掉或不知道的），别的进程可能还在写，
+        // 不拍检查点：等重新连上、确认清掉（或者你放弃了这些进程，4.5）再拍。不算尝试次数（4.8）。
+        const left = workspaceUnconfirmedProcesses(store, m, w.id);
+        if (left.length > 0) {
+          throw new MachineUnavailableError(m, `工作区在服务器 ${machineName(m)} 上还有 ${left.length} 个没确认结束的进程，等确认清掉后再拍检查点`);
+        }
+        awaitSettled(m);
+      }
+      const git = gitOn(m);
       return gitOp(async () => {
         // 检查产物清单的维护（6.4、D-158）：已经删掉、加进 .gitignore 或被跟踪的，不再按产物排除。
         const kept = w.kind === "worktree" && w.artifacts.length > 0 ? await pruneArtifacts(git, w.path, w.artifacts) : [...w.artifacts];
@@ -221,10 +311,12 @@ export function createEffectHandlers(deps: EffectRegistryDeps): EffectHandlers {
     "check_run.execute": async (e, ctx) => {
       const p = e.body.payload;
       const w = ws(p.workspaceId);
+      const m = machineOf(w);
+      awaitRemoteRun(m, w.id, "跑项目检查");
       const agent = p.agentId ? store.get("agents", p.agentId) : null;
       return runChecks({
-        ...(await sandbox(ctx.signal)),
-        git,
+        ...(await sandbox(m, ctx.signal)),
+        git: gitOn(m),
         workspacePath: w.path,
         // 和决策函数用同一个规则挑这个 Agent 交回汇报后要跑的（6.4）。
         configs: selectChecks(configs(w.projectId, "check"), { when: "after_report", preset: agent?.preset ?? "workspace_write" }),
@@ -242,6 +334,7 @@ export function createEffectHandlers(deps: EffectRegistryDeps): EffectHandlers {
       const p = e.body.payload;
       const w = ws(p.workspaceId);
       const agent = need(store.get("agents", p.agentId), `Agent ${p.agentId} `);
+      const git = gitOn(machineOf(w));
       return gitOp(() => scopeCheck({ git, path: w.path, startCommit: agent.startCommit, changeScope: agent.changeScope, artifacts: w.artifacts }));
     },
 
@@ -251,6 +344,7 @@ export function createEffectHandlers(deps: EffectRegistryDeps): EffectHandlers {
         .find("workspaces", { projectId: prj.id, kind: "worktree" })
         .filter((w) => w.status !== "removed" && w.status !== "removing" && w.branch)
         .map((w) => w.branch!);
+      const git = gitOn(machineOfProject(prj));
       return gitOp(() => conflictCheck({ git, projectRoot: prj.rootPath, branches, targetBranch: prj.defaultBranch }));
     },
 
@@ -266,17 +360,22 @@ export function createEffectHandlers(deps: EffectRegistryDeps): EffectHandlers {
         .filter((c) => c.tree && (c.kind === "merge_check" ? (c.mergeId ? store.get("merges", c.mergeId)?.projectId === prj.id : false) : c.kind === "check" && inProject.has(c.workspaceId)))
         .filter((c) => coversChecks(c, mergeChecks))
         .map((c) => c.tree!);
+      const git = gitOn(machineOfProject(prj));
       return gitOp(() => prepareMerge({ git, projectRoot: prj.rootPath, source: m.sourceBranch, target: m.targetBranch, passedTrees }));
     },
 
     "merge.check": async (e, ctx) => {
       const m = need(store.get("merges", e.body.payload.mergeId), "合并 ");
       const prj = project(m.projectId);
+      const machine = machineOfProject(prj);
+      awaitRemoteRun(machine, null, "跑合并检查");
+      const host = hostOn(machine);
       return runMergeCheck({
-        ...(await sandbox(ctx.signal)),
-        git,
+        ...(await sandbox(machine, ctx.signal)),
+        git: gitOn(machine),
         projectRoot: prj.rootPath,
-        tempPath: join(paths.worktreesDir, prj.id, m.id),
+        // 临时 worktree 放在那台机器的 worktree 目录里（服务器上按 posix，6.2）
+        tempPath: host.pathApi.join(host.dirs.worktrees, prj.id, m.id),
         mergeCommit: need(m.mergeCommit, "合并提交 "),
         copyIgnored: prj.copyIgnoredFiles,
         initConfigs: configs(prj.id, "init"),
@@ -288,7 +387,12 @@ export function createEffectHandlers(deps: EffectRegistryDeps): EffectHandlers {
     "merge.apply": async (e) => {
       const m = need(store.get("merges", e.body.payload.mergeId), "合并 ");
       const prj = project(m.projectId);
-      const holder = m.checkedOutAt ? store.find("workspaces", { path: m.checkedOutAt }).find((w) => w.status !== "removed") : null;
+      const machine = machineOfProject(prj);
+      awaitSettled(machine);
+      const git = gitOn(machine);
+      const host = hostOn(machine);
+      // 持有者按项目和路径一起找（6.5）：不同机器上的路径可能一样
+      const holder = m.checkedOutAt ? store.find("workspaces", { projectId: prj.id, path: m.checkedOutAt }).find((w) => w.status !== "removed") : null;
       const isWriteLockFree = !holder
         || !store.find("agents", { workspaceId: holder.id, status: [...AGENT_HOLDS_WRITE_LOCK] }).some((a) => a.preset !== "read_only");
       return gitOp(() =>
@@ -300,7 +404,7 @@ export function createEffectHandlers(deps: EffectRegistryDeps): EffectHandlers {
           oldTarget: need(m.oldTarget, "目标分支的旧值 "),
           checkedOutAt: m.checkedOutAt,
           isWriteLockFree,
-          isPlatformDir: (dir) => isPlatformWorktreeDir(paths.worktreesDir, dir),
+          isPlatformDir: (dir) => isPlatformWorktreeDirOn(host, dir),
         }),
       );
     },
