@@ -4,10 +4,12 @@
 //
 // 三种用法：
 //   - connect：14.1 原样。远端命令 `sh -s`（探测、安装）或 `sh .opendots-remote/run.sh`（主连接）。
-//   - fingerprint：14.2 拿主机指纹。在 14.1 那一套上改：StrictHostKeyChecking=accept-new、
-//     UserKnownHostsFile=<临时文件>、不带 HostKeyAlias（14.2 第 3 步再改成机器编号写进正式的 known_hosts）、
-//     加 GlobalKnownHostsFile=/dev/null（Windows 上 NUL）和 PreferredAuthentications=none。远端命令 `exit`。
-//     规格 14.2 没逐项列，这是按 X9 实测的那条命令定的（C1 照这个拼）。
+//   - connect 比 14.1 多一项 GlobalKnownHostsFile=/dev/null（Windows 上 NUL）：C1 的对抗复核加的（S/remote/ssh.ts 的 commonOptions），
+//     不然系统的 known_hosts 里通配的行能匹配 HostKeyAlias，绕开"只认你确认过的密钥"。
+//   - fingerprint：14.2 拿主机指纹。在 connect 那一套上改：StrictHostKeyChecking=accept-new、UserKnownHostsFile=<临时文件>，
+//     另加 HashKnownHosts=no 和 PreferredAuthentications=none。远端命令 `exit`。HostKeyAlias 照旧带着（机器编号），
+//     临时文件里的主机名一栏就是机器编号，C1 的 fetchHostKeys 按它找（S/remote/fingerprint.ts）。
+//     规格 14.2 没逐项列；X9 实测的那条命令没带 HostKeyAlias，C2 合并时改成照 C1 的 fingerprintArgs。
 //
 // 形式上也是死的：-o 一律分成两个参数（`-o`、`键=值`），键的大小写照规格；`-e none`、`-p <端口>` 也是两个参数；
 // `--` 之后正好两个：别名、远端命令（一个参数，不拆开）。
@@ -30,6 +32,9 @@ export const SSH_FIXED_OPTIONS: Readonly<Record<string, string>> = Object.freeze
   ConnectTimeout: "20",
   LogLevel: "ERROR",
 });
+
+/** GlobalKnownHostsFile 认的值（系统的空设备）。 */
+export const NULL_DEVICES: readonly string[] = ["/dev/null", "NUL"];
 
 /** 固定的远端命令（14.1）。 */
 export const REMOTE_COMMANDS = Object.freeze({
@@ -97,11 +102,12 @@ export interface SshArgvInput {
 }
 
 /** 照 14.1 拼一条连接用的命令行（测试的期望值；假 ssh 认它）。第一个元素是 ssh 程序。 */
-export function connectSshArgv(o: SshArgvInput & { knownHostsFile: string; machineId: string; command: "probe" | "main" }): string[] {
+export function connectSshArgv(o: SshArgvInput & { knownHostsFile: string; machineId: string; command: "probe" | "main"; nullDevice?: "/dev/null" | "NUL" }): string[] {
   const opts: [string, string][] = [
     ["BatchMode", SSH_FIXED_OPTIONS.BatchMode!],
     ["StrictHostKeyChecking", SSH_FIXED_OPTIONS.StrictHostKeyChecking!],
     ["UserKnownHostsFile", encodeKnownHostsPath(o.knownHostsFile)],
+    ["GlobalKnownHostsFile", o.nullDevice ?? "/dev/null"],
     ["HostKeyAlias", o.machineId],
     ...Object.entries(SSH_FIXED_OPTIONS).filter(([k]) => k !== "BatchMode" && k !== "StrictHostKeyChecking"),
   ];
@@ -109,9 +115,16 @@ export function connectSshArgv(o: SshArgvInput & { knownHostsFile: string; machi
 }
 
 /** 14.2 拿指纹用的命令行（见文件开头）。 */
-export function fingerprintSshArgv(o: SshArgvInput & { tempKnownHostsFile: string; nullDevice?: "/dev/null" | "NUL" }): string[] {
+export function fingerprintSshArgv(o: SshArgvInput & { tempKnownHostsFile: string; machineId: string; nullDevice?: "/dev/null" | "NUL" }): string[] {
   const opts: [string, string][] = Object.entries(SSH_FIXED_OPTIONS).map(([k, v]) => [k, k === "StrictHostKeyChecking" ? "accept-new" : v]);
-  opts.splice(2, 0, ["UserKnownHostsFile", encodeKnownHostsPath(o.tempKnownHostsFile)], ["GlobalKnownHostsFile", o.nullDevice ?? "/dev/null"], ["PreferredAuthentications", "none"]);
+  opts.splice(
+    2,
+    0,
+    ["UserKnownHostsFile", encodeKnownHostsPath(o.tempKnownHostsFile)],
+    ["GlobalKnownHostsFile", o.nullDevice ?? "/dev/null"],
+    ["HostKeyAlias", o.machineId],
+  );
+  opts.push(["HashKnownHosts", "no"], ["PreferredAuthentications", "none"]);
   return assemble(o, opts, REMOTE_COMMANDS.fingerprint);
 }
 
@@ -130,8 +143,8 @@ export interface ParsedSshArgv {
   port: number | null;
   /** 解码后的 UserKnownHostsFile。 */
   knownHostsFile: string;
-  /** connect 才有。 */
-  hostKeyAlias: string | null;
+  /** HostKeyAlias（机器编号）。 */
+  hostKeyAlias: string;
   options: Record<string, string>;
 }
 
@@ -210,12 +223,10 @@ export function checkSshArgv(args: readonly string[], expect: SshArgvExpect = {}
   const profile: SshProfile = command === "fingerprint" ? "fingerprint" : "connect";
 
   // 期望的 -o 集合
-  const want: Record<string, string | null> = { ...SSH_FIXED_OPTIONS, UserKnownHostsFile: null };
-  if (profile === "connect") {
-    want.HostKeyAlias = expect.machineId ?? null;
-  } else {
+  const want: Record<string, string | null> = { ...SSH_FIXED_OPTIONS, UserKnownHostsFile: null, GlobalKnownHostsFile: null, HostKeyAlias: expect.machineId ?? null };
+  if (profile === "fingerprint") {
     want.StrictHostKeyChecking = "accept-new";
-    want.GlobalKnownHostsFile = null;
+    want.HashKnownHosts = "no";
     want.PreferredAuthentications = "none";
   }
   for (const k of Object.keys(want)) if (!(k in options)) problems.push(`少了 -o ${k}`);
@@ -223,10 +234,10 @@ export function checkSshArgv(args: readonly string[], expect: SshArgvExpect = {}
   for (const [k, v] of Object.entries(want)) {
     if (v !== null && k in options && options[k] !== v) problems.push(`-o ${k} 应是 ${v}，是 ${options[k]}`);
   }
-  if (profile === "connect" && "HostKeyAlias" in options && !HOST_KEY_ALIAS_RE.test(options.HostKeyAlias!)) {
+  if ("HostKeyAlias" in options && !HOST_KEY_ALIAS_RE.test(options.HostKeyAlias!)) {
     problems.push(`HostKeyAlias 不合格：${options.HostKeyAlias}`);
   }
-  if (profile === "fingerprint" && "GlobalKnownHostsFile" in options && !["/dev/null", "NUL"].includes(options.GlobalKnownHostsFile!)) {
+  if ("GlobalKnownHostsFile" in options && !NULL_DEVICES.includes(options.GlobalKnownHostsFile!)) {
     problems.push(`GlobalKnownHostsFile 应是 /dev/null（Windows 上 NUL），是 ${options.GlobalKnownHostsFile}`);
   }
   let knownHostsFile = "";
@@ -241,7 +252,7 @@ export function checkSshArgv(args: readonly string[], expect: SshArgvExpect = {}
     }
   }
   if (problems.length > 0) return { ok: false, problems };
-  return { ok: true, profile, command, alias, port, knownHostsFile, hostKeyAlias: profile === "connect" ? options.HostKeyAlias! : null, options };
+  return { ok: true, profile, command, alias, port, knownHostsFile, hostKeyAlias: options.HostKeyAlias!, options };
 }
 
 /** ssh 进程拿到的环境变量名里不在白名单上的（14.1）。Windows 那组也算在白名单里（Windows 模拟时本机照 Windows 给）。 */

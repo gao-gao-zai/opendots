@@ -39,7 +39,7 @@ const FAKE_SSH_ENTRY = new URL("./fake-remote/fake-ssh.ts", import.meta.url);
 export interface FakeRemoteOptions {
   /** 假 ssh 认的别名（`-- <别名> <命令>`）。默认 `fake-remote`。 */
   alias?: string;
-  /** 拿指纹时临时 known_hosts 里记的主机名（真 ssh 记 HostName）。默认同别名。 */
+  /** 报错文字里的主机名（真 ssh 写 HostName）。默认同别名。拿指纹时临时 known_hosts 里记的是 HostKeyAlias（机器编号）。 */
   hostName?: string;
   /** 给了就要求 connect 的 UserKnownHostsFile 正好是它。 */
   knownHostsFile?: string;
@@ -545,7 +545,8 @@ export class FakeRemote {
     const denied = `${this.user}@${this.hostName}: Permission denied (publickey).\n`;
 
     if (check.profile === "fingerprint") {
-      const name = port === 22 ? this.hostName : `[${this.hostName}]:${port}`;
+      // 带了 HostKeyAlias：真 ssh 按它记、按它找（端口不进名字）
+      const name = check.hostKeyAlias;
       const have = lookupKnownHosts(check.knownHostsFile, name);
       if (have.length > 0 && !have.some((k) => k.type === this.hostKey.type && k.base64 === this.hostKey.base64)) {
         return fail(changedHostKeyText(this.hostKey));
@@ -557,7 +558,7 @@ export class FakeRemote {
       return fail(denied);
     }
 
-    const name = check.hostKeyAlias!;
+    const name = check.hostKeyAlias;
     const have = lookupKnownHosts(check.knownHostsFile, name);
     if (have.length === 0) return fail(`No ED25519 host key is known for ${name} and you have requested strict checking.\nHost key verification failed.\n`);
     if (!have.some((k) => k.type === this.hostKey.type && k.base64 === this.hostKey.base64)) return fail(changedHostKeyText(this.hostKey));

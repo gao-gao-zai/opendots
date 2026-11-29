@@ -28,7 +28,7 @@ describe("connect（14.1）", () => {
     expect(a.slice(0, 3)).toEqual(["-T", "-e", "none"]);
     expect(a.slice(-3)).toEqual(["--", "box", "sh .opendots-remote/run.sh"]);
     const opts = a.filter((_, i) => a[i - 1] === "-o").map((s) => s.split("=")[0]);
-    expect(opts).toEqual(["BatchMode", "StrictHostKeyChecking", "UserKnownHostsFile", "HostKeyAlias", ...Object.keys(SSH_FIXED_OPTIONS).slice(2)]);
+    expect(opts).toEqual(["BatchMode", "StrictHostKeyChecking", "UserKnownHostsFile", "GlobalKnownHostsFile", "HostKeyAlias", ...Object.keys(SSH_FIXED_OPTIONS).slice(2)]);
   });
 
   it.each([
@@ -47,6 +47,8 @@ describe("connect（14.1）", () => {
     ["别名以 - 开头", (a: string[]) => [...a.slice(0, -2), "-oProxyCommand=x", a.at(-1)!]],
     ["端口不对", (a: string[]) => [...a.slice(0, -3), "-p", "70000", ...a.slice(-3)]],
     ["StrictHostKeyChecking=accept-new", (a: string[]) => a.map((s) => (s === "StrictHostKeyChecking=yes" ? "StrictHostKeyChecking=accept-new" : s))],
+    ["少了 GlobalKnownHostsFile", (a: string[]) => a.filter((_, i) => !a[i]!.startsWith("GlobalKnownHostsFile=") && !a[i + 1]?.startsWith("GlobalKnownHostsFile="))],
+    ["GlobalKnownHostsFile 不是空设备", (a: string[]) => a.map((s) => (s.startsWith("GlobalKnownHostsFile=") ? "GlobalKnownHostsFile=/etc/ssh/ssh_known_hosts" : s))],
   ])("%s：不认", (_name, mutate) => {
     const r = checkSshArgv(mutate(base()));
     expect(r.ok).toBe(false);
@@ -80,13 +82,14 @@ describe("UserKnownHostsFile 的写法（14.1）", () => {
 
 describe("fingerprint（14.2）", () => {
   const fp = (nul?: "NUL") =>
-    fingerprintSshArgv({ ssh: "ssh", alias: "box", tempKnownHostsFile: "/tmp/kh-1", ...(nul ? { nullDevice: nul } : {}) }).slice(1);
-  it("accept-new、临时 known_hosts、PreferredAuthentications=none、没有 HostKeyAlias，远端命令 exit", () => {
-    expect(checkSshArgv(fp())).toMatchObject({ ok: true, profile: "fingerprint", command: "fingerprint", knownHostsFile: "/tmp/kh-1", hostKeyAlias: null });
+    fingerprintSshArgv({ ssh: "ssh", alias: "box", tempKnownHostsFile: "/tmp/kh-1", machineId: MID, ...(nul ? { nullDevice: nul } : {}) }).slice(1);
+  it("accept-new、临时 known_hosts、HostKeyAlias、HashKnownHosts=no、PreferredAuthentications=none，远端命令 exit", () => {
+    expect(checkSshArgv(fp())).toMatchObject({ ok: true, profile: "fingerprint", command: "fingerprint", knownHostsFile: "/tmp/kh-1", hostKeyAlias: MID });
     expect(checkSshArgv(fp("NUL")).ok).toBe(true);
   });
-  it("带了 HostKeyAlias、StrictHostKeyChecking=yes：不认", () => {
-    expect(checkSshArgv(["-o", `HostKeyAlias=${MID}`, ...fp()]).ok).toBe(false);
+  it("没有 HostKeyAlias、没有 HashKnownHosts=no、StrictHostKeyChecking=yes：不认", () => {
+    expect(checkSshArgv(fp().filter((s, i, a) => !s.startsWith("HostKeyAlias=") && !a[i + 1]?.startsWith("HostKeyAlias="))).ok).toBe(false);
+    expect(checkSshArgv(fp().filter((s, i, a) => !s.startsWith("HashKnownHosts=") && !a[i + 1]?.startsWith("HashKnownHosts="))).ok).toBe(false);
     expect(checkSshArgv(fp().map((s) => (s === "StrictHostKeyChecking=accept-new" ? "StrictHostKeyChecking=yes" : s))).ok).toBe(false);
   });
   it("connect 的那一套配 exit：不认", () => {

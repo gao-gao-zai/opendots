@@ -210,11 +210,11 @@ describe.skipIf(process.platform === "win32")("假 ssh：参数、环境、主�
 
   it("拿指纹（14.2）：临时 known_hosts 里记下主机密钥，认证失败退出 255；ssh-keygen 算出的指纹一样", async () => {
     const tmpKh = join(localDir, "fp-known_hosts");
-    const s = ssh(remote, fingerprintSshArgv({ ssh: remote.sshPath, alias: "box", tempKnownHostsFile: tmpKh }).slice(1));
+    const s = ssh(remote, fingerprintSshArgv({ ssh: remote.sshPath, alias: "box", tempKnownHostsFile: tmpKh, machineId: MACHINE }).slice(1));
     expect(await s.exit).toBe(255);
     expect(s.stderr()).toContain("Permission denied");
     const text = realFs().readFileSync(tmpKh, "utf8");
-    expect(text.trim()).toBe(`box ssh-ed25519 ${remote.hostKey.base64}`);
+    expect(text.trim()).toBe(`${MACHINE} ssh-ed25519 ${remote.hostKey.base64}`);
     const kg = spawnSync("ssh-keygen", ["-lf", tmpKh], { encoding: "utf8" });
     if (kg.error === undefined && kg.status === 0) expect(kg.stdout).toContain(remote.hostKey.fingerprint);
   });

@@ -57,9 +57,9 @@ export interface EffectRegistryDeps {
   runtimes?: Pick<EffectHandlers, "runtime.probe" | "runtime.install">;
   /**
    * 里程碑 7（m7-spec 12.2）：机器的动作（拿指纹、重新探测、连接和断开、装 SDK），由连接管理（S/remote/，C2 块）接上。
-   * 不给时这三个动作直接失败，原因记在机器上，绝不在本机做。
+   * 不给的动作直接失败，原因记在机器上，绝不在本机做（装 SDK 归 A2 块，C2 只接了前两个）。
    */
-  machines?: Pick<EffectHandlers, "machine.probe" | "machine.connect" | "machine.install_sdk">;
+  machines?: Partial<Pick<EffectHandlers, "machine.probe" | "machine.connect" | "machine.install_sdk">>;
   /** 记忆仓库（m3-spec 3.3）。不给时按 paths.memoryDir 新建一个；app.ts 传它和清除泄露共用的那个（按 scope 的锁要是同一把）。 */
   memory?: MemoryRepoWriter;
   /** 工作流权威产物入库前同样清除当前秘密和临时令牌。 */
