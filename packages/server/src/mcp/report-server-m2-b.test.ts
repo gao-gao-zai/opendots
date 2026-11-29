@@ -39,7 +39,7 @@ describe("submit_report 的中性写法（m2-spec 6.3）", () => {
 
   async function connect(agentId: string): Promise<Client> {
     const client = new Client({ name: "test", version: "1.0.0" });
-    const token = server.issueToken(agentId, 1);
+    const token = server.issueToken(agentId, 1, null);
     await client.connect(new StreamableHTTPClientTransport(new URL(url), { requestInit: { headers: { Authorization: `Bearer ${token}` } } }));
     return client;
   }

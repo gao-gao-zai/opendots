@@ -92,7 +92,7 @@ describe.skipIf(!enabled)("Codex 连上汇报服务（端到端，不调模型�
       const c = rpc(child);
       await c.request("initialize", { clientInfo: { name: "opendots-e2e", version: "0.1.0" }, capabilities: { experimentalApi: false } });
       c.notify("initialized");
-      const token = mcp.issueToken("ag_e2e", 1);
+      const token = mcp.issueToken("ag_e2e", 1, null);
       const started = (await c.request("thread/start", {
         cwd: dataDir,
         ephemeral: true,

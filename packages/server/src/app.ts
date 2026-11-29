@@ -800,7 +800,7 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
       paths,
       output: redactedOutput,
       activity,
-      mcp: { url: () => mcpUrl, issueToken: (a, g) => mcp.issueToken(a, g), revokeAgent: (a) => mcp.revokeAgent(a) },
+      mcp: { url: () => mcpUrl, issueToken: (a, g, m) => mcp.issueToken(a, g, m), revokeAgent: (a) => mcp.revokeAgent(a) },
       processes,
       denyRead,
       agentEnv: (network) => agentEnvFrom(hostEnv, network),
@@ -1043,6 +1043,8 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
       : {}),
     redact: redactText,
     newId: () => idGen.newId("event"),
+    // 转发（m7-spec 5.2）：服务器上的 Agent 经助手的转发端口连回来的 /mcp，交给汇报服务（不经本机监听、不挂 /p/、/dot-mcp）
+    ingress: (req, res, c) => mcp.handleIngress(req, res, c),
     ...(opts.remote?.dialer ? { dialer: opts.remote.dialer } : {}),
     ...(opts.remote?.sshProgram ? { sshProgram: opts.remote.sshProgram } : {}),
     ...(opts.remote?.tuning ? { tuning: opts.remote.tuning } : {}),

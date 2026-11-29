@@ -21,10 +21,14 @@ export const DEFAULT_OUT = join(PKG_DIR, "dist");
 export const ARTIFACT = "remote-helper.mjs";
 
 /** 允许打进助手的来源（绝对路径，正斜杠）。 */
-/** 助手复用的 server 包文件（m7-spec 3.5"助手的代码从哪来"），经 server 包 exports 的子路径引用。只许这几个。 */
-export const REUSED_SERVER_FILES: readonly string[] = ["backend", "cgroup", "linux", "pgroup", "proctable", "quote", "resolve"].map(
-  (n) => `${REPO_SLASH}/packages/server/src/process/${n}.ts`,
-);
+/**
+ * 助手复用的 server 包文件（m7-spec 3.5"助手的代码从哪来"），经 server 包 exports 的子路径引用。只许这几个。
+ * proxy/ports 是转发端口避开的 fetch 禁用端口表（5.1）。
+ */
+export const REUSED_SERVER_FILES: readonly string[] = [
+  ...["backend", "cgroup", "linux", "pgroup", "proctable", "quote", "resolve"].map((n) => `process/${n}`),
+  "proxy/ports",
+].map((n) => `${REPO_SLASH}/packages/server/src/${n}.ts`);
 
 export const ALLOWED_SOURCES: readonly ((p: string) => boolean)[] = [
   (p) => p.startsWith(`${REPO_SLASH}/packages/remote-helper/src/`),

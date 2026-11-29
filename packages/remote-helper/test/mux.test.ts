@@ -3,6 +3,7 @@ import { once } from "node:events";
 import { PassThrough, Writable } from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  type Channel,
   type CloseReason,
   ConnectionClosedError,
   encodeFrame,
@@ -301,6 +302,92 @@ describe("通道", () => {
     const r = await c;
     expect(r).toMatchObject({ kind: "protocol", limit: true });
     expect(p.logs.join("\n")).toMatch(/服务器发来的数据超限/);
+  });
+
+  it("转发通道满 32 个时，两头都 END 过的不算：对方的 END 和下一个 OPEN 并成一块到达不判超限", async () => {
+    const p = pair();
+    await handshake(p);
+    const locals: Channel[] = [];
+    p.local.on("open", (ch: Channel) => locals.push(ch));
+    const helpers: Channel[] = [];
+    for (let i = 0; i < LIMITS.maxIngressChannels; i++) helpers.push(p.helper.openIngress());
+    await tick();
+    expect(locals).toHaveLength(32);
+    const [lc] = locals as [Channel];
+    lc.resume();
+    (helpers[0] as Channel).resume();
+    // 本机先 END（比如回了 Connection: close 的响应）；助手收到后自己也 END，马上收掉，接着开下一个
+    lc.end();
+    await once(helpers[0] as Channel, "end");
+    const opened = once(p.local, "open");
+    p.h2l.write(Buffer.concat([encodeFrame(FrameType.END, lc.id), encodeFrame(FrameType.OPEN, 66, json({ kind: "ingress" }))]));
+    const first = await Promise.race([opened.then(([ch]) => ch as Channel), closeOf(p.local)]);
+    expect(first).toMatchObject({ id: 66 });
+    expect(p.local.closed).toBe(false);
+    await tick();
+    expect(p.local.channelCount.ingress).toBe(32);
+    // 真的多开一个（没有 END 过的可以让）照样按超限断开
+    const c = closeOf(p.local);
+    p.h2l.write(encodeFrame(FrameType.OPEN, 68, json({ kind: "ingress" })));
+    expect(await c).toMatchObject({ kind: "protocol", limit: true });
+  });
+
+  it("助手用真的 Mux：放掉一个转发通道马上开新的，本机不断开", async () => {
+    const p = pair();
+    await handshake(p);
+    const locals: Channel[] = [];
+    p.local.on("open", (ch: Channel) => {
+      ch.resume();
+      locals.push(ch);
+    });
+    const helpers: Channel[] = [];
+    for (let i = 0; i < LIMITS.maxIngressChannels; i++) helpers.push(p.helper.openIngress());
+    await tick();
+    for (let round = 0; round < 8; round++) {
+      const lc = locals.shift() as Channel;
+      const hc = helpers.shift() as Channel;
+      hc.resume();
+      lc.end();
+      await once(hc, "end");
+      hc.end();
+      // 助手这头两头都 END 了：不等 retire 就能开下一个
+      helpers.push(p.helper.openIngress());
+      await tick(1);
+    }
+    await tick();
+    expect(p.local.closed || p.helper.closed).toBe(false);
+    expect(p.local.channelCount.ingress).toBe(32);
+  });
+
+  it("进程通道满 256 个时，助手那头两头都 END 过的不算：END 和下一个 proc.spawn 并成一块到达也接得下", async () => {
+    const p = pair();
+    await handshake(p);
+    const pairs: { lc: Channel; hc: Channel }[] = [];
+    for (let i = 0; i < LIMITS.maxProcChannels; i++) {
+      const lc = p.local.openChannel();
+      const hc = p.helper.acceptChannel(lc.id);
+      lc.establish();
+      pairs.push({ lc, hc });
+    }
+    const { lc, hc } = pairs[0] as { lc: Channel; hc: Channel };
+    lc.resume();
+    hc.resume();
+    hc.end();
+    await once(lc, "end");
+    // 本机两头都 END 了：马上能开下一个；助手在收到本机 END 的同一刻（还没 retire）接下它
+    lc.end();
+    const next = p.local.openChannel();
+    await new Promise<void>((resolve, reject) => {
+      hc.once("end", () => {
+        try {
+          p.helper.acceptChannel(next.id);
+          resolve();
+        } catch (e) {
+          reject(e);
+        }
+      });
+    });
+    expect(p.helper.closed).toBe(false);
   });
 
   it("连接断了：通道都以 ConnectionClosedError 销毁", async () => {

@@ -8,3 +8,4 @@ export { ProcessService, PROC_ERROR, type ProcessServiceOptions } from "./proc/s
 export { instanceLayout, rootFromHelperPath, helperInstanceKey, type InstanceLayout } from "./proc/layout.ts";
 export { MARKER_ENV } from "./proc/kill.ts";
 export { runRecordSchema, type RunRecord } from "./proc/records.ts";
+export { IngressForwarder, INGRESS_HOST, ingressPortOk, type IngressForwarderOptions } from "./forward/ingress.ts";

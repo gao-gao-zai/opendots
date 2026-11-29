@@ -14,10 +14,12 @@
 // - link 去抖（4.7）：状态没变不提交；一分钟内来回切的只记最后一次。lostProcessIds 不为空的 offline 马上提交；
 //   ready 和不自动重试的几种状态也马上提交（派活、机器页要马上看到）。
 // - 关闭（2.8、4.10）：先关 stdin（助手读到 EOF 结束所有进程），最多等 10 秒 ssh 自己退出，再杀掉。
+// - 转发（5.2）：助手开的转发通道只在 ready 以后、这条连接的助手报了转发端口时交给 onIngress，别的一律重置。
 import { createHash, randomBytes } from "node:crypto";
 import { EventEmitter } from "node:events";
 import type { Readable, Writable } from "node:stream";
 import {
+  type Channel,
   type CloseReason,
   type HeartbeatOptions,
   type HelperHello,
@@ -249,6 +251,8 @@ export interface ConnectionContext {
    * 让它们先落库、该补报的 offline 先报上，ready 和清理结果才不会把它们当成"这次连接起的"漏掉。出错、超时都不影响连接。
    */
   beforeReady?(machineId: string): Promise<void>;
+  /** 助手开的转发通道（5.2），remotePort 是这条连接上助手报的转发端口。不给：转发通道一律重置。 */
+  onIngress?(machineId: string, ch: Channel, remotePort: number): void;
   dial: Dialer;
   nowMs(): number;
   nowIso(): string;
@@ -508,6 +512,7 @@ export class MachineConnection extends EventEmitter<ConnectionEvents> {
       ...(this.ctx.heartbeat === undefined ? {} : { heartbeat: this.ctx.heartbeat }),
     });
     this.session = s;
+    s.mux.on("open", (ch) => this.onOpen(s, ch));
     // ssh 退出了：stdout 也会结束（eof），这里兜底
     void t.exited.then(() => s.close({ kind: "eof" }));
     void s.closed.then((r) => this.onClosed(gen, s, r));
@@ -575,6 +580,21 @@ export class MachineConnection extends EventEmitter<ConnectionEvents> {
     await this.ctx.onReady(m.id, hello);
     if (this.stale(gen) || s.isClosed) return;
     this.emit("ready", s);
+  }
+
+  /** 助手开了一个转发通道（5.2）：这条连接 ready 了、报了转发端口才收，别的重置（助手那头的 TCP 连接跟着断）。 */
+  private onOpen(s: LocalMuxSession, ch: Channel): void {
+    const port = this.session === s && this.statusValue === "ready" ? (this.helloValue?.forwardPort ?? null) : null;
+    if (port === null || this.ctx.onIngress === undefined) {
+      ch.reset(port === null ? "连接还没准备好，不收转发" : "本机不收转发");
+      return;
+    }
+    try {
+      this.ctx.onIngress(this.machineId, ch, port);
+    } catch (e) {
+      this.ctx.log.warn("收转发通道出错", { machineId: this.machineId, error: String(e) });
+      ch.reset("本机收转发出错");
+    }
   }
 
   /** 连接失败（还没 ready）：报 link，要重试的排退避。 */
