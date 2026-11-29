@@ -1,0 +1,19 @@
+{
+  "name": "@opendots/remote-helper",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "license": "GPL-3.0-or-later",
+  "exports": {
+    ".": "./src/index.ts",
+    "./protocol": "./src/protocol/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit -p .",
+    "build": "node scripts/build.ts"
+  },
+  "dependencies": {
+    "@opendots/server": "workspace:*",
+    "zod": "4.6.7"
+  }
+}

@@ -6,7 +6,13 @@
   "license": "GPL-3.0-or-later",
   "exports": {
     ".": "./src/index.ts",
-    "./testing": "./src/info/testing/index.ts"
+    "./testing": "./src/info/testing/index.ts",
+    "./process/linux": "./src/process/linux.ts",
+    "./process/cgroup": "./src/process/cgroup.ts",
+    "./process/pgroup": "./src/process/pgroup.ts",
+    "./process/proctable": "./src/process/proctable.ts",
+    "./process/backend": "./src/process/backend.ts",
+    "./process/resolve": "./src/process/resolve.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit -p ."
