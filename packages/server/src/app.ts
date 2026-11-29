@@ -850,7 +850,7 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
       agentEnv: (network) => agentEnvFrom(hostEnv, network),
       agentTmpDir: (agentId, preset) => agentTmpDir(paths.tmpDir, platform, agentId, preset),
       // 里程碑 7（m7-spec 3.2、3.4）：服务器上的 Agent 的私有临时目录按服务器的 home 算，经助手建；本机的 fs 不碰
-      // fs.mkdirp 在助手那头的实现归 G1 块（3.6 的表）；没实现时开会话照 config_mismatch 失败，不白耗重试（remote/dirs.ts）
+      // 建目录走助手的 fs.mkdirp（3.6 的表）；助手不认这个操作（版本不对）时开会话照 config_mismatch 失败，不白耗重试（remote/dirs.ts）
       // 服务器上的 Agent 的拒绝读取清单、环境、汇报地址（m7-spec 8.4、9.1、5.4），按服务器算，本机的一律不用
       remoteAgents: createRemoteAgentAccess({
         machine: (id) => store.get("machines", id),

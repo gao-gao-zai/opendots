@@ -2,7 +2,7 @@
 // 服务器上的 Agent 的目录（m7-spec 3.2、3.4、8.1、8.4）：监工的 remoteDirs。私有临时目录按服务器的 home 和实例编号算（posix），
 // 由助手的 fs.mkdirp 建；本机的 fs、path 一律不碰（12.4 第 4、5 条）。
 //
-// fs.mkdirp 在助手那头的实现归 G1（3.6 的表）。没实现时助手回 unsupported_op：这是版本不对，重试也没用，
+// 助手的 fs.mkdirp 见 3.6 的表（remote-helper/src/platform/fs.ts）。助手不认这个操作（unsupported_op）、不认参数（bad_params）时是版本不对，重试也没用，
 // 照 EffectFatalError（config_mismatch）报，不让执行器按默认策略重试、白耗尝试次数（P1 复核第 3 条）；
 // 连接断了照 MachineUnavailableError（4.8：不算尝试次数，连上再做）。
 import type { AgentPreset, RuntimeKind } from "@opendots/contracts";
