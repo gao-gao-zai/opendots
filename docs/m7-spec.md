@@ -316,7 +316,13 @@ OpenDots 自己不读你的 `~/.ssh`。别名、跳板机、密钥都由 ssh 程
 
 - **实例键**：本机用 `instanceKey(dataDir)`（S/process/backend.ts:114，linux.ts:153 用它）。助手里换成用实例编号算，scope 名、cgroup 名都带它，两个实例（开发版、正式版）互不误杀。
 - **走到第 3 种**：机器页、检测表给黄色提示"进程组方式：沙箱里的子进程可能逃出进程组，断线时不一定杀得干净"。
-- 服务器上哪种能用、`systemd-run --user` 在非登录 ssh 会话里能不能用，待实测（X5）。
+- 实测（X5，[spikes/m7-remote.md](./spikes/m7-remote.md)）：
+  - 非登录 ssh 会话里没有 systemd 用户实例，`systemd-run --user` 用不了；
+  - root 登录时用系统的 systemd 停 scope，连 `bwrap --new-session` 起的进程也能杀干净；
+  - 第 3 种进程组方式下，`--new-session` 的进程会逃出进程组。
+- 所以第 3 种要补两样：
+  - 助手起的进程都带运行编号的环境变量标记，清理时扫 `/proc/*/environ`，用启动时间防 pid 被重用；
+  - 运行中定期记下后代列表，兜住清空环境的进程。
 
 ### 4.2 运行记录
 
