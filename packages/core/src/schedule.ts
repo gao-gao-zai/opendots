@@ -126,6 +126,8 @@ function blocker(d: Draft, a: Agent, memo: CostMemo): Blocker | null {
     const limit = machineId ? (d.get("machines", machineId)?.settings.maxConcurrentHostAgents ?? 1) : d.settings().maxConcurrentHostAgents;
     if (activeHosts.length >= limit) return "host_concurrency";
   }
+  // 服务器上的 Codex 等这台机器的沙箱探测完（m7-spec 8.3）：没探测完不知道能不能用沙箱，也就不知道是不是只能完全访问、要不要写明风险的批准。
+  if (a.machineId && a.driver === "codex" && (d.get("machines", a.machineId)?.facts?.sandbox ?? null) === null) return "machine_unavailable";
   if (!writeLockFree(d, a)) return "write_lock";
   if (hostWriteBlockers(d, a).length > 0) return "host_write_lock";
   if (a.executionKind === "host") {

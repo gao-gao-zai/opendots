@@ -48,6 +48,7 @@ import {
   checkTitle,
   clip,
   deliver,
+  deliverToAgentDot,
   ensureAccount,
   initSkippedText,
   initSkippedNoSandbox,
@@ -387,6 +388,9 @@ export function staleSpawnReason(d: Draft, a: Agent): string | null {
   const why = unusableReason(rt);
   if (why) return why;
   if (!supportedLevels(rt).includes(a.preset)) return `「${rt.name}」现在不支持"${PRESET_LABEL[a.preset]}"`;
+  // 等批准期间这台服务器的沙箱探测成了"用不了"（m7-spec 8.3）：不是完全访问的派不了
+  const noSandbox = noSandboxLevelProblem(d, a);
+  if (noSandbox) return noSandbox;
   const dot = a.dotId ? d.get("dots", a.dotId) : null;
   if (a.executionKind === "host") {
     if (!hostLevelSupported(rt.status.capabilities ?? fallbackCapabilities(rt.kind), a.preset)) return `「${rt.name}」尚不支持这个档位的电脑任务`;
@@ -492,13 +496,103 @@ export function hostLevelSupported(caps: AgentCapabilities, level: AgentPreset):
  * 返回批准卡上写的风险；不是这种情况返回 null。Claude 没有系统沙箱，和本机一样，不在这里管。
  */
 export function noSandboxSpawnRisk(d: Draft, machineId: string | null, rt: Pick<AgentRuntime, "kind">, level: AgentPreset): string | null {
-  if (machineId === null || rt.kind !== "codex") return null;
+  const where = codexNoSandboxWhere(d, machineId, rt.kind);
+  if (where === null) return null;
+  if (level !== "full_access") reject("invalid_state", noSandboxLevelText(where));
+  return noSandboxRiskText(where);
+}
+
+/** 这台机器上 Codex 的沙箱用不了时，写明是哪台服务器、为什么（m7-spec 8.3）；本机、别的条目、沙箱能用或还没探测完的返回 null。 */
+export function codexNoSandboxWhere(d: Draft, machineId: string | null, kind: AgentRuntime["kind"]): string | null {
+  if (machineId === null || kind !== "codex") return null;
   const m = d.get("machines", machineId);
   const sb = m?.facts?.sandbox ?? null;
   if (!m || sb === null || sb.state !== "unavailable") return null;
-  const where = `服务器 ${m.name} 上 Codex 的沙箱用不了（${clip(sb.reason.replace(/\s+/g, " ").trim(), 300)}）`;
-  if (level !== "full_access") reject("invalid_state", `${where}，这台机器上的 Codex 只能用"完全访问"派活`);
+  return `服务器 ${m.name} 上 Codex 的沙箱用不了（${clip(sb.reason.replace(/\s+/g, " ").trim(), 300)}）`;
+}
+
+function noSandboxLevelText(where: string): string {
+  return `${where}，这台机器上的 Codex 只能用"完全访问"派活`;
+}
+
+/** 批准卡上写的风险（m7-spec 8.3、4.11 末，D-349）。 */
+function noSandboxRiskText(where: string): string {
   return `${where}。这个 Agent 会用完全访问在服务器上跑，能读写你账号在服务器上能碰的所有文件，包括 OpenDots 的助手和别的 Agent 的汇报令牌；它也能改到这台服务器上别的工作区。`;
+}
+
+/** 还没开始干活（简报没发）的、没有沙箱的服务器上的 Codex 用的不是完全访问：派不了（m7-spec 8.3）。返回原因，没问题返回 null。 */
+export function noSandboxLevelProblem(d: Draft, a: Agent): string | null {
+  if (a.briefSent || a.preset === "full_access") return null;
+  const where = codexNoSandboxWhere(d, a.machineId ?? null, a.driver);
+  return where === null ? null : noSandboxLevelText(where);
+}
+
+/** 你在网页上直接建的（不是外部程序建的）：提交表单就是批准（m2-spec 6.1）。 */
+function userCreatedDirectly(a: Agent): boolean {
+  return a.createdBy === "user" && !a.createdViaTokenId;
+}
+
+function hasNoSandboxRisk(r: Request | null | undefined): boolean {
+  return typeof (r?.data as { noSandboxRisk?: unknown } | null | undefined)?.noSandboxRisk === "string";
+}
+
+/**
+ * 没有沙箱的服务器上派 Codex（m7-spec 8.3、11.2 第 2 条，D-349）：派活时机器的沙箱还能用、还没探测完，排着队时探测成了"用不了"。
+ * 每条命令的排队判断之前调（decide.ts，在 holdUnapprovedSpawns 之前），只看还没开始干活（简报没发）的排队 Agent：
+ * - 不是完全访问的：派不了，转为 failed，告诉 Dot（等着的批准卡片撤掉）；
+ * - 完全访问的：要有一张写明这条风险、你批准了的卡片；没有的（原来的卡片没写这条风险、或者批过的是没写的那张），
+ *   撤掉没写的那张，重新建一张写明风险的，排队等你批。Dot、外部程序、工作流都绕不过；你在网页上直接建的不另要批准。
+ */
+export function holdNoSandboxSpawns(d: Draft): void {
+  for (const a of d.find("agents", { status: "queued" })) {
+    if (a.briefSent || a.archivePending) continue;
+    const where = codexNoSandboxWhere(d, a.machineId ?? null, a.driver);
+    if (where === null) continue;
+    const pending = a.spawnApprovalRequestId ? d.get("requests", a.spawnApprovalRequestId) : null;
+    if (a.preset !== "full_access") {
+      if (pending?.status === "pending") d.put("requests", { ...pending, status: "cancelled", resolvedAt: d.now });
+      const why = noSandboxLevelText(where);
+      const next = setAgent(d, a.id, { spawnApprovalRequestId: null, status: "failed", failReason: `${why}，没有启动`, queuedReason: null, pendingIntent: null, queuedAt: null });
+      deliverToAgentDot(d, next, "agent_error", "platform", escapeEnvelope(`Agent「${oneLine(a.title, 120)}」（${a.id}）没有启动：${why}。它已转为 failed，要的话用"完全访问"重新派一个（每次都要用户批准）。`));
+      continue;
+    }
+    if (userCreatedDirectly(a)) continue;
+    if (pending?.status === "pending" && hasNoSandboxRisk(pending)) continue;
+    const reqs = d.find("requests", { agentId: a.id, kind: "spawn_approval" }, { orderBy: "createdAt" });
+    if (reqs.some((r) => hasNoSandboxRisk(r) && r.status === "resolved" && (r.response as { decision?: unknown } | null)?.decision === "approve")) continue;
+    if (pending?.status === "pending") d.put("requests", { ...pending, status: "cancelled", resolvedAt: d.now });
+    const last = reqs.at(-1) ?? null;
+    const risk = noSandboxRiskText(where);
+    const rt = runtimeOf(d, a.runtimeId);
+    const fresh = newRequest(d, {
+      kind: "spawn_approval",
+      responseCapability: "platform",
+      dotId: a.dotId,
+      agentId: a.id,
+      title: last?.title ?? `批准派出 Agent：${a.title}（完全访问：能读写你所有的文件，包括 ~/.ssh，做不到拒绝读取${a.network ? "；联网" : ""}${a.executionKind === "host" && a.machineId ? `；这个电脑任务会在服务器 ${machineLabel(d, a.machineId)} 上以你的账号运行` : ""}）`,
+      body: `【风险】${risk}\n\n${a.brief}`,
+      options: [
+        { id: "approve", label: "批准" },
+        { id: "reject", label: "拒绝" },
+      ],
+      data: {
+        ...((last?.data as Record<string, unknown> | null | undefined) ?? {
+          preset: a.preset,
+          network: a.network,
+          executionKind: a.executionKind,
+          workspaceId: a.workspaceId,
+          workspacePath: a.workspaceId ? (d.get("workspaces", a.workspaceId)?.path ?? null) : null,
+          title: a.title,
+          runtimeId: a.runtimeId,
+          runtimeName: rt?.name ?? null,
+          runtimeKind: a.driver,
+        }),
+        machineId: a.machineId,
+        noSandboxRisk: risk,
+      },
+    });
+    setAgent(d, a.id, { queuedReason: "spawn_approval", spawnApprovalRequestId: fresh.id });
+  }
 }
 
 function requireHostPlan(plan: SpawnPlan): void {

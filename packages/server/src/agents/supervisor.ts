@@ -309,6 +309,18 @@ export class AgentSupervisor {
     return { a, cwd: ws.path, writeRoots: undefined, hostTmpDir: undefined, environmentGeneration: undefined };
   }
 
+  /**
+   * 服务器上的 Codex 开会话前再核对一次沙箱（m7-spec 8.3，D-349；core 的派活、排队判断已经挡过，
+   * 没探测完的也由 core 排着不派，这里只兜底）：用不了的只能用完全访问，别的档位不开会话。
+   */
+  private requireRemoteCodexSandbox(machineId: string, preset: AgentPreset): void {
+    const m = this.deps.store.get("machines", machineId);
+    const sb = m?.facts?.sandbox ?? null;
+    if (m && sb?.state === "unavailable" && preset !== "full_access") {
+      throw new EffectFatalError("config_mismatch", `服务器 ${m.name} 上 Codex 的沙箱用不了，这台机器上的 Codex 只能用"完全访问"`);
+    }
+  }
+
   private async open(agentId: string, generation: number, resume: string | null, sessionId?: string): Promise<Live> {
     const { a, cwd, writeRoots, hostTmpDir, environmentGeneration } = await this.agentAndCwd(agentId);
     if (a.generation !== generation) throw new EffectFatalError("config_mismatch", "Agent 进程代数已变化，未启动旧效果");
@@ -334,6 +346,7 @@ export class AgentSupervisor {
     // 条目停用了照样给；不存在、不在这台机器上时抛 config_mismatch（m4-spec 2.5、m7-spec 12.3）
     const driver = this.deps.drivers.driverFor(runtimeId, machineId);
     const remote = machineId !== null ? this.remoteAccess() : null;
+    if (machineId !== null && driver.kind === "codex") this.requireRemoteCodexSandbox(machineId, a.preset);
     if (a.executionKind === "host") {
       const supports = driver.capabilities.execution;
       const allowed = a.preset === "workspace_write" ? supports?.hostWorkspaceWrite : a.preset === "full_access" ? supports?.hostFullAccess : supports?.hostReadOnly;

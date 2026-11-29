@@ -65,7 +65,8 @@ function world(opts: { maxAgents?: number } = {}) {
   const { s, dotId, projectId } = env;
   s.run("runtime", { type: "runtime.ensure_builtin", payload: {} });
   const m = createMachine(s);
-  patchMachine(s, m, { hostKeys: [KEY_A] });
+  // 沙箱探测过、能用（m7-spec 8.3）：没探测完的服务器上不派 Codex
+  patchMachine(s, m, { hostKeys: [KEY_A], facts: { ...s.get("machines", m).facts, sandbox: { state: "ok" } } as MachineFacts });
   ready(s, m);
   remoteRuntime(s, "codex", m, "Codex@gpu1");
   const prj = s.run("user", { type: "project.create", payload: { name: "远端", rootPath: "/home/u/repo", isGitRepo: true, machineId: m } }).result as { projectId: string; workspaceId: string };
