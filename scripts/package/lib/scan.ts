@@ -52,13 +52,19 @@ export const TS_PATH_ALLOWED_SOURCES = [
 
 /**
  * 我们的代码里放行的 .ts 字面量：按来源文件（相对仓库根目录）+ 字面量全文认，这一行的来源必须全是这个文件。
- * layout.ts 的开发版布局（直接跑源码时才走；打包版里 resolveLayout 先看到 build.json，走 packagedLayout）。
+ * layout.ts 的开发版布局（直接跑源码时才走；打包版里 resolveLayout 先看到 build.json，走 packagedLayout）；
+ * model-catalog.ts 里指向官方 SDK 源码网页的出处链接。
  */
 export const OUR_TS_LITERAL_ALLOWED: readonly { source: string; literal: string }[] = [
   { source: "packages/server/src/runtime/layout.ts", literal: "layout.ts" },
   { source: "packages/server/src/runtime/layout.ts", literal: "worker.ts" },
   { source: "packages/server/src/runtime/layout.ts", literal: "main.ts" },
   { source: "packages/server/src/runtime/layout.ts", literal: "mcp-shim-main.ts" },
+  // 模型资料里给用户看的出处链接（官方 SDK 源码在 GitHub 上的网页），不是我们的源码路径
+  {
+    source: "packages/core/src/model-catalog.ts",
+    literal: "https://github.com/anthropics/anthropic-sdk-typescript/blob/main/src/resources/messages/messages.ts",
+  },
 ];
 
 /** 一行代码里的命中。 */
