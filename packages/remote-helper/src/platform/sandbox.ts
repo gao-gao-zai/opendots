@@ -156,6 +156,7 @@ export class SandboxProbe {
         platform: "linux",
         // 和项目检查一样：/tmp 只读，临时文件写进私有的 TMPDIR（D-170）
         restrictSlashTmp: true,
+        tmpDir: tmp,
       });
       const marker = `${this.o.layout.instanceId}:sandbox-probe:${randomBytes(6).toString("hex")}`;
       const env = { ...p.env, TMPDIR: tmp, [MARKER_ENV]: marker };

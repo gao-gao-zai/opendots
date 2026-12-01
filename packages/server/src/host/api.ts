@@ -44,8 +44,9 @@ export interface HostFs {
   /**
    * 只列一层，不吞错（服务器上有，拒绝读取清单用，8.4）：目录不在、不是目录为 null，别的错照样抛；
    * `truncated` 为 true 时只给了前 1000 个。本机没有（本机的清单直接读 fs）。
+   * prefix：只要名字以它开头的，助手在截到 1000 个之前筛（/tmp 里找 `ssh-*`）。
    */
-  listChecked?(dir: string): Promise<{ entries: HostDirent[]; truncated: boolean } | null>;
+  listChecked?(dir: string, opts?: { prefix?: string }): Promise<{ entries: HostDirent[]; truncated: boolean } | null>;
   /** 建目录（连上级）。服务器上 0700，只许在 `clients/<实例编号>/` 下面。 */
   mkdirp(dir: string): Promise<void>;
   /** 删掉（目录连里面的）；不存在不算错。服务器上只许在 `clients/<实例编号>/` 下面。 */

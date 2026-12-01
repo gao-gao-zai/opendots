@@ -233,7 +233,7 @@
 
 **问题三：清单里的符号链接让 bubblewrap 起不来（中）。**
 - 修之前：清单里一条是指向目录的符号链接，报 "bwrap: Can't mount tmpfs on /newroot/..."；`/var/run/docker.sock`（`/var/run` 是 `/run` 的链接）报 "Can't create file at ..."。整个沙箱起不来，沙箱探测会判成"没有沙箱"。悬空的符号链接、路径上有链接但不存在的条目不出错。
-- 修：存在的条目换成真实路径（服务器上经助手新加的 `fs.realpathBatch`），解析后是 `/` 或盖住要保护的目录的去掉并记警告；只读时盖住工作目录的不下发。
+- 修：存在的条目换成真实路径（服务器上经助手新加的 `fs.realpathBatch`），解析后是 `/` 或盖住要保护的目录的去掉并记警告；只读时盖住工作目录的不下发（审查第二轮改成报错，见下面）。
 - 复测（假 home 里 `~/.ssh`、`~/.config/gh` 指到 home 外，`~/.aws` 指到 home 里的 dotfiles，`clients/` 下另一个实例是符号链接，`~/.gnupg` 悬空）：沙箱起得来，四个目标都 "Permission denied"。
 
 **剩余风险（没修，记下）：**
@@ -244,6 +244,12 @@
 - 恢复时权限配置名会换，app-server 那层没实测（要起真线程），留到验收。
 - 0.169.0 拿不到电脑任务"工作区可写"档，本来如此。
 - macOS 本机的控制套接字、符号链接没处理（清单的这两项只在 Linux 上做）。
+
+**审查第二轮（对抗式审查找出的四个问题，不调模型）：**
+1. 只读时悄悄去掉盖住工作目录的条目（中，上面问题三的修法带进来的回归）：项目在整个拒绝的凭据目录里面（git 管的 `~/.claude`、`CODEX_HOME`）时，凭据整个可读（拒绝 `T/cfg`、工作目录 `T/cfg/proj`、只读，`cat T/cfg/cred` 打出了内容）；改之前是起不来（失败时关上）。工作区可写时条目正好等于工作目录、临时目录、写入根也会让它们变成拒绝读取。修：不再去掉，报错——只读的等于或者包含工作目录、可写的正好等于可写目录，Agent 打不开会话（`denyReadConflictProblem`，走打开失败那条路），检查这一条记失败、原因写进输出（`SandboxDenyReadConflictError`）；可写目录严格在拒绝读取的目录里面照旧（X13）。
+2. 控制套接字的候选跟随符号链接（中）：`/tmp` 谁都能写，`ln -s /usr /tmp/.X11-unix` 就把 `/usr` 加进拒绝读取，所有沙箱命令 execvp Permission denied，探测判成没有沙箱。修：只解析上级目录（`/var/run` → `/run`），最后一级 lstat（服务器上 `fs.statBatch` follow=false），只留真套接字、真目录，要在 `/run`、`/var/run`、`/tmp`、`/var/lib`、`/var/snap` 下面，别的去掉记警告（`vetControlSockets`）。
+3. 服务器的 `/tmp` 超过 1000 个条目时 `/tmp/ssh-*` 一个也找不到（中）：`fs.list` 截到 1000 个就算列不全，整个当没有。测试服务器的 `/tmp` 约 2.8 万个。修：`fs.list` 加 `prefix`，助手在截断之前筛；`/tmp` 按 `ssh-`、`/run/systemd` 按 `io.systemd.` 列。筛完还超过上限的记警告（spec 8.4 剩余风险）。服务器的 `SSH_AUTH_SOCK` 不在事实里，没另加。
+4. 容器运行时的控制路径不全（低）：加整个 `/run/containerd/`、`/run/nri/`、`/run/docker/`、`/run/k3s/`、`/run/crio/`、`/run/buildkit/`、`/run/incus/`，和 `/var/run/cri-dockerd.sock`、`/var/lib/lxd/unix.socket`、`/run/udev/control`（都只在存在、不是符号链接时加）。复测（本机，真的 `codex sandbox`，联网、临时 CODEX_HOME、工作目录在临时目录里）：`/run/containerd/containerd.sock.ttrpc`、`/var/run/nri/nri.sock`、`/run/docker/metrics.sock` 沙箱外 root 连得上，沙箱里 Permission denied；git、node、`npm --version`、curl 本机开的 http 端口照常。
 
 ## 顺带看到的
 

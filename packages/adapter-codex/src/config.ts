@@ -152,28 +152,68 @@ export function restrictsSlashTmp(input: Pick<ThreadConfigInput, "preset" | "tmp
   return input.preset === "workspace_write" && !!input.tmpDir;
 }
 
+/** 拒绝读取和工作目录、可写目录冲突的一条（m7-spec 8.4）。 */
+export interface DenyReadConflict {
+  /** 拒绝读取里的条目（原样）。 */
+  entry: string;
+  /** 被它盖住的目录。 */
+  root: string;
+  /** 这个目录是什么："工作目录"、"临时目录"、"写入根"。 */
+  what: string;
+  /** 这个目录可写：只有等于才冲突（在拒绝读取的目录里面时可写目录赢，X13 实测）；不可写的等于或者被包含都冲突。 */
+  writable: boolean;
+}
+
 /**
- * 拒绝读取里等于或者包含工作目录的条目（m7-spec 8.4），只在工作目录不可写时（只读、ask，电脑任务的只读）算：
- * 正常拼出来的清单不会这样；符号链接解析到真实位置以后（比如 `~/.aws` 链到了工作目录的上级）可能会，
- * 只读的 Agent 就读不到自己的工作目录。可写的工作目录、临时目录、写入根在拒绝读取的目录里时可写目录赢（X13 实测），不用去掉。
- * 这些条目不下发，由调用方记警告。Windows 路径不分大小写。
+ * 拒绝读取和工作目录、可写目录冲突的条目（m7-spec 8.4）。完全访问不下发权限配置，不算。
+ * - 不可写的工作目录（只读、ask，电脑任务的只读）：条目等于或者包含它，Agent 连工作目录都读不到；
+ * - 可写的工作目录、临时目录、写入根：条目正好等于它时，Codex 把它当成拒绝读取（看不到、写不了）；
+ *   可写目录严格在拒绝读取的目录里面时可写目录赢（X13 实测），不算冲突。
+ * 冲突的不能悄悄去掉（目录里放着凭据时就成了可读，比如工作目录在整个拒绝的 ~/.claude 里面），调用方拒绝开会话
+ * （denyReadConflictProblem）。Windows 路径不分大小写。
  */
-export function denyReadCoveringRoots(input: Pick<ThreadConfigInput, "cwd" | "denyRead" | "preset">): string[] {
-  const cwdWritable = input.preset === "workspace_write" || input.preset === "full_access";
-  if (cwdWritable) return [];
+export function denyReadConflicts(input: Pick<ThreadConfigInput, "cwd" | "denyRead" | "preset" | "tmpDir" | "executionKind" | "writeRoots">): DenyReadConflict[] {
+  if (input.preset === "full_access") return [];
   const win = /^[a-z]:[\\/]|^\\\\/i.test(input.cwd);
   const path = win ? win32 : posix;
   const norm = (p: string) => (win ? path.normalize(p).toLowerCase() : path.normalize(p));
-  const cwd = norm(input.cwd);
-  return input.denyRead.filter((d) => {
-    const rel = path.relative(norm(d), cwd);
+  const same = (a: string, b: string) => path.relative(norm(a), norm(b)) === "";
+  const covers = (a: string, b: string) => {
+    const rel = path.relative(norm(a), norm(b));
     return rel === "" || (rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
-  });
+  };
+  const roots: { root: string; what: string; writable: boolean }[] = [];
+  if (hostWritable(input)) {
+    for (const r of input.writeRoots ?? []) roots.push({ root: r, what: r === input.cwd ? "工作目录" : r === input.tmpDir ? "临时目录" : "写入根", writable: true });
+  } else if (codexPreset(input.preset) === "workspace_write") {
+    roots.push({ root: input.cwd, what: "工作目录", writable: true });
+    if (restrictsSlashTmp(input)) roots.push({ root: input.tmpDir!, what: "临时目录", writable: true });
+  } else roots.push({ root: input.cwd, what: "工作目录", writable: false });
+  const out: DenyReadConflict[] = [];
+  for (const entry of input.denyRead) {
+    for (const r of roots) {
+      const hit = r.writable ? same(entry, r.root) : covers(entry, r.root);
+      if (hit) out.push({ entry, ...r });
+    }
+  }
+  return out;
+}
+
+/** 有冲突时的报错（中文，点名条目）；没有为 null。 */
+export function denyReadConflictProblem(input: Pick<ThreadConfigInput, "cwd" | "denyRead" | "preset" | "tmpDir" | "executionKind" | "writeRoots">): string | null {
+  const c = denyReadConflicts(input);
+  if (c.length === 0) return null;
+  const lines = c.map((x) =>
+    x.writable
+      ? `拒绝读取的 ${x.entry} 正好是可写的${x.what}，下发以后它就读不到、写不了`
+      : `拒绝读取的 ${x.entry} ${x.entry === x.root ? "就是" : "包含了"}只读的${x.what} ${x.root}，Agent 会连${x.what}都读不到`,
+  );
+  return `拒绝读取的清单和工作目录冲突，不打开会话（不能悄悄去掉这几条：目录里的凭据会变得可读）：${lines.join("；")}。请把项目或工作区放到这个目录外面`;
 }
 
 /** `config` 字段：环境变量策略、MCP 注入、权限配置、思考强度。 */
 export function buildThreadConfig(input: ThreadConfigInput): ConfigObject {
-  const problem = hostConfigProblem(input);
+  const problem = hostConfigProblem(input) ?? denyReadConflictProblem(input);
   if (problem) throw new Error(problem);
   const config: ConfigObject = {};
   if (input.reasoningEffort) config.model_reasoning_effort = input.reasoningEffort;
@@ -197,8 +237,7 @@ export function buildThreadConfig(input: ThreadConfigInput): ConfigObject {
   const base = hostWritable(input) ? ":read-only" : profileBaseFor(input.preset);
   if (base) {
     const filesystem: ConfigObject = {};
-    const covering = new Set(denyReadCoveringRoots(input));
-    for (const p of input.denyRead) if (!covering.has(p)) filesystem[p] = "deny";
+    for (const p of input.denyRead) filesystem[p] = "deny";
     if (hostWritable(input)) {
       filesystem[":slash_tmp"] = "read";
       filesystem[":tmpdir"] = "read";

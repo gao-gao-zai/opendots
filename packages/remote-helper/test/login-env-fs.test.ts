@@ -14,8 +14,8 @@ const reaper = new Reaper();
 afterEach(() => reaper.cleanup());
 
 /** fs.list 只有一份实现（G1 的 FsOps，3.6）；它只读、不看实例目录。 */
-const fsList = (params: { path: string }): Promise<FsListResult> =>
-  new FsOps(instanceLayout("/nonexistent-odr-root", "0123456789abcdef"), () => {}).list(params.path);
+const fsList = (params: { path: string; prefix?: string }): Promise<FsListResult> =>
+  new FsOps(instanceLayout("/nonexistent-odr-root", "0123456789abcdef"), () => {}).list(params.path, params.prefix);
 
 function fakeShell(body: string): string {
   const dir = reaper.tmp("odr-login-");
@@ -120,5 +120,25 @@ describe("fs.list", () => {
     expect(r.entries).toHaveLength(FS_LIST_MAX);
     expect(r.truncated).toBe(true);
     expect(r.entries[0]!.name).toBe("f00000");
+  });
+
+  it(`prefix：在截到 ${FS_LIST_MAX} 个之前筛（/tmp 有上万个条目时也找得全 ssh-*，m7-spec 8.4）；schema 收合格的名字`, async () => {
+    const d = reaper.tmp("odr-fslist-");
+    for (let i = 0; i <= FS_LIST_MAX; i++) writeFileSync(join(d, `a${String(i).padStart(5, "0")}`), "");
+    mkdirSync(join(d, "ssh-AbC"));
+    mkdirSync(join(d, "ssh-zz"));
+    writeFileSync(join(d, "xssh-no"), "");
+    expect((await fsList({ path: d })).entries.some((e) => e.name.startsWith("ssh-"))).toBe(false);
+    expect(await fsList({ path: d, prefix: "ssh-" })).toEqual({
+      entries: [
+        { name: "ssh-AbC", type: "dir" },
+        { name: "ssh-zz", type: "dir" },
+      ],
+      truncated: false,
+    });
+    const schema = OP_SCHEMAS["fs.list"]!.params;
+    expect(schema.safeParse({ path: d, prefix: "ssh-" }).success).toBe(true);
+    expect(schema.safeParse({ path: d, prefix: "a/b" }).success).toBe(false);
+    expect(schema.safeParse({ path: d, prefix: "" }).success).toBe(false);
   });
 });

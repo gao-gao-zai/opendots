@@ -68,6 +68,17 @@ describe("app-server 的环境变量", () => {
 });
 
 describe("打开会话失败", () => {
+  it("拒绝读取盖住只读 Agent 的工作目录（m7-spec 8.4）：不悄悄去掉，起进程之前就报打开失败，点名条目", async () => {
+    const { player, driver } = driverFor([], { platform: "linux" });
+    const opened = driver.openSession({ ...INPUT, preset: "read_only", cwd: "/home/u/.claude/proj", denyRead: ["/home/u/.claude"] });
+    await expect(opened).rejects.toBeInstanceOf(CodexOpenError);
+    await expect(opened).rejects.toThrow(/拒绝读取的 \/home\/u\/\.claude 包含了只读的工作目录/);
+    expect(player.spawned).toEqual([]);
+    // 工作区可写时条目正好等于工作目录也一样
+    await expect(driver.openSession({ ...INPUT, cwd: "/w", denyRead: ["/w"] })).rejects.toThrow(/正好是可写的工作目录/);
+    expect(player.spawned).toEqual([]);
+  });
+
   it("Windows 上没选沙箱实现：不启动进程", async () => {
     const { player, driver } = driverFor([], { platform: "win32" });
     await expect(driver.openSession(INPUT)).rejects.toBeInstanceOf(CodexOpenError);

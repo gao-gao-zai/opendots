@@ -145,6 +145,57 @@ describe("沙箱用不了（Windows 上没有选定实现，D-164）", () => {
   });
 });
 
+describe("拒绝读取和检查的工作目录冲突（m7-spec 8.4）", () => {
+  it("只读检查的工作目录在整个拒绝的目录里面：每条记失败、点名条目，不启动进程，不是去掉条目照跑；工作区可写时正好等于工作目录也一样", async () => {
+    const w = await worktree();
+    const spawned: string[] = [];
+    const processes = { spawn: (s: { command: string }) => (spawned.push(s.command), Promise.reject(new Error("不该启动"))), terminate: () => Promise.resolve() };
+    const parent = path.dirname(w.path);
+    const ro = await runChecks({
+      ...sandbox(),
+      processes,
+      denyRead: [parent],
+      git: env.git,
+      workspacePath: w.path,
+      configs: [cfg("check", "test", "true"), cfg("check", "lint", "true")],
+      preset: "read_only",
+      checkRunId: "chk_dr",
+      agentId: null,
+    });
+    expect(ro.status).toBe("failed");
+    expect(ro.results.map((r) => r.status)).toEqual(["failed", "failed"]);
+    expect(ro.results[0]!.outputTail).toContain(`拒绝读取的 ${parent} 包含了只读的工作目录 ${w.path}`);
+    const ws = await runChecks({
+      ...sandbox(),
+      processes,
+      denyRead: [w.path],
+      git: env.git,
+      workspacePath: w.path,
+      configs: [cfg("check", "test", "true")],
+      preset: "workspace_write",
+      checkRunId: "chk_dw",
+      agentId: null,
+    });
+    expect(ws.results.map((r) => [r.status, r.exitCode])).toEqual([["failed", null]]);
+    expect(ws.results[0]!.outputTail).toContain("正好是可写的工作目录");
+    // 初始化：第一条失败就停
+    const init = await runInit({
+      ...sandbox(),
+      processes,
+      denyRead: [w.path],
+      git: env.git,
+      workspacePath: w.path,
+      projectRoot: root,
+      copyIgnored: [],
+      configs: [cfg("init", "install", "true"), cfg("init", "build", "true")],
+      runId: "chk_di",
+      owner: { kind: "workspace", id: "ws_1" },
+    });
+    expect(init.results.map((r) => r.status)).toEqual(["failed", "skipped"]);
+    expect(spawned).toEqual([]);
+  });
+});
+
 describe("本机没有 Codex（m4-spec 第 10 节）", () => {
   // 进程管理器找不到 codex 时抛的错（process/resolve.ts 的 CommandNotFoundError）
   const missing = () => {

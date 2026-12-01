@@ -8,7 +8,8 @@ import {
   buildThreadStartParams,
   checkSandbox,
   CODEX_CORE_ENV,
-  denyReadCoveringRoots,
+  denyReadConflictProblem,
+  denyReadConflicts,
   newPermissionProfileName,
   CODEX_DEFAULT_EXCLUDES,
   envPatternMatches,
@@ -240,23 +241,47 @@ describe("权限配置名（m7-spec 8.4：项目层的 .codex/config.toml 不能
   });
 });
 
-describe("拒绝读取盖住工作目录的条目（符号链接解析以后可能出现）", () => {
-  it("只读：等于或者包含工作目录的不下发；在里面的、兄弟目录照常拒绝", () => {
-    const denyRead = ["/home/u", "/home/u/.ssh", "/w", "/w/secret", "/", "/wx"];
-    const input = { ...INPUT, preset: "read_only" as const, cwd: "/w", denyRead };
-    expect(denyReadCoveringRoots(input)).toEqual(["/w", "/"]);
-    const fs = (buildThreadStartParams(input).config as Record<string, any>).permissions.opendots.filesystem;
-    expect(Object.keys(fs)).toEqual(["/home/u", "/home/u/.ssh", "/w/secret", "/wx"]);
+describe("拒绝读取和工作目录、可写目录冲突（m7-spec 8.4，不悄悄去掉）", () => {
+  it("只读：等于或者包含工作目录的报错，点名条目，不下发权限配置；在里面的、兄弟目录不算", () => {
+    const input = { ...INPUT, preset: "read_only" as const, cwd: "/w", denyRead: ["/home/u/.ssh", "/w/secret", "/wx"] };
+    expect(denyReadConflicts(input)).toEqual([]);
+    expect(Object.keys((buildThreadStartParams(input).config as Record<string, any>).permissions.opendots.filesystem)).toEqual(["/home/u/.ssh", "/w/secret", "/wx"]);
+    const bad = { ...input, denyRead: [...input.denyRead, "/w", "/"] };
+    expect(denyReadConflicts(bad).map((c) => c.entry)).toEqual(["/w", "/"]);
+    expect(denyReadConflictProblem(bad)).toMatch(/拒绝读取的 \/w 就是只读的工作目录 \/w.*拒绝读取的 \/ 包含了只读的工作目录 \/w/);
+    expect(() => buildThreadStartParams(bad)).toThrow(/拒绝读取的清单和工作目录冲突/);
   });
 
-  it("工作区可写：可写目录本来就赢（X13），一条不去，清单原样下发", () => {
-    const input = { ...INPUT, cwd: "/data/w", tmpDir: "/data/tmp/agents/ag_1", denyRead: ["/data", "/data/w"] };
-    expect(denyReadCoveringRoots(input)).toEqual([]);
-    expect(Object.keys((buildThreadStartParams(input).config as Record<string, any>).permissions.opendots.filesystem)).toEqual(["/data", "/data/w", ":slash_tmp"]);
+  it("工作目录在整个拒绝的凭据目录里面（比如 ~/.claude 用 git 管、开成项目），只读：报错，不是把凭据目录放开", () => {
+    const input = { ...INPUT, preset: "read_only" as const, cwd: "/home/u/.claude/proj", denyRead: ["/home/u/.claude", "/home/u/.ssh"] };
+    expect(denyReadConflicts(input)).toEqual([{ entry: "/home/u/.claude", root: "/home/u/.claude/proj", what: "工作目录", writable: false }]);
+    expect(() => buildThreadStartParams(input)).toThrow(/拒绝读取的 \/home\/u\/\.claude 包含了只读的工作目录/);
+    // 电脑任务的只读、ask 也一样
+    expect(denyReadConflicts({ ...input, preset: "ask" })).toHaveLength(1);
+    expect(denyReadConflicts({ ...input, executionKind: "host" })).toHaveLength(1);
+  });
+
+  it("工作区可写：可写目录严格在拒绝读取的目录里面照旧（X13 实测可写目录赢）；正好等于工作目录、临时目录的报错", () => {
+    const input = { ...INPUT, cwd: "/data/w", tmpDir: "/data/tmp/agents/ag_1", denyRead: ["/data", "/data/w/secret"] };
+    expect(denyReadConflicts(input)).toEqual([]);
+    expect(Object.keys((buildThreadStartParams(input).config as Record<string, any>).permissions.opendots.filesystem)).toEqual(["/data", "/data/w/secret", ":slash_tmp"]);
+    expect(denyReadConflicts({ ...input, denyRead: ["/data/w/"] })).toEqual([{ entry: "/data/w/", root: "/data/w", what: "工作目录", writable: true }]);
+    expect(() => buildThreadStartParams({ ...input, denyRead: ["/data/w"] })).toThrow(/拒绝读取的 \/data\/w 正好是可写的工作目录/);
+    expect(denyReadConflicts({ ...input, denyRead: ["/data/tmp/agents/ag_1"] })[0]!.what).toBe("临时目录");
+    // 没给临时目录时它不是可写目录
+    expect(denyReadConflicts({ ...input, tmpDir: null, denyRead: ["/data/tmp/agents/ag_1"] })).toEqual([]);
+    // 完全访问不下发权限配置，不算
+    expect(denyReadConflicts({ ...input, preset: "full_access", denyRead: ["/data/w"] })).toEqual([]);
+  });
+
+  it("电脑任务的可写：写入根（含输出目录）正好等于条目的报错，严格在里面的照旧", () => {
+    const host = { ...INPUT, executionKind: "host" as const, cwd: "/h/work", tmpDir: "/h/tmp", writeRoots: ["/h/work", "/h/out", "/h/tmp"], denyRead: ["/h"] };
+    expect(denyReadConflicts(host)).toEqual([]);
+    expect(denyReadConflicts({ ...host, denyRead: ["/h/out"] })).toEqual([{ entry: "/h/out", root: "/h/out", what: "写入根", writable: true }]);
   });
 
   it("名字以 .. 开头的子目录也算在里面；Windows 路径不分大小写", () => {
-    expect(denyReadCoveringRoots({ preset: "read_only", cwd: "/a/..c/w", denyRead: ["/a", "/a/..c/w/x", "/b"] })).toEqual(["/a"]);
-    expect(denyReadCoveringRoots({ preset: "ask", cwd: "C:\\Users\\U\\w", denyRead: ["c:\\users\\u", "C:\\Users\\U\\.ssh"] })).toEqual(["c:\\users\\u"]);
+    expect(denyReadConflicts({ preset: "read_only", cwd: "/a/..c/w", denyRead: ["/a", "/a/..c/w/x", "/b"] }).map((c) => c.entry)).toEqual(["/a"]);
+    expect(denyReadConflicts({ preset: "ask", cwd: "C:\\Users\\U\\w", denyRead: ["c:\\users\\u", "C:\\Users\\U\\.ssh"] }).map((c) => c.entry)).toEqual(["c:\\users\\u"]);
   });
 });

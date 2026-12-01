@@ -13,7 +13,7 @@ import { isMachineUnavailableError, type MachineUnavailableError, throwIfLost } 
 import type { TestEnv } from "../git/test-helpers.ts";
 import { localProcessManager } from "./process.ts";
 import type { LocalProcessManager } from "./process.ts";
-import { permissionProfileToml, runSandboxed, sandboxArgs, shellFor, tailOf, windowsCoreExtras } from "./sandbox.ts";
+import { permissionProfileToml, runSandboxed, SandboxDenyReadConflictError, sandboxArgs, sandboxDenyReadConflicts, shellFor, tailOf, windowsCoreExtras } from "./sandbox.ts";
 import type { SandboxRunInput, Schedule } from "./sandbox.ts";
 
 function hasCodex(): boolean {
@@ -51,11 +51,18 @@ describe("sandboxArgs", () => {
     expect(again.at(-5)).not.toBe(profile);
     expect(sandboxArgs({ cwd: "/w", commandLine: "x", preset: "read_only", network: false, denyRead: [], platform: "linux", profile: "opendots_check_fixed" }).at(-5)).toBe("opendots_check_fixed");
     expect(() => sandboxArgs({ cwd: "/w", commandLine: "x", preset: "read_only", network: false, denyRead: [], platform: "linux", profile: "a.b" })).toThrow();
-    // 只读时盖住工作目录的拒绝读取不下发（符号链接解析后可能出现）；工作区可写时原样下发
-    const ro = sandboxArgs({ cwd: "/home/u/w", commandLine: "x", preset: "read_only", network: false, denyRead: ["/home/u", "/home/u/.ssh"], platform: "linux", profile: "p" });
-    expect(ro.find((a) => a.startsWith("permissions.p="))).toBe('permissions.p={extends=":read-only", filesystem={"/home/u/.ssh"="deny"}, network={enabled=false}}');
+    // 拒绝读取盖住只读的工作目录（比如工作目录在整个拒绝的 ~/.claude 里面）：报错，不悄悄去掉（m7-spec 8.4）
+    expect(() => sandboxArgs({ cwd: "/home/u/.claude/proj", commandLine: "x", preset: "read_only", network: false, denyRead: ["/home/u/.claude", "/home/u/.ssh"], platform: "linux", profile: "p" })).toThrow(
+      /拒绝读取的 \/home\/u\/\.claude 包含了只读的工作目录 \/home\/u\/\.claude\/proj/,
+    );
+    expect(() => sandboxArgs({ cwd: "/w", commandLine: "x", preset: "read_only", network: false, denyRead: ["/w"], platform: "linux" })).toThrow(SandboxDenyReadConflictError);
+    // 工作区可写：工作目录严格在拒绝读取的目录里面照旧（X13 实测可写目录赢），原样下发；正好等于工作目录、临时目录的报错
     const ws = sandboxArgs({ cwd: "/home/u/w", commandLine: "x", preset: "workspace_write", network: false, denyRead: ["/home/u", "/home/u/.ssh"], platform: "linux", profile: "p" });
     expect(ws.find((a) => a.startsWith("permissions.p="))).toBe('permissions.p={extends=":workspace", filesystem={"/home/u"="deny", "/home/u/.ssh"="deny"}, network={enabled=false}}');
+    expect(() => sandboxArgs({ cwd: "/home/u/w", commandLine: "x", preset: "workspace_write", network: false, denyRead: ["/home/u/w/"], platform: "linux" })).toThrow(/正好是可写的工作目录/);
+    expect(() => sandboxArgs({ cwd: "/w", commandLine: "x", preset: "workspace_write", network: false, denyRead: ["/d/tmp/r1"], platform: "linux", restrictSlashTmp: true, tmpDir: "/d/tmp/r1" })).toThrow(/正好是可写的临时目录/);
+    expect(sandboxDenyReadConflicts({ cwd: "/w", preset: "workspace_write", denyRead: ["/d"], tmpDir: "/d/tmp/r1" })).toEqual([]);
+    expect(sandboxDenyReadConflicts({ cwd: "C:\\Users\\U\\w", preset: "read_only", denyRead: ["c:\\users\\u"] })).toHaveLength(1);
     expect(sandboxArgs({ cwd: "C:\\w", commandLine: "npm test", preset: "workspace_write", network: false, denyRead: [], platform: "win32" }).slice(-9)).toEqual([
       "--",
       "powershell",

@@ -709,22 +709,44 @@ Agent 归档时，本机发 `fs.removeManaged` 删它在服务器上的私有临
 **控制套接字**（2026-12-02 加；本机 Linux 的清单 S/runtime/env.ts 也一样加，共用 S/runtime/deny-read-extra.ts）：
 
 - 为什么：断网的沙箱连 AF_UNIX 套接字都建不了（EPERM）；**联网的沙箱放开了 AF_UNIX**。沙箱里的命令能连上以沙箱外身份干活的服务，让它们在沙箱外跑命令，比如 `systemd-run --pipe cat <拒绝读取的文件>`、连 Docker 起特权容器，拒绝读取整个失效。服务器上联网的工作区 Agent、电脑任务，本机 Linux 上联网的 Codex Agent 都受影响（2026-12-02 实测发现）。
-- 加进拒绝读取的（只加当时存在的，换成真实路径）：
+- 加进拒绝读取的（只加当时存在的真套接字、真目录，见下面"候选不跟随符号链接"）：
   - D-Bus 系统总线 `/run/dbus/system_bus_socket`（和 `/var/run/` 下的同一个）、systemd 的 `/run/systemd/private`；
   - `/run/systemd/` 下现列的 `io.systemd.*` 套接字。整个 `/run/systemd` 不拒绝：`/etc/resolv.conf` 常链到它下面的 `resolve/`；
-  - 容器引擎：`/run/docker.sock`、`/run/containerd/containerd.sock`、`/run/podman/podman.sock`、LXD、Incus 的套接字，snapd 的 `/run/snapd.socket`、`/run/snapd-snap.socket`，整个 `/run/libvirt/`；
+  - 容器引擎的套接字：`/run/docker.sock`、`/var/run/cri-dockerd.sock`、`/run/podman/podman.sock`、LXD（`/var/snap/lxd/common/lxd/unix.socket`、`/var/lib/lxd/unix.socket`）、Incus（`/var/lib/incus/unix.socket`），snapd 的 `/run/snapd.socket`、`/run/snapd-snap.socket`，udev 的 `/run/udev/control`；
+  - 容器运行时整个目录（2026-12-02 审查第二轮加）：`/run/containerd/`（`containerd.sock`、`containerd.sock.ttrpc` 和 shim 的套接字 `/run/containerd/s/`）、`/run/nri/`（NRI，`/var/run/nri` 链到这里）、`/run/docker/`、`/run/k3s/`、`/run/crio/`、`/run/buildkit/`、`/run/incus/`，还有整个 `/run/libvirt/`；
   - 用户的运行目录 `/run/user/<uid>/`（用户的 systemd、会话总线、rootless 的 podman 和 docker、gpg-agent、keyring 的 ssh 代理都在里面）。uid 是 0 时整个 `/run/user/`（root 连得上别的用户的）。沙箱里的命令本来就拿不到 `XDG_RUNTIME_DIR`；
   - `/tmp/.X11-unix/`、现列的 `/tmp/ssh-*/`（ssh-agent）。
-- 服务器上 uid 取 `facts.uid`，存不存在、`/run/systemd` 和 `/tmp` 里有什么经助手现列（`fs.list`、`fs.realpathBatch`），不碰本机的文件系统。`/run/systemd`、`/tmp` 列不出来的当没有，记警告；断线照样抛。
-- 拒绝的套接字在沙箱里换成权限 000 的空文件，connect 连不上；实测 `systemd-run`、`busctl` 报 "Failed to connect to bus: Permission denied"，git、node、npm、连本机端口的 curl 照常。
-- **剩余风险**：只挡这里列的。抽象套接字（不在文件系统上，比如 X11 的 `@/tmp/.X11-unix/X0`）挡不住；别的服务自己放的、不认识的套接字挡不住；会话开着时才冒出来的套接字要到下次开会话才拒绝。所以联网仍然是放宽，派联网的 Agent 时要当它能碰到这台机器上以你的身份在跑的服务。
+- 服务器上 uid 取 `facts.uid`，存不存在、`/run/systemd` 和 `/tmp` 里有什么经助手现列（`fs.list`、`fs.realpathBatch`、`fs.statBatch`），不碰本机的文件系统。
+- 列 `/tmp`、`/run/systemd` 时带前缀（`fs.list` 的 `prefix` 参数：`ssh-`、`io.systemd.`），助手在截到 1000 个之前按前缀筛。不带前缀时 `/tmp` 常有上万个条目（测试服务器上约 2.8 万个），超过上限就整个列不全，`/tmp/ssh-*` 一个也找不到（ssh-agent 的套接字、`ssh -A` 转发过来的都在 `/tmp/ssh-XXXX/agent.<pid>`）。筛完还超过上限、或者列不出来的，当没有，记一条点名目录和前缀的警告；断线照样抛。本机照旧 `readdirSync` 整个列，没有上限。
+- `fs.list` 加 `prefix` 没改 `PROTOCOL_VERSION`：助手按内容的 sha256 上传、启动（`bin/<助手版本>/helper.mjs`），和本机永远是同一份构建，不会有旧助手收到新参数。
+- 服务器的 `SSH_AUTH_SOCK` 不在助手报的事实里，不另加（只靠 `/tmp/ssh-*` 和 `/run/user/<uid>/`）。
+- **候选不跟随符号链接**（2026-12-02 审查第二轮）：`/tmp` 谁都能写，`ln -s /usr /tmp/.X11-unix` 以后照旧跟随就把 `/usr` 整个拒绝了，bubblewrap 起不来命令（execvp Permission denied），沙箱探测判成"没有沙箱"，这台机器只剩完全访问。现在：
+  - 只解析上级目录（`/var/run` → `/run` 这种固定的系统链接，上级目录都是 root 的；`/var/run/...` 的候选照样换成 `/run/...`，不会因为不跟随而丢掉），最后一级用 lstat（服务器上 `fs.statBatch` 的 `follow: false`）；
+  - 只留真的套接字（服务器上报 `other`，助手分不出套接字、FIFO、设备，拒绝后两种也无害）和真的目录（目录类的候选），并且要在 `/run`、`/var/run`、`/tmp`、`/var/lib`、`/var/snap` 下面（LXD、Incus 的套接字在 `/var/lib`、`/var/snap`）；
+  - 符号链接、类型不对、位置不对的去掉，记警告；不存在的悄悄不加；
+  - 不按属主筛：`/tmp` 里别人建的真目录拒绝了也只是沙箱里看不到它；别的用户的 `/tmp/ssh-*` 本来就该拒绝（root 连得上）。
+- 拒绝的套接字在沙箱里换成权限 000 的空文件，connect 连不上；实测 `systemd-run`、`busctl` 报 "Failed to connect to bus: Permission denied"，git、node、npm、连本机端口的 curl 照常。审查第二轮又在本机（dev-host）用真的 `codex sandbox`（联网、临时 CODEX_HOME）测：`/run/containerd/containerd.sock.ttrpc`、`/var/run/nri/nri.sock`、`/run/docker/metrics.sock` 在沙箱外 root 连得上，沙箱里 connect 报 Permission denied；git、node、`npm --version`、连本机端口的 curl 照常。
+- **剩余风险**：
+  - 只挡这里列的。抽象套接字（不在文件系统上，比如 X11 的 `@/tmp/.X11-unix/X0`、一些容器 shim 的 `@/containerd-shim/...`）挡不住；
+  - 别的服务自己放的、不认识的套接字挡不住；会话开着时才冒出来的套接字要到下次开会话才拒绝；
+  - NRI 插件、containerd shim 的套接字靠整个目录拒绝（`/run/nri/`、`/run/containerd/`）挡住；装在别处的运行时（自定义 `--state`、`--address`）挡不住；
+  - 服务器上 `/tmp` 按 `ssh-` 筛完还超过 1000 个时列不全，`/tmp/ssh-*` 不加（记警告）；
+  - 候选的核对和 bubblewrap 挂载之间有空隙：核对完以后有人把 `/tmp/ssh-x` 换成符号链接，这一次的沙箱命令起不来（只是起不来，不会多放开什么）；
+  - 所以联网仍然是放宽，派联网的 Agent 时要当它能碰到这台机器上以你的身份在跑的服务。
 
 **符号链接**（2026-12-02 加，本机 Linux 也一样）：
 
 - bubblewrap 挂不上符号链接（"Can't mount tmpfs on /newroot/..."、"Can't create file at ..."），路径上有符号链接的也一样（`/var/run` → `/run`）。清单里有一条这样的，所有沙箱命令都起不来，沙箱探测也判成"没有沙箱"。
 - 现在清单里存在的条目都换成真实路径再下发：服务器上由助手的 `fs.realpathBatch` 解析，本机用 `realpathSync`。不存在的（含悬空的符号链接）照旧列，bubblewrap 对它们不挂东西。
 - 解析后是 `/`、或者等于、包含要保护的目录（服务器上是 home 和本实例目录，本机是 home 和数据目录）的，这一条去掉，记警告。拒绝了 Agent 就没法干活。
-- 只读的 Agent、只读的项目检查，清单里等于或者包含工作目录的条目也去掉（Agent 那条路记警告）。工作区可写时不去：可写目录在拒绝读取的目录里时可写目录赢（X13）。
+**拒绝读取和工作目录冲突**（2026-12-02 审查第二轮改：不悄悄去掉，报错）：
+
+- 解析符号链接以后（或者本来就是，比如项目根目录在用 git 管的 `~/.claude` 里面、在 `CODEX_HOME` 里面），清单里可能有一条等于或者包含工作目录。之前只读时把这一条去掉，结果整个凭据目录在沙箱里可读（实测：拒绝 `T/cfg`、工作目录 `T/cfg/proj`、只读，`cat T/cfg/cred` 读得到）。现在：
+  - 只读的（只读、ask，电脑任务的只读）：有一条等于或者包含工作目录，不开会话、不跑检查；
+  - 可写的工作目录、私有临时目录、电脑任务的写入根（含输出目录）：有一条**正好等于**它（Codex 会把它当成拒绝读取：看不到、写不了），一样不开、不跑；可写目录**严格在**拒绝读取的目录里面照旧（X13 实测可写目录赢）；
+  - 完全访问不下发权限配置，不算。
+- Agent：`adapter-codex` 的 `denyReadConflictProblem`，起 app-server 之前报打开失败（`CodexOpenError`，走原来的打开失败那条路，Dot 和你看得到原因）；`buildThreadConfig` 也拦一道。项目检查、初始化命令：`sandboxArgs` 抛 `SandboxDenyReadConflictError`，`runSandboxed` 在建输出文件、起进程之前就核对；检查里这一条记失败，原因写进输出尾巴（初始化第一条失败就停）。报错点名是哪一条、盖住了哪个目录，让你把项目放到这个目录外面。
+- Windows 路径不分大小写，规则一样。
 
 **权限配置名**（2026-12-02 改，本机也一样）：
 

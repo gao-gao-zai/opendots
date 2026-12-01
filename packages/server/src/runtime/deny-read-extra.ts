@@ -10,6 +10,11 @@
 //    存在的条目换成真实路径（由文件系统所在的那一边解析：本机 realpathSync，服务器上助手的 fs.realpathBatch）；
 //    不存在的（含悬空的符号链接）照旧，bubblewrap 对它们不挂东西。真实路径是 `/`、或者等于、包含要保护的目录（home、数据目录、
 //    实例目录）的，拒绝了 Agent 就没法干活，这一条去掉并记警告。
+// 3. 控制套接字的候选不跟随最后一级的符号链接（vetControlSockets）：/tmp 谁都能写，`ln -s /usr /tmp/.X11-unix` 以后跟随它就把
+//    /usr 整个拒绝了（bubblewrap 起不来命令，探测判成没有沙箱）。只解析上级目录（/var/run -> /run 这种固定的系统链接，
+//    上级目录都是 root 的），最后一级用 lstat（服务器上 fs.statBatch follow=false）：只留真的套接字（服务器上报 "other"）、
+//    真的目录，并且要在 /run、/var/run、/tmp、/var/lib、/var/snap 下面；符号链接、类型不对、位置不对的去掉并记警告。
+//    不按属主筛：/tmp 里别人建的真目录拒绝了也只是沙箱里看不到它（别的用户的 ssh-agent 目录本来就该拒绝）。
 import * as posix from "node:path/posix";
 
 /** 固定位置的控制套接字（文件）。 */
@@ -22,11 +27,14 @@ export const CONTROL_SOCKET_FILES: readonly string[] = [
   // 容器引擎：能连上就能起特权容器
   "/run/docker.sock",
   "/var/run/docker.sock",
-  "/run/containerd/containerd.sock",
+  "/var/run/cri-dockerd.sock",
   "/run/podman/podman.sock",
   "/var/run/podman/podman.sock",
   "/var/snap/lxd/common/lxd/unix.socket",
+  "/var/lib/lxd/unix.socket",
   "/var/lib/incus/unix.socket",
+  // udev 的控制套接字（udevadm control）
+  "/run/udev/control",
   // snapd：能装、能跑 snap
   "/run/snapd.socket",
   "/run/snapd-snap.socket",
@@ -38,7 +46,19 @@ export const CONTROL_SOCKET_DIRS: readonly string[] = [
   "/run/libvirt",
   // X11 的文件套接字（能往你桌面上的终端打字）；抽象套接字那一份挡不住
   "/tmp/.X11-unix",
+  // 容器运行时整个目录：containerd 的 containerd.sock、containerd.sock.ttrpc 和 shim 的套接字（/run/containerd/s/）、
+  // NRI（/run/nri/nri.sock，/var/run/nri 链到这里）、dockerd、k3s、CRI-O、BuildKit、incus
+  "/run/containerd",
+  "/run/nri",
+  "/run/docker",
+  "/run/k3s",
+  "/run/crio",
+  "/run/buildkit",
+  "/run/incus",
 ];
+
+/** 控制套接字的候选（解析完上级目录以后）只许在这几个目录下面（vetControlSockets）。 */
+export const CONTROL_SOCKET_ROOTS: readonly string[] = ["/run", "/var/run", "/tmp", "/var/lib", "/var/snap"];
 
 /**
  * 用户自己的运行目录（XDG_RUNTIME_DIR）：用户的 systemd、D-Bus 会话总线、rootless 的 podman、docker、gpg-agent、keyring 的 ssh 代理都在这里。
@@ -125,4 +145,56 @@ export function resolveDenyRead(i: ResolveDenyReadInput): ResolveDenyReadResult 
     out.push(use);
   });
   return { paths: out, skipped };
+}
+
+/** 不跟随符号链接看到的样子（本机 lstat；服务器上 fs.statBatch follow=false 报的 "other" 当成 socket，助手分不出套接字、FIFO、设备）。 */
+export type NodeKind = "dir" | "socket" | "symlink" | "file" | "other";
+
+/** 候选的上级目录，去重、保持顺序（先把它们解析成真实路径）。 */
+export function controlSocketParents(candidates: readonly string[]): string[] {
+  return [...new Set(candidates.map((c) => posix.dirname(c)))];
+}
+
+/** 候选换成"上级目录的真实路径 + 最后一级原样"（不跟随最后一级）；上级目录解析不了为 null。parentReal 和 parents 一一对应。 */
+export function controlSocketFinals(candidates: readonly string[], parents: readonly string[], parentReal: readonly (string | null)[]): (string | null)[] {
+  if (parentReal.length !== parents.length) throw new Error(`上级目录的真实路径条数不对：要 ${parents.length} 条，给了 ${parentReal.length} 条`);
+  const real = new Map(parents.map((d, n) => [d, parentReal[n] ?? null]));
+  return candidates.map((c) => {
+    const d = real.get(posix.dirname(c)) ?? null;
+    return d === null ? null : posix.join(d, posix.basename(c));
+  });
+}
+
+export interface VetControlSocketsInput {
+  candidates: readonly string[];
+  /** controlSocketFinals 的结果。 */
+  finals: readonly (string | null)[];
+  /** 和 finals 一一对应：lstat 看到的样子；不存在、看不了为 null。 */
+  kinds: readonly (NodeKind | null)[];
+  uid: number | null;
+}
+
+export interface VetControlSocketsResult {
+  /** 留下的：原来的候选和要拒绝的路径（真实位置，最后一级没跟随）。 */
+  kept: { path: string; real: string }[];
+  /** 去掉的（调用方记警告）：符号链接、类型不对、位置不对。不存在的不算在这里（悄悄不加）。 */
+  dropped: { path: string; real: string; why: string }[];
+}
+
+/** 核对控制套接字的候选（见文件开头第 3 条）。 */
+export function vetControlSockets(i: VetControlSocketsInput): VetControlSocketsResult {
+  if (i.finals.length !== i.candidates.length || i.kinds.length !== i.candidates.length) throw new Error("控制套接字候选的条数对不上");
+  const kept: VetControlSocketsResult["kept"] = [];
+  const dropped: VetControlSocketsResult["dropped"] = [];
+  i.candidates.forEach((path, n) => {
+    const real = i.finals[n] ?? null;
+    const kind = i.kinds[n] ?? null;
+    if (real === null || kind === null) return;
+    const want: NodeKind = isControlSocketDir(path, i.uid) ? "dir" : "socket";
+    if (kind === "symlink") dropped.push({ path, real, why: "是符号链接，不跟随" });
+    else if (kind !== want) dropped.push({ path, real, why: want === "dir" ? "不是目录" : "不是套接字" });
+    else if (!CONTROL_SOCKET_ROOTS.some((r) => real !== r && coversPosix(r, real))) dropped.push({ path, real, why: `不在 ${CONTROL_SOCKET_ROOTS.join("、")} 下面` });
+    else kept.push({ path, real });
+  });
+  return { kept, dropped };
 }

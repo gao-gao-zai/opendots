@@ -11,7 +11,7 @@ import { isMachineUnavailableError } from "./errors.ts";
 export interface RemoteDenyReadInput {
   facts: Pick<MachineFacts, "home" | "codexHome" | "uid">;
   /** 这台机器的 Host（fs.listChecked 现列：不吞错、带 truncated；fs.realpathBatch 解析符号链接；没有它们的 Host 不收，抛错）。 */
-  host: { fs: Pick<Host["fs"], "listChecked" | "realpathBatch"> };
+  host: { fs: Pick<Host["fs"], "listChecked" | "realpathBatch" | "statBatch"> };
   /** 这个 OpenDots 的实例编号（3.4）。 */
   instanceId: string;
   /** 解析后要去掉的条目、列不出来的目录记一条。 */
@@ -39,10 +39,10 @@ export async function remoteDenyReadEntries(i: RemoteDenyReadInput): Promise<str
   if (!fs.listChecked) throw new Error("这个 Host 列不了完整的目录（没有 fs.listChecked），算不了服务器上的拒绝读取清单");
   if (!fs.realpathBatch) throw new Error("这个 Host 解析不了真实路径（没有 fs.realpathBatch），算不了服务器上的拒绝读取清单");
   let codexHomeUnlisted = false;
-  const list = async (dir: string): Promise<RemoteDirEntry[] | null> => {
+  const list = async (dir: string, opts?: { prefix?: string }): Promise<RemoteDirEntry[] | null> => {
     let r: Awaited<ReturnType<NonNullable<Host["fs"]["listChecked"]>>>;
     try {
-      r = await fs.listChecked!(dir);
+      r = await fs.listChecked!(dir, opts);
     } catch (e) {
       if (isMachineUnavailableError(e) || dir !== effectiveCodexHome) throw e;
       codexHomeUnlisted = true;
@@ -64,6 +64,7 @@ export async function remoteDenyReadEntries(i: RemoteDenyReadInput): Promise<str
     list,
     uid: i.facts.uid,
     realpath: (paths) => fs.realpathBatch!(paths),
+    lstat: async (paths) => (await fs.statBatch(paths, { follow: false })).map((st) => st?.type ?? null),
     codexHomeUnlisted: () => codexHomeUnlisted,
     ...(i.warn ? { warn: i.warn } : {}),
   });

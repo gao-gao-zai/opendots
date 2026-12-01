@@ -123,9 +123,9 @@ export function createRemoteHost(o: RemoteHostOptions): Host {
         throw e;
       }
     },
-    listChecked: async (dir) => {
+    listChecked: async (dir, opts = {}) => {
       try {
-        const r = (await call("fs.list", { path: canonRemotePath(dir) })) as { entries: HostDirent[]; truncated: boolean };
+        const r = (await call("fs.list", { path: canonRemotePath(dir), ...(opts.prefix !== undefined ? { prefix: opts.prefix } : {}) })) as { entries: HostDirent[]; truncated: boolean };
         return { entries: r.entries, truncated: r.truncated };
       } catch (e) {
         if (e instanceof RemoteFsError && (e.code === "ENOENT" || e.code === "ENOTDIR")) return null;

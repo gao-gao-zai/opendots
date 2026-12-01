@@ -394,6 +394,8 @@ describe.runIf(isLinux)("经真的助手", () => {
     const checked = await host.fs.listChecked!(r.base);
     expect(checked?.truncated).toBe(false);
     expect(checked?.entries.map((e) => `${e.name}:${e.type}`)).toEqual(expect.arrayContaining(["f.txt:file", "l:symlink", "home:dir"]));
+    // prefix 经助手在服务器上筛（m7-spec 8.4：/tmp 里找 ssh-*）
+    expect((await host.fs.listChecked!(r.base, { prefix: "f." }))?.entries.map((e) => e.name)).toEqual(["f.txt"]);
 
     const d = path.posix.join(dirs.tmp, "runs", "job1", "a", "b");
     await host.fs.mkdirp(d);

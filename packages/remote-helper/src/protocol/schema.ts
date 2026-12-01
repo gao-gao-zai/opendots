@@ -566,10 +566,16 @@ export const fsRealpathResultSchema = z.object({ path: posixPathSchema }).strict
  */
 export const fsRealpathBatchParamsSchema = z.object({ paths: z.array(posixPathSchema).max(FS_STAT_BATCH_MAX) }).strict();
 export const fsRealpathBatchResultSchema = z.object({ paths: z.array(posixPathSchema.nullable()).max(FS_STAT_BATCH_MAX) }).strict();
+/**
+ * `fs.list` 的参数。prefix（m7-spec 8.4）：只列名字以它开头的，在截到 FS_LIST_MAX 之前筛（/tmp 常有上万个条目，找 `ssh-*`
+ * 时不筛就只看得到前 1000 个）。助手和本机是同一份构建（助手按内容的 sha256 上传、启动），加参数不用改 PROTOCOL_VERSION。
+ */
+export const fsListParamsSchema = z.object({ path: posixPathSchema, prefix: entryNameSchema.optional() }).strict();
+export type FsListParams = z.infer<typeof fsListParamsSchema>;
 export const fsListResultSchema = z
   .object({
     entries: z.array(z.object({ name: entryNameSchema, type: z.enum(FS_TYPES) }).strict()).max(FS_LIST_MAX),
-    /** 超过 1000 个，只给了前 1000 个（按名字排）。 */
+    /** 超过 1000 个（给了 prefix 时是筛完以后），只给了前 1000 个（按名字排）。 */
     truncated: z.boolean(),
   })
   .strict();
@@ -883,7 +889,7 @@ export const OP_SCHEMAS: Partial<Record<Op, OpSchema>> = {
   "fs.statBatch": { params: fsStatBatchParamsSchema, result: fsStatBatchResultSchema },
   "fs.realpath": { params: pathParams, result: fsRealpathResultSchema },
   "fs.realpathBatch": { params: fsRealpathBatchParamsSchema, result: fsRealpathBatchResultSchema },
-  "fs.list": { params: pathParams, result: fsListResultSchema },
+  "fs.list": { params: fsListParamsSchema, result: fsListResultSchema },
   "fs.mkdirp": { params: pathParams, result: emptyResult },
   "fs.removeManaged": { params: pathParams, result: emptyResult },
   "fs.writeManaged": { params: fsWriteManagedParamsSchema, result: emptyResult },

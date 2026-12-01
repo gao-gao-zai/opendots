@@ -285,15 +285,28 @@ X13、X14 实测之后另有人按 OpenDots 拼的配置复核（`codex sandbox`
 - 清单里的符号链接让 bubblewrap 起不来（中）：所有沙箱命令失败，探测判成"没有沙箱"。
   - 存在的条目换成真实路径（`resolveDenyRead`）。服务器上经新加的助手操作 `fs.realpathBatch` 解析（一批一次往返，不存在的为 null），本机 `realpathSync`。
   - 解析后是 `/`、或者盖住 home、数据目录（服务器上是本实例目录）的去掉并记警告。
-  - 只读的 Agent、只读的检查，盖住工作目录的条目不下发（`denyReadCoveringRoots`、`sandboxDenyReadCoveringCwd`，驱动记警告）。
+  - ~~只读的 Agent、只读的检查，盖住工作目录的条目不下发~~（审查第二轮改成报错，见下一节）。
 - 顺带：电脑任务说明里"Windows 沙箱中的 PowerShell/CIM 可能受限"只在本机是 Windows 时写（`developerInstructionsFor` 多了 `hostPlatform`，服务器上的一律按 Linux）。
 - 没改、只记下的：CC Switch 的目录等 X10；清单在开会话时算；`CODEX_HOME/config.toml` 不拒绝（和本机一致）；0.169 拿不到电脑任务"工作区可写"档（本来如此）。
+
+## 2026-12-02 沙箱修复的审查第二轮
+
+对抗式审查找出四个问题，规则写在 spec 8.4，复测记在 docs/spikes/m7-remote.md"审查第二轮"。
+
+- 拒绝读取盖住工作目录时悄悄去掉（中，回归）：项目在整个拒绝的凭据目录里面时凭据可读。改成报错，不去掉：
+  - Agent：`denyReadConflicts`、`denyReadConflictProblem`（adapter-codex/src/config.ts），驱动在起 app-server 之前抛 `CodexOpenError`，`buildThreadConfig` 也拦。只读的等于或者包含工作目录算冲突；可写的工作目录、临时目录（给了才算）、电脑任务的写入根只在正好等于时算；完全访问不算。
+  - 检查、初始化：`sandboxDenyReadConflicts`、`SandboxDenyReadConflictError`（S/workspace/sandbox-args.ts），`sandboxArgs` 多了 `tmpDir` 只为核对；`runSandboxed` 在建输出文件之前核对；`runList`（S/workspace/checks.ts）这一条记失败、原因写进输出尾巴。服务器上的沙箱探测把私有临时目录也传给 `sandboxArgs`。
+- 控制套接字的候选跟随符号链接（中）：`controlSocketParents`、`controlSocketFinals`、`vetControlSockets`（S/runtime/deny-read-extra.ts）。本机：上级目录 `realpathSync`、最后一级 `lstatSync`（`DenyReadInput.lstat` 给测试换）；服务器：上级目录和清单一起一次 `fs.realpathBatch`，最后一级 `fs.statBatch` follow=false（`RemoteDenyReadInput.lstat`、`remoteLstatBatch`）。候选不再整条 realpath。
+- 服务器的 `/tmp` 条目太多（中）：助手的 `fs.list` 多了可选的 `prefix`（schema、`FsOps.list`、`HostFs.listChecked`、`remoteListDir` 都带上），截断之前筛。没改 `PROTOCOL_VERSION`：助手按内容哈希上传，和本机永远同一份构建。
+- 容器运行时（低）：`CONTROL_SOCKET_DIRS` 加 `/run/containerd`、`/run/nri`、`/run/docker`、`/run/k3s`、`/run/crio`、`/run/buildkit`、`/run/incus`（`/run/containerd/containerd.sock` 那条去掉，整个目录盖住了），`CONTROL_SOCKET_FILES` 加 `/var/run/cri-dockerd.sock`、`/var/lib/lxd/unix.socket`、`/run/udev/control`。
 
 ## 还留着的
 
 - 装 SDK 的进度只有排队中、正在装，没有更细的。
 - 拒绝读取清单还没加 CC Switch 的目录（等 X10 核实位置）。
 - 联网的沙箱放开了 AF_UNIX：控制套接字只挡了 spec 8.4 列的那些，抽象套接字和不认识的套接字挡不住；会话开着时新冒出来的要到下次开会话才拒绝。
+- 服务器上 `/tmp` 按 `ssh-` 筛完还超过 1000 个时 `/tmp/ssh-*` 不加（记警告）；控制套接字的候选核对完到 bubblewrap 挂载之间被换成符号链接的，那一次沙箱命令起不来。
+- 工作目录在整个拒绝的目录里面的只读 Agent、只读检查现在直接起不来（报错点名条目），要把项目挪出去。
 - 权限配置名在恢复时会换（每开一次会话一个），app-server 那层没实测（不调模型就起不了真的 app-server 线程），验收时看一眼恢复照常。
 - 受信任项目的 `.codex/config.toml` 还能配 MCP 服务、模型提供方，这次只挡住了它改我们的权限配置。
 - macOS 本机的拒绝读取清单没加控制套接字、没解析符号链接（这两项只在 Linux 上做）。

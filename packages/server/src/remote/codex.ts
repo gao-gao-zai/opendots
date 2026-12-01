@@ -132,18 +132,37 @@ export async function probeRemoteCodex(rt: AgentRuntime, deps: RemoteCodexProbeD
  * 经助手的 fs.list 现列一层（8.4）：目录不在、不是目录返回 null；断线抛 MachineUnavailableError；
  * 超过上限只列了一部分（truncated）也抛（拒绝读取清单失败时关上：CODEX_HOME 整个拒绝，别的目录开不了）。
  */
-export async function remoteListDir(session: LocalMuxSession | null, machineId: string, dir: string): Promise<RemoteDirEntry[] | null> {
+export async function remoteListDir(session: LocalMuxSession | null, machineId: string, dir: string, opts: { prefix?: string } = {}): Promise<RemoteDirEntry[] | null> {
   if (session === null || session.isClosed) throw new MachineUnavailableError(machineId);
   let r: FsListResult;
   try {
-    r = (await session.request("fs.list", { path: dir })) as FsListResult;
+    r = (await session.request("fs.list", { path: dir, ...(opts.prefix !== undefined ? { prefix: opts.prefix } : {}) })) as FsListResult;
   } catch (e) {
     if (e instanceof ConnectionClosedError) throw new MachineUnavailableError(machineId, `和服务器 ${machineId} 的连接断了，列不了 ${dir}`);
     if (e instanceof RemoteOpError && (e.code === FS_ERROR.notFound || e.code === FS_ERROR.notDirectory)) return null;
     throw e;
   }
-  if (r.truncated) throw new Error(`服务器上的 ${dir} 条目太多（超过 ${r.entries.length} 个），列不全`);
+  if (r.truncated) throw new Error(`服务器上的 ${dir}${opts.prefix !== undefined ? ` 里 ${opts.prefix}* 的` : ""}条目太多（超过 ${r.entries.length} 个），列不全`);
   return r.entries;
+}
+
+/** 经助手的 fs.statBatch（follow=false）看一批路径的样子（m7-spec 8.4，控制套接字的候选不跟随符号链接）：不存在为 null。 */
+export async function remoteLstatBatch(session: LocalMuxSession | null, machineId: string, paths: readonly string[]): Promise<(RemoteDirEntry["type"] | null)[]> {
+  if (session === null || session.isClosed) throw new MachineUnavailableError(machineId);
+  const out: (RemoteDirEntry["type"] | null)[] = [];
+  for (let i = 0; i < paths.length; i += FS_STAT_BATCH_MAX) {
+    const part = paths.slice(i, i + FS_STAT_BATCH_MAX);
+    let r: { stats: ({ type: RemoteDirEntry["type"] } | null)[] };
+    try {
+      r = (await session.request("fs.statBatch", { paths: part, follow: false })) as typeof r;
+    } catch (e) {
+      if (e instanceof ConnectionClosedError) throw new MachineUnavailableError(machineId, `和服务器 ${machineId} 的连接断了，看不了拒绝读取的路径`);
+      throw e;
+    }
+    if (r.stats.length !== part.length) throw new Error(`fs.statBatch 回的条数不对：要 ${part.length} 条，回了 ${r.stats.length} 条`);
+    out.push(...r.stats.map((st) => st?.type ?? null));
+  }
+  return out;
 }
 
 /** 经助手的 fs.realpathBatch 解析一批路径（m7-spec 8.4）：不存在、解析不了为 null；条数对不上当协议错。 */
@@ -194,9 +213,9 @@ export function createRemoteAgentAccess(deps: RemoteAgentAccessDeps): RemoteAgen
       const codexHome = remoteCodexHome(m, codexRt);
       const effectiveCodexHome = codexHome ?? `${m.facts.home}/.codex`;
       let codexHomeUnlisted = false;
-      const list = async (dir: string): Promise<RemoteDirEntry[] | null> => {
+      const list = async (dir: string, opts?: { prefix?: string }): Promise<RemoteDirEntry[] | null> => {
         try {
-          return await remoteListDir(deps.session(machineId), machineId, dir);
+          return await remoteListDir(deps.session(machineId), machineId, dir, opts);
         } catch (e) {
           if (isMachineUnavailableError(e) || dir !== effectiveCodexHome) throw e;
           deps.logger?.warn("列不出服务器上的 CODEX_HOME，整个拒绝读取", { machineId, error: e instanceof Error ? e.message : String(e) });
@@ -213,6 +232,7 @@ export function createRemoteAgentAccess(deps: RemoteAgentAccessDeps): RemoteAgen
         list,
         uid: m.facts.uid,
         realpath: (paths) => remoteRealpathBatch(deps.session(machineId), machineId, paths),
+        lstat: (paths) => remoteLstatBatch(deps.session(machineId), machineId, paths),
         codexHomeUnlisted: () => codexHomeUnlisted,
         warn: (msg, meta) => deps.logger?.warn(msg, { machineId, ...meta }),
       });

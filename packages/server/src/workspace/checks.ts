@@ -13,6 +13,7 @@ import type { CopyResult } from "./copy.ts";
 import { proxyEnv, runSandboxed, windowsCoreExtras } from "./sandbox.ts";
 import type { SandboxPreset, SandboxRunResult, Schedule } from "./sandbox.ts";
 import { runTmpDir } from "../runtime/tmp.ts";
+import { SandboxDenyReadConflictError } from "./sandbox-args.ts";
 
 export type CheckRunResult = EffectResultOf<"check_run.execute">;
 export type InitResult = EffectResultOf<"workspace.init">;
@@ -206,6 +207,12 @@ async function runList(input: RunListInput): Promise<{ items: CheckResultItem[];
       ...(input.redactText ? { redactText: input.redactText } : {}),
       });
     } catch (e) {
+      // 拒绝读取和工作目录冲突（m7-spec 8.4）：这条记失败，原因写进输出尾巴；不悄悄去掉条目再跑
+      if (e instanceof SandboxDenyReadConflictError) {
+        items.push(unavailableItem(cfg, e.message));
+        if (input.stopOnFailure) stopped = true;
+        continue;
+      }
       // 没有 Codex 就没有沙箱：这条和后面的都不跑（m4-spec 第 10 节）。服务器上的工作目录不在本机，不拿本机的文件系统核对
       if (!isCodexMissing(e, remote ? undefined : input.cwd)) throw e;
       noSandbox = true;

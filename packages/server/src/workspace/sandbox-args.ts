@@ -20,19 +20,48 @@ export function newSandboxProfileName(): string {
 }
 
 /**
- * 拒绝读取里等于或者包含工作目录的条目：只读的检查读不到自己的工作目录，这几条不下发（和 adapter-codex 的
- * denyReadCoveringRoots 一样；工作区可写时可写目录本来就赢，不去）。Windows 路径不分大小写。
+ * 拒绝读取和检查的工作目录、私有临时目录冲突的条目（m7-spec 8.4，和 adapter-codex 的 denyReadConflicts 同一条规则）：
+ * - 只读：条目等于或者包含工作目录，检查连工作目录都读不到；
+ * - 工作区可写：条目正好等于工作目录、临时目录（tmpDir）时它们变成拒绝读取；严格在拒绝读取的目录里面时可写目录赢（X13 实测），不算。
+ * 冲突的不能悄悄去掉（目录里放着凭据时就成了可读），sandboxArgs 直接报错（SandboxDenyReadConflictError）。Windows 路径不分大小写。
  */
-export function sandboxDenyReadCoveringCwd(cwd: string, preset: SandboxPreset, denyRead: readonly string[]): string[] {
-  if (preset === "workspace_write") return [];
-  const win = /^[a-z]:[\\/]|^\\\\/i.test(cwd);
+export function sandboxDenyReadConflicts(input: { cwd: string; preset: SandboxPreset; denyRead: readonly string[]; tmpDir?: string | null }): { entry: string; root: string; what: string; writable: boolean }[] {
+  const win = /^[a-z]:[\\/]|^\\\\/i.test(input.cwd);
   const path = win ? win32 : posix;
   const norm = (p: string) => (win ? path.normalize(p).toLowerCase() : path.normalize(p));
-  const c = norm(cwd);
-  return denyRead.filter((d) => {
-    const rel = path.relative(norm(d), c);
-    return rel === "" || (rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
-  });
+  const rel = (a: string, b: string) => path.relative(norm(a), norm(b));
+  const covers = (a: string, b: string) => {
+    const r = rel(a, b);
+    return r === "" || (r !== ".." && !r.startsWith(`..${path.sep}`) && !path.isAbsolute(r));
+  };
+  const writable = input.preset === "workspace_write";
+  const roots = [{ root: input.cwd, what: "工作目录" }, ...(writable && input.tmpDir ? [{ root: input.tmpDir, what: "临时目录" }] : [])];
+  const out: { entry: string; root: string; what: string; writable: boolean }[] = [];
+  for (const entry of input.denyRead) {
+    for (const r of roots) if (writable ? rel(entry, r.root) === "" : covers(entry, r.root)) out.push({ entry, ...r, writable });
+  }
+  return out;
+}
+
+/** 拒绝读取和检查的工作目录冲突：不跑（检查记失败，见 checks.ts）。 */
+export class SandboxDenyReadConflictError extends Error {
+  readonly conflicts: readonly { entry: string; root: string; what: string; writable: boolean }[];
+  constructor(conflicts: readonly { entry: string; root: string; what: string; writable: boolean }[]) {
+    const lines = conflicts.map((x) =>
+      x.writable
+        ? `拒绝读取的 ${x.entry} 正好是可写的${x.what}，下发以后它就读不到、写不了`
+        : `拒绝读取的 ${x.entry} ${x.entry === x.root ? "就是" : "包含了"}只读的${x.what} ${x.root}，命令会连${x.what}都读不到`,
+    );
+    super(`拒绝读取的清单和工作目录冲突，没有在沙箱里跑（不能悄悄去掉这几条：目录里的凭据会变得可读）：${lines.join("；")}。请把项目或工作区放到这个目录外面`);
+    this.name = "SandboxDenyReadConflictError";
+    this.conflicts = conflicts;
+  }
+}
+
+/** 有冲突就抛 SandboxDenyReadConflictError。 */
+export function assertNoSandboxDenyReadConflict(input: { cwd: string; preset: SandboxPreset; denyRead: readonly string[]; tmpDir?: string | null }): void {
+  const c = sandboxDenyReadConflicts(input);
+  if (c.length > 0) throw new SandboxDenyReadConflictError(c);
 }
 
 /** TOML 基本字符串（JSON 的转义规则是它的子集）。 */
@@ -77,6 +106,8 @@ export interface SandboxArgsInput {
   restrictSlashTmp?: boolean;
   /** 权限配置名；不给每次现生成（newSandboxProfileName）。 */
   profile?: string;
+  /** 私有临时目录（作为 TMPDIR，可写）：只用来核对拒绝读取有没有正好等于它（sandboxDenyReadConflicts）。 */
+  tmpDir?: string | null;
 }
 
 /**
@@ -107,8 +138,8 @@ export function sandboxArgs(input: SandboxArgsInput): string[] {
   const c = (kv: string) => ["-c", kv];
   const profile = input.profile ?? newSandboxProfileName();
   if (!/^[A-Za-z0-9_]+$/.test(profile)) throw new Error(`权限配置名只能有字母、数字、下划线：${profile}`);
-  const covering = new Set(sandboxDenyReadCoveringCwd(input.cwd, input.preset, input.denyRead));
-  const denyRead = input.denyRead.filter((p) => !covering.has(p));
+  assertNoSandboxDenyReadConflict(input);
+  const denyRead = input.denyRead;
   return [
     "sandbox",
     "-C",

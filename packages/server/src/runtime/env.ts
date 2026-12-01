@@ -1,13 +1,22 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 外部智能体的环境变量和拒绝读取的路径（4.4、D-134、D-162）。
-import { existsSync, mkdirSync, readdirSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readdirSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, posix, win32 } from "node:path";
 import type { Paths } from "../types.ts";
 import { isInsideDir, legacyMasterKeyFile, masterKeyConfigDir } from "./master-key.ts";
 import { pickEnv } from "../git/git.ts";
 import { CODEX_HOST_ENV_WIN, codexHostEnv, proxyEnv, windowsCoreExtras } from "../workspace/sandbox.ts";
-import { type ListedEntry, controlSocketCandidates, isControlSocketDir, resolveDenyRead } from "./deny-read-extra.ts";
+import {
+  type ListedEntry,
+  type NodeKind,
+  controlSocketCandidates,
+  controlSocketFinals,
+  controlSocketParents,
+  isControlSocketDir,
+  resolveDenyRead,
+  vetControlSockets,
+} from "./deny-read-extra.ts";
 
 /**
  * 平台环境（hostEnv）里的主目录：Windows 取 USERPROFILE，其余取 HOME；没有、为空或者不是绝对路径时退回 fallback
@@ -109,14 +118,16 @@ type DenyReadInput = {
   extra?: readonly DenyReadEntry[];
   /**
    * Linux 上（m7-spec 8.4）：加控制套接字、把符号链接换成真实路径（runtime/deny-read-extra.ts）。下面几项是给测试换的：
-   * uid 默认 process.getuid()；realpath 默认 realpathSync（不存在、解析不了为 null）；listDir 默认 readdirSync（列不了为 null）。
+   * uid 默认 process.getuid()；realpath 默认 realpathSync（不存在、解析不了为 null）；listDir 默认 readdirSync（列不了为 null）；
+   * lstat 默认 lstatSync（不跟随符号链接，控制套接字的候选用；不存在为 null）。
    */
   uid?: number | null;
   /** false：不加控制套接字（denyReadFilesToCreate 用：套接字、目录不是要先建的文件）。默认加。 */
   controlSockets?: boolean;
   realpath?: (p: string) => string | null;
   listDir?: (dir: string) => ListedEntry[] | null;
-  /** 解析后盖住了 home、数据目录的条目去掉时记一条。 */
+  lstat?: (p: string) => NodeKind | null;
+  /** 解析后盖住了 home、数据目录的条目、不对的控制套接字候选去掉时记一条。 */
   warn?: (msg: string, meta?: Record<string, unknown>) => void;
 };
 
@@ -207,16 +218,25 @@ export function denyReadEntries(input: DenyReadInput): DenyReadEntry[] {
   ];
   const linux = (input.platform ?? process.platform) === "linux";
   // 控制套接字排在固定清单后面、调用方另加的前面（另加的照旧排最后）
-  const sockets = linux && input.controlSockets !== false ? linuxControlSockets(input) : [];
-  const all = [...list, ...sockets, ...(input.extra ?? []).filter((e) => e.path.trim() !== "")];
+  const sockets = linux && input.controlSockets !== false ? linuxControlSockets(input) : { entries: [], real: new Map<string, string>() };
+  const all = [...list, ...sockets.entries, ...(input.extra ?? []).filter((e) => e.path.trim() !== "")];
   const seen = new Set<string>();
   const unique = all.filter((e) => (seen.has(e.path) ? false : (seen.add(e.path), true)));
-  return linux ? resolveLinuxDenyRead(unique, new Set(sockets.map((e) => e.path)), input) : unique;
+  return linux ? resolveLinuxDenyRead(unique, sockets.real, input) : unique;
 }
 
 function localRealpath(p: string): string | null {
   try {
     return realpathSync(p);
+  } catch {
+    return null;
+  }
+}
+
+function localLstat(p: string): NodeKind | null {
+  try {
+    const st = lstatSync(p);
+    return st.isSymbolicLink() ? "symlink" : st.isDirectory() ? "dir" : st.isSocket() ? "socket" : st.isFile() ? "file" : "other";
   } catch {
     return null;
   }
@@ -231,24 +251,36 @@ function localListDir(dir: string): ListedEntry[] | null {
 }
 
 /**
- * Linux 上的控制套接字候选（m7-spec 8.4，runtime/deny-read-extra.ts）：联网的沙箱放开了 AF_UNIX，经 D-Bus、systemd、Docker 这些
- * 能在沙箱外跑命令。存不存在在 resolveLinuxDenyRead 里核对，不存在的不加。
+ * Linux 上的控制套接字（m7-spec 8.4，runtime/deny-read-extra.ts）：联网的沙箱放开了 AF_UNIX，经 D-Bus、systemd、Docker 这些
+ * 能在沙箱外跑命令。只解析上级目录，最后一级不跟随（lstat）：只留存在的真套接字、真目录（vetControlSockets），别的去掉、记警告。
+ * real：留下的候选 -> 要拒绝的真实位置。
  */
-function linuxControlSockets(input: DenyReadInput): DenyReadEntry[] {
+function linuxControlSockets(input: DenyReadInput): { entries: DenyReadEntry[]; real: Map<string, string> } {
   const listDir = input.listDir ?? localListDir;
+  const realpath = input.realpath ?? localRealpath;
+  const lstat = input.lstat ?? localLstat;
   const uid = input.uid !== undefined ? input.uid : (process.getuid?.() ?? null);
-  return controlSocketCandidates(uid, { runSystemd: listDir("/run/systemd"), tmp: listDir("/tmp") }).map((path) => ({ path, kind: isControlSocketDir(path, uid) ? "dir" : "file" }));
+  const candidates = controlSocketCandidates(uid, { runSystemd: listDir("/run/systemd"), tmp: listDir("/tmp") });
+  const parents = controlSocketParents(candidates);
+  const finals = controlSocketFinals(candidates, parents, parents.map(realpath));
+  const v = vetControlSockets({ candidates, finals, kinds: finals.map((f) => (f === null ? null : lstat(f))), uid });
+  for (const d of v.dropped) input.warn?.("控制套接字的候选不对（符号链接、类型或位置不对），不加进拒绝读取", d);
+  return {
+    entries: v.kept.map((k): DenyReadEntry => ({ path: k.path, kind: isControlSocketDir(k.path, uid) ? "dir" : "file" })),
+    real: new Map(v.kept.map((k) => [k.path, k.real])),
+  };
 }
 
 /**
  * Linux 上把符号链接换成真实路径（m7-spec 8.4）：bubblewrap 挂不上符号链接（或者路径上有符号链接的），有一条就所有沙箱命令都起不来。
  * 不存在的照旧（控制套接字的候选不存在就去掉）；解析后是 `/` 或者盖住 home、数据目录的去掉、记警告。
  */
-function resolveLinuxDenyRead(entries: DenyReadEntry[], optional: ReadonlySet<string>, input: DenyReadInput): DenyReadEntry[] {
+function resolveLinuxDenyRead(entries: DenyReadEntry[], socketReal: ReadonlyMap<string, string>, input: DenyReadInput): DenyReadEntry[] {
   const realpath = input.realpath ?? localRealpath;
   const paths = entries.map((e) => e.path);
-  const real = paths.map((p) => realpath(p));
-  const r = resolveDenyRead({ paths, real, optional, protect: [input.home, input.paths.dataDir] });
+  // 控制套接字用核对过的位置（最后一级没跟随），别的整条解析
+  const real = paths.map((p) => socketReal.get(p) ?? realpath(p));
+  const r = resolveDenyRead({ paths, real, optional: new Set(socketReal.keys()), protect: [input.home, input.paths.dataDir] });
   for (const s of r.skipped) input.warn?.("拒绝读取的条目是符号链接，真实位置盖住了 home 或数据目录，这一条去掉", s);
   // 换成真实路径的条目沿用原来那条的种类
   const kindOf = new Map<string, DenyReadEntry["kind"]>();
