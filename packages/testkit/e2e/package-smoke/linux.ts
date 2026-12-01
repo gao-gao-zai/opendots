@@ -423,7 +423,13 @@ export async function runLinuxSmoke(o: LinuxSmokeOptions): Promise<void> {
       } finally {
         db.close();
       }
-      pass(files.length === 12 && ran.length === 12 && JSON.stringify(ran.map((r) => r.name)) === JSON.stringify(files), `迁移 12 个都跑了（${ran.map((r) => r.version).join("、")}），和 app/migrations 里的文件一一对上`, () => JSON.stringify({ files, ran }));
+      // 个数跟仓库里的迁移目录走，不写死（加迁移时这里不用跟着改）
+      const want = readdirSync(new URL("../../../server/src/db/migrations/", import.meta.url)).filter((f) => f.endsWith(".sql")).sort();
+      pass(
+        want.length > 0 && JSON.stringify(files) === JSON.stringify(want) && JSON.stringify(ran.map((r) => r.name)) === JSON.stringify(files),
+        `迁移 ${want.length} 个都跑了（${ran.map((r) => r.version).join("、")}），和 app/migrations 里的文件、仓库里的迁移目录一一对上`,
+        () => JSON.stringify({ want, files, ran }),
+      );
       from = runA.messages.length;
       runA.send({ t: "open" });
       const second = await runA.waitFor("open.url", () => true, { from });
