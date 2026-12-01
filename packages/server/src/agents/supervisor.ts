@@ -50,12 +50,23 @@ const READ_CLAUDE_MD = "工作区里有 CLAUDE.md 的，开工前先读。";
  * serverName 是这个会话注入的汇报服务名（Agent.reportServerName，m5-spec 5.10 第 1 点）：新会话是 opendots_agent；
  * M5 之前开始的会话是 opendots，只把服务名换回去，指令和 M5 之前一字不差。
  * nodePath 是电脑任务说明里写的 Node：本机的是 OpenDots 自己的 process.execPath；服务器上的电脑任务换成服务器上选中的 Node（m7-spec 11.2）。
+ * hostPlatform 是电脑任务跑在什么系统上：Windows 沙箱里 PowerShell/CIM 受限的那句提示只给 Windows（服务器都是 Linux）。
  */
-export function developerInstructionsFor(kind: RuntimeKind, supportsMcp: boolean, serverName: string = AGENT_MCP_SERVER_NAME, executionKind: "workspace" | "host" = "workspace", nodePath: string = process.execPath): string {
+export function developerInstructionsFor(
+  kind: RuntimeKind,
+  supportsMcp: boolean,
+  serverName: string = AGENT_MCP_SERVER_NAME,
+  executionKind: "workspace" | "host" = "workspace",
+  nodePath: string = process.execPath,
+  hostPlatform: string = process.platform,
+): string {
   let base =
     serverName === AGENT_MCP_SERVER_NAME ? DEVELOPER_INSTRUCTIONS : DEVELOPER_INSTRUCTIONS.replace(`MCP 服务 ${AGENT_MCP_SERVER_NAME} 的`, `MCP 服务 ${serverName} 的`);
   if (executionKind === "host") base = base.replace("不要自己执行 git commit、git merge、git push：平台会在每一轮结束后替你做检查点提交，合并也由平台做。", "这是电脑任务，没有项目工作区；平台不会替你执行 Git 检查、提交或合并。只执行这次明确授权的任务，在汇报中说明实际权限、修改和结果文件位置。恢复后先核实上次结果未确认的系统操作，不能假定它们没有执行并重复操作。");
-  if (executionKind === "host") base += `\n平台附带 Node.js，可执行文件是 ${JSON.stringify(nodePath)}。查询文件系统容量可用内置 node:fs 的 statfsSync（总容量为 blocks*bsize，可用容量为 bavail*bsize）。Windows 沙箱中的 PowerShell/CIM 可能受限或返回空值，可改用这个只读方法；查询失败或空值不能当成零容量。`;
+  if (executionKind === "host") {
+    base += `\n平台附带 Node.js，可执行文件是 ${JSON.stringify(nodePath)}。查询文件系统容量可用内置 node:fs 的 statfsSync（总容量为 blocks*bsize，可用容量为 bavail*bsize）。`;
+    base += hostPlatform === "win32" ? "Windows 沙箱中的 PowerShell/CIM 可能受限或返回空值，可改用这个只读方法；查询失败或空值不能当成零容量。" : "查询失败或空值不能当成零容量。";
+  }
   if (kind === "codex" && supportsMcp) return base;
   const lines = base.split("\n").map((l) => (supportsMcp || !l.includes("submit_report") ? l : REPORT_BY_REPLY));
   if (kind === "claude") lines.push(READ_CLAUDE_MD);
@@ -393,7 +404,15 @@ export class AgentSupervisor {
         network: a.network,
         denyRead,
         developerInstructions: [
-          developerInstructionsFor(driver.kind, a.capabilities?.reports.supportsMcp !== false, a.reportServerName, a.executionKind, a.executionKind === "host" && machineId !== null ? this.remoteHostEnv().nodePath(machineId) : undefined),
+          developerInstructionsFor(
+            driver.kind,
+            a.capabilities?.reports.supportsMcp !== false,
+            a.reportServerName,
+            a.executionKind,
+            a.executionKind === "host" && machineId !== null ? this.remoteHostEnv().nodePath(machineId) : undefined,
+            // 服务器只支持 Linux；本机看 OpenDots 自己跑在什么系统上
+            machineId !== null ? "linux" : undefined,
+          ),
           workflowInput?.instructions,
         ]
           .filter(Boolean)

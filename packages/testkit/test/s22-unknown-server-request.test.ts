@@ -97,6 +97,7 @@ async function runAdapterTurn(turnId: string): Promise<AdapterRun> {
     windowsSandbox: null,
     baseEnv: { PATH: "/usr/bin:/bin", HOME: "/home/u" },
     logger: { warn: (m: string) => void warnings.push(m) },
+    permissionProfileName: () => "opendots",
     timers: { setTimeout: (() => 0) as unknown as typeof setTimeout, clearTimeout: (() => {}) as unknown as typeof clearTimeout },
   });
   const session = await driver.openSession(REPLAY_INPUT);

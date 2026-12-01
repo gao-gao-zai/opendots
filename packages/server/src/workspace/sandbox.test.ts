@@ -40,7 +40,22 @@ describe("sandboxArgs", () => {
     expect(args.slice(0, 3)).toEqual(["sandbox", "-C", "/w"]);
     expect(args).toContain('shell_environment_policy.inherit="core"');
     expect(args).toContain('shell_environment_policy.set={"CI"="1"}');
-    expect(args.slice(-5)).toEqual(["opendots_check", "--", "sh", "-c", "pnpm test"]);
+    expect(args.slice(-4)).toEqual(["--", "sh", "-c", "pnpm test"]);
+    // 权限配置名每次现生成（m7-spec 8.4：项目里的 .codex/config.toml 写 [permissions.opendots_check] 合并不到我们这份上）
+    const profile = args.at(-5)!;
+    expect(args.at(-6)).toBe("-P");
+    expect(profile).toMatch(/^opendots_check_[0-9a-f]{32}$/);
+    expect(args.filter((a) => a.startsWith(`permissions.${profile}=`))).toHaveLength(1);
+    expect(args.some((a) => a.startsWith("permissions.opendots_check="))).toBe(false);
+    const again = sandboxArgs({ cwd: "/w", commandLine: "pnpm test", preset: "read_only", network: false, denyRead: [], platform: "linux" });
+    expect(again.at(-5)).not.toBe(profile);
+    expect(sandboxArgs({ cwd: "/w", commandLine: "x", preset: "read_only", network: false, denyRead: [], platform: "linux", profile: "opendots_check_fixed" }).at(-5)).toBe("opendots_check_fixed");
+    expect(() => sandboxArgs({ cwd: "/w", commandLine: "x", preset: "read_only", network: false, denyRead: [], platform: "linux", profile: "a.b" })).toThrow();
+    // 只读时盖住工作目录的拒绝读取不下发（符号链接解析后可能出现）；工作区可写时原样下发
+    const ro = sandboxArgs({ cwd: "/home/u/w", commandLine: "x", preset: "read_only", network: false, denyRead: ["/home/u", "/home/u/.ssh"], platform: "linux", profile: "p" });
+    expect(ro.find((a) => a.startsWith("permissions.p="))).toBe('permissions.p={extends=":read-only", filesystem={"/home/u/.ssh"="deny"}, network={enabled=false}}');
+    const ws = sandboxArgs({ cwd: "/home/u/w", commandLine: "x", preset: "workspace_write", network: false, denyRead: ["/home/u", "/home/u/.ssh"], platform: "linux", profile: "p" });
+    expect(ws.find((a) => a.startsWith("permissions.p="))).toBe('permissions.p={extends=":workspace", filesystem={"/home/u"="deny", "/home/u/.ssh"="deny"}, network={enabled=false}}');
     expect(sandboxArgs({ cwd: "C:\\w", commandLine: "npm test", preset: "workspace_write", network: false, denyRead: [], platform: "win32" }).slice(-9)).toEqual([
       "--",
       "powershell",

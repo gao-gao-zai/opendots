@@ -9,11 +9,13 @@ import { remoteDenyRead, type RemoteDirEntry } from "./agent-env.ts";
 import { isMachineUnavailableError } from "./errors.ts";
 
 export interface RemoteDenyReadInput {
-  facts: Pick<MachineFacts, "home" | "codexHome">;
-  /** 这台机器的 Host（fs.listChecked 现列：不吞错、带 truncated；没有它的 Host 不收，抛错）。 */
-  host: { fs: Pick<Host["fs"], "listChecked"> };
+  facts: Pick<MachineFacts, "home" | "codexHome" | "uid">;
+  /** 这台机器的 Host（fs.listChecked 现列：不吞错、带 truncated；fs.realpathBatch 解析符号链接；没有它们的 Host 不收，抛错）。 */
+  host: { fs: Pick<Host["fs"], "listChecked" | "realpathBatch"> };
   /** 这个 OpenDots 的实例编号（3.4）。 */
   instanceId: string;
+  /** 解析后要去掉的条目、列不出来的目录记一条。 */
+  warn?: (msg: string, meta?: Record<string, unknown>) => void;
   /** 远端 Claude 条目实际用的配置目录（`remote.configDir`）；为空用 `~/.claude`。 */
   claudeConfigDir?: string | null;
   /**
@@ -35,6 +37,7 @@ export async function remoteDenyReadEntries(i: RemoteDenyReadInput): Promise<str
   const effectiveCodexHome = codexHome ?? posix.join(i.facts.home, ".codex");
   const fs = i.host.fs;
   if (!fs.listChecked) throw new Error("这个 Host 列不了完整的目录（没有 fs.listChecked），算不了服务器上的拒绝读取清单");
+  if (!fs.realpathBatch) throw new Error("这个 Host 解析不了真实路径（没有 fs.realpathBatch），算不了服务器上的拒绝读取清单");
   let codexHomeUnlisted = false;
   const list = async (dir: string): Promise<RemoteDirEntry[] | null> => {
     let r: Awaited<ReturnType<NonNullable<Host["fs"]["listChecked"]>>>;
@@ -52,13 +55,16 @@ export async function remoteDenyReadEntries(i: RemoteDenyReadInput): Promise<str
     }
     return r.entries.map((d) => ({ name: d.name, type: d.type }));
   };
-  const out = await remoteDenyRead({
+  return remoteDenyRead({
     home: i.facts.home,
     instanceId: i.instanceId,
     codexHome,
     claudeConfigDir: i.claudeConfigDir ?? null,
     otherCodexHomes: [i.facts.codexHome],
     list,
+    uid: i.facts.uid,
+    realpath: (paths) => fs.realpathBatch!(paths),
+    codexHomeUnlisted: () => codexHomeUnlisted,
+    ...(i.warn ? { warn: i.warn } : {}),
   });
-  return codexHomeUnlisted && !out.includes(effectiveCodexHome) ? [...out, effectiveCodexHome] : out;
 }

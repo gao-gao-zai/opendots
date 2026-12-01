@@ -8,6 +8,8 @@
 //      机器设置里"要继承的环境变量"的名字，加上没填代理时的代理变量名。
 import * as posix from "node:path/posix";
 import { type AgentRuntime, type Machine, type MachineFacts, RESERVED_INHERIT_ENV_NAMES, type RemoteInheritEnv } from "@opendots/contracts";
+import { controlSocketCandidates, type ListedEntry, resolveDenyRead } from "../runtime/deny-read-extra.ts";
+import { isMachineUnavailableError } from "./errors.ts";
 import { remoteInstanceDir } from "./paths.ts";
 
 /** 本机的回环地址（和 runtime/env.ts 的 LOOPBACK_NO_PROXY 一样）：服务器上的 Agent 经助手的转发端口连回汇报服务。 */
@@ -159,6 +161,19 @@ export interface RemoteDenyReadInput {
   otherCodexHomes?: readonly (string | null)[];
   /** 经助手的 fs.list 现列一层；目录不在返回 null。连不上抛 MachineUnavailableError。 */
   list(dir: string): Promise<RemoteDirEntry[] | null>;
+  /** 服务器上这个用户的 uid（facts.uid）：用户运行目录 `/run/user/<uid>` 按它算（root 整个 /run/user）。 */
+  uid: number | null;
+  /** 经助手的 fs.realpathBatch 解析一批路径（和 paths 一一对应；不存在、解析不了为 null）。连不上抛 MachineUnavailableError。 */
+  realpath(paths: readonly string[]): Promise<(string | null)[]>;
+  /** 列完以后问一次：CODEX_HOME 是不是没列出来（要整个拒绝）。整个拒绝的那一条也要解析符号链接，所以放在这里加。 */
+  codexHomeUnlisted?: () => boolean;
+  /** 解析后盖住了 home、实例目录、要去掉的条目记一条。 */
+  warn?: (msg: string, meta?: Record<string, unknown>) => void;
+}
+
+/** fs.list 的一项换成 deny-read-extra 用的样子（套接字在 fs.list 里是 "other"）。 */
+function listedOf(entries: RemoteDirEntry[] | null): ListedEntry[] | null {
+  return entries === null ? null : entries.map((e) => ({ name: e.name, dir: e.type === "dir", socket: e.type === "other" }));
 }
 
 const CODEX_SQLITE_FILE = /\.sqlite(?:-wal|-shm|-journal)?$/;
@@ -193,7 +208,9 @@ const HOME_DENY_ENTRIES: readonly (readonly string[])[] = [
  * - Claude 条目实际用的配置目录，整个（填了别的目录时 `~/.claude` 的凭据照上一条照样拒绝；那个目录里的 `.claude.json` 随整个目录）；
  * - CODEX_HOME 的 auth.json、sessions/、archived_sessions/，和顶层现有的 sqlite 文件（每次现列，照 D-312）；
  * - 助手自己的文件：本实例的 runs/、instance.json、helper.lock、helper.pid 和现列出来的其他 helper.*；
- * - clients/ 下别的实例的整个目录（别的实例的 worktree）。
+ * - clients/ 下别的实例的整个目录（别的实例的 worktree）；
+ * - 控制套接字（D-Bus、systemd、Docker、用户运行目录……，runtime/deny-read-extra.ts）：联网的沙箱放开了 AF_UNIX，经它们能在沙箱外跑命令。只加存在的；
+ * 最后经助手把符号链接换成真实路径（bubblewrap 挂不上符号链接）；解析后是 `/` 或者盖住 home、实例目录的去掉、记警告。
  * 本机的数据目录、主密钥、记忆、outputs/ 在服务器上不存在，不列；Windows 那几条不列。
  * 列目录的错由 `list` 自己决定抛还是当没有（返回 null）。
  */
@@ -204,7 +221,20 @@ export async function remoteDenyRead(input: RemoteDenyReadInput): Promise<string
   const instanceDir = remoteInstanceDir(h, input.instanceId);
   const clientsDir = posix.dirname(instanceDir);
   const claudeDir = input.claudeConfigDir && input.claudeConfigDir.startsWith("/") ? posix.normalize(input.claudeConfigDir) : j(h, ".claude");
-  const [codexEntries, ownEntries, clientEntries] = await Promise.all([input.list(codexHome), input.list(instanceDir), input.list(clientsDir)]);
+  // /run/systemd、/tmp 只是找控制套接字，尽力而为：列不出来、太多列不全的当没有（断线照样抛）
+  const bestEffort = (dir: string) =>
+    input.list(dir).catch((e: unknown) => {
+      if (isMachineUnavailableError(e)) throw e;
+      input.warn?.(`列不出服务器上的 ${dir}，这次不找里面的控制套接字`, { error: e instanceof Error ? e.message : String(e) });
+      return null;
+    });
+  const [codexEntries, ownEntries, clientEntries, runSystemd, tmp] = await Promise.all([
+    input.list(codexHome),
+    input.list(instanceDir),
+    input.list(clientsDir),
+    bestEffort("/run/systemd"),
+    bestEffort("/tmp"),
+  ]);
   const helperFiles = new Set(["helper.lock", "helper.pid", ...(ownEntries ?? []).filter((e) => e.name.startsWith("helper.")).map((e) => e.name)]);
   const list = [
     ...HOME_DENY_ENTRIES.map((segs) => j(h, ...segs)),
@@ -224,6 +254,15 @@ export async function remoteDenyRead(input: RemoteDenyReadInput): Promise<string
       .filter((e) => e.name !== input.instanceId && (e.type === "dir" || e.type === "symlink"))
       .map((e) => j(clientsDir, e.name))
       .sort(),
+    ...(input.codexHomeUnlisted?.() ? [codexHome] : []),
   ];
-  return [...new Set(list)];
+  // 控制套接字（联网的沙箱放开了 AF_UNIX，经它们能在沙箱外跑命令）：只加存在的
+  const sockets = controlSocketCandidates(input.uid, { runSystemd: listedOf(runSystemd), tmp: listedOf(tmp) }).filter((p) => !list.includes(p));
+  const paths = [...new Set([...list, ...sockets])];
+  // 符号链接换成真实路径（bubblewrap 挂不上符号链接）：由助手在服务器上解析
+  const real = await input.realpath(paths);
+  if (real.length !== paths.length) throw new Error(`服务器回的真实路径条数不对：要 ${paths.length} 条，回了 ${real.length} 条`);
+  const r = resolveDenyRead({ paths, real, optional: new Set(sockets), protect: [h, instanceDir] });
+  for (const s of r.skipped) input.warn?.("服务器上拒绝读取的条目是符号链接，真实位置盖住了 home 或实例目录，这一条去掉", s);
+  return r.paths;
 }

@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { buildThreadStartParams, buildThreadResumeParams, checkSandbox, expectedSandbox, hostConfigProblem, appServerArgs, type ThreadConfigInput } from './config.ts';
 import type { ThreadOpenResponse } from './protocol.ts';
 
-const host: ThreadConfigInput = { executionKind: 'host', cwd: '/host/work', writeRoots: ['/host/work', '/host/output', '/private/tmp'], tmpDir: '/private/tmp', model: null, reasoningEffort: null, preset: 'workspace_write', network: false, env: {}, denyRead: ['/secrets'], developerInstructions: '', mcpServers: [], disabledMcpServers: ['external'] };
+const host: ThreadConfigInput = { permissionProfile: 'opendots', executionKind: 'host', cwd: '/host/work', writeRoots: ['/host/work', '/host/output', '/private/tmp'], tmpDir: '/private/tmp', model: null, reasoningEffort: null, preset: 'workspace_write', network: false, env: {}, denyRead: ['/secrets'], developerInstructions: '', mcpServers: [], disabledMcpServers: ['external'] };
 function response(): ThreadOpenResponse {
   return { thread: { id: 'native', cwd: host.cwd, environments: [{ environmentId: 'local', cwd: host.cwd, runtimeWorkspaceRoots: [host.cwd] }] }, cwd: host.cwd, runtimeWorkspaceRoots: [host.cwd], sandbox: { type: 'workspaceWrite', writableRoots: ['/host/output', '/private/tmp'], networkAccess: false, excludeSlashTmp: true, excludeTmpdirEnvVar: true }, approvalPolicy: 'never', approvalsReviewer: 'user', activePermissionProfile: { id: 'opendots', extends: ':read-only' } } as ThreadOpenResponse;
 }

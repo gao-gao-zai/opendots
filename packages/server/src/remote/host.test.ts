@@ -378,6 +378,14 @@ describe.runIf(isLinux)("经真的助手", () => {
     expect(none).toBeNull();
     expect(await host.fs.realpath(path.join(r.base, "l"))).toBe(path.join(r.base, "f.txt"));
     await expect(host.fs.realpath(path.join(r.base, "nope"))).rejects.toMatchObject({ code: "ENOENT" });
+    // 拒绝读取清单用的 realpathBatch（m7-spec 8.4）：一批一次往返，不存在、悬空的为 null
+    await symlink(path.join(r.base, "gone"), path.join(r.base, "dangling"));
+    expect(await host.fs.realpathBatch!([path.join(r.base, "l"), path.join(r.base, "nope"), path.join(r.base, "dangling"), path.join(r.base, "f.txt")])).toEqual([
+      path.join(r.base, "f.txt"),
+      null,
+      null,
+      path.join(r.base, "f.txt"),
+    ]);
     expect((await host.fs.list(r.base)).map((e) => `${e.name}:${e.type}`)).toEqual(expect.arrayContaining(["f.txt:file", "l:symlink", "home:dir"]));
     expect(await host.fs.list(path.join(r.base, "nope"))).toEqual([]);
     // 拒绝读取清单用的 listChecked：不在为 null，带 truncated

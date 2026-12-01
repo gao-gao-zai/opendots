@@ -363,6 +363,17 @@ describe("外部智能体开会话", () => {
     expect(legacy).not.toContain("opendots_agent");
     expect(legacy.replace("MCP 服务 opendots 的", "MCP 服务 opendots_agent 的")).toBe(DEVELOPER_INSTRUCTIONS);
   });
+
+  it("电脑任务的 Node 说明：Windows 才提 PowerShell/CIM 受限，Linux（含服务器上的）不提", () => {
+    const linux = developerInstructionsFor("codex", true, undefined, "host", "/usr/bin/node", "linux");
+    expect(linux).toContain('"/usr/bin/node"');
+    expect(linux).toContain("statfsSync");
+    expect(linux).toContain("查询失败或空值不能当成零容量");
+    expect(linux).not.toContain("PowerShell");
+    const win = developerInstructionsFor("codex", true, undefined, "host", "C:\\node.exe", "win32");
+    expect(win).toContain("Windows 沙箱中的 PowerShell/CIM 可能受限");
+    expect(developerInstructionsFor("codex", true, undefined, "workspace", "/usr/bin/node", "win32")).toBe(DEVELOPER_INSTRUCTIONS);
+  });
 });
 
 describe("事件按原生顺序入库（第 15 节第 8 条）", () => {

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 文件操作（m7-spec 3.6 `fs.*`、3.3 的 Host 端口）：本机的服务器 Host 每个文件操作对应这里的一个。
-// - 只读的（statBatch、realpath、list）不限位置：平台本来就要看项目目录、worktree（git.run 也能读这些）。
+// - 只读的（statBatch、realpath、realpathBatch、list）不限位置：平台本来就要看项目目录、worktree（git.run 也能读这些）。
 // - 写的（mkdirp、removeManaged、writeManaged）只许在 `clients/<实例编号>/` 下面，先 realpath 再核对（路径上不许有符号链接）；
 //   实例目录里助手自己用的几样（运行记录、锁、instance.json、node 链接）不许碰。
 import { randomBytes } from "node:crypto";
@@ -14,6 +14,7 @@ import {
   FS_ERROR,
   FS_LIST_MAX,
   type FsStat,
+  fsRealpathBatchParamsSchema,
   fsStatBatchParamsSchema,
   fsWriteManagedParamsSchema,
   isCanonicalPosixPath,
@@ -57,6 +58,10 @@ export class FsOps {
     const path = (raw: unknown): string => (raw as { path: string }).path;
     return {
       "fs.realpath": async (raw) => ({ path: await this.realpath(path(raw)) }),
+      "fs.realpathBatch": async (raw) => {
+        const p = fsRealpathBatchParamsSchema.parse(raw);
+        return { paths: await Promise.all(p.paths.map((x) => realpath(x).then((r) => (isCanonicalPosixPath(r) ? r : null), () => null))) };
+      },
       "fs.statBatch": async (raw) => {
         const p = fsStatBatchParamsSchema.parse(raw);
         return { stats: await Promise.all(p.paths.map((x) => (p.follow ? stat(x) : lstat(x)).then(statOf, () => null))) };

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 服务器上的沙箱探测（m7-spec 3.6 `sandbox.probe`、8.3，照 D-165 的做法）：
-// 在 `clients/<实例编号>/tmp/probe/` 下建一个临时 git 仓库，用服务器上的 codex 跑 `codex sandbox -P opendots_check`
+// 在 `clients/<实例编号>/tmp/probe/` 下建一个临时 git 仓库，用服务器上的 codex 跑 `codex sandbox -P opendots_check_<随机>`
 // （权限配置、环境策略和项目检查逐字相同：复用 server 包的 S/workspace/sandbox-args.ts），探测命令和判定复用
 // S/workspace/sandbox-probe-cmd.ts。确认：
 //   - 工作区可写的档位能写临时工作区；

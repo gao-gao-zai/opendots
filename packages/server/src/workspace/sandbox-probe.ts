@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Codex 沙箱的就绪检查（m1-spec 4.4，D-165）：`windowsSandbox/readiness` 只当参考，真正的检查是
-// 用 `codex sandbox -P opendots_check`（和项目检查同一份权限配置、同一份拒绝列表，D-166）在一个临时 git 仓库里
+// 用 `codex sandbox -P opendots_check_<随机>`（和项目检查同一份权限配置、同一份拒绝列表，D-166）在一个临时 git 仓库里
 // 跑一条探测命令，确认：能写工作区、写不了 `.git`、读不到拒绝读取的文件、断网时连不上网络。
 // 探测命令按平台写（Windows 用 PowerShell，其他平台用 sh），函数本身与平台无关，在 Linux 上用真的 codex sandbox 测。
 // 生产环境只在 Windows 上跑（选择 mxc 还是 elevated，D-164）。

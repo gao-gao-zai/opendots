@@ -1,11 +1,39 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// `codex sandbox` 的命令行（m1-spec 6.4，D-133、D-166、D-167、D-170）：纯函数，不碰文件、进程。
+// `codex sandbox` 的命令行（m1-spec 6.4，D-133、D-166、D-167、D-170）：不碰文件、进程（权限配置名用随机数现生成）。
 // 本机的项目检查（sandbox.ts）和服务器上助手的沙箱探测（m7-spec 8.3，remote-helper 的 platform/sandbox.ts）共用这一份，
 // 两边的权限配置、环境策略逐字相同。
 
+import { randomBytes } from "node:crypto";
+import { posix, win32 } from "node:path";
+
 export type SandboxPreset = "read_only" | "workspace_write";
 
-export const SANDBOX_PROFILE = "opendots_check";
+/**
+ * 检查用的权限配置名的前缀。名字每次现生成（newSandboxProfileName），不用固定名字（m7-spec 8.4）：`codex sandbox -C <worktree>`
+ * 照样读受信任项目的 `.codex/config.toml`，和 `-c` 逐层深合并，仓库里一份 `[permissions.<同名>.filesystem]` 就能加上可写目录。
+ */
+export const SANDBOX_PROFILE_PREFIX = "opendots_check_";
+
+/** 猜不到的检查用权限配置名：前缀加 32 位十六进制随机数。 */
+export function newSandboxProfileName(): string {
+  return `${SANDBOX_PROFILE_PREFIX}${randomBytes(16).toString("hex")}`;
+}
+
+/**
+ * 拒绝读取里等于或者包含工作目录的条目：只读的检查读不到自己的工作目录，这几条不下发（和 adapter-codex 的
+ * denyReadCoveringRoots 一样；工作区可写时可写目录本来就赢，不去）。Windows 路径不分大小写。
+ */
+export function sandboxDenyReadCoveringCwd(cwd: string, preset: SandboxPreset, denyRead: readonly string[]): string[] {
+  if (preset === "workspace_write") return [];
+  const win = /^[a-z]:[\\/]|^\\\\/i.test(cwd);
+  const path = win ? win32 : posix;
+  const norm = (p: string) => (win ? path.normalize(p).toLowerCase() : path.normalize(p));
+  const c = norm(cwd);
+  return denyRead.filter((d) => {
+    const rel = path.relative(norm(d), c);
+    return rel === "" || (rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
+  });
+}
 
 /** TOML 基本字符串（JSON 的转义规则是它的子集）。 */
 export function tomlString(s: string): string {
@@ -47,6 +75,8 @@ export interface SandboxArgsInput {
   platform?: NodeJS.Platform;
   /** /tmp 改为只读（D-170）。 */
   restrictSlashTmp?: boolean;
+  /** 权限配置名；不给每次现生成（newSandboxProfileName）。 */
+  profile?: string;
 }
 
 /**
@@ -75,18 +105,22 @@ export function shellFor(platform: NodeJS.Platform, commandLine: string): string
 
 export function sandboxArgs(input: SandboxArgsInput): string[] {
   const c = (kv: string) => ["-c", kv];
+  const profile = input.profile ?? newSandboxProfileName();
+  if (!/^[A-Za-z0-9_]+$/.test(profile)) throw new Error(`权限配置名只能有字母、数字、下划线：${profile}`);
+  const covering = new Set(sandboxDenyReadCoveringCwd(input.cwd, input.preset, input.denyRead));
+  const denyRead = input.denyRead.filter((p) => !covering.has(p));
   return [
     "sandbox",
     "-C",
     input.cwd,
-    ...c(`permissions.${SANDBOX_PROFILE}=${permissionProfileToml(input.preset, input.network, input.denyRead, input.restrictSlashTmp ?? false)}`),
+    ...c(`permissions.${profile}=${permissionProfileToml(input.preset, input.network, denyRead, input.restrictSlashTmp ?? false)}`),
     ...c(`shell_environment_policy.inherit="core"`),
     ...c(`shell_environment_policy.ignore_default_excludes=false`),
     ...c(`shell_environment_policy.exclude=[${SANDBOX_ENV_EXCLUDE.map(tomlString).join(", ")}]`),
     ...(input.env && Object.keys(input.env).length > 0 ? c(`shell_environment_policy.set=${tomlInlineTable(input.env)}`) : []),
     ...(input.extraConfig ?? []).flatMap(c),
     "-P",
-    SANDBOX_PROFILE,
+    profile,
     "--",
     ...shellFor(input.platform ?? process.platform, input.commandLine),
   ];

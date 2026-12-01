@@ -159,6 +159,7 @@ export const OPS = [
   "git.run",
   "fs.statBatch",
   "fs.realpath",
+  "fs.realpathBatch",
   "fs.list",
   "fs.mkdirp",
   "fs.removeManaged",
@@ -559,6 +560,12 @@ const entryNameSchema = z
 export const fsStatBatchParamsSchema = z.object({ paths: z.array(posixPathSchema).max(FS_STAT_BATCH_MAX), follow: z.boolean() }).strict();
 export const fsStatBatchResultSchema = z.object({ stats: z.array(fsStatSchema.nullable()).max(FS_STAT_BATCH_MAX) }).strict();
 export const fsRealpathResultSchema = z.object({ path: posixPathSchema }).strict();
+/**
+ * `fs.realpathBatch`（m7-spec 8.4）：一批路径的真实路径，一批一次往返。拒绝读取清单里是符号链接（或者路径上有符号链接）的条目
+ * 要换成真实路径，bubblewrap 挂不上符号链接。不存在、读不了、结果不规范的为 null。
+ */
+export const fsRealpathBatchParamsSchema = z.object({ paths: z.array(posixPathSchema).max(FS_STAT_BATCH_MAX) }).strict();
+export const fsRealpathBatchResultSchema = z.object({ paths: z.array(posixPathSchema.nullable()).max(FS_STAT_BATCH_MAX) }).strict();
 export const fsListResultSchema = z
   .object({
     entries: z.array(z.object({ name: entryNameSchema, type: z.enum(FS_TYPES) }).strict()).max(FS_LIST_MAX),
@@ -721,7 +728,7 @@ export const SANDBOX_ERROR = {
 
 /**
  * `sandbox.probe`（m7-spec 8.3，照 D-165）：在 `clients/<实例编号>/tmp/` 下建一个临时 git 仓库，用服务器上的 codex 跑
- * `codex sandbox -P opendots_check`（和项目检查同一份权限配置），确认能写工作区、写不了 `.git`、读不到拒绝读取清单里的诱饵文件、
+ * `codex sandbox -P opendots_check_<随机>`（和项目检查同一份权限配置），确认能写工作区、写不了 `.git`、读不到拒绝读取清单里的诱饵文件、
  * 断网时连不上助手自己开的本机端口；跑完在磁盘、端口上再核对一遍。诱饵文件由助手自己建、自己加进清单。
  * 命令在平台容器里跑（命令是平台写的，不是不可信的），到 timeoutMs 杀整棵树。
  */
@@ -875,6 +882,7 @@ export const OP_SCHEMAS: Partial<Record<Op, OpSchema>> = {
   "git.run": { params: gitRunParamsSchema, result: gitRunResultSchema },
   "fs.statBatch": { params: fsStatBatchParamsSchema, result: fsStatBatchResultSchema },
   "fs.realpath": { params: pathParams, result: fsRealpathResultSchema },
+  "fs.realpathBatch": { params: fsRealpathBatchParamsSchema, result: fsRealpathBatchResultSchema },
   "fs.list": { params: pathParams, result: fsListResultSchema },
   "fs.mkdirp": { params: pathParams, result: emptyResult },
   "fs.removeManaged": { params: pathParams, result: emptyResult },

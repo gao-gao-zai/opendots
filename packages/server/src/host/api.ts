@@ -32,6 +32,11 @@ export interface HostDirent {
 export interface HostFs {
   /** 规范化的真实路径；不存在时 reject。 */
   realpath(p: string): Promise<string>;
+  /**
+   * 一批路径的真实路径，一批一次往返（服务器上有，拒绝读取清单用，m7-spec 8.4）：不存在、解析不了的为 null。
+   * 本机没有（本机的清单直接 realpathSync）。
+   */
+  realpathBatch?(paths: readonly string[]): Promise<(string | null)[]>;
   /** 一批路径的样子，一批一次往返（6.1）。默认不跟随符号链接（lstat）；不存在、读不了的为 null。 */
   statBatch(paths: readonly string[], opts?: { follow?: boolean }): Promise<(HostStat | null)[]>;
   /** 只列一层（不跟随符号链接）；目录不存在、读不了时为空。服务器上最多 1000 个。 */

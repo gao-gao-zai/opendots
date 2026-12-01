@@ -148,12 +148,15 @@ describe("remoteListDir、createRemoteAgentAccess（8.4、5.4）", () => {
     await expect(remoteListDir(session({ request: async () => ({ entries: [{ name: "a", type: "dir" }], truncated: true }) }), MID, "/x")).rejects.toThrow("列不全");
   });
 
+  // 拒绝读取清单还要经 fs.realpathBatch 解析符号链接：服务器上什么都解析不了（都当不存在）
+  const withRealpath = (request: (op: string, params: unknown) => Promise<unknown>) => async (op: string, params: unknown) =>
+    op === "fs.realpathBatch" ? { paths: (params as { paths: string[] }).paths.map(() => null) } : request(op, params);
   const access = (request: (op: string, params: unknown) => Promise<unknown>, o: { port?: number | null } = {}) =>
     createRemoteAgentAccess({
       machine: () => machine({ proxy: { https: "http://proxy:3128" } }),
       runtime: (id) => (id === remoteRuntimeId("claude", MID) ? fx.agentRuntime({ id, kind: "claude", machineId: MID, source: "machine", claude: null, launch: null, remote: { executable: null, configDir: "/data/claude", readUserSettings: true } }) : codexRuntime()),
       instanceId: () => INST,
-      session: () => session({ request }),
+      session: () => session({ request: withRealpath(request) }),
       forwardPort: () => (o.port === undefined ? 4567 : o.port),
       mcpUrlFor: (_m, p) => `http://127.0.0.1:${p}/mcp`,
     });

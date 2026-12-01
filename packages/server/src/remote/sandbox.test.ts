@@ -93,6 +93,8 @@ function fakeHost(listing: Record<string, HostDirent[]> = {}, truncated: readonl
         const entries = listing[dir];
         return entries === undefined ? null : { entries, truncated: truncated.includes(dir) };
       },
+      // 服务器上什么都解析不了（都当不存在）：清单照列，控制套接字一个不加
+      realpathBatch: async (paths: readonly string[]) => paths.map(() => null),
       mkdirp: async (dir: string) => void calls.push(`mkdirp ${dir}`),
       removeManaged: async (p: string) => void calls.push(`rm ${p}`),
     },

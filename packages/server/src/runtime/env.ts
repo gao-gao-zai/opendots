@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 外部智能体的环境变量和拒绝读取的路径（4.4、D-134、D-162）。
-import { existsSync, mkdirSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, posix, win32 } from "node:path";
 import type { Paths } from "../types.ts";
 import { isInsideDir, legacyMasterKeyFile, masterKeyConfigDir } from "./master-key.ts";
 import { pickEnv } from "../git/git.ts";
 import { CODEX_HOST_ENV_WIN, codexHostEnv, proxyEnv, windowsCoreExtras } from "../workspace/sandbox.ts";
+import { type ListedEntry, controlSocketCandidates, isControlSocketDir, resolveDenyRead } from "./deny-read-extra.ts";
 
 /**
  * 平台环境（hostEnv）里的主目录：Windows 取 USERPROFILE，其余取 HOME；没有、为空或者不是绝对路径时退回 fallback
@@ -106,6 +107,17 @@ type DenyReadInput = {
    * 比如外部大脑的 Dot 线程按自己的需要再拒绝一些位置（A 块，第 3.2 节）。
    */
   extra?: readonly DenyReadEntry[];
+  /**
+   * Linux 上（m7-spec 8.4）：加控制套接字、把符号链接换成真实路径（runtime/deny-read-extra.ts）。下面几项是给测试换的：
+   * uid 默认 process.getuid()；realpath 默认 realpathSync（不存在、解析不了为 null）；listDir 默认 readdirSync（列不了为 null）。
+   */
+  uid?: number | null;
+  /** false：不加控制套接字（denyReadFilesToCreate 用：套接字、目录不是要先建的文件）。默认加。 */
+  controlSockets?: boolean;
+  realpath?: (p: string) => string | null;
+  listDir?: (dir: string) => ListedEntry[] | null;
+  /** 解析后盖住了 home、数据目录的条目去掉时记一条。 */
+  warn?: (msg: string, meta?: Record<string, unknown>) => void;
 };
 
 function codexHomeOf(input: DenyReadInput): string {
@@ -192,10 +204,59 @@ export function denyReadEntries(input: DenyReadInput): DenyReadEntry[] {
     ...(win ? windowsCredentialEntries(h, input.env ?? process.env) : []),
     ...masterKeyDirs(p.masterKeyFile, h, input.env, input.platform).map(dir),
     ...(input.claudeConfigDirs ?? []).filter((d) => d.trim() !== "").map(dir),
-    ...(input.extra ?? []).filter((e) => e.path.trim() !== ""),
   ];
+  const linux = (input.platform ?? process.platform) === "linux";
+  // 控制套接字排在固定清单后面、调用方另加的前面（另加的照旧排最后）
+  const sockets = linux && input.controlSockets !== false ? linuxControlSockets(input) : [];
+  const all = [...list, ...sockets, ...(input.extra ?? []).filter((e) => e.path.trim() !== "")];
   const seen = new Set<string>();
-  return list.filter((e) => (seen.has(e.path) ? false : (seen.add(e.path), true)));
+  const unique = all.filter((e) => (seen.has(e.path) ? false : (seen.add(e.path), true)));
+  return linux ? resolveLinuxDenyRead(unique, new Set(sockets.map((e) => e.path)), input) : unique;
+}
+
+function localRealpath(p: string): string | null {
+  try {
+    return realpathSync(p);
+  } catch {
+    return null;
+  }
+}
+
+function localListDir(dir: string): ListedEntry[] | null {
+  try {
+    return readdirSync(dir, { withFileTypes: true }).map((d) => ({ name: d.name, dir: d.isDirectory(), socket: d.isSocket() }));
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Linux 上的控制套接字候选（m7-spec 8.4，runtime/deny-read-extra.ts）：联网的沙箱放开了 AF_UNIX，经 D-Bus、systemd、Docker 这些
+ * 能在沙箱外跑命令。存不存在在 resolveLinuxDenyRead 里核对，不存在的不加。
+ */
+function linuxControlSockets(input: DenyReadInput): DenyReadEntry[] {
+  const listDir = input.listDir ?? localListDir;
+  const uid = input.uid !== undefined ? input.uid : (process.getuid?.() ?? null);
+  return controlSocketCandidates(uid, { runSystemd: listDir("/run/systemd"), tmp: listDir("/tmp") }).map((path) => ({ path, kind: isControlSocketDir(path, uid) ? "dir" : "file" }));
+}
+
+/**
+ * Linux 上把符号链接换成真实路径（m7-spec 8.4）：bubblewrap 挂不上符号链接（或者路径上有符号链接的），有一条就所有沙箱命令都起不来。
+ * 不存在的照旧（控制套接字的候选不存在就去掉）；解析后是 `/` 或者盖住 home、数据目录的去掉、记警告。
+ */
+function resolveLinuxDenyRead(entries: DenyReadEntry[], optional: ReadonlySet<string>, input: DenyReadInput): DenyReadEntry[] {
+  const realpath = input.realpath ?? localRealpath;
+  const paths = entries.map((e) => e.path);
+  const real = paths.map((p) => realpath(p));
+  const r = resolveDenyRead({ paths, real, optional, protect: [input.home, input.paths.dataDir] });
+  for (const s of r.skipped) input.warn?.("拒绝读取的条目是符号链接，真实位置盖住了 home 或数据目录，这一条去掉", s);
+  // 换成真实路径的条目沿用原来那条的种类
+  const kindOf = new Map<string, DenyReadEntry["kind"]>();
+  entries.forEach((e, n) => {
+    const at = real[n] ?? e.path;
+    if (!kindOf.has(at)) kindOf.set(at, e.kind);
+  });
+  return r.paths.map((path) => ({ path, kind: kindOf.get(path) ?? "file" }));
 }
 
 /**
@@ -240,7 +301,8 @@ function placeholderFor(file: string, input: DenyReadInput): string {
 export function denyReadFilesToCreate(input: DenyReadInput): { path: string; content: string }[] {
   // Codex 的 sqlite 库也不建：列出来时它们就在，中途被删了再建一个空的 -wal、-shm 反而可能坏库（D-312）。
   const skip = new Set([input.paths.masterKeyFile, legacyMasterKeyFile(input.paths.dataDir), ...codexSqliteFiles(codexHomeOf(input))]);
-  return denyReadEntries(input)
+  // 控制套接字（Linux）不是要先建的文件
+  return denyReadEntries({ ...input, controlSockets: false })
     .filter((e) => e.kind === "file" && !skip.has(e.path))
     .map((e) => ({ path: e.path, content: placeholderFor(e.path, input) }));
 }

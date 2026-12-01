@@ -7,7 +7,7 @@
 // 这里不碰本机的 fs、child_process、path（12.4 第 5 条）。
 import { createCodexDriver, type AdapterLogger } from "@opendots/adapter-codex";
 import { remoteRuntimeId, type AgentDriver, type AgentRuntime, type DriverProbe, type Machine, type ManagedChild, type MachineFacts, type ProcessManager, type SpawnMachine } from "@opendots/contracts";
-import { ConnectionClosedError, FS_ERROR, RemoteOpError, type FsListResult } from "@opendots/remote-helper/protocol";
+import { ConnectionClosedError, FS_ERROR, FS_STAT_BATCH_MAX, RemoteOpError, type FsListResult } from "@opendots/remote-helper/protocol";
 import type { RemoteAgentAccess } from "../agents/supervisor.ts";
 import { managedProbeSpawn } from "../runtimes/probe-spawn.ts";
 import { EffectFatalError } from "../types.ts";
@@ -146,6 +146,25 @@ export async function remoteListDir(session: LocalMuxSession | null, machineId: 
   return r.entries;
 }
 
+/** 经助手的 fs.realpathBatch 解析一批路径（m7-spec 8.4）：不存在、解析不了为 null；条数对不上当协议错。 */
+export async function remoteRealpathBatch(session: LocalMuxSession | null, machineId: string, paths: readonly string[]): Promise<(string | null)[]> {
+  if (session === null || session.isClosed) throw new MachineUnavailableError(machineId);
+  const out: (string | null)[] = [];
+  for (let i = 0; i < paths.length; i += FS_STAT_BATCH_MAX) {
+    const part = paths.slice(i, i + FS_STAT_BATCH_MAX);
+    let r: { paths: (string | null)[] };
+    try {
+      r = (await session.request("fs.realpathBatch", { paths: part })) as { paths: (string | null)[] };
+    } catch (e) {
+      if (e instanceof ConnectionClosedError) throw new MachineUnavailableError(machineId, `和服务器 ${machineId} 的连接断了，解析不了拒绝读取的路径`);
+      throw e;
+    }
+    if (r.paths.length !== part.length) throw new Error(`fs.realpathBatch 回的条数不对：要 ${part.length} 条，回了 ${r.paths.length} 条`);
+    out.push(...r.paths);
+  }
+  return out;
+}
+
 export interface RemoteAgentAccessDeps {
   machine(machineId: string): Machine | null;
   /** 这台机器上的条目（Claude 条目的配置目录、Codex 条目的 CODEX_HOME）。 */
@@ -185,8 +204,18 @@ export function createRemoteAgentAccess(deps: RemoteAgentAccessDeps): RemoteAgen
           return null;
         }
       };
-      const out = await remoteDenyRead({ home: m.facts.home, instanceId, codexHome, claudeConfigDir: claudeRt?.remote?.configDir ?? null, otherCodexHomes: [m.facts.codexHome], list });
-      return codexHomeUnlisted ? [...out, effectiveCodexHome] : out;
+      return remoteDenyRead({
+        home: m.facts.home,
+        instanceId,
+        codexHome,
+        claudeConfigDir: claudeRt?.remote?.configDir ?? null,
+        otherCodexHomes: [m.facts.codexHome],
+        list,
+        uid: m.facts.uid,
+        realpath: (paths) => remoteRealpathBatch(deps.session(machineId), machineId, paths),
+        codexHomeUnlisted: () => codexHomeUnlisted,
+        warn: (msg, meta) => deps.logger?.warn(msg, { machineId, ...meta }),
+      });
     },
     agentEnv(machineId, network) {
       const m = deps.machine(machineId);

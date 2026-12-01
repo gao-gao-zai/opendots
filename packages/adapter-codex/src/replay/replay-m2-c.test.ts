@@ -83,6 +83,7 @@ describe("C 块：Codex 的工具条目翻成 tool_call（回放）", () => {
       windowsSandbox: null,
       baseEnv: { PATH: "/usr/bin:/bin", HOME: "/home/u" },
       logger: { warn: () => {} },
+      permissionProfileName: () => "opendots",
       timers: neverTimers,
     });
     const session = (await driver.openSession(INPUT)) as CodexSession;

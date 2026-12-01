@@ -51,6 +51,7 @@ function driverFor(entries: TranscriptEntry[], over: Partial<CodexDriverDeps> = 
     windowsSandbox: null,
     baseEnv: { PATH: "C:\\bin" },
     timers: t.timers,
+    permissionProfileName: () => "opendots",
     ...over,
   });
   return { player, driver, timers: t };

@@ -16,7 +16,8 @@ import { sandboxArgs, type SandboxPreset } from "./sandbox-args.ts";
 
 export {
   SANDBOX_ENV_EXCLUDE,
-  SANDBOX_PROFILE,
+  SANDBOX_PROFILE_PREFIX,
+  newSandboxProfileName,
   WINDOWS_PS_UTF8_PREFIX,
   permissionProfileToml,
   sandboxArgs,
