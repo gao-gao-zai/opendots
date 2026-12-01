@@ -10,7 +10,7 @@
 //   sqlite 的 -wal，也拒绝 Grep 整个 `dots/`；`config.toml` 和工作区里的文件照常能读。
 import { mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { OPENDOTS_PERMISSION_PROFILE, buildThreadStartParams } from "@opendots/adapter-codex";
+import { buildThreadStartParams } from "@opendots/adapter-codex";
 import { afterEach, expect, test, vi } from "vitest";
 import { DENY_READ_MESSAGE, decideToolUse, type PermissionContext } from "../../claude-runner/src/permissions.ts";
 import { ensureDotBrainDirs } from "../../server/src/dot/external.ts";
@@ -85,9 +85,11 @@ test("场景 157：Agent 的拒绝读取——Codex 线程配置拒绝 dots/、C
   for (const p of mustDeny) expect(cs.input.denyRead).toContain(p);
   for (const p of [...readable, codexHome]) expect(cs.input.denyRead).not.toContain(p);
   // 真的 app-server 收到的线程配置：只读档位的权限配置里这些都是 deny，config.toml 不在里面
+  // 权限配置名每个会话现生成（m7-spec 8.4），按 default_permissions 找
   const params = buildThreadStartParams(cs.input);
-  const profile = (params.config as { permissions: Record<string, { extends: string; filesystem: Record<string, string> }> }).permissions[OPENDOTS_PERMISSION_PROFILE]!;
-  expect((params.config as { default_permissions: string }).default_permissions).toBe(OPENDOTS_PERMISSION_PROFILE);
+  const profileName = (params.config as { default_permissions: string }).default_permissions;
+  expect(profileName).toMatch(/^opendots_[0-9a-f]{32}$/);
+  const profile = (params.config as { permissions: Record<string, { extends: string; filesystem: Record<string, string> }> }).permissions[profileName]!;
   expect(profile.extends).toBe(":read-only");
   for (const p of mustDeny) expect(profile.filesystem[p]).toBe("deny");
   for (const p of readable) expect(profile.filesystem[p]).toBeUndefined();

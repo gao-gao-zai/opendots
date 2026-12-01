@@ -378,6 +378,14 @@ describe.runIf(isLinux)("经真的助手", () => {
     expect(none).toBeNull();
     expect(await host.fs.realpath(path.join(r.base, "l"))).toBe(path.join(r.base, "f.txt"));
     await expect(host.fs.realpath(path.join(r.base, "nope"))).rejects.toMatchObject({ code: "ENOENT" });
+    // 拒绝读取清单用的 realpathBatch（m7-spec 8.4）：一批一次往返，不存在、悬空的为 null
+    await symlink(path.join(r.base, "gone"), path.join(r.base, "dangling"));
+    expect(await host.fs.realpathBatch!([path.join(r.base, "l"), path.join(r.base, "nope"), path.join(r.base, "dangling"), path.join(r.base, "f.txt")])).toEqual([
+      path.join(r.base, "f.txt"),
+      null,
+      null,
+      path.join(r.base, "f.txt"),
+    ]);
     expect((await host.fs.list(r.base)).map((e) => `${e.name}:${e.type}`)).toEqual(expect.arrayContaining(["f.txt:file", "l:symlink", "home:dir"]));
     expect(await host.fs.list(path.join(r.base, "nope"))).toEqual([]);
     // 拒绝读取清单用的 listChecked：不在为 null，带 truncated
@@ -386,6 +394,8 @@ describe.runIf(isLinux)("经真的助手", () => {
     const checked = await host.fs.listChecked!(r.base);
     expect(checked?.truncated).toBe(false);
     expect(checked?.entries.map((e) => `${e.name}:${e.type}`)).toEqual(expect.arrayContaining(["f.txt:file", "l:symlink", "home:dir"]));
+    // prefix 经助手在服务器上筛（m7-spec 8.4：/tmp 里找 ssh-*）
+    expect((await host.fs.listChecked!(r.base, { prefix: "f." }))?.entries.map((e) => e.name)).toEqual(["f.txt"]);
 
     const d = path.posix.join(dirs.tmp, "runs", "job1", "a", "b");
     await host.fs.mkdirp(d);

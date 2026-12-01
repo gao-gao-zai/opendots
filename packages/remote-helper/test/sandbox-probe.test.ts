@@ -74,8 +74,10 @@ describe.runIf(isLinux)("sandbox.probe", () => {
     expect(sandboxProbeResultSchema.parse(out)).toEqual({ ok: true, message: null });
     const args = readFileSync(argsFile, "utf8").split("\n");
     expect(args[0]).toBe("sandbox");
-    expect(args).toContain("opendots_check");
-    const perm = args.find((a) => a.startsWith("permissions.opendots_check="))!;
+    // 权限配置名每次现生成（m7-spec 8.4）：-P 后面那个名字和 -c 里的一致
+    const profile = args[args.indexOf("-P") + 1]!;
+    expect(profile).toMatch(/^opendots_check_[0-9a-f]{32}$/);
+    const perm = args.find((a) => a.startsWith(`permissions.${profile}=`))!;
     expect(perm).toContain(`"${join(r.base, ".ssh")}"="deny"`);
     expect(perm).toMatch(/decoy\/secret"="deny"/);
     expect(perm).toContain("network={enabled=false}");

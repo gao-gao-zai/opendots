@@ -5,7 +5,11 @@ export { CodexSession, RequestNotLiveError, type CodexSessionOptions } from "./s
 export { InvalidResponseError, classifyServerRequest, type RequestContext, type RequestDisposition } from "./requests.ts";
 export {
   ENV_EXCLUDE,
-  OPENDOTS_PERMISSION_PROFILE,
+  OPENDOTS_PERMISSION_PROFILE_PREFIX,
+  newPermissionProfileName,
+  denyReadConflicts,
+  denyReadConflictProblem,
+  type DenyReadConflict,
   CODEX_HOST_NATIVE_VERSION,
   CODEX_HOST_PERMISSION_POLICY,
   CODEX_HOST_PERMISSION_VERIFICATIONS,

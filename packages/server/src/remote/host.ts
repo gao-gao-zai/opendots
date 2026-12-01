@@ -93,6 +93,17 @@ export function createRemoteHost(o: RemoteHostOptions): Host {
 
   const fs: HostFs = {
     realpath: async (p) => ((await call("fs.realpath", { path: canonRemotePath(p) })) as { path: string }).path,
+    realpathBatch: async (paths) => {
+      const out: (string | null)[] = [];
+      for (let i = 0; i < paths.length; i += FS_STAT_BATCH_MAX) {
+        const part = paths.slice(i, i + FS_STAT_BATCH_MAX).map(canonRemotePath);
+        const r = (await call("fs.realpathBatch", { paths: part })) as { paths: (string | null)[] };
+        // 助手不可信：条数对不上就当协议错
+        if (r.paths.length !== part.length) throw new RemoteFsError("EPROTO", `fs.realpathBatch 回的条数不对：要 ${part.length} 条，回了 ${r.paths.length} 条`);
+        out.push(...r.paths);
+      }
+      return out;
+    },
     statBatch: async (paths, opts = {}) => {
       const out: (HostStat | null)[] = [];
       for (let i = 0; i < paths.length; i += FS_STAT_BATCH_MAX) {
@@ -112,9 +123,9 @@ export function createRemoteHost(o: RemoteHostOptions): Host {
         throw e;
       }
     },
-    listChecked: async (dir) => {
+    listChecked: async (dir, opts = {}) => {
       try {
-        const r = (await call("fs.list", { path: canonRemotePath(dir) })) as { entries: HostDirent[]; truncated: boolean };
+        const r = (await call("fs.list", { path: canonRemotePath(dir), ...(opts.prefix !== undefined ? { prefix: opts.prefix } : {}) })) as { entries: HostDirent[]; truncated: boolean };
         return { entries: r.entries, truncated: r.truncated };
       } catch (e) {
         if (e instanceof RemoteFsError && (e.code === "ENOENT" || e.code === "ENOTDIR")) return null;

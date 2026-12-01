@@ -12,14 +12,17 @@ import type { Host } from "../host/api.ts";
 import { pickEnv } from "../git/git.ts";
 import { throwIfLost } from "../remote/errors.ts";
 import { ensureDir, removeDir } from "../runtime/tmp.ts";
-import { sandboxArgs, type SandboxPreset } from "./sandbox-args.ts";
+import { assertNoSandboxDenyReadConflict, sandboxArgs, type SandboxPreset } from "./sandbox-args.ts";
 
 export {
   SANDBOX_ENV_EXCLUDE,
-  SANDBOX_PROFILE,
+  SANDBOX_PROFILE_PREFIX,
+  newSandboxProfileName,
   WINDOWS_PS_UTF8_PREFIX,
   permissionProfileToml,
   sandboxArgs,
+  sandboxDenyReadConflicts,
+  SandboxDenyReadConflictError,
   shellFor,
   tomlInlineTable,
   tomlString,
@@ -173,6 +176,8 @@ export function tailOf(text: string, lines: number): string {
 }
 
 export async function runSandboxed(input: SandboxRunInput): Promise<SandboxRunResult> {
+  // 拒绝读取盖住工作目录、正好等于可写目录的（m7-spec 8.4）：不跑，抛 SandboxDenyReadConflictError（检查记失败）
+  assertNoSandboxDenyReadConflict({ cwd: input.cwd, preset: input.preset, denyRead: input.denyRead, tmpDir: input.tmpDir ?? null });
   const now = input.now ?? Date.now;
   const schedule = input.schedule ?? realSchedule;
   const started = now();
@@ -215,6 +220,7 @@ export async function runSandboxed(input: SandboxRunInput): Promise<SandboxRunRe
     ...(input.extraConfig ? { extraConfig: input.extraConfig } : {}),
     ...(input.platform ? { platform: input.platform } : {}),
     restrictSlashTmp: !!input.tmpDir,
+    tmpDir: input.tmpDir ?? null,
   });
   const machine: SpawnMachine = input.machine ?? { kind: "local" };
   const remoteHost = machine.kind === "remote" ? input.host : null;

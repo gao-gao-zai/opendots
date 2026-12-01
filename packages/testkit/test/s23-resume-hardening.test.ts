@@ -159,18 +159,23 @@ function expectResumeParamsHardened(input: OpenSessionInput): void {
   expect(config.mcp_servers).toEqual({
     [AGENT_MCP_SERVER_NAME]: { url: input.mcpServers[0]!.url, http_headers: { Authorization: `Bearer ${input.mcpServers[0]!.bearerToken}` }, default_tools_approval_mode: "approve" },
   });
-  expect(config.default_permissions).toBe("opendots");
-  expect(config.permissions.opendots.extends).toBe(":workspace");
-  expect(config.permissions.opendots.network).toEqual({ enabled: true });
-  for (const path of input.denyRead) expect(config.permissions.opendots.filesystem[path]).toBe("deny");
+  // 权限配置名每个会话现生成（m7-spec 8.4）
+  const name = config.default_permissions as string;
+  expect(name).toMatch(/^opendots_[0-9a-f]{32}$/);
+  expect(Object.keys(config.permissions)).toEqual([name]);
+  expect(config.permissions[name].extends).toBe(":workspace");
+  expect(config.permissions[name].network).toEqual({ enabled: true });
+  for (const path of input.denyRead) expect(config.permissions[name].filesystem[path]).toBe("deny");
   // /tmp 只读（D-170）
-  expect(config.permissions.opendots.filesystem[":slash_tmp"]).toBe("read");
+  expect(config.permissions[name].filesystem[":slash_tmp"]).toBe("read");
 }
 
 /** 去掉每代都会变的部分（令牌、代次、恢复编号，重启后还有 MCP 端口），剩下的应该和第一次开会话时一模一样。 */
 function stable(input: OpenSessionInput, opts: { ignoreMcpUrl?: boolean } = {}) {
   return {
     ...input,
+    // 权限配置名每次开线程现生成（m7-spec 8.4），比较时固定下来
+    permissionProfile: "opendots_fixed",
     generation: 0,
     resume: null,
     mcpServers: input.mcpServers.map((m) => ({ ...m, bearerToken: "<token>", url: opts.ignoreMcpUrl ? "<url>" : m.url })),

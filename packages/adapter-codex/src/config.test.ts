@@ -8,13 +8,17 @@ import {
   buildThreadStartParams,
   checkSandbox,
   CODEX_CORE_ENV,
+  denyReadConflictProblem,
+  denyReadConflicts,
+  newPermissionProfileName,
   CODEX_DEFAULT_EXCLUDES,
   envPatternMatches,
   expectedSandbox,
 } from "./config.ts";
 import type { ThreadOpenResponse } from "./protocol.ts";
 
-const INPUT: OpenSessionInput = {
+const INPUT: OpenSessionInput & { permissionProfile: string } = {
+  permissionProfile: "opendots",
   agentId: "ag_1",
   generation: 1,
   cwd: "/w",
@@ -148,7 +152,7 @@ describe("线程配置", () => {
 });
 
 describe("沙箱核对", () => {
-  const ws = expectedSandbox({ preset: "workspace_write", network: false });
+  const ws = expectedSandbox({ permissionProfile: "opendots", preset: "workspace_write", network: false });
 
   it("一致", () => {
     const c = checkSandbox(resp({ sandbox: { type: "workspaceWrite", writableRoots: [], networkAccess: false, excludeTmpdirEnvVar: false, excludeSlashTmp: false } }), ws);
@@ -177,7 +181,7 @@ describe("沙箱核对", () => {
   });
 
   it("带私有临时目录时核对 /tmp 是否确实只读（D-170）", () => {
-    const wt = expectedSandbox({ preset: "workspace_write", network: false, tmpDir: "/d/tmp/agents/ag_1" });
+    const wt = expectedSandbox({ permissionProfile: "opendots", preset: "workspace_write", network: false, tmpDir: "/d/tmp/agents/ag_1" });
     expect(wt.excludeSlashTmp).toBe(true);
     const sb = (excludeSlashTmp: boolean) => resp({ sandbox: { type: "workspaceWrite", writableRoots: [], networkAccess: false, excludeTmpdirEnvVar: false, excludeSlashTmp } });
     expect(checkSandbox(sb(true), wt).matches).toBe(true);
@@ -186,11 +190,11 @@ describe("沙箱核对", () => {
     expect(bad.message).toContain("/tmp 仍然可写");
     // 没给临时目录时不核对这一项。
     expect(checkSandbox(sb(false), ws).matches).toBe(true);
-    expect(expectedSandbox({ preset: "read_only", network: false, tmpDir: "/x" }).excludeSlashTmp).toBeNull();
+    expect(expectedSandbox({ permissionProfile: "opendots", preset: "read_only", network: false, tmpDir: "/x" }).excludeSlashTmp).toBeNull();
   });
 
   it("完全访问：dangerFullAccess，没有权限配置，不核对联网", () => {
-    const fa = expectedSandbox({ preset: "full_access", network: false });
+    const fa = expectedSandbox({ permissionProfile: "opendots", preset: "full_access", network: false });
     expect(checkSandbox(resp({ sandbox: { type: "dangerFullAccess" }, approvalPolicy: "never", activePermissionProfile: null }), fa).matches).toBe(true);
     expect(checkSandbox(resp({ sandbox: { type: "readOnly", networkAccess: false }, approvalPolicy: "never", activePermissionProfile: null }), fa).matches).toBe(false);
   });
@@ -201,5 +205,83 @@ describe("app-server 参数", () => {
     expect(appServerArgs("linux", "mxc")).toEqual(["app-server"]);
     expect(appServerArgs("win32", null)).toEqual(["app-server"]);
     expect(appServerArgs("win32", "elevated")).toEqual(["app-server", "-c", 'windows.sandbox="elevated"']);
+  });
+});
+
+describe("权限配置名（m7-spec 8.4：项目层的 .codex/config.toml 不能往我们的权限配置里加可写目录）", () => {
+  const { permissionProfile: _ignored, ...noName } = INPUT;
+  it("不给名字时每次现生成一个猜不到的：opendots_ 加 32 位十六进制，config 里的键和 default_permissions 一致", () => {
+    const a = buildThreadStartParams(noName).config as Record<string, any>;
+    const b = buildThreadStartParams(noName).config as Record<string, any>;
+    expect(a.default_permissions).toMatch(/^opendots_[0-9a-f]{32}$/);
+    expect(Object.keys(a.permissions)).toEqual([a.default_permissions]);
+    expect(b.default_permissions).not.toBe(a.default_permissions);
+    // 以前的固定名字不再出现：项目里写 [permissions.opendots] 合并不到我们用的那份上
+    expect(a.permissions.opendots).toBeUndefined();
+    expect(newPermissionProfileName()).not.toBe(newPermissionProfileName());
+    expect(newPermissionProfileName("opendots_check_")).toMatch(/^opendots_check_[0-9a-f]{32}$/);
+  });
+
+  it("给了名字（驱动每个会话生成一次）：开线程和恢复都用它，核对也按它", () => {
+    const start = buildThreadStartParams({ ...INPUT, permissionProfile: "opendots_abc" }).config as Record<string, any>;
+    const resume = buildThreadResumeParams({ ...INPUT, permissionProfile: "opendots_abc" }, "th").config as Record<string, any>;
+    expect(start.default_permissions).toBe("opendots_abc");
+    expect(resume.default_permissions).toBe("opendots_abc");
+    const ex = expectedSandbox({ permissionProfile: "opendots_abc", preset: "workspace_write", network: true });
+    const r = resp({ sandbox: { type: "workspaceWrite", writableRoots: [], networkAccess: true, excludeSlashTmp: false, excludeTmpdirEnvVar: false }, activePermissionProfile: { id: "opendots_abc", extends: ":workspace" } });
+    expect(checkSandbox(r, ex).matches).toBe(true);
+    // Codex 用的是项目里那份同名但不是我们的配置（名字对不上）：核对不过
+    expect(checkSandbox({ ...r, activePermissionProfile: { id: "opendots", extends: ":workspace" } }, ex).matches).toBe(false);
+  });
+
+  it("核对要用的预期没有名字时直接报错，完全访问不用名字", () => {
+    expect(() => expectedSandbox({ preset: "workspace_write", network: false })).toThrow(/权限配置名/);
+    expect(() => expectedSandbox({ preset: "read_only", network: false })).toThrow(/权限配置名/);
+    expect(expectedSandbox({ preset: "full_access", network: false }).permissionProfile).toBeNull();
+  });
+});
+
+describe("拒绝读取和工作目录、可写目录冲突（m7-spec 8.4，不悄悄去掉）", () => {
+  it("只读：等于或者包含工作目录的报错，点名条目，不下发权限配置；在里面的、兄弟目录不算", () => {
+    const input = { ...INPUT, preset: "read_only" as const, cwd: "/w", denyRead: ["/home/u/.ssh", "/w/secret", "/wx"] };
+    expect(denyReadConflicts(input)).toEqual([]);
+    expect(Object.keys((buildThreadStartParams(input).config as Record<string, any>).permissions.opendots.filesystem)).toEqual(["/home/u/.ssh", "/w/secret", "/wx"]);
+    const bad = { ...input, denyRead: [...input.denyRead, "/w", "/"] };
+    expect(denyReadConflicts(bad).map((c) => c.entry)).toEqual(["/w", "/"]);
+    expect(denyReadConflictProblem(bad)).toMatch(/拒绝读取的 \/w 就是只读的工作目录 \/w.*拒绝读取的 \/ 包含了只读的工作目录 \/w/);
+    expect(() => buildThreadStartParams(bad)).toThrow(/拒绝读取的清单和工作目录冲突/);
+  });
+
+  it("工作目录在整个拒绝的凭据目录里面（比如 ~/.claude 用 git 管、开成项目），只读：报错，不是把凭据目录放开", () => {
+    const input = { ...INPUT, preset: "read_only" as const, cwd: "/home/u/.claude/proj", denyRead: ["/home/u/.claude", "/home/u/.ssh"] };
+    expect(denyReadConflicts(input)).toEqual([{ entry: "/home/u/.claude", root: "/home/u/.claude/proj", what: "工作目录", writable: false }]);
+    expect(() => buildThreadStartParams(input)).toThrow(/拒绝读取的 \/home\/u\/\.claude 包含了只读的工作目录/);
+    // 电脑任务的只读、ask 也一样
+    expect(denyReadConflicts({ ...input, preset: "ask" })).toHaveLength(1);
+    expect(denyReadConflicts({ ...input, executionKind: "host" })).toHaveLength(1);
+  });
+
+  it("工作区可写：可写目录严格在拒绝读取的目录里面照旧（X13 实测可写目录赢）；正好等于工作目录、临时目录的报错", () => {
+    const input = { ...INPUT, cwd: "/data/w", tmpDir: "/data/tmp/agents/ag_1", denyRead: ["/data", "/data/w/secret"] };
+    expect(denyReadConflicts(input)).toEqual([]);
+    expect(Object.keys((buildThreadStartParams(input).config as Record<string, any>).permissions.opendots.filesystem)).toEqual(["/data", "/data/w/secret", ":slash_tmp"]);
+    expect(denyReadConflicts({ ...input, denyRead: ["/data/w/"] })).toEqual([{ entry: "/data/w/", root: "/data/w", what: "工作目录", writable: true }]);
+    expect(() => buildThreadStartParams({ ...input, denyRead: ["/data/w"] })).toThrow(/拒绝读取的 \/data\/w 正好是可写的工作目录/);
+    expect(denyReadConflicts({ ...input, denyRead: ["/data/tmp/agents/ag_1"] })[0]!.what).toBe("临时目录");
+    // 没给临时目录时它不是可写目录
+    expect(denyReadConflicts({ ...input, tmpDir: null, denyRead: ["/data/tmp/agents/ag_1"] })).toEqual([]);
+    // 完全访问不下发权限配置，不算
+    expect(denyReadConflicts({ ...input, preset: "full_access", denyRead: ["/data/w"] })).toEqual([]);
+  });
+
+  it("电脑任务的可写：写入根（含输出目录）正好等于条目的报错，严格在里面的照旧", () => {
+    const host = { ...INPUT, executionKind: "host" as const, cwd: "/h/work", tmpDir: "/h/tmp", writeRoots: ["/h/work", "/h/out", "/h/tmp"], denyRead: ["/h"] };
+    expect(denyReadConflicts(host)).toEqual([]);
+    expect(denyReadConflicts({ ...host, denyRead: ["/h/out"] })).toEqual([{ entry: "/h/out", root: "/h/out", what: "写入根", writable: true }]);
+  });
+
+  it("名字以 .. 开头的子目录也算在里面；Windows 路径不分大小写", () => {
+    expect(denyReadConflicts({ preset: "read_only", cwd: "/a/..c/w", denyRead: ["/a", "/a/..c/w/x", "/b"] }).map((c) => c.entry)).toEqual(["/a"]);
+    expect(denyReadConflicts({ preset: "ask", cwd: "C:\\Users\\U\\w", denyRead: ["c:\\users\\u", "C:\\Users\\U\\.ssh"] }).map((c) => c.entry)).toEqual(["c:\\users\\u"]);
   });
 });

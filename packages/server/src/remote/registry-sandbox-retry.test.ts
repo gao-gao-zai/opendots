@@ -79,10 +79,11 @@ function world(probe: () => Promise<unknown>) {
   });
   const session: FakeSession = {
     isClosed: false,
-    request: async (op) => {
+    request: async (op, params) => {
       if (op === "sandbox.probe") return probe();
       // 拒绝读取清单要现列的目录：都是空的
       if (op === "fs.list") return { entries: [], truncated: false };
+      if (op === "fs.realpathBatch") return { paths: (params as { paths: string[] }).paths.map(() => null) };
       throw new Error(`假连接不支持 ${op}`);
     },
   };

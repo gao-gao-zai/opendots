@@ -830,7 +830,7 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
   // 拒绝读取清单加上外部程序的令牌文件目录（m5-spec 5.9，D 块的 denyReadWithClientTokens）。
   // 还在的旧数据目录（带 MOVED-TO.json）整个拒绝读取（m5-spec 10.5 第 8 点，E2）。
   const denyRead = () =>
-    denyReadWithClientTokens({ paths, home: hostHome, codexHome: codexHome(), env: hostEnv, platform, claudeConfigDirs: claudeConfigDirs(), extra: dataDirSvc.denyReadExtra() });
+    denyReadWithClientTokens({ paths, home: hostHome, codexHome: codexHome(), env: hostEnv, platform, claudeConfigDirs: claudeConfigDirs(), extra: dataDirSvc.denyReadExtra(), warn: (msg, meta) => logger.warn(msg, meta) });
 
   const supervisor = new AgentSupervisor(
     {

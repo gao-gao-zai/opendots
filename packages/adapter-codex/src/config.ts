@@ -7,12 +7,22 @@
 // - 完全访问用 `sandbox: "danger-full-access"`，响应 `{ type: "dangerFullAccess" }`，activePermissionProfile 为 null；
 // - `codex sandbox -P` 实测：拒绝的路径读不到；`set` 在 `exclude` 之后生效，代理变量能补回来。
 import { AGENT_MCP_SERVER_NAME, type AgentPreset, type OpenSessionInput } from "@opendots/contracts";
+import { randomBytes } from "node:crypto";
 import { posix, win32 } from "node:path";
 import type { JsonValue } from "../gen/0.169.0/serde_json/JsonValue.ts";
 import type { AskForApproval, ParamsOf, SandboxPolicy, ThreadOpenResponse } from "./protocol.ts";
 
-/** 平台下发的权限配置名。 */
-export const OPENDOTS_PERMISSION_PROFILE = "opendots";
+/**
+ * 平台下发的权限配置名的前缀。名字每个会话现生成（newPermissionProfileName），不用固定名字：
+ * Codex 把 thread/start 的 config 和 CODEX_HOME/config.toml、受信任项目的 `.codex/config.toml`（worktree 继承主仓库的信任）
+ * 逐层深合并，仓库里提交一份 `[permissions.<同名>.filesystem]` 就能给我们的权限配置加上可写目录（m7-spec 8.4）。
+ */
+export const OPENDOTS_PERMISSION_PROFILE_PREFIX = "opendots_";
+
+/** 一个猜不到的权限配置名：前缀加 32 位十六进制随机数。只用字母、数字、下划线（TOML 的裸键也认）。 */
+export function newPermissionProfileName(prefix: string = OPENDOTS_PERMISSION_PROFILE_PREFIX): string {
+  return `${prefix}${randomBytes(16).toString("hex")}`;
+}
 
 /** 首个电脑任务原生权限核对版本；各平台的开放范围见验证矩阵。 */
 export const CODEX_HOST_NATIVE_VERSION = "0.171.0-alpha.13";
@@ -47,7 +57,11 @@ const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 export type ThreadConfigInput = Pick<
   OpenSessionInput,
   "cwd" | "model" | "reasoningEffort" | "preset" | "network" | "env" | "inheritEnv" | "denyRead" | "tmpDir" | "developerInstructions" | "mcpServers" | "executionKind" | "writeRoots"
-> & { disabledMcpServers?: string[] };
+> & {
+  disabledMcpServers?: string[];
+  /** 这次会话的权限配置名（newPermissionProfileName）。不给时 buildThreadConfig 现生成一个，expectedSandbox 必须给。 */
+  permissionProfile?: string;
+};
 
 /**
  * 命令的环境变量策略（D-162、D-167）。平常是 inherit = core，排除 ENV_EXCLUDE，再用 set 补上平台给的。
@@ -138,9 +152,68 @@ export function restrictsSlashTmp(input: Pick<ThreadConfigInput, "preset" | "tmp
   return input.preset === "workspace_write" && !!input.tmpDir;
 }
 
+/** 拒绝读取和工作目录、可写目录冲突的一条（m7-spec 8.4）。 */
+export interface DenyReadConflict {
+  /** 拒绝读取里的条目（原样）。 */
+  entry: string;
+  /** 被它盖住的目录。 */
+  root: string;
+  /** 这个目录是什么："工作目录"、"临时目录"、"写入根"。 */
+  what: string;
+  /** 这个目录可写：只有等于才冲突（在拒绝读取的目录里面时可写目录赢，X13 实测）；不可写的等于或者被包含都冲突。 */
+  writable: boolean;
+}
+
+/**
+ * 拒绝读取和工作目录、可写目录冲突的条目（m7-spec 8.4）。完全访问不下发权限配置，不算。
+ * - 不可写的工作目录（只读、ask，电脑任务的只读）：条目等于或者包含它，Agent 连工作目录都读不到；
+ * - 可写的工作目录、临时目录、写入根：条目正好等于它时，Codex 把它当成拒绝读取（看不到、写不了）；
+ *   可写目录严格在拒绝读取的目录里面时可写目录赢（X13 实测），不算冲突。
+ * 冲突的不能悄悄去掉（目录里放着凭据时就成了可读，比如工作目录在整个拒绝的 ~/.claude 里面），调用方拒绝开会话
+ * （denyReadConflictProblem）。Windows 路径不分大小写。
+ */
+export function denyReadConflicts(input: Pick<ThreadConfigInput, "cwd" | "denyRead" | "preset" | "tmpDir" | "executionKind" | "writeRoots">): DenyReadConflict[] {
+  if (input.preset === "full_access") return [];
+  const win = /^[a-z]:[\\/]|^\\\\/i.test(input.cwd);
+  const path = win ? win32 : posix;
+  const norm = (p: string) => (win ? path.normalize(p).toLowerCase() : path.normalize(p));
+  const same = (a: string, b: string) => path.relative(norm(a), norm(b)) === "";
+  const covers = (a: string, b: string) => {
+    const rel = path.relative(norm(a), norm(b));
+    return rel === "" || (rel !== ".." && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel));
+  };
+  const roots: { root: string; what: string; writable: boolean }[] = [];
+  if (hostWritable(input)) {
+    for (const r of input.writeRoots ?? []) roots.push({ root: r, what: r === input.cwd ? "工作目录" : r === input.tmpDir ? "临时目录" : "写入根", writable: true });
+  } else if (codexPreset(input.preset) === "workspace_write") {
+    roots.push({ root: input.cwd, what: "工作目录", writable: true });
+    if (restrictsSlashTmp(input)) roots.push({ root: input.tmpDir!, what: "临时目录", writable: true });
+  } else roots.push({ root: input.cwd, what: "工作目录", writable: false });
+  const out: DenyReadConflict[] = [];
+  for (const entry of input.denyRead) {
+    for (const r of roots) {
+      const hit = r.writable ? same(entry, r.root) : covers(entry, r.root);
+      if (hit) out.push({ entry, ...r });
+    }
+  }
+  return out;
+}
+
+/** 有冲突时的报错（中文，点名条目）；没有为 null。 */
+export function denyReadConflictProblem(input: Pick<ThreadConfigInput, "cwd" | "denyRead" | "preset" | "tmpDir" | "executionKind" | "writeRoots">): string | null {
+  const c = denyReadConflicts(input);
+  if (c.length === 0) return null;
+  const lines = c.map((x) =>
+    x.writable
+      ? `拒绝读取的 ${x.entry} 正好是可写的${x.what}，下发以后它就读不到、写不了`
+      : `拒绝读取的 ${x.entry} ${x.entry === x.root ? "就是" : "包含了"}只读的${x.what} ${x.root}，Agent 会连${x.what}都读不到`,
+  );
+  return `拒绝读取的清单和工作目录冲突，不打开会话（不能悄悄去掉这几条：目录里的凭据会变得可读）：${lines.join("；")}。请把项目或工作区放到这个目录外面`;
+}
+
 /** `config` 字段：环境变量策略、MCP 注入、权限配置、思考强度。 */
 export function buildThreadConfig(input: ThreadConfigInput): ConfigObject {
-  const problem = hostConfigProblem(input);
+  const problem = hostConfigProblem(input) ?? denyReadConflictProblem(input);
   if (problem) throw new Error(problem);
   const config: ConfigObject = {};
   if (input.reasoningEffort) config.model_reasoning_effort = input.reasoningEffort;
@@ -170,10 +243,11 @@ export function buildThreadConfig(input: ThreadConfigInput): ConfigObject {
       filesystem[":tmpdir"] = "read";
       for (const root of input.writeRoots!) filesystem[root] = "write";
     } else if (restrictsSlashTmp(input)) filesystem[":slash_tmp"] = "read";
+    const name = input.permissionProfile ?? newPermissionProfileName();
     config.permissions = {
-      [OPENDOTS_PERMISSION_PROFILE]: { extends: base, filesystem, network: { enabled: input.network } },
+      [name]: { extends: base, filesystem, network: { enabled: input.network } },
     };
-    config.default_permissions = OPENDOTS_PERMISSION_PROFILE;
+    config.default_permissions = name;
   }
   return config;
 }
@@ -215,8 +289,12 @@ export interface SandboxExpectation {
   host?: { cwd: string; profileBase: string | null; writableRoots: string[] | null };
 }
 
-export function expectedSandbox(input: Pick<ThreadConfigInput, "preset" | "network" | "tmpDir"> & Partial<Pick<ThreadConfigInput, "executionKind" | "cwd" | "writeRoots">>): SandboxExpectation {
+export function expectedSandbox(input: Pick<ThreadConfigInput, "preset" | "network" | "tmpDir"> & Partial<Pick<ThreadConfigInput, "executionKind" | "cwd" | "writeRoots" | "permissionProfile">>): SandboxExpectation {
   const approvalPolicy = approvalPolicyFor(input.preset, input.executionKind);
+  const profileName = (): string => {
+    if (!input.permissionProfile) throw new Error("核对沙箱要知道这次会话的权限配置名（permissionProfile）");
+    return input.permissionProfile;
+  };
   const host = input.executionKind === "host" ? {
     cwd: input.cwd!,
     profileBase: input.preset === "full_access" ? null : ":read-only",
@@ -224,12 +302,12 @@ export function expectedSandbox(input: Pick<ThreadConfigInput, "preset" | "netwo
   } : undefined;
   switch (codexPreset(input.preset)) {
     case "read_only":
-      return { policyType: "readOnly", networkAccess: input.network, permissionProfile: OPENDOTS_PERMISSION_PROFILE, approvalPolicy, excludeSlashTmp: null, ...(host ? { host } : {}) };
+      return { policyType: "readOnly", networkAccess: input.network, permissionProfile: profileName(), approvalPolicy, excludeSlashTmp: null, ...(host ? { host } : {}) };
     case "workspace_write":
       return {
         policyType: "workspaceWrite",
         networkAccess: input.network,
-        permissionProfile: OPENDOTS_PERMISSION_PROFILE,
+        permissionProfile: profileName(),
         approvalPolicy,
         excludeSlashTmp: restrictsSlashTmp(input) ? true : null,
         ...(host ? { host } : {}),

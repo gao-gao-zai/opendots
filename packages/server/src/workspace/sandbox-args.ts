@@ -1,11 +1,68 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// `codex sandbox` 的命令行（m1-spec 6.4，D-133、D-166、D-167、D-170）：纯函数，不碰文件、进程。
+// `codex sandbox` 的命令行（m1-spec 6.4，D-133、D-166、D-167、D-170）：不碰文件、进程（权限配置名用随机数现生成）。
 // 本机的项目检查（sandbox.ts）和服务器上助手的沙箱探测（m7-spec 8.3，remote-helper 的 platform/sandbox.ts）共用这一份，
 // 两边的权限配置、环境策略逐字相同。
 
+import { randomBytes } from "node:crypto";
+import { posix, win32 } from "node:path";
+
 export type SandboxPreset = "read_only" | "workspace_write";
 
-export const SANDBOX_PROFILE = "opendots_check";
+/**
+ * 检查用的权限配置名的前缀。名字每次现生成（newSandboxProfileName），不用固定名字（m7-spec 8.4）：`codex sandbox -C <worktree>`
+ * 照样读受信任项目的 `.codex/config.toml`，和 `-c` 逐层深合并，仓库里一份 `[permissions.<同名>.filesystem]` 就能加上可写目录。
+ */
+export const SANDBOX_PROFILE_PREFIX = "opendots_check_";
+
+/** 猜不到的检查用权限配置名：前缀加 32 位十六进制随机数。 */
+export function newSandboxProfileName(): string {
+  return `${SANDBOX_PROFILE_PREFIX}${randomBytes(16).toString("hex")}`;
+}
+
+/**
+ * 拒绝读取和检查的工作目录、私有临时目录冲突的条目（m7-spec 8.4，和 adapter-codex 的 denyReadConflicts 同一条规则）：
+ * - 只读：条目等于或者包含工作目录，检查连工作目录都读不到；
+ * - 工作区可写：条目正好等于工作目录、临时目录（tmpDir）时它们变成拒绝读取；严格在拒绝读取的目录里面时可写目录赢（X13 实测），不算。
+ * 冲突的不能悄悄去掉（目录里放着凭据时就成了可读），sandboxArgs 直接报错（SandboxDenyReadConflictError）。Windows 路径不分大小写。
+ */
+export function sandboxDenyReadConflicts(input: { cwd: string; preset: SandboxPreset; denyRead: readonly string[]; tmpDir?: string | null }): { entry: string; root: string; what: string; writable: boolean }[] {
+  const win = /^[a-z]:[\\/]|^\\\\/i.test(input.cwd);
+  const path = win ? win32 : posix;
+  const norm = (p: string) => (win ? path.normalize(p).toLowerCase() : path.normalize(p));
+  const rel = (a: string, b: string) => path.relative(norm(a), norm(b));
+  const covers = (a: string, b: string) => {
+    const r = rel(a, b);
+    return r === "" || (r !== ".." && !r.startsWith(`..${path.sep}`) && !path.isAbsolute(r));
+  };
+  const writable = input.preset === "workspace_write";
+  const roots = [{ root: input.cwd, what: "工作目录" }, ...(writable && input.tmpDir ? [{ root: input.tmpDir, what: "临时目录" }] : [])];
+  const out: { entry: string; root: string; what: string; writable: boolean }[] = [];
+  for (const entry of input.denyRead) {
+    for (const r of roots) if (writable ? rel(entry, r.root) === "" : covers(entry, r.root)) out.push({ entry, ...r, writable });
+  }
+  return out;
+}
+
+/** 拒绝读取和检查的工作目录冲突：不跑（检查记失败，见 checks.ts）。 */
+export class SandboxDenyReadConflictError extends Error {
+  readonly conflicts: readonly { entry: string; root: string; what: string; writable: boolean }[];
+  constructor(conflicts: readonly { entry: string; root: string; what: string; writable: boolean }[]) {
+    const lines = conflicts.map((x) =>
+      x.writable
+        ? `拒绝读取的 ${x.entry} 正好是可写的${x.what}，下发以后它就读不到、写不了`
+        : `拒绝读取的 ${x.entry} ${x.entry === x.root ? "就是" : "包含了"}只读的${x.what} ${x.root}，命令会连${x.what}都读不到`,
+    );
+    super(`拒绝读取的清单和工作目录冲突，没有在沙箱里跑（不能悄悄去掉这几条：目录里的凭据会变得可读）：${lines.join("；")}。请把项目或工作区放到这个目录外面`);
+    this.name = "SandboxDenyReadConflictError";
+    this.conflicts = conflicts;
+  }
+}
+
+/** 有冲突就抛 SandboxDenyReadConflictError。 */
+export function assertNoSandboxDenyReadConflict(input: { cwd: string; preset: SandboxPreset; denyRead: readonly string[]; tmpDir?: string | null }): void {
+  const c = sandboxDenyReadConflicts(input);
+  if (c.length > 0) throw new SandboxDenyReadConflictError(c);
+}
 
 /** TOML 基本字符串（JSON 的转义规则是它的子集）。 */
 export function tomlString(s: string): string {
@@ -47,6 +104,10 @@ export interface SandboxArgsInput {
   platform?: NodeJS.Platform;
   /** /tmp 改为只读（D-170）。 */
   restrictSlashTmp?: boolean;
+  /** 权限配置名；不给每次现生成（newSandboxProfileName）。 */
+  profile?: string;
+  /** 私有临时目录（作为 TMPDIR，可写）：只用来核对拒绝读取有没有正好等于它（sandboxDenyReadConflicts）。 */
+  tmpDir?: string | null;
 }
 
 /**
@@ -75,18 +136,22 @@ export function shellFor(platform: NodeJS.Platform, commandLine: string): string
 
 export function sandboxArgs(input: SandboxArgsInput): string[] {
   const c = (kv: string) => ["-c", kv];
+  const profile = input.profile ?? newSandboxProfileName();
+  if (!/^[A-Za-z0-9_]+$/.test(profile)) throw new Error(`权限配置名只能有字母、数字、下划线：${profile}`);
+  assertNoSandboxDenyReadConflict(input);
+  const denyRead = input.denyRead;
   return [
     "sandbox",
     "-C",
     input.cwd,
-    ...c(`permissions.${SANDBOX_PROFILE}=${permissionProfileToml(input.preset, input.network, input.denyRead, input.restrictSlashTmp ?? false)}`),
+    ...c(`permissions.${profile}=${permissionProfileToml(input.preset, input.network, denyRead, input.restrictSlashTmp ?? false)}`),
     ...c(`shell_environment_policy.inherit="core"`),
     ...c(`shell_environment_policy.ignore_default_excludes=false`),
     ...c(`shell_environment_policy.exclude=[${SANDBOX_ENV_EXCLUDE.map(tomlString).join(", ")}]`),
     ...(input.env && Object.keys(input.env).length > 0 ? c(`shell_environment_policy.set=${tomlInlineTable(input.env)}`) : []),
     ...(input.extraConfig ?? []).flatMap(c),
     "-P",
-    SANDBOX_PROFILE,
+    profile,
     "--",
     ...shellFor(input.platform ?? process.platform, input.commandLine),
   ];

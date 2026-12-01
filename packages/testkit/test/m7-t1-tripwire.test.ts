@@ -320,7 +320,8 @@ describe("12.4 第 4 条的四个调用点", () => {
       expect(input).toMatchObject({ executionKind: "host", cwd: paths.cwd, writeRoots: [paths.cwd, paths.outputDir, paths.tmpDir], tmpDir: paths.tmpDir });
       expect(input.developerInstructions).toContain(JSON.stringify("/opt/node22/bin/node"));
       expect(input.developerInstructions).not.toContain(JSON.stringify(process.execPath));
-      expect(input.denyRead.every((p) => p.startsWith(`${w.remote.home}/`))).toBe(true);
+      // 本机的路径一条都没有：除了服务器 home 下的，只有服务器上现有的控制套接字（m7-spec 8.4，假服务器就是这台机器）
+      expect(input.denyRead.filter((p) => !p.startsWith(`${w.remote.home}/`)).every((p) => /^\/(run|var|tmp)\//.test(p))).toBe(true);
       // 本机的数据目录下没建电脑任务目录，也没建私有临时目录
       expect(realFs().existsSync(join(dataDir, "host-work"))).toBe(false);
       expect(realFs().existsSync(join(dataDir, "tmp"))).toBe(false);
@@ -467,8 +468,10 @@ describe.skipIf(process.platform === "win32")("四个调用点里 P1 的两条",
       const session = (machineId: string) =>
         ({
           isClosed: false,
-          request: async (op: string, params: { path: string }) => {
+          request: async (op: string, params: { path: string; paths?: string[] }) => {
             if (op === "fs.mkdirp") mkdirs.push({ machineId, dir: params.path });
+            // 拒绝读取清单解析符号链接（m7-spec 8.4）：假服务器上什么都解析不了
+            if (op === "fs.realpathBatch") return { paths: (params.paths ?? []).map(() => null) };
             if (op === "fs.list") {
               listed.push(params.path);
               return { entries: [], truncated: false };

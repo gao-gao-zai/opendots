@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Codex 驱动（m1-spec 4.2、4.4）：每个 Agent 一个 `codex app-server` 进程（D-131），由平台的进程管理器启动。
 import { CODEX_CAPABILITIES, type AgentDriver, type AgentSession, type DriverProbe, type OpenSessionInput, type ProcessManager, type SpawnMachine } from "@opendots/contracts";
-import { appServerArgs, buildThreadResumeParams, buildThreadStartParams, checkSandbox, expectedSandbox, hostConfigProblem, isOfflineHost, restrictsSlashTmp, supportsHostWorkspaceWrite, type ThreadConfigInput } from "./config.ts";
+import { appServerArgs, buildThreadResumeParams, buildThreadStartParams, checkSandbox, denyReadConflictProblem, expectedSandbox, hostConfigProblem, isOfflineHost, newPermissionProfileName, restrictsSlashTmp, supportsHostWorkspaceWrite, type ThreadConfigInput } from "./config.ts";
 import { detectCodexCostSource } from "./cost-source.ts";
 import { RpcClosedError } from "./jsonrpc.ts";
 import { errorMessage, silentAdapterLogger, type AdapterLogger } from "./logger.ts";
@@ -50,6 +50,8 @@ export interface CodexDriverDeps {
   trackSpend?: boolean;
   /** account/read 的超时，默认 10 秒（cost-source.ts）。 */
   accountReadTimeoutMs?: number;
+  /** 每次开会话时生成权限配置名（默认 newPermissionProfileName，猜不到的随机名）。回放测试给固定的名字。 */
+  permissionProfileName?: () => string;
 }
 
 /** 打开会话失败（进程起不来、initialize 或 thread/start 出错、超时）。 */
@@ -80,8 +82,11 @@ export function createCodexDriver(deps: CodexDriverDeps): AgentDriver {
   const timers = deps.timers ?? { setTimeout, clearTimeout };
   const openTimeoutMs = deps.openTimeoutMs ?? 120_000;
 
-  async function openSession(input: OpenSessionInput): Promise<AgentSession> {
-    const problem = hostConfigProblem(input);
+  async function openSession(opened: OpenSessionInput): Promise<AgentSession> {
+    // 每个会话一个猜不到的权限配置名（m7-spec 8.4）：仓库里的 .codex/config.toml 不能往我们的权限配置里加可写目录。
+    const input: OpenSessionInput & Pick<ThreadConfigInput, "permissionProfile"> = { ...opened, permissionProfile: (deps.permissionProfileName ?? newPermissionProfileName)() };
+    // 拒绝读取盖住工作目录、可写目录的（m7-spec 8.4）：不悄悄去掉，起进程之前就报错，走打开失败的路
+    const problem = hostConfigProblem(input) ?? denyReadConflictProblem(input);
     if (problem) throw new CodexOpenError(problem, "");
     const windowsSandbox = resolveDep(deps.windowsSandbox);
     if (input.executionKind === "host" && input.preset === "workspace_write" && deps.platform !== "linux" && !(deps.platform === "win32" && windowsSandbox === "mxc")) {

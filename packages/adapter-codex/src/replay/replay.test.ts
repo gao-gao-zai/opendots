@@ -138,6 +138,7 @@ async function open(name: string, chunking: Chunking, input: OpenSessionInput = 
     windowsSandbox: null,
     baseEnv: { PATH: "/usr/bin:/bin", HOME: "/home/u" },
     logger,
+    permissionProfileName: () => "opendots",
     timers: neverTimers,
   });
   let session: CodexSession;
