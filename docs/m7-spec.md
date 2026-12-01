@@ -674,6 +674,8 @@ Agent 归档时，本机发 `fs.removeManaged` 删它在服务器上的私有临
   - 拒绝读取清单里放一个诱饵文件，读不到；
   - 断网档位连不上外网；
   - 用服务器上的 codex 和 node 跑。
+- 探测用的拒绝读取清单和 Agent、项目检查是同一份（8.4），也先由助手把符号链接解析成真实路径。没解析之前，清单里有一条是符号链接（`~/.ssh` 这类常是 stow 的链接）bubblewrap 就起不来，整台机器被误判成"没有沙箱"、只剩完全访问（2026-12-02 实测发现，已修）。
+- 探测和项目检查的权限配置名每次现生成（`opendots_check_<32 位随机十六进制>`，8.4"权限配置名"）。
 - 结果存进机器的 `facts.sandbox`：`ok` / `unavailable{reason}`。
 - **没过**（没有 bubblewrap、内核不支持之类，第 16 节 X6）：
   - 这台机器的 Codex 条目只给"完全访问"档位，另两档在派活时拒绝；
@@ -703,6 +705,33 @@ Agent 归档时，本机发 `fs.removeManaged` 删它在服务器上的私有临
 - Windows 那几条（`%APPDATA%` 等）不列。
 - 清单只管服务器沙箱里的 Codex Agent 和项目检查。Claude 没有系统沙箱，读得到自己的配置目录，这一点和本机一样。
 - X13 顺带测这几条在服务器沙箱里确实读不到。
+
+**控制套接字**（2026-12-02 加；本机 Linux 的清单 S/runtime/env.ts 也一样加，共用 S/runtime/deny-read-extra.ts）：
+
+- 为什么：断网的沙箱连 AF_UNIX 套接字都建不了（EPERM）；**联网的沙箱放开了 AF_UNIX**。沙箱里的命令能连上以沙箱外身份干活的服务，让它们在沙箱外跑命令，比如 `systemd-run --pipe cat <拒绝读取的文件>`、连 Docker 起特权容器，拒绝读取整个失效。服务器上联网的工作区 Agent、电脑任务，本机 Linux 上联网的 Codex Agent 都受影响（2026-12-02 实测发现）。
+- 加进拒绝读取的（只加当时存在的，换成真实路径）：
+  - D-Bus 系统总线 `/run/dbus/system_bus_socket`（和 `/var/run/` 下的同一个）、systemd 的 `/run/systemd/private`；
+  - `/run/systemd/` 下现列的 `io.systemd.*` 套接字。整个 `/run/systemd` 不拒绝：`/etc/resolv.conf` 常链到它下面的 `resolve/`；
+  - 容器引擎：`/run/docker.sock`、`/run/containerd/containerd.sock`、`/run/podman/podman.sock`、LXD、Incus 的套接字，snapd 的 `/run/snapd.socket`、`/run/snapd-snap.socket`，整个 `/run/libvirt/`；
+  - 用户的运行目录 `/run/user/<uid>/`（用户的 systemd、会话总线、rootless 的 podman 和 docker、gpg-agent、keyring 的 ssh 代理都在里面）。uid 是 0 时整个 `/run/user/`（root 连得上别的用户的）。沙箱里的命令本来就拿不到 `XDG_RUNTIME_DIR`；
+  - `/tmp/.X11-unix/`、现列的 `/tmp/ssh-*/`（ssh-agent）。
+- 服务器上 uid 取 `facts.uid`，存不存在、`/run/systemd` 和 `/tmp` 里有什么经助手现列（`fs.list`、`fs.realpathBatch`），不碰本机的文件系统。`/run/systemd`、`/tmp` 列不出来的当没有，记警告；断线照样抛。
+- 拒绝的套接字在沙箱里换成权限 000 的空文件，connect 连不上；实测 `systemd-run`、`busctl` 报 "Failed to connect to bus: Permission denied"，git、node、npm、连本机端口的 curl 照常。
+- **剩余风险**：只挡这里列的。抽象套接字（不在文件系统上，比如 X11 的 `@/tmp/.X11-unix/X0`）挡不住；别的服务自己放的、不认识的套接字挡不住；会话开着时才冒出来的套接字要到下次开会话才拒绝。所以联网仍然是放宽，派联网的 Agent 时要当它能碰到这台机器上以你的身份在跑的服务。
+
+**符号链接**（2026-12-02 加，本机 Linux 也一样）：
+
+- bubblewrap 挂不上符号链接（"Can't mount tmpfs on /newroot/..."、"Can't create file at ..."），路径上有符号链接的也一样（`/var/run` → `/run`）。清单里有一条这样的，所有沙箱命令都起不来，沙箱探测也判成"没有沙箱"。
+- 现在清单里存在的条目都换成真实路径再下发：服务器上由助手的 `fs.realpathBatch` 解析，本机用 `realpathSync`。不存在的（含悬空的符号链接）照旧列，bubblewrap 对它们不挂东西。
+- 解析后是 `/`、或者等于、包含要保护的目录（服务器上是 home 和本实例目录，本机是 home 和数据目录）的，这一条去掉，记警告。拒绝了 Agent 就没法干活。
+- 只读的 Agent、只读的项目检查，清单里等于或者包含工作目录的条目也去掉（Agent 那条路记警告）。工作区可写时不去：可写目录在拒绝读取的目录里时可写目录赢（X13）。
+
+**权限配置名**（2026-12-02 改，本机也一样）：
+
+- 以前权限配置用固定的名字（Agent 的 `opendots`，项目检查和沙箱探测的 `opendots_check`）。Codex 把 thread/start 的 `config`（`codex sandbox` 的 `-c`）和 `CODEX_HOME/config.toml`、受信任项目的 `.codex/config.toml` 逐层深合并；worktree 继承主仓库的信任。仓库里提交一份 `[permissions.opendots.filesystem]`，写 `"<home>/.opendots-remote" = "write"`，沙箱里就能改助手 `bin/<版本>/helper.mjs`，逃出沙箱（2026-12-02 实测发现）。
+- 现在名字每次现生成：Agent 每开一次会话（含恢复）一个 `opendots_<32 位随机十六进制>`，开线程、恢复、核对 `activePermissionProfile` 都用它；项目检查、沙箱探测每次跑一个 `opendots_check_<32 位随机十六进制>`。仓库里的配置猜不到名字，合并不到我们这份上。
+- 实测：项目层定义 `":workspace"`、`":read-only"` 这类内置名字，Codex 直接报错（"reserved built-in profile prefix"），起不来，不会放宽；项目层设 `default_permissions`、`[sandbox_workspace_write]` 不影响我们指定的权限配置。
+- 剩余：受信任项目的 `.codex/config.toml` 还能配 MCP 服务、模型提供方等别的东西，信任了项目就等于信任了这份配置，这次没动。Dot 的 `opendots_dot` 没改：它的工作目录在 OpenDots 的数据目录里，不在项目下面。
 
 **临时目录：** 照 D-170，工作区可写的 Agent 用 `clients/<实例编号>/tmp/agents/<12 位哈希>/`。本机是 Windows 时 `agentTmpDir`（S/runtime/tmp.ts:17）返回 null 的那个例外，对远端不适用（看服务器平台，不看本机平台）。
 

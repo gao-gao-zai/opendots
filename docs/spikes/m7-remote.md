@@ -168,7 +168,7 @@
 **结论：**
 - OpenDots 现在拼的清单和可写目录不重叠：别的实例和本实例是兄弟目录，`runs/`、`instance.json`、`helper.*` 在 worktree 外面。所以规格担心的"谁覆盖谁"实际碰不到。
 - 真重叠时拒绝读取也盖得住，比如项目根工作区就在 home 下时的 `~/.ssh`。
-- 没发现拒绝读取悄悄不生效的情况。
+- ~~没发现拒绝读取悄悄不生效的情况。~~ 这句写错了：复核按 OpenDots 拼的配置另找出三个真问题（权限配置名固定、联网时的控制套接字、清单里的符号链接），见下面"复核找出的问题和修复"，已在 `b3a9ffb` 修掉。上面两张表只在"清单里没有符号链接、断网、项目里没有 `.codex/config.toml`"时成立。
 - 要留意的：
   - CC Switch 的目录还不在清单里。X10 核实位置后照 8.4 加上就行。
   - 清单在开会话时算。会话开着时新冒出来的实例目录、新的 `helper.*` 文件，要到下次开会话才拒绝。
@@ -205,7 +205,45 @@
   - 上表"工作区可写"两列，是用 0.169.0 的 `codex sandbox` 跑 OpenDots 拼的权限配置，只说明配置本身对。
   - app-server 那层（thread/start 回报的 `writableRoots`、`excludeTmpdirEnvVar`，`checkSandbox` 核对）要装上核对过的版本才能在服务器上测。
 - 断网电脑任务还关了 `web_search`、apps、plugins（配置和 app-server 参数里都有），`codex sandbox` 测不到，留到验收。
-- 小问题：说明里 Node 那段还写着"Windows 沙箱中的 PowerShell/CIM 可能受限"（supervisor.ts:58），服务器是 Linux。不影响用。
+- 小问题：说明里 Node 那段还写着"Windows 沙箱中的 PowerShell/CIM 可能受限"（supervisor.ts:58），服务器是 Linux。不影响用。已在 `b3a9ffb` 改成只在本机是 Windows 时写。
+- 上表"工作区可写"两列是 0.169.0 的 `codex sandbox` 跑出来的，**没走到生产那条路**（0.169.0 上 OpenDots 根本不会派这一档），只能当配置对的证据。
+
+## X13、X14 复核找出的问题和修复（2026-12-02，不调模型）
+
+上面两节的实测有三处不足，复核时另找出三个真问题，本机 Linux 和服务器都受影响。修在 `b3a9ffb`，规则写进 spec 8.3、8.4，实现记在 m7-impl-notes"2026-12-02 沙箱的三处修复"。
+
+**实测本身的不足：**
+- 实测用 root 跑的。root 的 `/run/user/` 下是所有用户的运行目录，非 root 的情况没测。
+- X14 的"工作区可写"档在 0.169.0 上走不到生产那条路（见 X14 结论）。
+- 有一步跑 `codex sandbox linux --help` 时没设临时的 CODEX_HOME，可能读过一次真的 `~/.codex`（`--help` 不写配置；当时核对过 `config.toml` 的哈希没变）。复核这一轮每次调 codex（含 `--help`）都设了临时 CODEX_HOME，没碰 `~/.codex`。
+
+**问题一：权限配置名固定（高）。**
+- Codex 把 `-c`（app-server 是 thread/start 的 `config`）、CODEX_HOME 的 `config.toml`、受信任项目的 `.codex/config.toml` 逐层深合并。
+- 修之前：项目里放 `[permissions.opendots.filesystem]`，写 `"<home>/.opendots-remote" = "write"`，按 OpenDots 拼的 Agent 配置在沙箱里**写得进**助手的 `bin/<版本>/helper.mjs`（改成了别的内容）。项目检查的 `[permissions.opendots_check]` 一样。
+- 项目层定义 `":workspace"`、`":read-only"`：Codex 报 "reserved built-in profile prefix"，起不来，不会放宽。项目层的 `default_permissions = "evil"`、`[sandbox_workspace_write] writable_roots` 对 `-P` 指定的配置没影响。
+- 沙箱里的 Agent 改不了 worktree 根下的 `.codex/config.toml`（受保护），但能建 `sub/.codex/`。
+- 修：Agent 每开一次会话一个 `opendots_<32 位随机十六进制>`，项目检查、沙箱探测每跑一次一个 `opendots_check_<32 位随机十六进制>`。
+- 复测（同一份项目配置，名字换成随机的）：Agent、项目检查、加 `default_permissions` 的变体，写助手都是 "Read-only file system"。
+
+**问题二：联网时 AF_UNIX 能连控制套接字（高）。**
+- 断网的沙箱建不了 AF_UNIX 套接字；联网的放开了。
+- 修之前（联网的工作区可写 Agent）：`systemd-run --pipe cat <拒绝读取的文件>` 打出了文件内容，`busctl --system list` 列得出总线，`/run/docker.sock`、`/var/run/docker.sock` 都回了版本。
+- 修：存在的控制套接字加进拒绝读取（spec 8.4"控制套接字"），本机和服务器共用一份候选。
+- 复测（本机那条清单、服务器那条清单各跑一次，服务器那条的 home 是假的）：`systemd-run`、`busctl` 都是 "Failed to connect to bus: Permission denied"，docker.sock 空回复；git、node、npm、写 worktree、连 127.0.0.1 的 TCP、curl 本机开的 http 服务都照常。项目检查那条（只读、工作区可写两档，联网）结果一样，工作目录照常读得到。
+
+**问题三：清单里的符号链接让 bubblewrap 起不来（中）。**
+- 修之前：清单里一条是指向目录的符号链接，报 "bwrap: Can't mount tmpfs on /newroot/..."；`/var/run/docker.sock`（`/var/run` 是 `/run` 的链接）报 "Can't create file at ..."。整个沙箱起不来，沙箱探测会判成"没有沙箱"。悬空的符号链接、路径上有链接但不存在的条目不出错。
+- 修：存在的条目换成真实路径（服务器上经助手新加的 `fs.realpathBatch`），解析后是 `/` 或盖住要保护的目录的去掉并记警告；只读时盖住工作目录的不下发。
+- 复测（假 home 里 `~/.ssh`、`~/.config/gh` 指到 home 外，`~/.aws` 指到 home 里的 dotfiles，`clients/` 下另一个实例是符号链接，`~/.gnupg` 悬空）：沙箱起得来，四个目标都 "Permission denied"。
+
+**剩余风险（没修，记下）：**
+- 抽象套接字、不认识的服务自己放的套接字挡不住；联网仍然是放宽。
+- 清单在开会话时算，会话开着时新冒出来的套接字、实例目录、`helper.*` 要到下次开会话才拒绝。
+- 受信任项目的 `.codex/config.toml` 还能配 MCP 服务、模型提供方。
+- `CODEX_HOME/config.toml` 不拒绝（和本机一致）；CC Switch 的目录等 X10。
+- 恢复时权限配置名会换，app-server 那层没实测（要起真线程），留到验收。
+- 0.169.0 拿不到电脑任务"工作区可写"档，本来如此。
+- macOS 本机的控制套接字、符号链接没处理（清单的这两项只在 Linux 上做）。
 
 ## 顺带看到的
 

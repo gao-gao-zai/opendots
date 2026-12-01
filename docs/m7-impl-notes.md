@@ -272,10 +272,31 @@
 - LIFE-7 和 GA 的 goneBeforeKnown 合在一起：助手报了没了、本机库里还没有记录的编号不发 `proc.forget`（等它落库再按没了处理），本机库里已经不是 running 的才让助手删。
 - 检测表里 GB 的登录两行分别跟在 codex、claude（EDGE-5 改过的那行）后面。
 
+## 2026-12-02 沙箱的三处修复
+
+X13、X14 实测之后另有人按 OpenDots 拼的配置复核（`codex sandbox`，不调模型），找出三个真问题，本机和服务器都受影响。修在 `b3a9ffb`，规则写在 spec 8.3、8.4，复测记在 docs/spikes/m7-remote.md。
+
+- 权限配置名固定（高）：仓库里的 `.codex/config.toml` 写 `[permissions.opendots.filesystem]` 就能给我们的权限配置加可写目录，改掉助手逃出沙箱。项目检查、沙箱探测的 `opendots_check` 同理。
+  - 改成每次现生成：Agent 每开一次会话一个（`newPermissionProfileName`，adapter-codex/src/config.ts；驱动生成一次，开线程、恢复、核对都用它，回放测试用 `permissionProfileName` 固定），检查和探测每跑一次一个（`sandboxArgs`，S/workspace/sandbox-args.ts）。
+  - Dot 的 `opendots_dot` 没改：工作目录在数据目录里，不在项目下面。
+- 联网时 AF_UNIX 能连控制套接字（高）：`systemd-run --pipe cat <拒绝读取的文件>` 在沙箱外跑，Docker 能起特权容器。
+  - 加进拒绝读取，只加存在的（S/runtime/deny-read-extra.ts 的 `controlSocketCandidates`，本机 env.ts、服务器 agent-env.ts 共用）。服务器上 uid 取事实，`/run/systemd`、`/tmp` 经助手现列。
+  - 抽象套接字、不认识的套接字挡不住，是剩余风险。网页上没有"联网也读不到拒绝读取的文件"这类说法，卡片文字没改。
+- 清单里的符号链接让 bubblewrap 起不来（中）：所有沙箱命令失败，探测判成"没有沙箱"。
+  - 存在的条目换成真实路径（`resolveDenyRead`）。服务器上经新加的助手操作 `fs.realpathBatch` 解析（一批一次往返，不存在的为 null），本机 `realpathSync`。
+  - 解析后是 `/`、或者盖住 home、数据目录（服务器上是本实例目录）的去掉并记警告。
+  - 只读的 Agent、只读的检查，盖住工作目录的条目不下发（`denyReadCoveringRoots`、`sandboxDenyReadCoveringCwd`，驱动记警告）。
+- 顺带：电脑任务说明里"Windows 沙箱中的 PowerShell/CIM 可能受限"只在本机是 Windows 时写（`developerInstructionsFor` 多了 `hostPlatform`，服务器上的一律按 Linux）。
+- 没改、只记下的：CC Switch 的目录等 X10；清单在开会话时算；`CODEX_HOME/config.toml` 不拒绝（和本机一致）；0.169 拿不到电脑任务"工作区可写"档（本来如此）。
+
 ## 还留着的
 
 - 装 SDK 的进度只有排队中、正在装，没有更细的。
 - 拒绝读取清单还没加 CC Switch 的目录（等 X10 核实位置）。
+- 联网的沙箱放开了 AF_UNIX：控制套接字只挡了 spec 8.4 列的那些，抽象套接字和不认识的套接字挡不住；会话开着时新冒出来的要到下次开会话才拒绝。
+- 权限配置名在恢复时会换（每开一次会话一个），app-server 那层没实测（不调模型就起不了真的 app-server 线程），验收时看一眼恢复照常。
+- 受信任项目的 `.codex/config.toml` 还能配 MCP 服务、模型提供方，这次只挡住了它改我们的权限配置。
+- macOS 本机的拒绝读取清单没加控制套接字、没解析符号链接（这两项只在 Linux 上做）。
 - 机器设置里没填代理时，服务器上联网的初始化命令（项目检查经 `codex sandbox`）里还没有代理变量（`remoteProxyEnv` 只给机器设置里的）。
 - 等旧连接登记一直等不到（总线卡住）时会一直退避重连，不会自己改成 ready；registry 记的"没了"编号 OpenDots 重启后就没了。
 - 网页没有在真浏览器里手工验过，只有 SSR 渲染测试。
@@ -290,7 +311,7 @@
 - X3、X8：Windows 本机的 ssh（Job 关闭即结束、管道 EOF、带空格的路径、窗口闪不闪），断网、杀 ssh、杀 OpenDots 后服务器多久清掉进程。
 - X5：非 root、没有 systemd 用户实例的服务器上进程组方式够不够，bubblewrap 子进程逃不逃得出。
 - X6：真 codex 的 app-server；用户命名空间受限时的探测结果。第 17 节第 13 条（没有沙箱只能完全访问）。
-- X13：`codex sandbox` 那层 2026-12-02 测过（docs/spikes/m7-remote.md）：拒绝读取都生效，重叠时拒绝读取赢。验收时在 app-server 上再看一眼 thread/start 回报的沙箱；CC Switch 的目录等 X10 核实后加进清单再测一次。
+- X13：`codex sandbox` 那层 2026-12-02 测过（docs/spikes/m7-remote.md）：拒绝读取都生效，重叠时拒绝读取赢。复核另找出三个真问题，已修（权限配置名、联网时的控制套接字、清单里的符号链接，见 spec 8.4 和下面"2026-12-02 沙箱的三处修复"）。验收时在 app-server 上再看一眼 thread/start 回报的沙箱（权限配置名是随机的、恢复时换了名字也照常）；CC Switch 的目录等 X10 核实后加进清单再测一次。
 - X7：Codex、Claude 连汇报 `/mcp` 时的 Host 头带不带端口、认不认 `NO_PROXY`；第 17 节第 14 条（转发只放 `/mcp`）。
 - X10：服务器 npm 装 SDK、SDK 找服务器的 claude、`settingSources: ["user"]` 下权限设置盖不盖得住、认证来源字段、CC Switch 的目录。核实后再决定"读服务器上的用户设置"要不要默认开。
 - X12：clone 用服务器的 git 凭据（https 的 credential helper、ssh 密钥），第 17 节第 4 条。
