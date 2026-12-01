@@ -289,11 +289,12 @@
 
 - X3、X8：Windows 本机的 ssh（Job 关闭即结束、管道 EOF、带空格的路径、窗口闪不闪），断网、杀 ssh、杀 OpenDots 后服务器多久清掉进程。
 - X5：非 root、没有 systemd 用户实例的服务器上进程组方式够不够，bubblewrap 子进程逃不逃得出。
-- X6、X13：真 codex 的沙箱和 app-server；拒绝读取和可写目录谁优先；用户命名空间受限时的探测结果。第 17 节第 13 条（没有沙箱只能完全访问）。
+- X6：真 codex 的 app-server；用户命名空间受限时的探测结果。第 17 节第 13 条（没有沙箱只能完全访问）。
+- X13：`codex sandbox` 那层 2026-12-02 测过（docs/spikes/m7-remote.md）：拒绝读取都生效，重叠时拒绝读取赢。验收时在 app-server 上再看一眼 thread/start 回报的沙箱；CC Switch 的目录等 X10 核实后加进清单再测一次。
 - X7：Codex、Claude 连汇报 `/mcp` 时的 Host 头带不带端口、认不认 `NO_PROXY`；第 17 节第 14 条（转发只放 `/mcp`）。
 - X10：服务器 npm 装 SDK、SDK 找服务器的 claude、`settingSources: ["user"]` 下权限设置盖不盖得住、认证来源字段、CC Switch 的目录。核实后再决定"读服务器上的用户设置"要不要默认开。
 - X12：clone 用服务器的 git 凭据（https 的 credential helper、ssh 密钥），第 17 节第 4 条。
-- X14：服务器上的电脑任务，完全访问和工作区可写两档，第 17 节第 12 条。
+- X14：`codex sandbox` 那层 2026-12-02 测过：目录、node 路径对，工作区可写只开 work、output、tmp，断网生效，完全访问没有沙箱。服务器上的 codex 0.169.0 拿不到"工作区可写"档（只认 0.171.0-alpha.13、0.172.0-alpha.2），验收这一档要先装核对过的版本。第 17 节第 12 条。
 - X11：建 worktree、检查点、合并、Dot 读的延迟。
 - 第 9 节代理：机器设置里填代理和用服务器自己的两种，Codex、clone 都要走到；联网 Agent 执行的命令里 `env | grep -i proxy` 看得到，`include_only` 在真 codex 上生效。
 - 本机 sshd 端到端（`OPENDOTS_E2E_SSHD=1`）在开发机上跑一遍。

@@ -125,6 +125,88 @@
   - 助手包要尽量小；
   - 连接要复用，每个操作新开连接要多 0.7 秒以上。这和规格"一台机器一条主连接"一致。
 
+## X13：拒绝读取和可写目录谁优先（2026-12-02，不调模型）
+
+**做法：**
+- 配置用 OpenDots 自己的函数拼：`remoteDenyRead`（S/remote/agent-env.ts）算拒绝读取清单，`buildThreadStartParams`（adapter-codex/src/config.ts）拼工作区可写、断网的 Codex Agent，私有临时目录用 `remoteAgentTmpDir`。
+- OpenDots 给 app-server 的是 thread/start 的 `config` 字段（`permissions.opendots` 加 `default_permissions`），不写 config.toml。这里把同一份 `config` 逐项换成 `codex sandbox -c ...`，加 `-P opendots`、`-C <worktree>`；app-server 环境里的 `TMPDIR` 照 `sessionEnv` 给。
+- Codex 0.169.0 原生支持拒绝读取：权限配置的 `filesystem` 里写 `"<绝对路径>" = "deny"`，OpenDots 就是这么写的（config.ts:167）。
+- 假的服务器 home 放在 `~/opendots-test/` 下，照 `~/.opendots-remote/clients/<实例>/` 摆：
+  - 本实例：worktree、`runs/`、`instance.json`、`helper.pid`、`helper.lock`、另一个 `helper.*`、`tmp/agents/`；
+  - 另一个实例：worktree 里放一个文件；
+  - 假的 Claude 配置目录、`~/.claude.json`、`.aws`、`.netrc`，CODEX_HOME 的 `sessions/` 和一个 `.sqlite`；
+  - 假的 CC Switch 目录 `~/.cc-switch/`：真位置没核实（X10），只用来看机制。
+  - 全是假内容。CODEX_HOME 指向假 home 下的 `.codex`，真的 `~/.codex` 没碰。
+
+**按 OpenDots 拼的配置跑：**
+
+| 项 | 结果 |
+| --- | --- |
+| (a) 写自己的 worktree | 能写；worktree 里的 `.git` 写不了 |
+| 私有临时目录 | 能写，命令里的 `TMPDIR` 就是它；`/tmp` 写不了 |
+| 本实例目录的别处、别的实例、home、CODEX_HOME | 写不了 |
+| (b) 别的实例的 worktree | 文件读不到，目录列不了（Permission denied）；在自己 worktree 里放个符号链接指过去也读不到 |
+| `clients/` 这一层 | 能列，看得到别的实例的编号（只是名字） |
+| (d) Claude 配置目录（整个）、`~/.claude.json` | 读不到 |
+| (d) CC Switch 的目录 | 清单里现在没有它（等 X10），**读得到**；把占位路径加进清单后读不到，机制没问题 |
+| (e) 本实例的 `runs/`、`instance.json`、`helper.pid`、`helper.lock`、现列出来的别的 `helper.*` | 读不到 |
+| `.aws`、`.netrc`、CODEX_HOME 的 `sessions/`、`.sqlite` | 读不到 |
+| 不在清单里的普通文件（对照） | 读得到 |
+| 断网时连本机 127.0.0.1 上开的端口 | 连不上（EPERM），监听端没收到连接 |
+
+**(c) 两者重叠时谁赢（自己造的情况）：**
+
+| 情况 | 结果 |
+| --- | --- |
+| 拒绝读取的目录在可写目录里（worktree 下的一个目录加进清单） | 拒绝读取赢：读不到、列不了、往里写也不行；旁边照常能写 |
+| 同上，但这个路径还不存在 | 建不了；去读会读到一个空文件（Codex 挂的占位），真盘上没留东西 |
+| 可写目录在拒绝读取的目录里（把 `clients/<本实例>/worktrees` 加进清单，cwd 还是下面的 worktree） | 可写目录本身赢：能读能写。拒绝的那层列不了，同级别的 worktree、别的项目都看不到（No such file） |
+| 拒绝读取的路径不存在、也不在可写目录里（假 home 没有 `.ssh`） | 不挂东西，照常"不存在" |
+
+- 沙箱里 `stat` 看到：拒绝的文件换成了权限 000 的空文件，拒绝的目录换成了权限 000 的空目录。进程带 `NoNewPrivs`，开着 seccomp。
+
+**结论：**
+- OpenDots 现在拼的清单和可写目录不重叠：别的实例和本实例是兄弟目录，`runs/`、`instance.json`、`helper.*` 在 worktree 外面。所以规格担心的"谁覆盖谁"实际碰不到。
+- 真重叠时拒绝读取也盖得住，比如项目根工作区就在 home 下时的 `~/.ssh`。
+- 没发现拒绝读取悄悄不生效的情况。
+- 要留意的：
+  - CC Switch 的目录还不在清单里。X10 核实位置后照 8.4 加上就行。
+  - 清单在开会话时算。会话开着时新冒出来的实例目录、新的 `helper.*` 文件，要到下次开会话才拒绝。
+  - `/dev/shm` 能写，但那是沙箱自己的 tmpfs，真盘上没有。
+- 这一轮只测了 `codex sandbox`。app-server 那层（thread/start 回报的沙箱）留到验收。
+
+## X14：服务器上的电脑任务（2026-12-02，不调模型）
+
+**做法：** 同 X13。
+- 目录用 `hostEnvironmentPaths(remoteInstanceDir(...), <Agent>, 1, posix)` 算。
+- `buildThreadStartParams`（`executionKind: "host"`，写入根是 work、output、tmp）拼三档，拒绝读取清单同 X13。
+- 工作区可写档的 `TMPDIR` 是 `env-N/tmp`。完全访问没有权限配置，app-server 用的是 `sandbox: "danger-full-access"`，这里用 `-P :danger-full-access` 代替。
+- 网络：脚本自己在 127.0.0.1 开一个端口，沙箱里用 node 去连。
+
+| 项 | 结果 |
+| --- | --- |
+| 工作文件目录 | `clients/<实例>/host-work/<12 位哈希>/env-1/{work,output,tmp}`，加 `owner.json`，和 11.2 一致 |
+| node 路径 | 说明里写的是服务器探测到的 Node（`facts.programs.node.path`，这台是 `/usr/bin/node`），不是本机的 `process.execPath`（supervisor.ts:396、host-env.ts:94）。三档沙箱里都能跑它，`statfsSync` 能用 |
+
+| | 工作区可写，断网 | 工作区可写，联网 | 只读，断网 | 完全访问 |
+| --- | --- | --- | --- | --- |
+| 写 `work/`、`output/`、`tmp/` | 能 | 能 | 不能 | 能 |
+| 写 `env-N/` 本身、`owner.json`、`host-work/<哈希>/` | 不能 | 不能 | 不能 | 没单测（什么都能写） |
+| 写本实例的 `tmp/`、工作区 worktree、`/tmp`、home | 不能 | 不能 | 不能 | 能（试了 home、别的实例的 worktree） |
+| 命令里的 `TMPDIR` | `env-N/tmp` | `env-N/tmp` | 没设 | 没设 |
+| 拒绝读取（别的实例、Claude 配置、`runs/`、`instance.json`、`.aws`、CODEX_HOME 的 `sessions/`） | 读不到 | 读不到 | 读不到 | **全读得到** |
+| 连 127.0.0.1 上的端口 | 连不上（EPERM） | 连得上 | 连不上 | 连得上 |
+
+**结论：**
+- 工作区可写档只开 `work/`、`output/`、`tmp/`，拒绝读取照样生效；断网时连本机回环都连不上。
+- 完全访问就是没有沙箱：拒绝读取不生效，别的实例的 worktree、助手的 `runs/`、服务器上的 Claude 配置都读得到。和 8.3 卡片上写的风险一致。
+- **这台服务器的 codex 0.169.0 拿不到"工作区可写"的电脑任务档位。**
+  - `supportsHostWorkspaceWrite`（adapter-codex/src/config.ts:18-28）只认核对过的 0.171.0-alpha.13、0.172.0-alpha.2，0.169.0 只给只读和完全访问。
+  - 上表"工作区可写"两列，是用 0.169.0 的 `codex sandbox` 跑 OpenDots 拼的权限配置，只说明配置本身对。
+  - app-server 那层（thread/start 回报的 `writableRoots`、`excludeTmpdirEnvVar`，`checkSandbox` 核对）要装上核对过的版本才能在服务器上测。
+- 断网电脑任务还关了 `web_search`、apps、plugins（配置和 app-server 参数里都有），`codex sandbox` 测不到，留到验收。
+- 小问题：说明里 Node 那段还写着"Windows 沙箱中的 PowerShell/CIM 可能受限"（supervisor.ts:58），服务器是 Linux。不影响用。
+
 ## 顺带看到的
 
 - sshd 日志另有其他客户端的远程转发冲突，与本次验证无关。
@@ -137,5 +219,5 @@
 | X7 Codex、Claude 连 `/mcp` 时发的 Host 头，认不认 `NO_PROXY` | 要先有转发端口（R1 块）和装好的 claude |
 | X10 Claude：服务器 npm 装 SDK、`settingSources` | 服务器上还没装 claude |
 | X12 clone 用服务器的 git 凭据 | 要一个能 clone 的仓库地址 |
-| X13 拒绝读取和可写目录谁优先、X14 电脑任务两个档位 | 要 OpenDots 拼出来的 Codex 配置（A1、O1 块），实现时在真服务器上补测 |
+| X13、X14 的 app-server 那层（thread/start 回报的沙箱、断网电脑任务关掉的工具） | `codex sandbox` 那层已测（见上）。app-server 要到验收真派活时看；电脑任务"工作区可写"档要服务器装核对过的 codex（0.171.0-alpha.13 或 0.172.0-alpha.2） |
 | Linux 本机连服务器的情况 | 你定经 ssh 连自己（127.0.0.1），要你先给这台机器配一把连自己的密钥 |
