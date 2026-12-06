@@ -612,7 +612,7 @@
 
 ## 四十、内置轻量助手
 
-2026-12-02 你对 [builtin-agent-spec.md](./builtin-agent-spec.md) 第 13 节的 12 个问题全部按推荐定了。还没开工。
+2026-12-02 你对 [builtin-agent-spec.md](./builtin-agent-spec.md) 第 13 节的 12 个问题全部按推荐定了。2026-12-06 开发第一批工具执行基础，进度见 [实现记录](./builtin-agent-implementation.md)；尚未接入运行时。
 
 | 编号 | 决定 | 依据 |
 | --- | --- | --- |
