@@ -149,7 +149,7 @@ function requestId(ctx: PermissionContext, nativeId: string): string {
   return `req:claude:${ctx.agentId}:${ctx.generation}:${nativeId}`;
 }
 
-function approvalRequest(
+export function approvalRequest(
   ctx: PermissionContext,
   nativeId: string,
   toolName: string,
@@ -206,9 +206,9 @@ function approvalRequest(
           if (!updates.length) throw new InvalidResponseError(`没有这个选项：${response.optionId}`);
           return { behavior: "allow", updatedInput: input, updatedPermissions: updates };
         case APPROVAL_OPTION_IDS.deny:
-          return { behavior: "deny", message: USER_DENY_MESSAGE };
+          return { behavior: "deny", message: response.reason?.trim() || USER_DENY_MESSAGE };
         case APPROVAL_OPTION_IDS.denyStop:
-          return { behavior: "deny", message: USER_STOP_MESSAGE, interrupt: true };
+          return { behavior: "deny", message: response.reason?.trim() || USER_STOP_MESSAGE, interrupt: true };
         default:
           throw new InvalidResponseError(`没有这个选项：${response.optionId}`);
       }

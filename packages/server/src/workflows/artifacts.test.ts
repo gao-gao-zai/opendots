@@ -40,7 +40,7 @@ describe("真实报告和冻结工作流输入", () => {
     const input = await workflowInputForAgent(t.store, t.paths, t.agent);
     expect(input?.instructions).toContain(t.design.contentHash);
     expect(input?.instructions).toContain(consultation.contentHash);
-    const files = [...input!.instructions.matchAll(/([^\n]+\/design\.md)/g)].map((m) => m[1]!);
+    const files = [...input!.instructions.matchAll(/([^\n]+[\\/]design\.md)/g)].map((m) => m[1]!);
     expect(files).toHaveLength(2);
     expect(await readFile(files[0]!, "utf8")).toBe(t.design.body);
     expect(await readFile(files[1]!, "utf8")).toBe(consultation.body);
@@ -84,7 +84,7 @@ describe("真实报告和冻结工作流输入", () => {
     t.state.applyEvent({ type: "agent.updated", payload: agent });
     const input = await workflowInputForAgent(t.store, t.paths, agent);
     expect(input?.instructions).toContain("不能以问题摘要替代这些证据");
-    const files = [...input!.instructions.matchAll(/([^\n]+\/design\.md)/g)].map((m) => m[1]!);
+    const files = [...input!.instructions.matchAll(/([^\n]+[\\/]design\.md)/g)].map((m) => m[1]!);
     expect(files).toHaveLength(3);
     for (const [index, item] of evidence.entries()) {
       expect(await readFile(files[index + 1]!, "utf8")).toBe(item.artifact.body);

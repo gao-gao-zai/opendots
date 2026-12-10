@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+// Windows 编排覆盖显式使用无隔离假命令 runner；真实沙箱隔离由专用场景验证。
 // 场景 16（9.4）：Agent 一轮结束没有调用 submit_report：平台追问一次，还是没有就投递"未汇报"（D-137）。
 // 只读预设的 Agent 能正常调用 submit_report（D-159）。
 import { writeFileSync } from "node:fs";
@@ -61,7 +62,7 @@ async function listReportTools(input: OpenSessionInput) {
 // ---------- 没汇报 → 追问一次 ----------
 
 test("场景 16：一轮结束没有汇报，平台追问一次；追问后交了汇报，照常检查、投递", async () => {
-  s = await Scenario.create({
+  s = await Scenario.create({ mockWindowsCommands: true,
     script: async (sess, turn) => {
       if (turn.index === 0) {
         writeFileSync(join(sess.input.cwd, "NOTES.md"), "# 说明\n");
@@ -74,7 +75,7 @@ test("场景 16：一轮结束没有汇报，平台追问一次；追问后交�
     },
   });
   const sc = s;
-  await approveCheck(sc, "test -f NOTES.md");
+  await approveCheck(sc, (process.platform === "win32" ? "if (-not (Test-Path NOTES.md)) { exit 1 }" : "test -f NOTES.md"));
   scriptSpawn(sc, "followup");
   await sc.tell("加一份说明");
   await sc.until("Agent 交回汇报", () => sc.find("agents")[0]?.status === "completed");
@@ -103,14 +104,14 @@ test("场景 16：一轮结束没有汇报，平台追问一次；追问后交�
 });
 
 test("场景 16：追问后还是没有汇报：投递\"未汇报\"，附上最后一条消息；只追问一次，不跑检查", async () => {
-  s = await Scenario.create({
+  s = await Scenario.create({ mockWindowsCommands: true,
     script: (sess, turn) => {
       sess.message(turn.index === 0 ? "我觉得做完了。" : "汇报就不写了，NOTES.md 已经在那里了。");
       sess.endTurn("completed");
     },
   });
   const sc = s;
-  await approveCheck(sc, "true");
+  await approveCheck(sc, process.platform === "win32" ? "exit 0" : "true");
   scriptSpawn(sc, "noreport");
   await sc.tell("加一份说明");
   await sc.until("投递未汇报", () => sc.deliveries({ kind: "agent_no_report" }).length > 0);
@@ -140,7 +141,7 @@ test("场景 16：追问后还是没有汇报：投递\"未汇报\"，附上最�
 });
 
 test("场景 16：一轮结束没汇报、但有存着的消息：不追问，直接发存着的消息（D-154 第 2 点）", async () => {
-  s = await Scenario.create({
+  s = await Scenario.create({ mockWindowsCommands: true,
     script: async (sess, turn) => {
       if (turn.index === 0) {
         sess.message("还在改。");
@@ -178,7 +179,7 @@ test("场景 16：一轮结束没汇报、但有存着的消息：不追问，�
 test("场景 16：只读预设的 Agent 能正常调用 submit_report；只读的默认不跑项目检查", async () => {
   let tools: Awaited<ReturnType<typeof listReportTools>> = [];
   let submitResult = "";
-  s = await Scenario.create({
+  s = await Scenario.create({ mockWindowsCommands: true,
     script: async (sess) => {
       tools = await listReportTools(sess.input);
       sess.message("读完了。");
@@ -187,7 +188,7 @@ test("场景 16：只读预设的 Agent 能正常调用 submit_report；只读�
     },
   });
   const sc = s;
-  await approveCheck(sc, "true");
+  await approveCheck(sc, process.platform === "win32" ? "exit 0" : "true");
   scriptSpawn(sc, "reader", "read_only");
   await sc.tell("看看仓库里有什么");
   await sc.until("只读 Agent 交回汇报", () => sc.find("agents")[0]?.status === "completed");

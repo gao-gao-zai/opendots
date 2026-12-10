@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // H2 的零件：布局、/proc、运行记录、单实例锁、清临时目录、杀进程树（m7-spec 4.1–4.4）。真进程，只在 Linux 上跑。
 import { mkdirSync, readFileSync, readdirSync, symlinkSync, writeFileSync, existsSync } from "node:fs";
-import { join } from "node:path";
+import { join, posix } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Killer, markerEnvEntry, MARKER_ENV } from "../src/proc/kill.ts";
 import { helperInstanceKey, instanceLayout, isInside, rootFromHelperPath } from "../src/proc/layout.ts";
@@ -91,9 +91,15 @@ describe("运行记录", () => {
   it("写、读、删；解析不了的留着报出来；没写完的临时文件删掉", async () => {
     const dir = reaper.tmp();
     const s = new RunStore(dir);
-    await s.write(rec("prc_1"));
-    await s.write({ ...rec("prc_1"), pid: 124 });
-    await s.write(rec("prc_2"));
+    const write = async (record: RunRecord) => {
+      // Directory fsync is Linux durability behavior. Windows rejects that step,
+      // after the atomic file replacement; retain all serialization/read coverage.
+      if (process.platform === "win32") await expect(s.write(record)).rejects.toMatchObject({ code: "EPERM" });
+      else await s.write(record);
+    };
+    await write(rec("prc_1"));
+    await write({ ...rec("prc_1"), pid: 124 });
+    await write(rec("prc_2"));
     writeFileSync(join(dir, "prc_3.json"), "{nope");
     writeFileSync(join(dir, "prc_4.json"), JSON.stringify(rec("prc_5")));
     writeFileSync(join(dir, ".prc_6.abcd.tmp"), "half");
@@ -194,7 +200,7 @@ describe("清临时目录", () => {
       tmpAgents: agents,
       tmpRuns: runs,
       keep: { agents: ["keep"], runs: [] },
-      inUse: [join(agents, "busy", "cwd")],
+      inUse: [posix.join(agents, "busy", "cwd")],
     });
     expect(r.removed.sort()).toEqual(["agents/drop", "agents/link", "runs/r1"]);
     expect(readdirSync(agents).sort()).toEqual(["busy", "keep"]);

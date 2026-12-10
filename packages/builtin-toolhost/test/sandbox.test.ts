@@ -69,7 +69,7 @@ describe("bwrap 启动计划", () => {
     const mask = plan.args.lastIndexOf("--tmpfs");
     expect(plan.args.slice(mask - 2, mask + 4)).toEqual(["--perms", "000", "--tmpfs", f.data, "--remount-ro", f.data]);
   });
-  it("/tmp 内的 Node、入口和 HOME 在遮盖后按明确路径恢复", async () => {
+  it.skipIf(process.platform === "win32")("/tmp 内的 Node、入口和 HOME 在遮盖后按明确路径恢复", async () => {
     const f = await fixture(); const nodePath = path.join(f.install, "node"); await copyFile(process.execPath, nodePath); await chmod(nodePath, 0o700);
     const plan = await buildSandboxLaunch(f.config, { ...f.input, nodePath });
     expect(hasMount(plan, "--ro-bind", nodePath)).toBe(true);
@@ -156,7 +156,7 @@ describe("未隔离降级与实际探测", () => {
     expect(plan).toMatchObject({ mode: "none", sandboxed: false, effectiveNetwork: true });
     await expect(buildSandboxLaunch({ ...f.config, denyRead: [f.root] }, { ...f.input, bwrapPath: undefined })).rejects.toThrow("冲突");
   });
-  it("额外的空文件FD确实存在，并保留stdin给JSONRPC", async () => {
+  it.skipIf(process.platform === "win32")("额外的空文件FD确实存在，并保留stdin给JSONRPC", async () => {
     const f = await fixture();
     const secondSecret = path.join(f.data, "other"); await writeFile(secondSecret, "synthetic secret two"); f.config.denyRead.push(secondSecret);
     await writeFile(f.input.bwrapPath, `#!${process.execPath}\nconst fs=require('node:fs');const args=process.argv.slice(2);const fds=[];for(let i=0;i<args.length;i++){if(args[i]==='--ro-bind-data')fds.push(fs.readFileSync(Number(args[i+1])).length)}process.stdout.write(JSON.stringify({fds,stdin:fs.readFileSync(0,'utf8')}));\n`, { mode: 0o700 });

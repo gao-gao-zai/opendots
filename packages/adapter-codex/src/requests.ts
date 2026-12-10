@@ -27,6 +27,7 @@ export interface RequestContext {
   generation: number;
   executionKind?: "workspace" | "host";
   preset?: AgentPreset;
+  nativeAutoReview?: boolean;
   /** 这个原生条目已知的文件改动（审批文件改动时列出来）。 */
   filesOfItem(nativeItemId: string): FileEntry[] | null;
 }
@@ -55,6 +56,8 @@ export type RequestDisposition =
       result: unknown;
       /** 时间线上记一条说明；为空不记。 */
       notice: string | null;
+      /** 使用提问协议发送的原生审批，也要记入拒绝审计。 */
+      approval?: boolean;
       /** 写进日志（不认识的请求）。 */
       log: boolean;
     };
@@ -221,8 +224,8 @@ function onPermissionsApproval(ctx: RequestContext, req: InboundRequest): Reques
   };
 }
 
-function legacyDecision(d: string): ReviewDecision {
-  if (d === "denied") return { denied: { rejection: "用户拒绝了这个操作" } };
+function legacyDecision(d: string, response: RequestResponse): ReviewDecision {
+  if (d === "denied") return { denied: { rejection: (response.kind === "decision" && response.reason?.trim()) || "用户拒绝了这个操作" } };
   return d as ReviewDecision;
 }
 
@@ -236,7 +239,7 @@ function onExecCommandApproval(ctx: RequestContext, req: InboundRequest): Reques
     request,
     nativeTurnId: null,
     format(response): ExecCommandApprovalResponse {
-      return { decision: legacyDecision(decisionOf(response, LEGACY_OPTIONS)) };
+      return { decision: legacyDecision(decisionOf(response, LEGACY_OPTIONS), response) };
     },
   };
 }
@@ -255,14 +258,38 @@ function onApplyPatchApproval(ctx: RequestContext, req: InboundRequest): Request
     request,
     nativeTurnId: null,
     format(response): ApplyPatchApprovalResponse {
-      return { decision: legacyDecision(decisionOf(response, LEGACY_OPTIONS)) };
+      return { decision: legacyDecision(decisionOf(response, LEGACY_OPTIONS), response) };
     },
   };
+}
+
+const MCP_APPROVAL_QUESTION_PREFIX = "mcp_tool_call_approval";
+
+function isMcpApprovalQuestion(question: unknown): boolean {
+  if (typeof question !== "object" || question === null) return false;
+  const id = (question as { id?: unknown }).id;
+  return typeof id === "string" && (id === MCP_APPROVAL_QUESTION_PREFIX || id.startsWith(`${MCP_APPROVAL_QUESTION_PREFIX}_`));
 }
 
 function onUserInput(ctx: RequestContext, req: InboundRequest): RequestDisposition {
   const p = req.params as ServerRequestOf<"item/tool/requestUserInput">["params"];
   const qs = p.questions;
+  // Codex 0.169.0 关闭 tool_call_mcp_elicitation 时，MCP 人工审批走这个协议。
+  // 只使用官方明确的 Cancel 答案；不认识的审批格式返回错误，不能变成普通提问。
+  if (ctx.nativeAutoReview && (Array.isArray(qs) ? qs : [qs]).some(isMcpApprovalQuestion)) {
+    const question = Array.isArray(qs) && qs.length === 1 ? qs[0] : undefined;
+    const canCancel = question && typeof question.id === "string"
+      && question.id.startsWith(`${MCP_APPROVAL_QUESTION_PREFIX}_`)
+      && question.id.length > MCP_APPROVAL_QUESTION_PREFIX.length + 1
+      && Array.isArray(question.options)
+      && question.options.filter((o) => o?.label === "Cancel").length === 1;
+    const reason = "Codex 将 MCP 工具审批回落为用户提问，未获得原生自动审核批准，已拒绝该操作。";
+    const notice = canCancel ? reason : `${reason}审批格式缺少可确认的唯一 Cancel 答案，已返回错误关闭请求。`;
+    const result: ToolRequestUserInputResponse | null = canCancel
+      ? { answers: { [question.id]: { answers: ["Cancel"] } } }
+      : null;
+    return { action: "reject", result, error: canCancel ? null : { code: -32603, message: notice }, notice, approval: true, log: false };
+  }
   const single = qs.length === 1 ? qs[0] : undefined;
   const options: Option[] = single?.options ? single.options.map((o, i) => ({ id: `opt:${i}`, label: o.label })) : [];
   const body = qs

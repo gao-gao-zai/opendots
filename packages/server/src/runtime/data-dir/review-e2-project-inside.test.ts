@@ -39,8 +39,8 @@ it("review-e2: 项目在数据目录里面：检查应当拦下（否则搬完�
     configDir: join(root, "config"),
     masterKeyFile: join(root, "config", "master.key"),
     denyRead: [],
-    env: {},
-    platform: "linux",
+    env: { USERPROFILE: root },
+    platform: process.platform,
     statfs: () => ({ type: 0xef53, bsize: 4096, bavail: 1024 * 1024 * 1024 }),
     access: () => undefined,
   });
@@ -75,8 +75,8 @@ it("review-e2: 项目目录、允许读的目录在数据目录里面：检查�
     configDir: join(root, "config"),
     masterKeyFile: join(root, "config", "master.key"),
     denyRead: [],
-    env: {},
-    platform: "linux" as const,
+    env: { USERPROFILE: root },
+    platform: process.platform,
     statfs: () => ({ type: 0xef53, bsize: 4096, bavail: 1024 * 1024 * 1024 }),
     access: () => undefined,
   };

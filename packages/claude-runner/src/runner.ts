@@ -3,10 +3,12 @@
 // 会话的事件以 event、output、log 通知发回核心。一个 runner 只承载一个会话：Agent 模式（RunnerSession）或 Dot 模式
 // （DotRunnerSession）。I/O 由 main.ts 接到标准输入输出上，测试直接喂行。
 import fs from "node:fs";
+import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { DotRunnerSession } from "./dot-session.ts";
+import { nativeAutoVersionProblem } from "./native-auto-compat.ts";
 import { claudeShimMessage, cliVersion as defaultCliVersion, envValue, findWindowsShim, readSdkVersion, resolveClaudeExecutable } from "./install-info.ts";
 import { runOneshot } from "./oneshot.ts";
 import { ALWAYS_DISALLOWED_TOOLS, inheritedEnv, isCacheTtl, isDotToolName, NO_BACKGROUND_ENV, systemPromptAppend, TRAFFIC_ENV } from "./options.ts";
@@ -33,7 +35,7 @@ import {
   type TurnInterruptParams,
   type TurnStartParams,
 } from "./protocol.ts";
-import type { SdkModule, SdkOptions } from "./sdk-types.ts";
+import type { SdkModule, SdkOptions, SdkZod } from "./sdk-types.ts";
 import { accountInfoOf, errorText, MessageQueue, RunnerError, RunnerSession, type Timers } from "./session.ts";
 
 export const RUNNER_VERSION = "0.1.0";
@@ -67,9 +69,29 @@ export interface RunnerDeps {
 }
 
 async function defaultLoadSdk(sdkPath: string): Promise<SdkModule> {
-  const mod = (await import(pathToFileURL(path.resolve(sdkPath)).href)) as Partial<SdkModule>;
+  const sdkUrl = pathToFileURL(path.resolve(sdkPath));
+  const mod = (await import(sdkUrl.href)) as Partial<SdkModule>;
   if (typeof mod.query !== "function") throw new Error("SDK 里没有 query 函数");
-  return mod as SdkModule;
+  // Zod 是 SDK 安装目录中的对等依赖。惰性加载，未使用本地搜索的模式不增加启动条件；
+  // 模块名先按 SDK 的位置解析成绝对路径，打包后的 runner 也不会误读自己的依赖。
+  let zod: Promise<SdkZod> | undefined;
+  return {
+    ...mod,
+    query: mod.query,
+    loadZod: () => zod ??= (async () => {
+      try {
+        const entry = createRequire(sdkUrl).resolve("zod/v4");
+        const loaded = await import(pathToFileURL(entry).href) as { z?: Partial<SdkZod>; default?: { z?: Partial<SdkZod> } & Partial<SdkZod> } & Partial<SdkZod>;
+        const schema = loaded.z ?? loaded.default?.z ?? loaded.default ?? loaded;
+        if (![schema.string, schema.number, schema.boolean, schema.unknown, schema.enum].every((fn) => typeof fn === "function")) {
+          throw new Error("Zod 缺少创建工具输入 schema 的接口");
+        }
+        return schema as SdkZod;
+      } catch (e) {
+        throw new Error(`无法从 Claude SDK 安装目录加载 zod/v4，本地搜索不可用；请重新安装完整的 Claude SDK：${errorText(e)}`);
+      }
+    })(),
+  };
 }
 
 function isRecord(v: unknown): v is Record<string, unknown> {
@@ -103,7 +125,7 @@ function isEmpty(v: unknown): boolean {
 
 /** Dot 模式 session.open 的参数（m5-spec 4.2）：Agent 的那几项必须为空，MCP 只能有一个 opendots_dot。不对一律参数错误。 */
 export function validateDotOpen(p: Record<string, unknown>): DotSessionOpenParams {
-  for (const k of ["preset", "network", "denyRead", "developerInstructions", "stateDir"]) {
+  for (const k of ["preset", "network", "denyRead", "developerInstructions", "stateDir", "nativeAutoReview"]) {
     if (!isEmpty(p[k])) throw bad(`Dot 模式的 session.open 不能带 ${k}`);
   }
   if (!isStr(p.dotId) || p.dotId === "") throw bad("dotId 不对");
@@ -216,8 +238,10 @@ const EFFORT_ORDER = ["low", "medium", "high", "xhigh", "max"];
 export class Runner {
   private readonly deps: RunnerDeps;
   private sdk: SdkModule | null = null;
+  private installedVersions: Pick<InitializeResult, "sdkVersion" | "cliVersion"> = { sdkVersion: null, cliVersion: null };
   private executable: string | null = null;
   private protocolOk = false;
+  private initializing = false;
   private session: RunnerSession | null = null;
   private dot: DotRunnerSession | null = null;
   private oneshotRunning = false;
@@ -305,7 +329,13 @@ export class Runner {
         if (this.session || this.dot || this.oneshotRunning) throw new RunnerError(RUNNER_ERRORS.invalidRequest, "这个 runner 已经打开过会话");
         if (p.role === "dot") return this.openDot(validateDotOpen(p));
         if (p.role !== undefined && p.role !== "agent") throw new RunnerError(RUNNER_ERRORS.invalidParams, `role 只能是 agent 或 dot：${String(p.role)}`);
+        if (p.nativeAutoReview !== undefined && typeof p.nativeAutoReview !== "boolean") throw bad("nativeAutoReview 必须是布尔值");
         validateRemote(p, "session.open");
+        // SDK 采用兼容范围准入；每个实际 query 还须核对 CLI 的关键能力回执。
+        if (p.nativeAutoReview) {
+          const problem = nativeAutoVersionProblem(this.installedVersions);
+          if (problem) throw new RunnerError(RUNNER_ERRORS.openFailed, problem);
+        }
         const remote = (p as unknown as SessionOpenParams).remote ?? null;
         this.session = new RunnerSession({
           sdk: this.sdk!,
@@ -442,27 +472,39 @@ export class Runner {
       sdkVersion: null,
       cliVersion: null,
     };
+    if (this.protocolOk || this.initializing) throw new RunnerError(RUNNER_ERRORS.invalidRequest, "这个 runner 已经初始化或正在初始化，不能再次 initialize");
     // 协议版本不一致时照样回自己的版本，由核心提示重新安装（m4-spec 5.10）；之后的方法一律拒绝。
     if (p.protocolVersion !== RUNNER_PROTOCOL_VERSION) return base;
-    const sdkPath = typeof p.sdkPath === "string" && p.sdkPath ? p.sdkPath : this.deps.sdkPathArg;
-    if (!sdkPath || !fs.existsSync(sdkPath)) throw new RunnerError(RUNNER_ERRORS.sdkNotFound, `找不到 Claude Agent SDK：${sdkPath ?? "（没有给路径）"}`);
+    this.initializing = true;
     try {
-      this.sdk = await (this.deps.loadSdk ?? defaultLoadSdk)(sdkPath);
-    } catch (e) {
-      throw new RunnerError(RUNNER_ERRORS.sdkLoadFailed, `加载 Claude Agent SDK 失败：${errorText(e)}`);
+      const sdkPath = typeof p.sdkPath === "string" && p.sdkPath ? p.sdkPath : this.deps.sdkPathArg;
+      if (!sdkPath || !fs.existsSync(sdkPath)) throw new RunnerError(RUNNER_ERRORS.sdkNotFound, `找不到 Claude Agent SDK：${sdkPath ?? "（没有给路径）"}`);
+      let sdk: SdkModule;
+      try {
+        sdk = await (this.deps.loadSdk ?? defaultLoadSdk)(sdkPath);
+      } catch (e) {
+        throw new RunnerError(RUNNER_ERRORS.sdkLoadFailed, `加载 Claude Agent SDK 失败：${errorText(e)}`);
+      }
+      const platform = this.deps.platform ?? process.platform;
+      const env: Record<string, string> = {};
+      for (const [k, v] of Object.entries(this.deps.env)) if (typeof v === "string") env[k] = v;
+      // Windows 上 PATH 叫 Path：拷成普通对象以后变量名分大小写了，不分大小写地取
+      const pathVar = envValue(env, "PATH", platform);
+      const executable = resolveClaudeExecutable(sdkPath, typeof p.executable === "string" && p.executable ? p.executable : null, pathVar, platform);
+      // 只找到 npm 装的 claude.cmd：明确说清楚（和 codex.cmd 一样，D-329），不当成"找不到 claude"
+      const shim = executable ? null : findWindowsShim("claude", pathVar, platform);
+      if (shim) throw new RunnerError(RUNNER_ERRORS.internal, claudeShimMessage(shim));
+      const cli = executable ? await (this.deps.cliVersion ?? ((exe, e) => defaultCliVersion(exe, e, undefined, platform)))(executable, env) : null;
+      const versions = { sdkVersion: readSdkVersion(sdkPath), cliVersion: cli };
+      // 所有异步检查完成后一次性发布，避免 SDK 与准入版本来自不同初始化。
+      this.sdk = sdk;
+      this.executable = executable;
+      this.installedVersions = versions;
+      this.protocolOk = true;
+      return { ...base, ...versions };
+    } finally {
+      this.initializing = false;
     }
-    const platform = this.deps.platform ?? process.platform;
-    const env: Record<string, string> = {};
-    for (const [k, v] of Object.entries(this.deps.env)) if (typeof v === "string") env[k] = v;
-    // Windows 上 PATH 叫 Path：拷成普通对象以后变量名分大小写了，不分大小写地取
-    const pathVar = envValue(env, "PATH", platform);
-    this.executable = resolveClaudeExecutable(sdkPath, typeof p.executable === "string" && p.executable ? p.executable : null, pathVar, platform);
-    // 只找到 npm 装的 claude.cmd：明确说清楚（和 codex.cmd 一样，D-329），不当成"找不到 claude"
-    const shim = this.executable ? null : findWindowsShim("claude", pathVar, platform);
-    if (shim) throw new RunnerError(RUNNER_ERRORS.internal, claudeShimMessage(shim));
-    this.protocolOk = true;
-    const cli = this.executable ? await (this.deps.cliVersion ?? ((exe, e) => defaultCliVersion(exe, e, undefined, platform)))(this.executable, env) : null;
-    return { ...base, sdkVersion: readSdkVersion(sdkPath), cliVersion: cli };
   }
 
   /** 开一个不发消息的 query，读模型列表和认证状态，然后关掉。不调模型（m4-spec 5.4、12.3）。 */

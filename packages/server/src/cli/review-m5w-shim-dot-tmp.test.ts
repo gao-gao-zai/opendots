@@ -28,7 +28,7 @@ describe("review-m5w：小程序认得 Dot 的私有临时目录", () => {
     mkdirSync(dotTmp, { recursive: true });
     // Codex 只给 stdio MCP 子进程 HOME、LANG、PATH、TMPDIR（V15）。
     const env = (t: string) => ({ HOME: home, PATH: "/usr/bin", TMPDIR: t });
-    expect({ agent: inPrivateTmp(env(agentTmp), "linux", home), dot: inPrivateTmp(env(dotTmp), "linux", home) }).toEqual({ agent: true, dot: true });
+    expect({ agent: inPrivateTmp(env(agentTmp), process.platform, home), dot: inPrivateTmp(env(dotTmp), process.platform, home) }).toEqual({ agent: true, dot: true });
   });
 
   test("默认数据目录 ~/.opendots：Codex Dot 的 app-server 的 TMPDIR 也要认出来", () => {
@@ -39,6 +39,6 @@ describe("review-m5w：小程序认得 Dot 的私有临时目录", () => {
     const dotTmp = join(dataDir, "dots", "dot_00000000-0000-7000-8000-000000000001", "codex", "tmp");
     mkdirSync(dotTmp, { recursive: true });
     writeFileSync(join(dataDir, "opendots.db"), "");
-    expect(inPrivateTmp({ HOME: home, PATH: "/usr/bin", TMPDIR: dotTmp }, "linux", home)).toBe(true);
+    expect(inPrivateTmp({ HOME: home, PATH: "/usr/bin", TMPDIR: dotTmp }, process.platform, home)).toBe(true);
   });
 });

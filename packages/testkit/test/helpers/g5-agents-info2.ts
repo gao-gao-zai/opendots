@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 场景 57、58、59、63、66 共用的小工具（m2-spec 9.2）：卡住的信息搜集模型步骤、模拟崩溃重启、
 // 读 Dot 收到的信封项、读动作表、配对后的 HTTP 会话、假的 codex sandbox。
-import { chmodSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { mockSandboxBinary } from "./mock-sandbox.ts";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 import type { Command, CommandOutcome } from "@opendots/contracts";
 import { allText, envelopeItems, fauxAssistantMessage, type EnvelopeItem, type Scenario, type TurnScript } from "../../src/index.ts";
@@ -130,11 +129,5 @@ export async function pairBrowser(sc: Scenario): Promise<Browser> {
  * 在 -C 指定的目录里直接执行 -- 后面的命令。初始化命令走 codexBinary 跑，这样它能在测试里真的执行、真的失败。
  */
 export function stubSandboxBinary(dir: string): string {
-  const bin = join(dir, "codex-sandbox-stub");
-  writeFileSync(
-    bin,
-    '#!/bin/sh\ncwd=.\nwhile [ $# -gt 0 ]; do\n  case "$1" in\n    -C) cwd=$2; shift 2 ;;\n    --) shift; break ;;\n    *) shift ;;\n  esac\ndone\ncd "$cwd" && exec "$@"\n',
-  );
-  chmodSync(bin, 0o755);
-  return bin;
+  return mockSandboxBinary(dir);
 }

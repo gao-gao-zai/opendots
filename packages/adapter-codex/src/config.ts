@@ -56,7 +56,7 @@ const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
 export type ThreadConfigInput = Pick<
   OpenSessionInput,
-  "cwd" | "model" | "reasoningEffort" | "preset" | "network" | "env" | "inheritEnv" | "denyRead" | "tmpDir" | "developerInstructions" | "mcpServers" | "executionKind" | "writeRoots"
+  "cwd" | "model" | "reasoningEffort" | "preset" | "network" | "env" | "inheritEnv" | "denyRead" | "tmpDir" | "developerInstructions" | "mcpServers" | "executionKind" | "writeRoots" | "nativeAutoReview"
 > & {
   disabledMcpServers?: string[];
   /** 这次会话的权限配置名（newPermissionProfileName）。不给时 buildThreadConfig 现生成一个，expectedSandbox 必须给。 */
@@ -102,6 +102,20 @@ function codexPreset(preset: AgentPreset): Exclude<AgentPreset, "ask"> {
 export function approvalPolicyFor(preset: AgentPreset, executionKind?: OpenSessionInput["executionKind"]): AskForApproval {
   if (executionKind === "host") return "never";
   return codexPreset(preset) === "workspace_write" ? "on-request" : "never";
+}
+
+/** 原生批准也不能解除平台的文件沙箱或断网限制。0.169.0 的 network approval
+ * 只在 never 时硬拒绝；exec-policy 的 rules prompt 又优先于 sandbox prompt，必须一起关闭。 */
+export function sessionApprovalPolicy(input: Pick<ThreadConfigInput, "preset" | "executionKind" | "network" | "nativeAutoReview">): AskForApproval {
+  if (!input.nativeAutoReview) return approvalPolicyFor(input.preset, input.executionKind);
+  if (input.preset !== "full_access" && !input.network) return "never";
+  return { granular: {
+    sandbox_approval: input.preset === "full_access",
+    rules: input.preset === "full_access",
+    skill_approval: false,
+    request_permissions: false,
+    mcp_elicitations: true,
+  } };
 }
 
 function hostWritable(input: Pick<ThreadConfigInput, "executionKind" | "preset">): boolean {
@@ -257,8 +271,8 @@ type CommonThreadParams = Omit<ParamsOf<"thread/start">, "ephemeral" | "sessionS
 function commonParams(input: ThreadConfigInput): CommonThreadParams {
   const params: CommonThreadParams = {
     cwd: input.cwd,
-    approvalPolicy: approvalPolicyFor(input.preset, input.executionKind),
-    approvalsReviewer: "user",
+    approvalPolicy: sessionApprovalPolicy(input),
+    approvalsReviewer: input.nativeAutoReview ? "auto_review" : "user",
     developerInstructions: input.developerInstructions === "" ? null : input.developerInstructions,
     config: buildThreadConfig(input),
   };
@@ -283,14 +297,16 @@ export interface SandboxExpectation {
   networkAccess: boolean | null;
   permissionProfile: string | null;
   approvalPolicy: AskForApproval;
+  approvalsReviewer?: "user" | "auto_review";
   /** true：/tmp 必须不可写（D-170）；null 表示不核对。 */
   excludeSlashTmp: boolean | null;
   /** 电脑任务不接受旧响应省略配置身份、工作目录或可写根。 */
   host?: { cwd: string; profileBase: string | null; writableRoots: string[] | null };
 }
 
-export function expectedSandbox(input: Pick<ThreadConfigInput, "preset" | "network" | "tmpDir"> & Partial<Pick<ThreadConfigInput, "executionKind" | "cwd" | "writeRoots" | "permissionProfile">>): SandboxExpectation {
-  const approvalPolicy = approvalPolicyFor(input.preset, input.executionKind);
+export function expectedSandbox(input: Pick<ThreadConfigInput, "preset" | "network" | "tmpDir"> & Partial<Pick<ThreadConfigInput, "executionKind" | "cwd" | "writeRoots" | "permissionProfile" | "nativeAutoReview">>): SandboxExpectation {
+  const approvalPolicy = sessionApprovalPolicy(input);
+  const approvalsReviewer = input.nativeAutoReview ? "auto_review" : "user";
   const profileName = (): string => {
     if (!input.permissionProfile) throw new Error("核对沙箱要知道这次会话的权限配置名（permissionProfile）");
     return input.permissionProfile;
@@ -302,18 +318,19 @@ export function expectedSandbox(input: Pick<ThreadConfigInput, "preset" | "netwo
   } : undefined;
   switch (codexPreset(input.preset)) {
     case "read_only":
-      return { policyType: "readOnly", networkAccess: input.network, permissionProfile: profileName(), approvalPolicy, excludeSlashTmp: null, ...(host ? { host } : {}) };
+      return { policyType: "readOnly", networkAccess: input.network, permissionProfile: profileName(), approvalPolicy, approvalsReviewer, excludeSlashTmp: null, ...(host ? { host } : {}) };
     case "workspace_write":
       return {
         policyType: "workspaceWrite",
         networkAccess: input.network,
         permissionProfile: profileName(),
         approvalPolicy,
+        approvalsReviewer,
         excludeSlashTmp: restrictsSlashTmp(input) ? true : null,
         ...(host ? { host } : {}),
       };
     case "full_access":
-      return { policyType: "dangerFullAccess", networkAccess: null, permissionProfile: null, approvalPolicy, excludeSlashTmp: null, ...(host ? { host } : {}) };
+      return { policyType: "dangerFullAccess", networkAccess: null, permissionProfile: null, approvalPolicy, approvalsReviewer, excludeSlashTmp: null, ...(host ? { host } : {}) };
   }
 }
 
@@ -358,7 +375,8 @@ export function checkSandbox(resp: ThreadOpenResponse, expect: SandboxExpectatio
   if (JSON.stringify(resp.approvalPolicy) !== JSON.stringify(expect.approvalPolicy)) {
     problems.push(`审批策略是 ${JSON.stringify(resp.approvalPolicy)}，预期 ${JSON.stringify(expect.approvalPolicy)}`);
   }
-  if (resp.approvalsReviewer !== "user") problems.push(`审批人是 ${resp.approvalsReviewer}，预期 user`);
+  const expectedReviewer = expect.approvalsReviewer ?? "user";
+  if (resp.approvalsReviewer !== expectedReviewer) problems.push(`审批人是 ${resp.approvalsReviewer}，预期 ${expectedReviewer}`);
   if (expect.excludeSlashTmp === true && resp.sandbox.type === "workspaceWrite" && resp.sandbox.excludeSlashTmp !== true) {
     problems.push(`/tmp 仍然可写（excludeSlashTmp 是 ${String(resp.sandbox.excludeSlashTmp)}，预期 true）`);
   }

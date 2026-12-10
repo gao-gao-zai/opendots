@@ -21,7 +21,7 @@ export function workflowRuntime(view: StateView, id: string, now: string): Agent
 }
 export function runtimeConfigurationHash(rt: AgentRuntime, view: Pick<StateView, "settings">): string {
   return sha256Hex(canonical({ id: rt.id, accountId: rt.accountId, kind: rt.kind, enabled: rt.enabled, defaultModel: rt.defaultModel,
-    codexSettings: rt.kind === "codex" ? view.settings().codex : null, launch: rt.launch, modelApi: rt.modelApi, claude: rt.claude, version: rt.status.version,
+    codexSettings: rt.kind === "codex" ? view.settings().codex : null, launch: rt.launch, modelApi: rt.modelApi, claude: rt.claude, ...(rt.builtin !== null ? { builtin: rt.builtin } : {}), version: rt.status.version,
     capabilities: rt.status.capabilities ?? fallbackCapabilities(rt.kind), supportedLevels: supportedLevels(rt), permissionMappings: supportedLevels(rt).map((preset) => ({ preset, offline: { effectiveNetwork: effectiveNetwork(rt, preset, false), enforcement: enforcement(rt, preset, false) }, online: { effectiveNetwork: effectiveNetwork(rt, preset, true), enforcement: enforcement(rt, preset, true) } })), price: rt.price ?? null }));
 }
 export function validateWorkflowBinding(d: Draft, binding: WorkflowBinding): AgentRuntime {
@@ -30,7 +30,12 @@ export function validateWorkflowBinding(d: Draft, binding: WorkflowBinding): Age
   if (why || rt.status.state !== "ready") reject("invalid_state", why ?? `「${rt.name}」尚未核对就绪，不能批准此工作流`);
   if (rt.accountId !== accountIdFor(rt.id)) reject("invalid_state", "执行器的账号引用不一致");
   if (!supportedLevels(rt).includes(binding.preset)) reject("invalid_state", `「${rt.name}」不支持请求的权限，不能静默降档或改选`);
-  const explicit = rt.kind === "codex" ? d.settings().codex.defaultModel ?? rt.defaultModel : rt.defaultModel;
+  const explicit =
+    rt.kind === "codex"
+      ? d.settings().codex.defaultModel ?? rt.defaultModel
+      : rt.kind === "builtin"
+        ? rt.builtin?.model?.modelId ?? rt.defaultModel
+        : rt.defaultModel;
   if (rt.status.models.length ? !rt.status.models.includes(binding.model) : explicit !== binding.model) reject("invalid_state", `未核对模型 ${binding.model} 在「${rt.name}」可用`);
   return rt;
 }
@@ -174,7 +179,12 @@ export function managedSpawn(d: Draft, p: { dotId: string; workOrderId: string |
   const policy = wo.executionPolicy;
   if (policy.mode === "off") return empty;
   if (policy.strategy === "workflow") reject("forbidden", "此任务已绑定协作方案，不能省略工作流操作绕过授权");
-  const defaultModel = rt.kind === "codex" ? d.settings().codex.defaultModel ?? rt.defaultModel : rt.defaultModel;
+  const defaultModel =
+    rt.kind === "codex"
+      ? d.settings().codex.defaultModel ?? rt.defaultModel
+      : rt.kind === "builtin"
+        ? rt.builtin?.model?.modelId ?? rt.defaultModel
+        : rt.defaultModel;
   const desired = p.model ?? defaultModel;
   // 服务器上的 Codex、Claude 和本机内置的同种条目算同一个执行者（singleExecutor）；服务器上的项目用不了工作流（m7-spec 1.2），提示里不叫它去申请方案。
   const exec = singleExecutor(d, rt, d.now);

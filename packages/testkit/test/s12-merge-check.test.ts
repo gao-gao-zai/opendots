@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+// Windows 编排覆盖显式使用无隔离假命令 runner；真实沙箱隔离由专用场景验证。
 // 场景 12（9.4，D-152）之二：没有冲突的分支，在临时 worktree 里检查通过后才合并；检查失败的不合并；
 // 合并结果的文件树和检查通过的提交相同时不重复检查。冲突预检在 s12-conflict-precheck.test.ts。
 import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
@@ -111,11 +112,13 @@ function isAncestor(sc: Scenario, a: string, b: string): boolean {
 
 // ---------- 合并前在临时 worktree 里检查 ----------
 
-const CHECK = 'pwd; if [ -f a.flag ] && [ -f b.flag ]; then echo "a.flag 和 b.flag 不能同时存在"; exit 1; fi';
+const CHECK = process.platform === "win32"
+  ? '(Get-Location).Path; if ((Test-Path a.flag) -and (Test-Path b.flag)) { echo "a.flag 和 b.flag 不能同时存在"; exit 1 }'
+  : 'pwd; if [ -f a.flag ] && [ -f b.flag ]; then echo "a.flag 和 b.flag 不能同时存在"; exit 1; fi';
 
 test("场景 12：没有冲突的分支，在临时 worktree 里检查通过后才合并；合并后检查失败的分支不合并", async () => {
   const w = world();
-  s = await Scenario.create({ script: w.script });
+  s = await Scenario.create({ mockWindowsCommands: true, script: w.script });
   const sc = s;
   await approveCheck(sc, CHECK);
 
@@ -188,7 +191,7 @@ test("场景 12：没有冲突的分支，在临时 worktree 里检查通过后�
 
 test("场景 12：合并结果的文件树和检查通过的提交相同（目标分支没动过）时，不重复检查", async () => {
   const w = world();
-  s = await Scenario.create({ script: w.script });
+  s = await Scenario.create({ mockWindowsCommands: true, script: w.script });
   const sc = s;
   await approveCheck(sc, CHECK);
   const wsA = await openWorktree(sc, "flag-a");

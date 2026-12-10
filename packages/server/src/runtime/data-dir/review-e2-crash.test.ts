@@ -111,10 +111,11 @@ describe("review-e2: permissions of the new data dir root", () => {
     const f = fixture();
     mkdirSync(f.to, { mode: 0o755 });
     chmodSync(f.to, 0o755);
+    const originalMode = statSync(f.to).mode & 0o777;
     const r = await relocate(deps(f, { hooks: { copy: { afterCopy: () => writeFileSync(join(f.to, "worktrees", "prj", "ws", "a.txt"), "hellO\n") } } }));
     expect(r.ok).toBe(false);
     expect(readdirSync(f.to)).toEqual([]);
-    expect(statSync(f.to).mode & 0o777).toBe(0o755);
+    expect(statSync(f.to).mode & 0o777).toBe(originalMode);
   });
 
   it("ensurePaths：已经存在的数据目录在 POSIX 上也改成 0700", () => {
@@ -122,8 +123,9 @@ describe("review-e2: permissions of the new data dir root", () => {
     const dir = join(f.root, "existing");
     mkdirSync(dir, { mode: 0o755 });
     chmodSync(dir, 0o755);
-    ensurePaths(resolvePaths(dir, join(f.root, "k", "master.key")), "linux");
-    expect(statSync(dir).mode & 0o777).toBe(0o700);
+    const originalMode = statSync(dir).mode & 0o777;
+    ensurePaths(resolvePaths(dir, join(f.root, "k", "master.key")), process.platform);
+    expect(statSync(dir).mode & 0o777).toBe(process.platform === "win32" ? originalMode : 0o700);
   });
 });
 
@@ -241,7 +243,7 @@ describe("review-e2: 失败、取消、恢复时只删复制写进去的东西�
     const foreign = join(f.to, "worktrees", "sync-client.tmp");
     const r = await relocate(deps(f, { hooks: { copy: { afterCopy: () => writeFileSync(foreign, "not ours") } } }));
     expect(r).toMatchObject({ ok: false, cancelled: false });
-    expect(readdirSync(f.to, { recursive: true }).sort()).toEqual(["worktrees", "worktrees/sync-client.tmp"]);
+    expect(readdirSync(f.to, { recursive: true, encoding: "utf8" }).map((p) => p.replaceAll("\\", "/")).sort()).toEqual(["worktrees", "worktrees/sync-client.tmp"]);
     expect(readRecord(f.configDir, "mov_1")?.reason).toMatch(/多了 worktrees\/sync-client\.tmp.*留着没删/);
   });
 
@@ -274,7 +276,7 @@ describe("review-e2: 失败、取消、恢复时只删复制写进去的东西�
     writeFileSync(join(f.to, "memory", "not-ours.md"), "x");
     const r = resolveStartupDataDir({ env: {}, home: join(f.root, "home"), configDir: f.configDir, now });
     expect(r.dataDir).toBe(f.from);
-    expect(readdirSync(f.to, { recursive: true }).sort()).toEqual(["memory", "memory/not-ours.md"]);
+    expect(readdirSync(f.to, { recursive: true, encoding: "utf8" }).map((p) => p.replaceAll("\\", "/")).sort()).toEqual(["memory", "memory/not-ours.md"]);
     expect(readRecord(f.configDir, "mov_1")).toMatchObject({ state: "failed", reason: expect.stringMatching(/memory\/not-ours\.md.*留着没删/) });
   });
 

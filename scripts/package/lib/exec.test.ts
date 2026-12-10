@@ -14,7 +14,7 @@ const REPO = fileURLToPath(new URL("../../../", import.meta.url));
 
 describe("toolchainEnvFromEnv", () => {
   it("只认 OPENDOTS_TOOLCHAIN_ENV，没设、空的都是 null（没有默认位置），相对路径按当前目录算", () => {
-    expect(toolchainEnvFromEnv({ OPENDOTS_TOOLCHAIN_ENV: "/x/env.sh" })).toBe("/x/env.sh");
+    expect(toolchainEnvFromEnv({ OPENDOTS_TOOLCHAIN_ENV: "/x/env.sh" })).toBe(resolve("/x/env.sh"));
     expect(toolchainEnvFromEnv({})).toBeNull();
     expect(toolchainEnvFromEnv({ OPENDOTS_TOOLCHAIN_ENV: "" })).toBeNull();
     expect(toolchainEnvFromEnv({ OPENDOTS_TOOLCHAIN_ENV: "t/env.sh" })).toBe(resolve("t/env.sh"));
@@ -50,7 +50,7 @@ describe("toolchainEnvProblem、requireToolchainEnv", () => {
 });
 
 describe("toolchainWinePrefix", () => {
-  it("source 以后的 WINEPREFIX；没设、source 失败时为 null；env.sh 自己的输出不算进去", () => {
+  it.skipIf(process.platform === "win32")("source 以后的 WINEPREFIX；没设、source 失败时为 null；env.sh 自己的输出不算进去", () => {
     const dir = mkdtempSync(join(tmpdir(), "od-exec-test-"));
     try {
       const base = { PATH: "/usr/bin:/bin" };
@@ -69,7 +69,7 @@ describe("toolchainWinePrefix", () => {
     }
   });
 
-  it("样例文件里的 WINEPREFIX 是占位值，source 得通", () => {
+  it.skipIf(process.platform === "win32")("样例文件里的 WINEPREFIX 是占位值，source 得通", () => {
     expect(toolchainWinePrefix(join(REPO, TOOLCHAIN_ENV_EXAMPLE), { PATH: "/usr/bin:/bin" })).toBe("/path/to/opendots-toolchain/wine");
   });
 });
@@ -81,7 +81,7 @@ describe("toolchainScript", () => {
     expect(() => toolchainScript("/t/env.sh", {}, ["$(x)"])).toThrow(/环境变量名不对/);
   });
 
-  it("真跑一次：env.sh 设的 TMPDIR 也被去掉，extraEnv 盖过 env.sh", () => {
+  it.skipIf(process.platform === "win32")("真跑一次：env.sh 设的 TMPDIR 也被去掉，extraEnv 盖过 env.sh", () => {
     const dir = mkdtempSync(join(tmpdir(), "od-exec-test-"));
     try {
       const envSh = join(dir, "env.sh");

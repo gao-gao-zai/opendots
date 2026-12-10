@@ -7,6 +7,7 @@ import type { ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
+  BUILTIN_RUNTIME_ID,
   CLAUDE_RUNTIME_ID,
   CODEX_RUNTIME_ID,
   CommandBody,
@@ -31,6 +32,11 @@ import { gitVersion } from "./SystemInfoSection.tsx";
 import { SettingsPage } from "./SettingsPage.tsx";
 import {
   attentionText,
+  builtinConfigOf,
+  builtinModelPatch,
+  builtinPositiveIntProblem,
+  builtinSandboxNotice,
+  canInstall,
   claudeConfigDir,
   claudeLoginCommand,
   defaultRuntimeOptions,
@@ -100,6 +106,7 @@ function runtime(over: Partial<AgentRuntime> = {}): AgentRuntime {
     launch: { command: "my-agent", args: ["--acp"], env: {}, secretEnv: {}, registryId: null, registryVersion: null, levels: {} },
     modelApi: null,
     claude: null,
+    builtin: null,
     status: status({ state: "unknown", probedAt: null }),
     createdAt: AT,
     updatedAt: AT,
@@ -630,5 +637,72 @@ describe("页面", () => {
     expect(out).not.toContain('class="st st-');
     expect(gitVersion("git version 2.43.0")).toBe("2.43.0");
     expect(gitVersion(null)).toBeNull();
+  });
+
+  it("内置轻量助手（rt:builtin）：纯函数校验、沙箱联动档位与卡片渲染", () => {
+    const builtinNoModel = runtime({
+      id: BUILTIN_RUNTIME_ID,
+      kind: "builtin",
+      name: "轻量助手",
+      source: "builtin",
+      enabled: false,
+      accountId: "acc:builtin",
+      launch: null,
+      modelApi: null,
+      claude: null,
+      builtin: { model: null, maxModelRequests: 60, maxDurationMin: 30 },
+      status: status({ state: "unknown", probedAt: null, sandbox: { mode: "none", available: false, reason: "Windows 无系统沙箱" } }),
+    });
+    const builtinReady = runtime({
+      ...builtinNoModel,
+      enabled: true,
+      builtin: {
+        model: { provider: "openai", modelId: "gpt-4o-mini", reasoning: null, baseUrl: null, apiKeySecret: "openai_key", contextWindow: 128_000 },
+        maxModelRequests: 40,
+        maxDurationMin: 15,
+      },
+      status: status({ state: "ready", version: "0.0.1", models: ["gpt-4o-mini"], sandbox: { mode: "bwrap", available: true, reason: null } }),
+    });
+
+    expect(canInstall(builtinNoModel)).toBe(false);
+    expect(showModelRow(builtinReady)).toBe(false);
+    expect(needsSecret(builtinNoModel)).toBe(true);
+    expect(needsSecret(builtinReady)).toBe(false);
+    expect(knownSecretNames({ runtimes: [builtinReady] })).toEqual(["openai_key"]);
+
+    // 沙箱状态驱动档位是否需要派活批准
+    expect(levelRows(builtinNoModel).every((r) => r.approval)).toBe(true);
+    const bwrapRows = levelRows(builtinReady);
+    expect(bwrapRows.find((r) => r.level === "workspace_write")?.approval).toBe(false);
+    expect(bwrapRows.find((r) => r.level === "full_access")?.approval).toBe(true);
+
+    // 配置纯函数
+    expect(builtinConfigOf(builtinNoModel)).toEqual({ model: null, maxModelRequests: 60, maxDurationMin: 30 });
+    expect(builtinSandboxNotice(builtinNoModel)).toMatchObject({ available: false });
+    expect(builtinSandboxNotice(builtinReady)).toMatchObject({ available: true });
+    expect(builtinPositiveIntProblem("0", 1, 500, "请求上限")).not.toBeNull();
+    expect(builtinPositiveIntProblem("abc", 1, 500, "请求上限")).not.toBeNull();
+    expect(builtinPositiveIntProblem("60", 1, 500, "请求上限")).toBeNull();
+    expect(builtinPositiveIntProblem("", 1024, 1_000_000, "上下文窗口", true)).toBeNull();
+    expect(builtinModelPatch(builtinConfigOf(builtinNoModel), { provider: "openai", modelId: "gpt-4o-mini" }).model).toMatchObject({
+      provider: "openai",
+      modelId: "gpt-4o-mini",
+    });
+    expect(builtinModelPatch(builtinConfigOf(builtinReady), { provider: "", modelId: "" }).model).toBeNull();
+
+    // SSR 卡片渲染：未配置时展示定位提醒、无沙箱警告与模型输入框；已配置时展示沙箱标签、密钥与限额
+    const htmlOff = card(builtinNoModel, { config: true });
+    expect(htmlOff).toContain("不建议替代 Codex 或 Claude 从事正式开发");
+    expect(htmlOff).toContain("当前无系统沙箱");
+    expect(htmlOff).toContain("供应商");
+    expect(htmlOff).toContain("模型编号");
+    expect(htmlOff).toContain("单次派活最多模型请求");
+    expect(htmlOff).toContain("单次派活最长时长（分钟）");
+
+    const htmlReady = card(builtinReady, { config: true });
+    expect(htmlReady).toContain("沙箱：bwrap");
+    expect(htmlReady).toContain("系统沙箱已启用（bwrap）");
+    expect(htmlReady).toContain("openai_key");
+    expect(htmlReady).toContain("128000");
   });
 });

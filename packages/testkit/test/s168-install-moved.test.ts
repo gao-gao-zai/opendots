@@ -7,12 +7,13 @@
 // - 没有 install.json、但已经有生效的令牌（里程碑 5 时领的，审查 R1）：位置不明，提醒一次，重启以后不再提醒。
 // 通知走真的路径：app 默认的 installNotice 提交 install.moved（core 的 handlers/install.ts），这里从网页的 GET /notifications 读收件箱。
 // "上次的位置"在重启前改 install.json 模拟（比如上次是装好的版本、这次是开发版）。
-// 配置目录在场景的临时主目录里（<临时根目录>/home/.config/opendots），不碰真的 ~/.config。
+// 配置目录在场景的临时主目录里，按当前平台选位置，不碰真的用户配置目录。
 import { readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, expect, test } from "vitest";
 import type { Notification } from "@opendots/contracts";
+import { masterKeyConfigDir } from "../../server/src/runtime/master-key.ts";
 import { Scenario } from "../src/index.ts";
 import { activeToken, browser } from "./m5-d-token-helpers.ts";
 
@@ -28,7 +29,7 @@ const INSTALLED = { nodeExe: "/opt/OpenDots/node/bin/node", mcpShim: "/opt/OpenD
 const DEV = { nodeExe: process.execPath, mcpShim: fileURLToPath(new URL("../../server/src/cli/mcp-shim-main.ts", import.meta.url)) };
 
 const app = { port: 0 };
-const recordFile = (sc: Scenario) => join(sc.root, "home", ".config", "opendots", "install.json");
+const recordFile = (sc: Scenario) => join(masterKeyConfigDir({ env: sc.hostEnv, home: join(sc.root, "home") }), "install.json");
 const readRecord = (sc: Scenario) => JSON.parse(readFileSync(recordFile(sc), "utf8")) as Record<string, unknown>;
 /** 重启前把 install.json 改成"上次是装好的版本"。recordedAt 每次不同（真的记录也是每次记下时的时间）。 */
 let runs = 0;

@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 场景 11（9.4）：同一次工具调用重放两次，只派出一个 Agent；重启后补回真实的工具结果（D-144、D-163）。
 // Dot 工具调用的命令编号是 cmd:dot:<会话编号>:<消息序号>:<调用序号>（3.6），不依赖模型给的 toolCallId。
-import { existsSync, readFileSync } from "node:fs";
 import { afterEach, expect, test } from "vitest";
 import type { Command, CommandOutcome } from "@opendots/contracts";
-import { Scenario, fauxAssistantMessage, fauxToolCall, lastToolResult, textOf } from "../src/index.ts";
+import { Scenario, fauxAssistantMessage, fauxToolCall, lastToolResult, scenarioProcessesAlive, textOf } from "../src/index.ts";
 
 let s: Scenario | null = null;
 afterEach(async () => {
@@ -69,17 +68,6 @@ function waitFor(sc: Scenario, cond: () => boolean): Promise<void> {
       resolve();
     });
   });
-}
-
-function alive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-  } catch (e) {
-    return (e as NodeJS.ErrnoException).code === "EPERM";
-  }
-  const stat = `/proc/${pid}/stat`;
-  if (!existsSync(stat)) return false;
-  return !/^\d+ \(.*\) Z /.test(readFileSync(stat, "utf8"));
 }
 
 function sessionId(sc: Scenario): string {
@@ -205,6 +193,7 @@ test("场景 11：命令已提交、工具结果还没落库就崩溃：重启�
   expect(messages(sc).map((m) => m.role)).toEqual(["user", "assistant"]);
   // Agent 已经启动（进程在、任务简报已发出），崩溃时它还在跑。
   const oldSess = await sc.codex.waitSession(agent.id);
+  const oldProc = sc.one("processes", { agentId: agent.id, status: "running", pid: oldSess.child.pid });
   await waitFor(sc, () => sc.get("agents", agent.id).status === "running");
   const before = sc.model.requests.length;
 
@@ -242,7 +231,7 @@ test("场景 11：命令已提交、工具结果还没落库就崩溃：重启�
 
   // 崩溃时在跑的 Agent：被中断，旧进程已清理（5.8）。
   expect(s2.get("agents", agent.id).status).toBe("interrupted");
-  expect(alive(oldSess.child.pid)).toBe(false);
+  expect(await scenarioProcessesAlive([{ ...oldProc, processId: oldProc.id }])).toEqual([false]);
 });
 
 test("场景 11：命令还没提交就崩溃：重启后补\"平台重启，这个工具调用没有执行\"，直接续跑，Dot 重新派活（3.10）", async () => {

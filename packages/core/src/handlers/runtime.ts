@@ -79,9 +79,21 @@ function checkLevelsInUse(d: Draft, cur: AgentRuntime, next: AgentRuntime): void
 function checkConfig(d: Draft, rt: AgentRuntime): void {
   if (rt.machineId !== null || rt.source === "machine") return checkRemoteConfig(rt);
   if (rt.remote !== null) reject("bad_request", "只有服务器上的条目有 remote 设置");
+  if (rt.kind !== "builtin" && rt.builtin !== null) reject("bad_request", "只有内置轻量助手条目有 builtin 设置");
   if (rt.kind === "codex") {
     if (rt.launch || rt.modelApi || rt.claude) reject("bad_request", "Codex 的配置在设置里（settings.codex），条目上只能改名字和启用开关");
     if (rt.defaultModel !== null) reject("bad_request", "Codex 的默认模型在设置里（settings.codex）");
+    return;
+  }
+  if (rt.kind === "builtin") {
+    if (rt.launch || rt.modelApi || rt.claude) reject("bad_request", "内置轻量助手没有启动命令、模型接口或 Claude 设置，请在 builtin 里配置模型与限额");
+    if (!rt.builtin) reject("bad_request", "内置轻量助手条目要有 builtin 设置");
+    if (!Number.isInteger(rt.builtin.maxModelRequests) || rt.builtin.maxModelRequests < 1) reject("bad_request", "单次派活模型请求上限必须是正整数");
+    if (!Number.isInteger(rt.builtin.maxDurationMin) || rt.builtin.maxDurationMin < 1) reject("bad_request", "单次派活最长时长（分钟）必须是正整数");
+    if (rt.builtin.model) {
+      if (!rt.builtin.model.provider.trim() || !rt.builtin.model.modelId.trim()) reject("bad_request", "轻量助手的模型要填提供方和模型名");
+      if (rt.builtin.model.apiKeySecret !== null) checkSecret(d, rt.builtin.model.apiKeySecret, "轻量助手模型");
+    }
     return;
   }
   if (rt.kind === "claude") {
@@ -110,7 +122,7 @@ function checkConfig(d: Draft, rt: AgentRuntime): void {
 function checkRemoteConfig(rt: AgentRuntime): void {
   if (rt.source !== "machine" || rt.machineId === null) reject("bad_request", "服务器上的条目要由机器连上后自动建");
   if (rt.kind !== "codex" && rt.kind !== "claude") reject("bad_request", "服务器上只有 Codex、Claude 的条目");
-  if (rt.launch || rt.modelApi || rt.claude) reject("bad_request", "服务器上的条目没有启动命令、模型接口和 Claude 设置：程序路径、配置目录在 remote 里改");
+  if (rt.launch || rt.modelApi || rt.claude || rt.builtin) reject("bad_request", "服务器上的条目没有启动命令、模型接口、Claude 或 builtin 设置：程序路径、配置目录在 remote 里改");
   if (!rt.remote) reject("bad_request", "服务器上的条目要有 remote 设置");
   if (rt.kind === "codex") {
     if (rt.defaultModel !== null) reject("bad_request", "Codex 的默认模型在设置里（settings.codex）");
@@ -120,9 +132,10 @@ function checkRemoteConfig(rt: AgentRuntime): void {
   }
 }
 
-/** 启用前要选好密钥（m4-spec 2.3）：有模型接口的条目没选密钥，启用了也派不出能干活的 Agent。 */
+/** 启用前要选好密钥或模型（m4-spec 2.3，D-356）：有模型接口的条目没选密钥、轻量助手没配模型，启用了也派不出能干活的 Agent。 */
 function checkEnable(rt: AgentRuntime): void {
   if (rt.modelApi && rt.modelApi.secretName === null) reject("invalid_state", `「${rt.name}」还没选密钥：先选好它用的密钥再启用`);
+  if (rt.kind === "builtin" && !rt.builtin?.model) reject("invalid_state", `「${rt.name}」还没选模型：先选好它用的模型和密钥再启用`);
 }
 
 /** 检测（m4-spec 7.1）：同一个条目已经排着一个还没开始的，不再排。机器连上后自动建的远端条目也用（machine.facts）。 */
@@ -218,6 +231,7 @@ export const runtimeHandlers: H = {
       launch: p.launch,
       modelApi,
       claude,
+      builtin: null,
       // 你建的条目一律是本机的；远端条目由机器连上后自动建（m7-spec 8.1）。
       machineId: null,
       remote: null,
@@ -251,6 +265,7 @@ export const runtimeHandlers: H = {
     if (p.launch !== undefined) next.launch = p.launch;
     if (p.modelApi !== undefined) next.modelApi = p.modelApi;
     if (p.claude !== undefined) next.claude = p.claude;
+    if (p.builtin !== undefined) next.builtin = p.builtin;
     // 单价（m5-spec 6.1）：null 清掉，回到按目录查。不算配置改动，不重新检测。
     if (p.price !== undefined) next.price = p.price;
     if (cur.kind === "claude" && next.claude && cur.claude && next.claude.auth !== cur.claude.auth) {
@@ -264,7 +279,12 @@ export const runtimeHandlers: H = {
     checkConfig(d, next);
     if (next.enabled) checkEnable(next);
     checkLevelsInUse(d, cur, next);
-    const configChanged = !same(cur.launch, next.launch) || !same(cur.modelApi, next.modelApi) || !same(cur.claude, next.claude) || !same(cur.remote, next.remote);
+    const configChanged =
+      !same(cur.launch, next.launch) ||
+      !same(cur.modelApi, next.modelApi) ||
+      !same(cur.claude, next.claude) ||
+      !same(cur.builtin, next.builtin) ||
+      !same(cur.remote, next.remote);
     const enabledNow = next.enabled && !cur.enabled;
     const saved = d.put("agentRuntimes", withLevels({ ...next, updatedAt: d.now }));
     const probing = configChanged || enabledNow ? queueProbe(d, saved.id) : false;
@@ -300,6 +320,7 @@ export const runtimeHandlers: H = {
     const p = cmd.body.payload;
     const rt = must(d, "agentRuntimes", p.runtimeId, "外部智能体");
     if (rt.kind === "codex") reject("bad_request", "Codex 请自己安装，平台不装");
+    if (rt.kind === "builtin") reject("bad_request", "内置轻量助手随 OpenDots 自带，不用安装");
     // 服务器上的 Claude SDK 由机器页的"让服务器装 SDK"装（machine.install_claude_sdk，m7-spec 8.2），不在本机装
     if (rt.machineId !== null) reject("bad_request", `「${rt.name}」在服务器上：SDK 请在机器页让服务器装`);
     if (d.effects({ queueKey: `runtime:${rt.id}`, type: ["runtime.install"], status: ["pending", "running"] }).length > 0) {
@@ -333,7 +354,8 @@ export const runtimeHandlers: H = {
     if (!rt) return skip(d, "runtime.probe_result", p.runtimeId, "外部智能体已经删了");
     let status: RuntimeStatus;
     if (p.reason === "upstream_auth") {
-      if (!rt.modelApi) return skip(d, "runtime.probe_result", rt.id, "这个条目不用密钥");
+      const hasSecret = rt.modelApi !== null || (rt.kind === "builtin" && rt.builtin?.model?.apiKeySecret !== null);
+      if (!hasSecret) return skip(d, "runtime.probe_result", rt.id, "这个条目不用密钥");
       status = { ...rt.status, state: "needs_auth", message: p.status.message ?? "上游模型接口拒绝了密钥（401 或 403）：请检查这个条目用的密钥" };
     } else {
       status = { ...p.status, probedAt: d.now };

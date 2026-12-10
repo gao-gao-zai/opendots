@@ -7,7 +7,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Scenario, git, type FakeAgentSession, type TurnScript } from "../src/index.ts";
-import { pairBrowser, stubSandboxBinary } from "./helpers/g5-agents-info2.ts";
+import { pairBrowser } from "./helpers/g5-agents-info2.ts";
+import { mockSandboxOptions } from "./helpers/mock-sandbox.ts";
 
 vi.setConfig({ testTimeout: 120_000 });
 
@@ -154,7 +155,8 @@ describe("场景 58：你直接新建 Agent", () => {
   it("场景 58：出错、受限、停止、工作区初始化失败都变成给你的通知，不投给任何 Dot", async () => {
     const bin = mkdtempSync(join(tmpdir(), "opendots-s58-bin-"));
     scratch.push(bin);
-    s = await Scenario.create({ script: SCRIPT, app: { codexBinary: stubSandboxBinary(bin) } });
+    // 只验证命令失败通知，显式使用没有隔离的假 runner。
+    s = await Scenario.create({ script: SCRIPT, app: mockSandboxOptions(bin) });
     const sc = s;
 
     const broken = await create(sc, "编译", "error");
@@ -174,7 +176,7 @@ describe("场景 58：你直接新建 Agent", () => {
     expectNoDot(sc, stopped);
 
     // 工作区初始化失败：在等它的 Agent 转为 failed，你收到通知。
-    await sc.approveCommand("init", "prepare", "echo 依赖装不上 >&2; exit 3");
+    await sc.approveCommand("init", "prepare", process.platform === "win32" ? "[Console]::Error.WriteLine('依赖装不上'); exit 3" : "echo 依赖装不上 >&2; exit 3");
     const wsOut = (await sc.run("user", { type: "workspace.create", payload: { projectId: sc.projectId, shortName: "broken-init" } })) as { workspaceId: string };
     const waiting = (await sc.run("user", {
       type: "agent.create",

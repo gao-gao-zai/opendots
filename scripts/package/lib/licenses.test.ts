@@ -5,16 +5,18 @@ import type { BundledPackage } from "./manifest.ts";
 
 /** 内存里的文件系统：路径 → 内容（目录用结尾的 / 标出来）。 */
 function memFs(files: Record<string, string>): LicenseFs {
+  const canonical = (p: string) => p.replaceAll("\\", "/");
+  files = Object.fromEntries(Object.entries(files).map(([p, text]) => [canonical(p), text]));
   const paths = Object.keys(files);
   return {
-    readdir: (d) => [...new Set(paths.filter((p) => p.startsWith(`${d}/`)).map((p) => p.slice(d.length + 1).split("/")[0] as string))].sort(),
-    isDir: (p) => paths.some((x) => x.startsWith(`${p}/`)),
+    readdir: (d) => [...new Set(paths.filter((p) => p.startsWith(`${canonical(d)}/`)).map((p) => p.slice(canonical(d).length + 1).split("/")[0] as string))].sort(),
+    isDir: (p) => paths.some((x) => x.startsWith(`${canonical(p)}/`)),
     readFile: (p) => {
-      const t = files[p];
+      const t = files[canonical(p)];
       if (t === undefined) throw new Error(`ENOENT ${p}`);
       return t;
     },
-    exists: (p) => p in files || paths.some((x) => x.startsWith(`${p}/`)),
+    exists: (p) => canonical(p) in files || paths.some((x) => x.startsWith(`${canonical(p)}/`)),
   };
 }
 

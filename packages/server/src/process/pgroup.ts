@@ -2,6 +2,7 @@
 // 进程组方案：macOS 的做法，也是 Linux 上没有可用 cgroup 时的后备（4.5、D-138）。
 // 结束时按进程组加父进程号找出整棵树逐个 SIGKILL，再核对确实都没了。另开会话、父进程又已经退出的后代找不到。
 import { spawn, type ChildProcess, type SpawnOptions } from "node:child_process";
+import type { Writable } from "node:stream";
 import type { ManagedProcess } from "@opendots/contracts";
 import type { Logger } from "./api.ts";
 import { assertLocalRecord, delay, type Backend, type ContainerHandle, type LaunchInput, type Launched } from "./backend.ts";
@@ -97,13 +98,31 @@ export function createPgroupBackend(opts: PgroupBackendOptions): Backend {
   return {
     strategy: async () => opts.name,
     async launch(input: LaunchInput): Promise<Launched> {
+      const extra = input.extraEmptyPipes && input.extraEmptyPipes.count > 0 ? input.extraEmptyPipes : null;
+      if (extra) {
+        if (!Number.isInteger(extra.startFd) || extra.startFd < 3 || !Number.isInteger(extra.count) || extra.count < 1) {
+          throw new Error(`extraEmptyPipes 参数无效：startFd=${extra.startFd}, count=${extra.count}`);
+        }
+      }
+      const stdio: ("pipe" | "ignore")[] = ["pipe", "pipe", "pipe"];
+      if (extra) {
+        for (let fd = 3; fd < extra.startFd; fd++) stdio.push("ignore");
+        for (let i = 0; i < extra.count; i++) stdio.push("pipe");
+      }
       const child = await spawnChild(input.argv[0], input.argv.slice(1), {
         cwd: input.cwd,
         env: input.env,
-        stdio: ["pipe", "pipe", "pipe"],
+        stdio,
         // 新的会话和进程组，进程组号就是它的进程号。
         detached: true,
       });
+      if (extra) {
+        for (let i = 0; i < extra.count; i++) {
+          const s = child.stdio[extra.startFd + i] as Writable;
+          s.on("error", () => {});
+          s.end();
+        }
+      }
       return { child, stdin: child.stdin!, stdout: child.stdout!, stderr: child.stderr!, ready: handleFor(child) };
     },
     async cleanupRecord(rec: ManagedProcess): Promise<boolean> {

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { describe, expect, it } from "vitest";
+import { resolve } from "node:path";
 import { bundledPackages, decodeLineSources, manifestFromMap, packageRootOf, resolveSource, type BundleManifest } from "./manifest.ts";
 import { mcsArgs } from "./csharp.ts";
 import { isccArgs, wineWinPath } from "./inno.ts";
@@ -24,7 +25,7 @@ describe("decodeLineSources", () => {
 
 describe("来源和包", () => {
   it("相对 .map 的路径换成绝对路径；虚拟模块跳过", () => {
-    expect(resolveSource("/r/release/.stage/bundle", "../../../packages/server/src/main.ts")).toBe("/r/packages/server/src/main.ts");
+    expect(resolveSource("/r/release/.stage/bundle", "../../../packages/server/src/main.ts")).toBe(resolve("/r/packages/server/src/main.ts").replaceAll("\\", "/"));
     expect(resolveSource("/r", "\0rolldown/runtime.js")).toBeNull();
     expect(resolveSource("/r", "rolldown:runtime")).toBeNull();
   });
@@ -58,7 +59,7 @@ describe("来源和包", () => {
 
   it("manifestFromMap：sources 和行一一对应", () => {
     const man = manifestFromMap({ sources: ["../src/a.ts", "\0virtual"], mappings: ";AAAA,CCAA" }, "/r/out", "x.mjs");
-    expect(man.sources).toEqual(["/r/src/a.ts", null]);
+    expect(man.sources).toEqual([resolve("/r/src/a.ts").replaceAll("\\", "/"), null]);
     expect(man.lineSources).toEqual([[], [0, 1]]);
   });
 });

@@ -268,6 +268,7 @@ export const projectHandlers: H = {
     const merged = deepMerge(d.settings(), cmd.body.payload.patch);
     const parsed = Settings.safeParse(merged);
     if (!parsed.success) reject("bad_request", settingsProblemText(parsed.error.issues), parsed.error.issues);
+    if (parsed.data.approvalReview.model && (!parsed.data.approvalReview.model.provider.trim() || !parsed.data.approvalReview.model.modelId.trim())) reject("bad_request", "独立审核模型的服务商和模型名不能为空");
     // 压缩和记忆设置的范围和相互关系（审查 api-1）：只拒绝这次改出来的新问题，已经存着的旧值不挡别的修改。
     const already = new Set(compactionSettingsProblems(d.settings()).map((p) => p.message));
     const problems = compactionSettingsProblems(parsed.data).filter((p) => !already.has(p.message));

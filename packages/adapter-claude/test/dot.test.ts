@@ -210,7 +210,9 @@ describe("开会话", () => {
     });
     // Dot 模式不带拒绝读取清单（Dot 没有读文件的工具，m5-spec 4.4）
     expect(open).not.toHaveProperty("denyRead");
-    expect(fs.statSync(path.join(dir, "dots", "dot_1", "claude", "config")).mode & 0o777).toBe(0o700);
+    const configStat = fs.statSync(path.join(dir, "dots", "dot_1", "claude", "config"));
+    expect(configStat.isDirectory()).toBe(true);
+    if (process.platform !== "win32") expect(configStat.mode & 0o777).toBe(0o700);
     expect(x.result).toEqual({
       nativeThreadId: "00000000-0000-4000-8000-000000000001",
       contextWindow: 200_000,

@@ -9,6 +9,7 @@ import { clip, deliver, notify, oneLine, setAgent } from "./helpers.ts";
 import { reconcileInfoTasks } from "./info.ts";
 import { advanceFinishing, continueStop, formatReport, isPlatformWorktree, markUnconfirmedHostCommands } from "./lifecycle.ts";
 import { settleReportStreak } from "../patrol.ts";
+import { settleApprovalReview } from "../approval-review-response.ts";
 
 type H = Pick<HandlerMap, "runtime.reconcile">;
 
@@ -78,6 +79,18 @@ export const reconcileHandlers: H = {
         const t = b.payload.text;
         addUnsent(agent.id, t.startsWith(agent.brief) ? t.slice(agent.brief.length) : t);
       }
+    }
+    // 审核不可重放；待批派活拒绝，旧进程上的工具请求留待下面关闭。
+    for (const request of d.find("requests", {})) {
+      const audit = request.autoReview;
+      if (!audit || !["queued", "reviewing"].includes(audit.status)) continue;
+      if (request.kind === "spawn_approval") {
+        settleApprovalReview(d, request, "deny", "服务重启，独立审核已停止，拒绝本次派活", audit.usage);
+        continue;
+      }
+      d.put("requests", { ...request, autoReview: { ...audit,
+        status: "stale", completedAt: d.now,
+        reason: "服务重启，旧会话已失效，关闭本次审批", } });
     }
 
     // 第 3 步：Agent。

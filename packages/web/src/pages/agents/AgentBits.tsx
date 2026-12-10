@@ -239,7 +239,7 @@ export function useProxyUsage(a: Pick<Agent, "id" | "driver" | "status">): Proxy
   const q = useQuery({
     queryKey: ["agentModelUsage", a.id],
     queryFn: () => api.get<{ agentId: string; usage: ProxyUsage | null }>(`/agents/${encodeURIComponent(a.id)}/model-usage`),
-    enabled: a.driver !== "codex",
+    enabled: a.driver !== "codex" && a.driver !== "builtin",
     refetchInterval: BUSY.includes(a.status) ? 30_000 : false,
   });
   return q.data?.usage ?? null;

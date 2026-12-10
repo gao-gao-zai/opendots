@@ -130,11 +130,12 @@ describe("日花费到上限：排着的信息搜集不启动（3.7）", () => {
     const theirs = infoStart(s, other, { question: "别人的" });
     expect(theirs.status).toBe("running");
     expect(task(s, mine.infoTaskId).status).toBe("queued");
-    // 只算了启动的那个 Dot 的：轮次、信息搜集、Agent 的轮次（m5-spec 6.3）各求一次和。
+    // 只算了启动的那个 Dot 的：对话、信息搜集、Agent 和自动审核各求一次和。
     expect(sum.mock.calls.map(([c, field, where]) => [c, field, (where as { dotId?: string }).dotId])).toEqual([
       ["dotTurns", "costUsd", other],
       ["infoTasks", "usage.costUsd", other],
       ["agentTurns", "spend.costUsd", other],
+      ["requests", "autoReview.usage.costUsd", other],
     ]);
     expect(find.mock.calls.filter(([c]) => c === "dotTurns")).toEqual([]);
   });

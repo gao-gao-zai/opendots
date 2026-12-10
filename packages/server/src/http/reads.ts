@@ -317,7 +317,7 @@ export function registerReadRoutes(app: Hono, deps: HttpAppDeps): void {
     };
     // 已经花了多少（审查 WO-1）：求和只在 core（不变量 17），网页照这个显示"已花 / 预算"
     const cost = workOrderCostParts(store, workOrderId);
-    detail.cost = { totalUsd: cost.total, agentsUsd: cost.agents, infoUsd: cost.info };
+    detail.cost = { totalUsd: cost.total, agentsUsd: cost.agents, infoUsd: cost.info, reviewUsd: cost.review };
     return c.json(detail);
   });
 

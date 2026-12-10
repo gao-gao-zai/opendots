@@ -2,7 +2,7 @@
 // 审查 E2-R5（原来是 review-e2-ro-repro.mjs，用 nobody 用户跑）：数据目录里有只读目录（0555，比如 Go 的模块缓存）时，
 // 不是 root 的用户复制、回滚、删旧目录都会失败。测试用钩子确认顺序，也覆盖 root 不受权限阻挡的情形：
 // 往一个目录里写东西、从里面删东西的那一刻，这个目录自己能写；复制完才改成源目录的权限。
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { accessSync, constants, chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { backup as sqliteBackup } from "node:sqlite";
@@ -27,7 +27,10 @@ afterEach(() => {
   expect(failures).toEqual([]);
 });
 
-const writable = (dir: string) => (statSync(dir).mode & 0o200) !== 0;
+const writable = (dir: string) => {
+  if (process.platform !== "win32") return (statSync(dir).mode & 0o200) !== 0;
+  try { accessSync(dir, constants.W_OK); return true; } catch { return false; }
+};
 
 function fixture() {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "od-rv-ro-")));
@@ -66,8 +69,8 @@ it("复制：目录先按自己能写的权限建，里面的东西写完才改�
     },
   });
   expect(bad).toEqual([]);
-  expect(statSync(join(f.to, "worktrees", "ws", "gomod", "pkg@v1")).mode & 0o777).toBe(0o555);
-  expect(statSync(join(f.to, "worktrees", "ws", "gomod", "pkg@v1", "sub")).mode & 0o777).toBe(0o555);
+  if (process.platform !== "win32") expect(statSync(join(f.to, "worktrees", "ws", "gomod", "pkg@v1")).mode & 0o777).toBe(0o555);
+  if (process.platform !== "win32") expect(statSync(join(f.to, "worktrees", "ws", "gomod", "pkg@v1", "sub")).mode & 0o777).toBe(0o555);
   await verifyCopy({ from: f.from, to: f.to, result: r });
 });
 
@@ -96,7 +99,7 @@ it("回滚（复制时崩溃、下次启动）：删只读目录里的东西之�
   f.db.close();
   f.lock.release();
   const copied = join(f.to, "worktrees", "ws", "gomod", "pkg@v1");
-  expect(statSync(copied).mode & 0o777).toBe(0o555);
+  if (process.platform !== "win32") expect(statSync(copied).mode & 0o777).toBe(0o555);
   const bad: string[] = [];
   recoverUnfinishedMoves({ configDir: join(f.root, "config"), now: () => new Date().toISOString(), hooks: { beforeRemove: (p) => { if (p !== f.to && !writable(dirname(p))) bad.push(p); } } });
   expect(bad).toEqual([]);

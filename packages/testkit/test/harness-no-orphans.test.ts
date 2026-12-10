@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 场景外壳不留孤儿进程（m5 G 块）：模拟崩溃（`stop({crash: true})`、`restart({crash: true})`）故意不结束子进程，
 // 以前场景 close 以后它们一直活着（父进程变成 1，机器上攒过两百多个）。现在 close 把这次场景记下的、还活着的进程都结束掉。
-// 按场景记下的 pid 和启动时间查（scenarioProcessAlive），不按命令行搜。
+// 按场景记下的 pid 和启动时间批量查询真实系统进程，不按命令行搜。
 // 另外：假智能体的子进程看父进程，测试进程没了（工具超时杀掉 vitest 之类）就自己退出。
 import { spawn } from "node:child_process";
+import { existsSync } from "node:fs";
 import { CODEX_RUNTIME_ID } from "@opendots/contracts";
 import type { OpenDotsOptions } from "@opendots/server";
 import { afterEach, expect, test } from "vitest";
@@ -15,6 +16,7 @@ import {
   lastToolResult,
   processStartTicks,
   scenarioProcessAlive,
+  scenarioProcessesAlive,
   type ScenarioProcess,
   type TurnScript,
 } from "../src/index.ts";
@@ -45,7 +47,10 @@ async function spawnLongAgent(sc: Scenario, title: string): Promise<string> {
   return sc.find("agents", { title })[0]!.id;
 }
 
-const alive = (ps: ScenarioProcess[]) => ps.filter((p) => scenarioProcessAlive(p));
+const alive = async (ps: ScenarioProcess[]) => {
+  const matching = await scenarioProcessesAlive(ps);
+  return ps.filter((_, i) => matching[i]);
+};
 
 test("模拟崩溃后直接 close：这次场景起的子进程都结束了", async () => {
   s = await Scenario.create({
@@ -63,11 +68,12 @@ test("模拟崩溃后直接 close：这次场景起的子进程都结束了", as
 
   // 模拟崩溃：平台不结束子进程（留给下一次启动的残留清理），它还活着
   await sc.app.stop({ crash: true });
-  expect(alive(ps)).toHaveLength(1);
+  expect(await alive(ps)).toHaveLength(1);
 
   await sc.close();
   s = null;
-  expect(alive(ps)).toEqual([]);
+  expect(await alive(ps)).toEqual([]);
+  expect(existsSync(sc.root)).toBe(false);
 });
 
 test("restart({crash: true}) 以后再 close：崩溃前的、重启后起的都不留", async () => {
@@ -77,25 +83,26 @@ test("restart({crash: true}) 以后再 close：崩溃前的、重启后起的都
   s = await Scenario.create({ script });
   await spawnLongAgent(s, "first");
   const before = s.spawnedProcesses();
-  expect(alive(before)).toHaveLength(1);
+  expect(await alive(before)).toHaveLength(1);
 
   s = await s.restart({ crash: true, script });
   const sc = s;
   // 重启的残留清理（真代码）结束了崩溃前的那个
-  expect(alive(before)).toEqual([]);
+  expect(await alive(before)).toEqual([]);
   await spawnLongAgent(sc, "second");
   // 新场景起的：second 的，加上恢复起来的 first 的（崩溃时它在跑）
   const after = sc.spawnedProcesses();
   expect(after.map((p) => p.pid)).toEqual(expect.arrayContaining(sc.find("processes", { status: "running" }).map((p) => p.pid)));
-  const running = alive(after).length;
+  const running = (await alive(after)).length;
   expect(running).toBeGreaterThan(0);
   // 新场景接手后又崩溃一次：没有下一次启动来清理
   await sc.app.stop({ crash: true });
-  expect(alive(after)).toHaveLength(running);
+  expect(await alive(after)).toHaveLength(running);
 
   await sc.close();
   s = null;
-  expect(alive([...before, ...after])).toEqual([]);
+  expect(await alive([...before, ...after])).toEqual([]);
+  expect(existsSync(sc.root)).toBe(false);
 });
 
 /**
@@ -137,22 +144,23 @@ test("检测、核对的进程（owner_kind=runtime）：崩溃后重启按记�
 
   // 模拟崩溃不结束子进程：崩溃以后、重启之前核对进程还活着
   let aliveAtCrash = -1;
-  s = await first.restart({ crash: true, app: { dotBrains: hangingToolCheck() }, beforeStart: () => void (aliveAtCrash = alive(before).length) });
+  s = await first.restart({ crash: true, app: { dotBrains: hangingToolCheck() }, beforeStart: async () => void (aliveAtCrash = (await alive(before)).length) });
   const sc = s;
   expect(aliveAtCrash).toBe(1);
   // 重启的残留清理按记录结束了它（和 Agent 的进程一样，不看主人是谁）
-  expect(alive(before)).toEqual([]);
+  expect(await alive(before)).toEqual([]);
   expect(sc.app.store.get("processes", rec.id)).toMatchObject({ status: "exited", terminateReason: "restart_cleanup" });
   // 新场景探测完又跑一次核对，又起一个
   await sc.waitFor("新的核对进程登记上", () => runtimeRunning(sc).length > 0);
   const after = sc.spawnedProcesses();
-  expect(alive(after)).toHaveLength(1);
+  expect(await alive(after)).toHaveLength(1);
   await sc.app.stop({ crash: true });
-  expect(alive(after)).toHaveLength(1);
+  expect(await alive(after)).toHaveLength(1);
 
   await sc.close();
   s = null;
-  expect(alive([...before, ...after])).toEqual([]);
+  expect(await alive([...before, ...after])).toEqual([]);
+  expect(existsSync(sc.root)).toBe(false);
 });
 
 test("假智能体的子进程：起它的进程没了就自己退出", async () => {

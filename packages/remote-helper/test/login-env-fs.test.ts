@@ -137,8 +137,8 @@ describe("fs.list", () => {
       truncated: false,
     });
     const schema = OP_SCHEMAS["fs.list"]!.params;
-    expect(schema.safeParse({ path: d, prefix: "ssh-" }).success).toBe(true);
-    expect(schema.safeParse({ path: d, prefix: "a/b" }).success).toBe(false);
-    expect(schema.safeParse({ path: d, prefix: "" }).success).toBe(false);
+    expect(schema.safeParse({ path: "/remote/tmp", prefix: "ssh-" }).success).toBe(true);
+    expect(schema.safeParse({ path: "/remote/tmp", prefix: "a/b" }).success).toBe(false);
+    expect(schema.safeParse({ path: "/remote/tmp", prefix: "" }).success).toBe(false);
   });
 });

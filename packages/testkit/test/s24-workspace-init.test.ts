@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+// Windows 编排覆盖显式使用无隔离假命令 runner；真实沙箱隔离由专用场景验证。
 // 场景 24（9.4，D-139）：工作区初始化成功后 Agent 才启动；初始化失败时，Agent 转为 failed，Dot 收到"初始化失败"。
 // 初始化命令在真的 codex sandbox 里跑（不调模型）。
 import { existsSync } from "node:fs";
@@ -40,7 +41,7 @@ function firstSeq(sc: Scenario, type: string, id: string, status: string): numbe
 
 test("场景 24：初始化成功之后 Agent 才启动，启动时初始化的结果已经在工作区里", async () => {
   const seen: { agentId: string; initDone: boolean }[] = [];
-  s = await Scenario.create({
+  s = await Scenario.create({ mockWindowsCommands: true,
     files: { "README.md": "# demo\n", ".gitignore": ".od-init-ok\n" },
     script: async (sess) => {
       seen.push({ agentId: sess.input.agentId, initDone: existsSync(join(sess.input.cwd, ".od-init-ok")) });
@@ -49,7 +50,7 @@ test("场景 24：初始化成功之后 Agent 才启动，启动时初始化的�
     },
   });
   const sc = s;
-  await sc.approveCommand("init", "prepare", "touch .od-init-ok");
+  await sc.approveCommand("init", "prepare", (process.platform === "win32" ? "New-Item .od-init-ok -ItemType File | Out-Null" : "touch .od-init-ok"));
 
   spawnRightAway(sc, "init-ok");
   await sc.tell("开个工作区派个 Agent");
@@ -77,13 +78,13 @@ test("场景 24：初始化成功之后 Agent 才启动，启动时初始化的�
 });
 
 test("场景 24：初始化失败：在等的 Agent 转为 failed、从没开过会话，Dot 收到初始化失败和输出摘要", async () => {
-  s = await Scenario.create({
+  s = await Scenario.create({ mockWindowsCommands: true,
     script: () => {
       throw new Error("初始化失败时不应该开会话");
     },
   });
   const sc = s;
-  await sc.approveCommand("init", "prepare", "echo 依赖装不上 >&2; exit 3");
+  await sc.approveCommand("init", "prepare", (process.platform === "win32" ? "[Console]::Error.WriteLine('依赖装不上'); exit 3" : "echo 依赖装不上 >&2; exit 3"));
 
   spawnRightAway(sc, "init-bad");
   await sc.tell("开个工作区派个 Agent");

@@ -112,7 +112,8 @@ async function setup(host = new CoreHost(), dataDir?: string): Promise<Env> {
     },
     async settle(dotId: string) {
       for (let i = 0; i < 4; i++) {
-        await Promise.race([manager.whenIdle(dotId), sleep(20)]);
+        // 会话打开需要异步建目录；负载高时不能把 20ms 过去当成已完成。
+        await manager.whenIdle(dotId);
         await sleep(5);
       }
     },
@@ -182,7 +183,10 @@ describe("manager 按大脑种类分派（m5-spec 2.3）", () => {
     const open = env.driver.opens[0]!;
     const root = join(env.dataDir, "dots", dotId, "codex");
     expect(open.dirs).toEqual({ cwd: join(root, "work"), stateDir: root, tmpDir: join(root, "tmp") });
-    for (const d of [join(env.dataDir, "dots", dotId), root, join(root, "work"), join(root, "tmp")]) expect(await mode(d)).toBe(0o700);
+    for (const d of [join(env.dataDir, "dots", dotId), root, join(root, "work"), join(root, "tmp")]) {
+      expect((await stat(d)).isDirectory()).toBe(true);
+      if (process.platform !== "win32") expect(await mode(d)).toBe(0o700);
+    }
     expect(open.mcp.url).toBe("http://127.0.0.1:4321/dot-mcp");
     expect(open.mcp.token).toMatch(/^[0-9a-f]{64}$/);
     expect(open.denyRead).toEqual(["/deny/me"]);

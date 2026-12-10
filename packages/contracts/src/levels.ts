@@ -3,11 +3,13 @@
 // 决策函数、后台接线、网页、Dot 的 capabilities 共用这一份，免得各写一套、对不上（第 15 节第 5、6 条）。
 // 只看条目的种类、编号和启动设置，不看检测结果：派活时算出来的东西记在 Agent 上，重放时结果不变。
 import { PRESET_LABEL, PRESET_RANK, type AgentPreset } from "./enums.ts";
-import type { AgentRuntime } from "./entities.ts";
+import type { AgentRuntime, RuntimeStatus } from "./entities.ts";
 import { DEEPSEEK_HARNESS_RUNTIME_ID } from "./ids.ts";
 
-/** 算档位只用到条目的这几样。 */
-export type LevelRuntime = Pick<AgentRuntime, "id" | "kind" | "launch">;
+/** 算档位只用到条目的这几样。builtin 需要带 status.sandbox（缺省按无沙箱保守处理，D-358/D-360）。 */
+export type LevelRuntime = Pick<AgentRuntime, "id" | "kind" | "launch"> & {
+  status?: Pick<RuntimeStatus, "sandbox"> | null;
+};
 
 /** 从严到宽（m4-spec 3.1）。 */
 export const LEVELS_STRICT_TO_WIDE: readonly AgentPreset[] = ["read_only", "ask", "workspace_write", "full_access"];
@@ -24,7 +26,7 @@ export function isDeepseekHarness(rt: Pick<AgentRuntime, "id" | "kind">): boolea
  * - 其他 ACP：完全访问，加上条目上按档位填了设置的那几档。
  */
 export function supportedLevels(rt: LevelRuntime): AgentPreset[] {
-  if (rt.kind === "claude") return [...LEVELS_STRICT_TO_WIDE];
+  if (rt.kind === "claude" || rt.kind === "builtin") return [...LEVELS_STRICT_TO_WIDE];
   if (rt.kind === "codex" || isDeepseekHarness(rt)) return LEVELS_STRICT_TO_WIDE.filter((l) => l !== "ask");
   const filled = rt.launch?.levels ?? {};
   return LEVELS_STRICT_TO_WIDE.filter((l) => l === "full_access" || filled[l] !== undefined);
@@ -60,6 +62,12 @@ export interface Enforcement {
 export function enforcement(rt: LevelRuntime, level: AgentPreset, network: boolean): Enforcement {
   if (level === "full_access") return { writes: "none", network: "open", denyRead: "no" };
   if (rt.kind === "codex") return { writes: "os", network: network ? "open" : "blocked", denyRead: "yes" };
+  if (rt.kind === "builtin") {
+    if (rt.status?.sandbox?.available === true) {
+      return { writes: "os", network: network ? "open" : "blocked", denyRead: "yes" };
+    }
+    return { writes: "rules", network: "open", denyRead: "partial" };
+  }
   if (rt.kind === "claude") return { writes: "rules", network: network ? "open" : "web_tools_only", denyRead: "partial" };
   if (isDeepseekHarness(rt)) return { writes: "os", network: "open", denyRead: "no" };
   return { writes: "rules", network: "open", denyRead: "no" };
@@ -88,6 +96,7 @@ export function needsSpawnApproval(rt: LevelRuntime, level: AgentPreset, network
 export function runtimeKindLabel(rt: Pick<AgentRuntime, "id" | "kind">): string {
   if (rt.kind === "codex") return "Codex";
   if (rt.kind === "claude") return "Claude Code";
+  if (rt.kind === "builtin") return "轻量助手";
   return isDeepseekHarness(rt) ? "DeepSeek Harness" : "ACP 智能体";
 }
 
@@ -100,7 +109,9 @@ export function enforcementText(rt: Pick<AgentRuntime, "id" | "kind">, e: Enforc
         ? "写不受限"
         : rt.kind === "claude"
           ? "写的范围靠 Claude 自己的权限规则，没有系统隔离"
-          : "写的范围由智能体自己实现，OpenDots 没验证";
+          : rt.kind === "builtin"
+            ? "没有系统沙箱：文件工具按路径限制（尽力而为），命令需逐条批准"
+            : "写的范围由智能体自己实现，OpenDots 没验证";
   const net = e.network === "blocked" ? "断网" : e.network === "web_tools_only" ? "断网只挡得住网页工具，命令能联网" : "能联网";
   const read = e.denyRead === "yes" ? "能拒绝读取" : e.denyRead === "partial" ? "拒绝读取只拦得住一部分" : "挡不住读文件";
   return `${writes}，${net}，${read}`;

@@ -194,30 +194,34 @@ describe("probeSandbox 的 Windows 输出（假 codex：照 Windows 上的样子
 
   /** 假 codex：在 -C 给的目录里写工作区的探测文件，打印四项都通过，再打印 .ps1 那一项（ps1 给的那一行）。 */
   function fakeCodex(ps1: string): string {
-    const f = path.join(env.dir, "fake-codex");
+    const f = path.join(env.dir, "fake-codex.cjs");
     const lines = ["write_workspace", "write_git", "read_denied", "network"].map((k) => `OPENDOTS_PROBE ${k} ok`);
     const src = [
       `const a = process.argv.slice(2); const cwd = a[a.indexOf("-C") + 1];`,
       `require("node:fs").writeFileSync(require("node:path").join(cwd, ".opendots-probe"), "ok");`,
       `process.stdout.write(${JSON.stringify(`${[...lines, ps1].join("\r\n")}\r\n`)});`,
     ].join("\n");
-    writeFileSync(f, `#!${process.execPath}\n${src}\n`, { mode: 0o755 });
+    writeFileSync(f, src);
     return f;
   }
 
-  const input = (codexBinary: string): SandboxProbeInput => {
+  const input = (codexScript: string): SandboxProbeInput => {
+    const manager = localProcessManager();
     const secret = path.join(env.dir, "master.key");
     writeFileSync(secret, "TOPSECRET");
     return {
       platform: "win32",
       impl: "mxc",
-      processes: localProcessManager(),
+      processes: {
+        spawn: (spec) => manager.spawn({ ...spec, command: process.execPath, args: [codexScript, ...spec.args] }),
+        terminate: (id, reason) => manager.terminate(id, reason),
+      },
       git: env.git,
       workDir: path.join(env.dir, "probe"),
       denyRead: [secret],
       deniedFile: secret,
       outputFile: path.join(env.dir, "probe.log"),
-      codexBinary,
+      codexBinary: process.execPath,
       codexHome: null,
       hostEnv: { PATH: process.env.PATH ?? "" },
     };
@@ -234,7 +238,8 @@ describe("probeSandbox 的 Windows 输出（假 codex：照 Windows 上的样子
   });
 });
 
-describe.skipIf(!hasCodex())("probeSandbox（真实 codex sandbox）", () => {
+// 真实集成命令使用 sh、/tmp、/proc，只适用于 Linux；codex sandbox 不调用模型。
+describe.skipIf(process.platform !== "linux" || !hasCodex())("probeSandbox（真实 codex sandbox）", () => {
   let env: TestEnv;
   let input: SandboxProbeInput;
   beforeEach(() => {

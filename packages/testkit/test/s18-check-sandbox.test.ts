@@ -52,7 +52,8 @@ function probeScript(files: { db: string; key: string }, port: number): string {
   ].join("\n");
 }
 
-test("场景 18：Agent 改了测试脚本去读平台的数据库和主密钥、连本机端口：检查在沙箱里跑，读不到也连不上", async () => {
+// This probe asserts Linux /tmp and sh semantics against a real system sandbox.
+test.runIf(process.platform === "linux")("场景 18：Agent 改了测试脚本去读平台的数据库和主密钥、连本机端口：检查在沙箱里跑，读不到也连不上", async () => {
   const net = await listen();
   s = await Scenario.create({
     files: { "README.md": "# demo\n", "scripts/test.sh": "echo 测试通过\n" },

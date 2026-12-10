@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 场景 27（9.4）：入库前替换密钥值；清除泄露内容（D-134 第 4、5 点，m1-spec 5.4、7.2）。
-import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { request as httpRequest, type IncomingHttpHeaders } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, test } from "vitest";
 import { Scenario, allText, fauxAssistantMessage, fauxToolCall, lastToolResult, type ScenarioOptions, type TurnScript } from "../src/index.ts";
+import { mockSandboxOptions } from "./helpers/mock-sandbox.ts";
 
 let s: Scenario | null = null;
 const scratch: string[] = [];
@@ -38,16 +39,10 @@ async function scenario(opts: ScenarioOptions): Promise<Scenario> {
  * 测试用的"codex sandbox"替身（不是真的 Codex）：跳过沙箱参数，在 -C 指定的目录里直接执行 -- 后面的命令。
  * 项目检查走 codexBinary 跑，这样检查命令能在测试里真的执行、产生输出文件。
  */
-function stubSandboxBinary(): string {
+function mockCheckOptions() {
   const dir = mkdtempSync(join(tmpdir(), "opendots-s27-bin-"));
   scratch.push(dir);
-  const bin = join(dir, "codex-sandbox-stub");
-  writeFileSync(
-    bin,
-    '#!/bin/sh\ncwd=.\nwhile [ $# -gt 0 ]; do\n  case "$1" in\n    -C) cwd=$2; shift 2 ;;\n    --) shift; break ;;\n    *) shift ;;\n  esac\ndone\ncd "$cwd" && exec "$@"\n',
-  );
-  chmodSync(bin, 0o755);
-  return bin;
+  return mockSandboxOptions(dir);
 }
 
 // ---------- HTTP（node:http，Host 头完全由测试决定） ----------
@@ -262,7 +257,7 @@ test("场景 27：项目检查的完整输出文件里同样换成占位符（D-
   s = await scenario({
     http: true,
     files: { "README.md": "# demo\n", "fixtures/env.txt": `TOKEN=${SECRET}\n` },
-    app: { codexBinary: stubSandboxBinary() },
+    app: mockCheckOptions(),
     script: async (sess) => {
       await sess.submitReport({ status: "done", summary: "改好了" });
       sess.endTurn("completed");

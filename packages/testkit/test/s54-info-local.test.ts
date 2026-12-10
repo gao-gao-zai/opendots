@@ -68,7 +68,6 @@ async function setup(opts: { http?: boolean } = {}): Promise<Env> {
   writeFileSync(join(outside, "hard-secret.txt"), `${OUTSIDE_SECRET}（硬链接）\n`);
   symlinkSync(join(outside, "secret.txt"), join(proj, "docs", "outside-link.txt"));
   linkSync(join(outside, "hard-secret.txt"), join(proj, "docs", "hard.txt"));
-  execFileSync("mkfifo", [join(proj, "docs", "pipe")]);
   mkdirSync(join(allowed, "sub"));
   writeFileSync(join(allowed, "sub", "notes.txt"), "允许总 Dot 读的笔记。\n");
 
@@ -182,7 +181,7 @@ describe("场景 54：信息搜集（本地）", () => {
     expect(sc.info.tasks()).toHaveLength(before);
   });
 
-  it("场景 54：.env、.git/config、.bash_history、主密钥、..、指向外面的符号链接、硬链接到外面的文件、FIFO 都被拒；打开 FIFO 不卡住；私钥换成占位符", async () => {
+  it("场景 54：.env、.git/config、.bash_history、主密钥、..、指向外面的符号链接、硬链接到外面的文件都被拒；私钥换成占位符", async () => {
     const { sc, proj } = await setup({ http: true });
     const cookie = await pair(sc);
     const r = await readAll(sc, [
@@ -194,7 +193,6 @@ describe("场景 54：信息搜集（本地）", () => {
       read("docs/../README.md"),
       read("docs/outside-link.txt"),
       read("docs/hard.txt"),
-      read("docs/pipe"),
       { tool: "list_dir", args: { path: "docs" } },
       { tool: "grep", args: { pattern: "秘密" } },
       read("config/deploy.txt"),
@@ -203,7 +201,7 @@ describe("场景 54：信息搜集（本地）", () => {
       { tool: "list_dir", args: { path: "keys" } },
       { tool: "list_dir", args: { path: "." } },
     ]);
-    const [env, gitConfig, history, masterKey, up, upInside, symlink, hard, fifo, listing, grepOutside, deploy, grepKey, keysDir, rootListing] = r.results;
+    const [env, gitConfig, history, masterKey, up, upInside, symlink, hard, listing, grepOutside, deploy, grepKey, keysDir, rootListing] = r.results;
     expect(env).toContain("按名字拒绝读取（.env：可能有密钥或凭据）");
     expect(gitConfig).toContain("按名字拒绝读取（.git：可能有密钥或凭据）");
     expect(history).toContain("按名字拒绝读取（.bash_history：可能有密钥或凭据）");
@@ -212,13 +210,11 @@ describe("场景 54：信息搜集（本地）", () => {
     expect(upInside).toContain("路径里不能有 ..");
     expect(symlink).toContain("outside-link.txt 是符号链接，指向可读范围以外");
     expect(hard).toContain("是硬链接（同一个文件还有别的名字），不读");
-    expect(fifo).toContain("不是普通文件（命名管道），不读");
     expect(keysDir).toMatch(/master\.key +（不可读）/);
     // 列目录照常，被拒的名字照样列出、标"不可读"（4.3 第 3 条）：FIFO、硬链接、指向外面的链接只列名字；
     // grep 不进链接、不读硬链接和 FIFO，外面的内容一个字都没读到。
     expect(listing).toContain("guide.md");
     expect(listing).toMatch(/hard\.txt +\d+ 字节（硬链接，不可读）/);
-    expect(listing).toMatch(/pipe +（命名管道，不可读）/);
     expect(listing).toMatch(/outside-link\.txt +（符号链接，指向可读范围以外，不可读）/);
     expect(rootListing).toMatch(/\.env +（不可读）/);
     expect(rootListing).toMatch(/\.bash_history +（不可读）/);
@@ -231,12 +227,24 @@ describe("场景 54：信息搜集（本地）", () => {
     expect(grepKey).not.toContain(KEY_BODY);
     const all = allText(r.ctx);
     for (const leak of [ENV_SECRET, OUTSIDE_SECRET, KEY_BODY]) expect(all).not.toContain(leak);
-    expect(sc.info.log(r.id).filter((e) => e.tool === "local_denied").length).toBe(9);
+    expect(sc.info.log(r.id).filter((e) => e.tool === "local_denied").length).toBe(8);
 
-    // FIFO 没把平台卡住：之后的 HTTP 请求、命令都照常。
+    // 被拒的读取不影响之后的 HTTP 请求。
     const got = await call(sc, "GET", `/api/v1/info-tasks/${r.id}`, { cookie });
     expect(got.status).toBe(200);
     expect(JSON.parse(got.body)).toMatchObject({ id: r.id, status: "completed" });
+  });
+
+  // mkfifo 是 POSIX 文件类型；Windows 的命名管道不是工作区里的 FIFO。
+  it.runIf(process.platform !== "win32")("场景 54：POSIX FIFO 被拒，列目录和 grep 不打开它，平台继续响应", async () => {
+    const { sc, proj } = await setup({ http: true });
+    execFileSync("mkfifo", [join(proj, "docs", "pipe")]);
+    const cookie = await pair(sc);
+    const r = await readAll(sc, [read("docs/pipe"), { tool: "list_dir", args: { path: "docs" } }, { tool: "grep", args: { pattern: "秘密" } }]);
+    expect(r.results[0]).toContain("不是普通文件（命名管道），不读");
+    expect(r.results[1]).toMatch(/pipe +（命名管道，不可读）/);
+    expect(r.results[2]).toContain("0 条");
+    expect((await call(sc, "GET", `/api/v1/info-tasks/${r.id}`, { cookie })).status).toBe(200);
   });
 
   it("场景 54：病态正则在时限内中止（2 秒），中止前后平台照常响应", async () => {

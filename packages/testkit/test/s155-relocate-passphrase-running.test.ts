@@ -10,7 +10,7 @@ import { TEST_KDF, TEST_KDF_LIMITS, readKeyFile } from "@opendots/server";
 import { afterEach, expect, test, vi } from "vitest";
 import { readMovedTo } from "../../server/src/runtime/data-dir/location.ts";
 import { readRecord } from "../../server/src/runtime/data-dir/records.ts";
-import { Scenario, git, scenarioProcessAlive, type TurnScript } from "../src/index.ts";
+import { Scenario, git, scenarioProcessesAlive, type TurnScript } from "../src/index.ts";
 import { moveEnv, startAt, worktree, type MoveEnv } from "./m5-e2-move-helpers.ts";
 import { PASS } from "./m5-vault-helpers.ts";
 
@@ -56,17 +56,20 @@ test("场景 155：口令模式下搬家，新位置不用再输口令；搬家�
   const thread = s.get("agents", a.agentId).nativeThreadId!;
   const proc = s.one("processes", { agentId: a.agentId, status: "running" });
   const running = s.spawnedProcesses().find((p) => p.processId === proc.id)!;
-  expect(scenarioProcessAlive(running)).toBe(true);
+  expect(await scenarioProcessesAlive([running])).toEqual([true]);
   expect(s.app.dataDirService.view()).toMatchObject({ relocation: null });
 
   // ---- 网页搬家 ----
   const target = join(s.root, "moved");
-  const { moveId } = s.app.dataDirService.startRelocation({ target, acceptWarnings: [] });
+  // 目标是临时 HOME 的兄弟目录，Windows 只会提示继承用户目录外的 ACL。
+  const expectedWarnings = process.platform === "win32" ? ["outside_profile"] : [];
+  expect(s.app.dataDirService.check(target).warnings.map((w) => w.code)).toEqual(expectedWarnings);
+  const { moveId } = s.app.dataDirService.startRelocation({ target, acceptWarnings: expectedWarnings });
   await s.app.dataDirService.relocationSettled();
   const req = await s.app.restartRequested;
   expect(req.dataDir).toBe(target);
   // 静默时 Agent 的进程结束了
-  expect(scenarioProcessAlive(running)).toBe(false);
+  expect(await scenarioProcessesAlive([running])).toEqual([false]);
   // 已经解开的密钥交给新服务
   expect(req.unlockedKey).not.toBeNull();
   await s.app.stop();

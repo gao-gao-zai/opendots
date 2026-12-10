@@ -65,7 +65,8 @@ describe("里程碑 4 的接线", () => {
     // 启动时补齐了三个内置条目，没有被拒绝
     expect(a.store.find("agentRuntimes", {}, { orderBy: "createdAt" }).map((r) => r.id).sort()).toEqual([...BUILTIN_RUNTIME_IDS].sort());
     expect(warns.filter((w) => w.includes("被拒绝"))).toEqual([]);
-    expect(statSync(agentStateRoot(a.paths.dataDir)).mode & 0o777).toBe(0o700);
+    expect(statSync(agentStateRoot(a.paths.dataDir)).isDirectory()).toBe(true);
+    if (process.platform !== "win32") expect(statSync(agentStateRoot(a.paths.dataDir)).mode & 0o777).toBe(0o700);
 
     await a.stop();
     app = null;

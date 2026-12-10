@@ -5,10 +5,11 @@ import os from "node:os";
 import path from "node:path";
 import type { AgentEvent, AgentRuntime, OpenSessionInput } from "@opendots/contracts";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { ClaudeOpenError, createClaudeDriver } from "../src/driver.ts";
+import { ClaudeOpenError, createClaudeDriver, sessionOpenParams } from "../src/driver.ts";
 import { InvalidResponseError, RequestNotLiveError, type ClaudeSession } from "../src/session.ts";
 import { CLAUDE_CAPABILITIES } from "../src/versions.ts";
 import { FakeProcesses, InProcessRunner, runtime, sdkLayout, tick } from "./harness.ts";
+import { fakeAutoInit } from "../../claude-runner/test/helpers.ts";
 
 let dir: string;
 let sdkEntry: string;
@@ -69,6 +70,35 @@ async function openWith(processes: FakeProcesses, inp = input()) {
 }
 
 describe("createClaudeDriver", () => {
+  it("将原生 auto 开关传给 runner，默认不增加字段", () => {
+    const config = { auth: "api_key" as const, configDir: "/claude", clientVersion: "test" };
+    expect(sessionOpenParams(input(), config).nativeAutoReview).toBeUndefined();
+    expect(sessionOpenParams(input({ nativeAutoReview: true }), config).nativeAutoReview).toBe(true);
+    expect(sessionOpenParams(input({ nativeAutoReview: false }), config).nativeAutoReview).toBe(false);
+  });
+
+  it("原生 auto 经真实 runner 协议核对模式，拒绝理由直接作为 resolved 审计送回", async () => {
+    const p = new FakeProcesses(() => {
+      const r = new InProcessRunner();
+      r.sdk.onQuery = (q) => { q.onPush = (m) => {
+        if (m.shouldQuery !== false) return;
+        q.emit(fakeAutoInit(q));
+        q.emit({ type: "result", subtype: "success", is_error: false, num_turns: 0, user_message_uuids: [m.uuid] });
+      }; };
+      return r;
+    });
+    const { s, events, r } = await openWith(p, input({ nativeAutoReview: true }));
+    expect(r.received).toContainEqual(expect.objectContaining({ method: "session.open", params: expect.objectContaining({ nativeAutoReview: true }) }));
+    expect(r.sdk.last.options.permissionMode).toBe("auto");
+    await s.startTurn({ turnId: "turn-native", text: "写代码" });
+    await r.sdk.last.options.hooks!.PreToolUse![0]!.hooks[0]!({ hook_event_name: "PreToolUse", tool_name: "Edit", tool_input: { file_path: input().cwd + "/a" }, tool_use_id: "native-denied" }, "native-denied", { signal: new AbortController().signal });
+    await r.sdk.last.options.hooks!.PermissionDenied![0]!.hooks[0]!({ hook_event_name: "PermissionDenied", tool_name: "Edit", tool_input: { file_path: "/work/a" }, tool_use_id: "native-denied", reason: "[Unwanted Actions]" }, "native-denied", { signal: new AbortController().signal });
+    await tick();
+    expect(events.map(([e]) => e)).toContainEqual(expect.objectContaining({ type: "request.updated", request: expect.objectContaining({ status: "resolved", nativeReview: { source: "native_claude", decision: "deny", reason: "[Unwanted Actions]" } }) }));
+    expect(events.some(([e]) => e.type === "request.updated" && e.request.status === "pending")).toBe(false);
+    await s.close();
+  });
+
   it("种类、能力照 5.9", () => {
     const d = driverWith(new FakeProcesses());
     expect(d.kind).toBe("claude");

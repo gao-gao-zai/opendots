@@ -19,6 +19,7 @@
 // 里程碑 5（m5-spec 7.3、7.6、11.2）：Dot 申请定时任务（schedule_request）写出完整的指令、时间的说法、接下来 3 次、粗估花费和
 //   Dot 写的理由；"批准"直接发 schedule.create（fromRequestId），"改了再批"打开预填好的表单，"拒绝"必须写理由（会告诉 Dot）。
 // 样子在 styles/conversation.css（cv-req）和 base.css 的 .approval。
+import { BuiltinSuggestionCard } from "./BuiltinSuggestionCard.tsx";
 import { useState } from "react";
 import type { FormEvent } from "react";
 import type { ReactNode } from "react";
@@ -525,9 +526,22 @@ function isQuestion(r: Request): boolean {
 
 /** 状态文字：待处理的写"等你批准 / 等你回答 / 等你决定"，处理过的写状态。 */
 function stateText(r: Request): string {
+  if (r.status === "expired" && r.responseCapability === "not_resumable" && r.autoReview?.status === "denied") return "自动审核已拒绝，无法安全回复";
+  const nativeSource = r.autoReview?.source;
+  if (r.status === "resolved" && r.answeredBy === "auto_review" && (r.autoReview?.status === "allowed" || r.autoReview?.status === "denied") && (nativeSource === "native_codex" || nativeSource === "native_claude")) {
+    const runtime = nativeSource === "native_codex" ? "Codex" : "Claude";
+    return `${runtime} 原生审核已${r.autoReview?.status === "denied" ? "拒绝" : r.autoReview?.status === "allowed" ? "批准一次" : "完成决定"}`;
+  }
+  if (r.answeredBy === "auto_review" && (r.status === "answered" || r.status === "resolved")) {
+    const denied = r.autoReview?.status === "denied";
+    const allowed = r.autoReview?.status === "allowed";
+    if (r.kind === "spawn_approval") return denied ? "自动审核已拒绝本次派活" : allowed ? "自动审核已允许本次派活" : "自动审核已处理本次派活";
+    const decision = denied ? "自动审核已拒绝" : allowed ? "自动审核已批准" : "自动审核已决定";
+    return `${decision}，${r.status === "resolved" ? "回复已送达" : "正在回复"}`;
+  }
   if (r.status !== "pending") return label(requestStatus, r.status);
   if (isQuestion(r)) return "等你回答";
-  if (r.kind === "dot_proposal") return "等你决定";
+  if (r.kind === "dot_proposal" || r.kind === "builtin_suggestion") return "等你决定";
   return "等你批准";
 }
 
@@ -563,6 +577,8 @@ export function requestSummary(r: Request): string {
       return "等你批准联网搜集";
     case "dot_proposal":
       return "等你决定要不要建新 Dot";
+    case "builtin_suggestion":
+      return "等你决定轻量助手的建议";
     // 里程碑 5（m5-spec 7.3）：Dot 申请定时任务。卡片的批准（预填的 schedule.create）归 F 块。
     case "schedule_request":
       return "等你批准定时任务";
@@ -776,6 +792,61 @@ function AgentRef({ agentId, plain }: { agentId: string; plain: boolean }) {
 
 /** 卡片在哪：Dot 的对话里、这个 Agent 自己的页面上（都是紧凑的一张），或者收件箱（多一行出处，时间在右上角）。 */
 type Place = "conversation" | "agent" | "inbox";
+
+const REVIEW_STATUS: Record<NonNullable<Request["autoReview"]>["status"], string> = {
+  queued: "等待自动审核",
+  reviewing: "正在自动审核",
+  allowed: "自动审核决定批准一次",
+  denied: "自动审核决定拒绝",
+  manual: "旧版自动审核转人工记录",
+  stale: "自动审核已失效",
+};
+
+/** 审核结果和实际回复状态分别显示；人工可以在审核期间直接处理请求。 */
+export function ApprovalReviewDetails({ request: r }: { request: Request }) {
+  const review = r.autoReview;
+  if (!review) return null;
+  const active = review.status === "queued" || review.status === "reviewing";
+  const source = review.source ?? "independent";
+  const native = source === "native_codex" || source === "native_claude";
+  const sourceLabel = { independent: "独立模型", native_codex: "Codex 原生审核", native_claude: "Claude 原生审核", platform: "平台策略" }[source];
+  const usage = source === "independent" ? review.usage : null;
+  const reason = review.reason.trim() ? review.reason : review.status === "denied"
+    ? source === "native_codex" || source === "native_claude" ? "原生审核已拒绝，未提供具体理由"
+      : source === "platform" ? "平台已拒绝，未记录具体理由" : "审核已拒绝，未记录具体理由"
+    : "";
+  const statusLabel = r.kind === "spawn_approval" && review.status === "allowed" ? "自动审核决定允许本次派活"
+    : r.kind === "spawn_approval" && review.status === "denied" ? "自动审核决定拒绝本次派活" : REVIEW_STATUS[review.status];
+  return (
+    <div className="cv-req-body" aria-label="自动审核记录">
+      <p className="cv-req-hint" role="status">
+        {statusLabel}
+        {active && r.status === "pending" ? "；你也可以直接处理" : ""}
+        {!native && r.answeredBy === "auto_review" && r.status === "answered" ? "；决定已提交，正在回复 Agent" : ""}
+        {!native && r.answeredBy === "auto_review" && r.status === "resolved" && r.kind === "agent_approval" ? "；回复已送达" : ""}
+        {native && r.status === "resolved" && r.answeredBy === "auto_review" && (review.status === "allowed" || review.status === "denied") ? "；原生审核已完成本次决定" : ""}
+        {review.status === "denied" && r.status === "expired" && r.responseCapability === "not_resumable" ? "；无法安全回复，未发送工具答复" : ""}
+      </p>
+      {reason && <p className="approval-why msg-text">{reason}</p>}
+      <details className="fold">
+        <summary>审核详情</summary>
+        <dl className="kv fold-body">
+          <dt>审核来源</dt><dd>{sourceLabel}</dd>
+          {review.model && <><dt>审核模型</dt><dd><code>{review.model.provider}/{review.model.modelId}</code></dd></>}
+          <dt>开始排队</dt><dd><When iso={review.requestedAt} /></dd>
+          {review.startedAt && <><dt>开始审核</dt><dd><When iso={review.startedAt} /></dd></>}
+          {review.completedAt && <><dt>审核结束</dt><dd><When iso={review.completedAt} /></dd></>}
+          {usage && <>
+            <dt>模型用量</dt><dd>输入 {usage.input} · 输出 {usage.output} · 缓存读取 {usage.cacheRead} · 缓存写入 {usage.cacheWrite} token</dd>
+            <dt>审核花费</dt><dd>{usage.costUsd === null ? "未知（未取得可计价费用）" : `$${usage.costUsd.toFixed(6)}`}</dd>
+          </>}
+          <dt>策略摘要</dt><dd className="mono">{review.policyHash}</dd>
+          <dt>请求摘要</dt><dd className="mono">{review.requestHash}</dd>
+        </dl>
+      </details>
+    </div>
+  );
+}
 
 /** 卡片在页面上的 id（抽屉里的"去处理"按它滚到对话里的那张卡）。 */
 export function requestDomId(requestId: string): string {
@@ -1011,6 +1082,7 @@ function StandardRequestCard({ request: r, inDotId }: { request: Request; inDotI
           {nativeShown && (rawOpen || !canAct) && <JsonFold value={r.nativeParams} summary={<>请求原文 {r.nativeMethod && <code>{r.nativeMethod}</code>}</>} />}
         </div>
       )}
+      <ApprovalReviewDetails request={r} />
       {(cap === "message" || cap === "not_resumable") && (
         <p className="cv-req-cap">
           {label(responseCapability, cap)}
@@ -1112,5 +1184,6 @@ function StandardRequestCard({ request: r, inDotId }: { request: Request; inDotI
 }
 
 export function RequestCard(props: { request: Request; inDotId?: string }) {
+  if (props.request.kind === "builtin_suggestion") return <BuiltinSuggestionCard request={props.request} />;
   return props.request.kind === "workflow_approval" ? <WorkflowApprovalCard request={props.request} /> : <StandardRequestCard {...props} />;
 }

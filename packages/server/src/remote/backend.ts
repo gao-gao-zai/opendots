@@ -203,6 +203,9 @@ export class RemoteProcessManager {
   }
 
   async spawn(spec: SpawnSpec): Promise<ManagedChild> {
+    if (spec.extraEmptyPipes && spec.extraEmptyPipes.count > 0) {
+      throw new Error("远端进程后端不支持 extraEmptyPipes");
+    }
     if (spec.machine.kind !== "remote") throw new Error("RemoteProcessManager 只起服务器上的进程");
     const machineId = spec.machine.machineId;
     const kind = procKindOf(spec.owner.kind);

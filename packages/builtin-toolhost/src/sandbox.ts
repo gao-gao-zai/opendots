@@ -16,13 +16,17 @@ export interface SandboxLaunchInput {
   /** 调用者提供已找到的绝对路径；本模块不查 PATH 或自动安装。 */
   bwrapPath?: string;
   platform?: NodeJS.Platform;
+  /** 额外空文件遮盖管道的起始 FD（必须为 >= 3 的整数，默认 3；经 Linux 进程管理器包装时用 4 以避开 fd 3 的 cgroup 握手）。 */
+  firstExtraFd?: number;
 }
 export interface SandboxLaunch {
   readonly file: string;
   readonly args: readonly string[];
   readonly cwd: string;
   readonly env: Readonly<Record<string, string>>;
-  /** 空内容管道 FD 从 3 开始；必须使用 spawnSandboxLaunch 结束写端，不占协议 stdin。 */
+  /** 空内容管道起始 FD（默认 3，经 Linux 受管包装时为 4）。 */
+  readonly firstExtraFd: number;
+  /** 空内容管道 FD 从 firstExtraFd 开始；必须结束写端，不占协议 stdin。 */
   readonly extraStdio: readonly "pipe"[];
   readonly mode: "bwrap" | "none";
   /** 不采信 config.sandboxed；只对本模块显式探测通过的这份不可变计划为 true。 */
@@ -79,6 +83,8 @@ function freezeLaunch(launch: SandboxLaunch, details: LaunchDetails): SandboxLau
  */
 export async function buildSandboxLaunch(config: ToolHostConfig, input: SandboxLaunchInput): Promise<SandboxLaunch> {
   const platform = input.platform ?? process.platform;
+  const firstExtraFd = input.firstExtraFd ?? 3;
+  if (!Number.isInteger(firstExtraFd) || firstExtraFd < 3) invalid("firstExtraFd 必须是大于等于 3 的整数");
   if (!["read_only", "ask", "workspace_write", "full_access"].includes(config.preset) || typeof config.network !== "boolean") invalid("档位或联网设置无效");
   const aliases: LaunchDetails["aliases"] = [];
   const paths: CheckedPath[] = [];
@@ -122,10 +128,10 @@ export async function buildSandboxLaunch(config: ToolHostConfig, input: SandboxL
     ...config, root: root.path, tmpDir: tmp.path, outputDir: output.path, sandboxed: false,
     denyRead: denyRead.map((p) => p.path), denyWrite: denyWrite.map((p) => p.path), env: { ...env },
   };
-  const normalizedInput = { ...input, nodePath: node.path, entryPath: entry.path, platform };
+  const normalizedInput = { ...input, nodePath: node.path, entryPath: entry.path, platform, firstExtraFd };
   const details: LaunchDetails = { config: normalized, input: normalizedInput, prefix: [], paths, aliases };
   const unconfined = (reason: string) => freezeLaunch({
-    file: node.path, args: [entry.path], cwd: root.path, env, extraStdio: [], mode: "none",
+    file: node.path, args: [entry.path], cwd: root.path, env, firstExtraFd, extraStdio: [], mode: "none",
     sandboxed: false, effectiveNetwork: true, requiresProbe: false, reason,
   }, details);
   if (platform !== "linux") return unconfined(`${platform} 没有系统沙箱，命令按档位逐条审批`);
@@ -157,7 +163,7 @@ export async function buildSandboxLaunch(config: ToolHostConfig, input: SandboxL
     if (masked.some((parent) => inside(parent, item.path))) continue;
     if (item.directory) prefix.push("--perms", "000", "--tmpfs", item.path, "--remount-ro", item.path);
     else {
-      const fd = extraStdio.length + 3;
+      const fd = extraStdio.length + firstExtraFd;
       extraStdio.push("pipe");
       prefix.push("--perms", "000", "--ro-bind-data", String(fd), item.path);
     }
@@ -168,7 +174,7 @@ export async function buildSandboxLaunch(config: ToolHostConfig, input: SandboxL
   details.prefix = prefix;
   details.input = { ...normalizedInput, bwrapPath: bwrap.path };
   return freezeLaunch({
-    file: bwrap.path, args: [...prefix, node.path, entry.path], cwd: root.path, env, extraStdio,
+    file: bwrap.path, args: [...prefix, node.path, entry.path], cwd: root.path, env, firstExtraFd, extraStdio,
     mode: "bwrap", sandboxed: false, effectiveNetwork: true, requiresProbe: true,
     reason: "bwrap 候选尚未实际探测，不能据此免除命令审批",
   }, details);
@@ -189,12 +195,17 @@ export async function revalidateSandboxLaunch(launch: SandboxLaunch): Promise<vo
 
 async function spawnChecked(launch: SandboxLaunch, args: readonly string[], stdin: "pipe" | "ignore", detached: boolean): Promise<ChildProcess> {
   await revalidateSandboxLaunch(launch);
+  const pad = launch.extraStdio.length > 0 ? Array<"ignore">(Math.max(0, launch.firstExtraFd - 3)).fill("ignore") : [];
   const child = spawn(launch.file, [...args], {
-    cwd: launch.cwd, env: { ...launch.env }, stdio: [stdin, "pipe", "pipe", ...launch.extraStdio], detached,
+    cwd: launch.cwd, env: { ...launch.env }, stdio: [stdin, "pipe", "pipe", ...pad, ...launch.extraStdio], detached,
   });
   await new Promise<void>((resolve, reject) => { child.once("spawn", resolve); child.once("error", reject); });
   // Node 的额外 "ignore" 描述符可能关闭后被内部复用；真实管道写端 EOF 才能稳定供 bwrap 读取空文件。
-  for (let i = 0; i < launch.extraStdio.length; i++) (child.stdio[i + 3] as Writable).end();
+  for (let i = 0; i < launch.extraStdio.length; i++) {
+    const stream = child.stdio[launch.firstExtraFd + i] as Writable;
+    stream.on("error", () => {});
+    stream.end();
+  }
   return child;
 }
 

@@ -281,6 +281,9 @@ importers:
       '@opendots/adapter-codex':
         specifier: workspace:*
         version: link:../adapter-codex
+      '@opendots/builtin-toolhost':
+        specifier: workspace:*
+        version: link:../builtin-toolhost
       '@opendots/contracts':
         specifier: workspace:*
         version: link:../contracts

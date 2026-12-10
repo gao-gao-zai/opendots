@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // G 块：信息搜集任务的文件（info-files.ts）——找文件、读 log.jsonl、分页、网页文件的说明行。
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   formatInfoPageFile,
@@ -17,17 +17,17 @@ import {
 describe("G 块：infoTaskFiles", () => {
   it("logFile 是相对数据目录的路径（core 写的 info/<编号>/log.jsonl）：按 infoDir 的上一级解析，网页在旁边的 pages/ 里", () => {
     const f = infoTaskFiles({ id: "inf_1", logFile: "info/inf_1/log.jsonl" }, "/d/info");
-    expect(f?.log).toBe(join("/d/info", "inf_1", "log.jsonl"));
-    expect(f?.page(3)).toBe(join("/d/info", "inf_1", "pages", "3.md"));
-    expect(f?.pageMeta(3)).toBe(join("/d/info", "inf_1", "pages", "3.json"));
+    expect(f?.log).toBe(resolve("/d/info", "inf_1", "log.jsonl"));
+    expect(f?.page(3)).toBe(resolve("/d/info", "inf_1", "pages", "3.md"));
+    expect(f?.pageMeta(3)).toBe(resolve("/d/info", "inf_1", "pages", "3.json"));
     // logFile 有值时以它为准，不看编号
-    expect(infoTaskFiles({ id: "inf_9", logFile: "info/inf_1/log.jsonl" }, "/d/info")?.log).toBe(join("/d/info", "inf_1", "log.jsonl"));
+    expect(infoTaskFiles({ id: "inf_9", logFile: "info/inf_1/log.jsonl" }, "/d/info")?.log).toBe(resolve("/d/info", "inf_1", "log.jsonl"));
     // infoDir 末尾带斜杠、写成相对路径也一样
-    expect(infoTaskFiles({ id: "inf_1", logFile: "info/inf_1/log.jsonl" }, "/d/info/")?.log).toBe(join("/d/info", "inf_1", "log.jsonl"));
+    expect(infoTaskFiles({ id: "inf_1", logFile: "info/inf_1/log.jsonl" }, "/d/info/")?.log).toBe(resolve("/d/info", "inf_1", "log.jsonl"));
   });
 
   it("绝对路径的 logFile 照用，但必须在 infoDir 里面", () => {
-    expect(infoTaskFiles({ id: "inf_1", logFile: "/d/info/inf_1/log.jsonl" }, "/d/info")?.page(1)).toBe(join("/d/info", "inf_1", "pages", "1.md"));
+    expect(infoTaskFiles({ id: "inf_1", logFile: "/d/info/inf_1/log.jsonl" }, "/d/info")?.page(1)).toBe(resolve("/d/info", "inf_1", "pages", "1.md"));
     expect(infoTaskFiles({ id: "inf_1", logFile: "/d/info/inf_1/log.jsonl" }, "/other")).toBeNull();
   });
 
@@ -48,11 +48,11 @@ describe("G 块：infoTaskFiles", () => {
       expect(infoTaskFiles({ id: "inf_1", logFile }, "/d/info"), logFile).toBeNull();
     }
     // 在 infoDir 下面、名字以 .. 开头的目录不算越出
-    expect(infoTaskFiles({ id: "inf_1", logFile: "info/..x/log.jsonl" }, "/d/info")?.log).toBe(join("/d/info", "..x", "log.jsonl"));
+    expect(infoTaskFiles({ id: "inf_1", logFile: "info/..x/log.jsonl" }, "/d/info")?.log).toBe(resolve("/d/info", "..x", "log.jsonl"));
   });
 
   it("logFile 为空时用 infoDir/<编号>/；编号不能当目录名、或没有 infoDir 时返回 null", () => {
-    expect(infoTaskFiles({ id: "inf_0190-ab_c", logFile: null }, "/d/info")?.log).toBe(join("/d/info", "inf_0190-ab_c", "log.jsonl"));
+    expect(infoTaskFiles({ id: "inf_0190-ab_c", logFile: null }, "/d/info")?.log).toBe(resolve("/d/info", "inf_0190-ab_c", "log.jsonl"));
     expect(infoTaskFiles({ id: "inf_2", logFile: null }, null)).toBeNull();
     // 没有 infoDir 时什么都读不到，绝对路径的 logFile 也一样（无从核对它在不在 info/ 里）
     expect(infoTaskFiles({ id: "inf_2", logFile: "/d/info/inf_2/log.jsonl" }, undefined)).toBeNull();
@@ -157,7 +157,7 @@ describe("存下的网页的编号 pages/<n>.md（/info-tasks/:id/pages）", () 
     expect(savedPageNumbers([])).toEqual([]);
     // 和网页接口的页号同样的范围：列出来的都是 /pages/:n 收的页号，infoTaskFiles 也拼得出路径
     const f = infoTaskFiles({ id: "inf_1", logFile: null }, "/d/info")!;
-    expect(f.pagesDir).toBe(join("/d/info", "inf_1", "pages"));
+    expect(f.pagesDir).toBe(resolve("/d/info", "inf_1", "pages"));
     for (const n of savedPageNumbers(names)) expect(f.page(n)).toBe(join(f.pagesDir, `${n}.md`));
   });
 

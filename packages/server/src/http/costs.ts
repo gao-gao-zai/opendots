@@ -15,11 +15,13 @@ import {
   localDayRange,
   localMonthRange,
   periodKey,
+  reviewCostInRange,
   totalCostInRange,
   UNMETERED_SOURCES,
   unmeteredUsage,
   unownedAgentCost,
   unpricedAgentTurns,
+  unpricedReviews,
   type CostParts,
   type DayRange,
   type SourceCosts,
@@ -43,11 +45,11 @@ export const COST_SOURCE_LABEL: Record<(typeof COST_SOURCES)[number], string> = 
 };
 
 function total(p: CostParts): number {
-  return p.self + p.info + p.agents;
+  return p.self + p.info + p.agents + p.review;
 }
 
 /** 按来源的拆分，只列有花费的。 */
-function sourceRows(s: SourceCosts): { source: string; label: string; self: number; info: number; agents: number; totalUsd: number }[] {
+function sourceRows(s: SourceCosts): (CostParts & { source: string; label: string; totalUsd: number })[] {
   return COST_SOURCES.map((source) => ({ source, label: COST_SOURCE_LABEL[source], ...s[source], totalUsd: total(s[source]) })).filter((r) => r.totalUsd > 0);
 }
 
@@ -97,6 +99,7 @@ export function registerCostRoutes(app: Hono, deps: HttpAppDeps): void {
         bySource: sourceRows(costBySource(store, r, dot.id)),
         unmeteredUsage: usageRows(dot.id, store, r),
         unpricedAgentTurns: unpricedAgentTurns(store, r, dot.id),
+        unpricedReviews: unpricedReviews(store, r, dot.id),
       };
     };
     const settings = store.settings();
@@ -121,7 +124,7 @@ export function registerCostRoutes(app: Hono, deps: HttpAppDeps): void {
       notes: {
         unknownPrice: "单价未知的花费不计入上限",
         unmetered: "走订阅额度、登录方式不明的不计入花费，上限对它们不生效",
-        workOrderBudget: "任务单预算只算任务单下有计量的 Agent 和信息搜集，不含 Dot 自己的对话",
+        workOrderBudget: "任务单预算只算任务单下有计量的 Agent、信息搜集和自动审核，不含 Dot 自己的对话",
       },
     });
   });
@@ -136,15 +139,16 @@ export function registerCostRoutes(app: Hono, deps: HttpAppDeps): void {
     if (toMs - fromMs > (MAX_RANGE_DAYS + 1) * DAY_MS) throw badRequest(`最多查 ${MAX_RANGE_DAYS} 天`);
     const groupBy = c.req.query("groupBy") ?? "dot";
     const r = range(fromMs, toMs);
-    const base = { from: r.from, to: r.to, groupBy, totalUsd: totalCostInRange(store, r), unpricedAgentTurns: unpricedAgentTurns(store, r) };
+    const base = { from: r.from, to: r.to, groupBy, totalUsd: totalCostInRange(store, r), unpricedAgentTurns: unpricedAgentTurns(store, r), unpricedReviews: unpricedReviews(store, r) };
     if (groupBy === "dot") {
-      const items: { dotId: string | null; name: string | null; self: number; info: number; agents: number; totalUsd: number }[] = [];
+      const items: (CostParts & { dotId: string | null; name: string | null; totalUsd: number })[] = [];
       for (const dot of store.find("dots", {})) {
         const p = dotCostParts(store, dot.id, r);
         items.push({ dotId: dot.id, name: dot.name, ...p, totalUsd: total(p) });
       }
       const unowned = unownedAgentCost(store, r);
-      items.push({ dotId: null, name: null, self: 0, info: 0, agents: unowned, totalUsd: unowned });
+      const review = reviewCostInRange(store, r, null);
+      items.push({ dotId: null, name: null, self: 0, info: 0, agents: unowned, review, totalUsd: unowned + review });
       return c.json({ ...base, items });
     }
     if (groupBy === "day") {

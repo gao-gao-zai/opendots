@@ -92,7 +92,7 @@ describe("GET /work-orders/:id 的花费（审查 WO-1）", () => {
       d.put("infoTasks", fx.infoTask({ id: "inf_1", dotId: "dot_1", workOrderId: "wo_1", usage: { modelRequests: 1, toolCalls: 0, pagesFetched: 0, charsRead: 0, inputTokens: 1, outputTokens: 1, costUsd: 0.25 } }));
     });
     const d = (await (await h.request("GET", "/api/v1/work-orders/wo_1")).json()) as { cost: { totalUsd: number; agentsUsd: number; infoUsd: number } };
-    expect(d.cost).toEqual({ totalUsd: 1.5, agentsUsd: 1.25, infoUsd: 0.25 });
+    expect(d.cost).toEqual({ totalUsd: 1.5, agentsUsd: 1.25, infoUsd: 0.25, reviewUsd: 0 });
   });
 });
 

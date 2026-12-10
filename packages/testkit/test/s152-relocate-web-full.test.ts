@@ -12,7 +12,7 @@
 // - 停着的合并照常应用（快进新位置的 worktree）；
 // - 删旧目录：旧目录没了，旧目录对应的主密钥也删了，不再拒绝读取。
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { join, relative } from "node:path";
+import { join, normalize, relative } from "node:path";
 import { afterEach, expect, test, vi } from "vitest";
 import { readMovedTo, readPointer } from "../../server/src/runtime/data-dir/location.ts";
 import { readRecord } from "../../server/src/runtime/data-dir/records.ts";
@@ -24,7 +24,10 @@ vi.setConfig({ testTimeout: 90_000 });
 
 const scenarios: Scenario[] = [];
 let env: MoveEnv | null = null;
+let releaseMergeGate: (() => void) | null = null;
 afterEach(async () => {
+  releaseMergeGate?.();
+  releaseMergeGate = null;
   for (const x of scenarios.splice(0).reverse()) await x.close();
   env?.cleanup();
   env = null;
@@ -60,7 +63,7 @@ function worktreePaths(repo: string): string[] {
   return git(repo, "worktree", "list", "--porcelain")
     .split("\n")
     .filter((l) => l.startsWith("worktree "))
-    .map((l) => l.slice("worktree ".length));
+    .map((l) => normalize(l.slice("worktree ".length)));
 }
 
 test("场景 152：网页搬家——路径、worktree、Codex 恢复、Claude 接续、MOVED-TO.json、拒绝读取、旧副本停用、停着的合并、删旧目录", async () => {
@@ -110,10 +113,22 @@ test("场景 152：网页搬家——路径、worktree、Codex 恢复、Claude �
   git(s.repo, "worktree", "remove", plain);
   let reachedApply!: () => void;
   const applying = new Promise<void>((r) => (reachedApply = r));
-  // merge.apply 卡住，直到搬家静默时被中止（中止的动作不提交结果，下次启动重做）
+  // merge.apply 卡住，直到搬家静默时被中止（中止的动作不提交结果，下次启动重做）。
+  // 断言提前失败时也释放夹具，避免 close 等不到处理器退出，掩盖原来的错误。
+  const originalApply = handlers(s)["merge.apply"]!;
+  const cleanupAbort = new AbortController();
+  releaseMergeGate = () => {
+    handlers(s)["merge.apply"] = originalApply;
+    cleanupAbort.abort();
+  };
   handlers(s)["merge.apply"] = (_e, ctx) => {
     reachedApply();
-    return new Promise((_, reject) => ctx.signal.addEventListener("abort", () => reject(new Error("搬家静默，中止"))));
+    const signal = AbortSignal.any([ctx.signal, cleanupAbort.signal]);
+    return new Promise((_, reject) => {
+      const abort = () => reject(new Error("搬家静默，中止"));
+      if (signal.aborted) abort();
+      else signal.addEventListener("abort", abort, { once: true });
+    });
   };
   const m = (await s.run("dot", { type: "branch.merge", payload: { dotId: s.dotId, projectId: s.projectId, sourceBranch: "feat", targetBranch: baseBranch } })) as { mergeId: string };
   await applying;
@@ -131,7 +146,10 @@ test("场景 152：网页搬家——路径、worktree、Codex 恢复、Claude �
 
   // ---- 网页搬家 ----
   const target = join(s.root, "moved");
-  const { moveId } = s.app.dataDirService.startRelocation({ target, acceptWarnings: [] });
+  // 测试把目标放在临时 HOME 的兄弟目录；Windows 必须明确接受继承上级 ACL 的警告。
+  const expectedWarnings = process.platform === "win32" ? ["outside_profile"] : [];
+  expect(s.app.dataDirService.check(target).warnings.map((w) => w.code)).toEqual(expectedWarnings);
+  const { moveId } = s.app.dataDirService.startRelocation({ target, acceptWarnings: expectedWarnings });
   await s.app.dataDirService.relocationSettled();
   const req = await s.app.restartRequested;
   expect(req.dataDir).toBe(target);

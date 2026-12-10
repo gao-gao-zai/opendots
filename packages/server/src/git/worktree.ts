@@ -16,7 +16,9 @@ import { parseWorktreeListZ, type WorktreeEntry } from "./worktree-list.ts";
 export { parseWorktreeListZ, type WorktreeEntry };
 
 export async function listWorktrees(repo: GitRepo): Promise<WorktreeEntry[]> {
-  return parseWorktreeListZ(await repo.out(["worktree", "list", "--porcelain", "-z"]));
+  // Git for Windows emits forward slashes; compare native paths using this host.
+  return parseWorktreeListZ(await repo.out(["worktree", "list", "--porcelain", "-z"]))
+    .map((entry) => ({ ...entry, path: repo.git.host.pathApi.normalize(entry.path) }));
 }
 
 /** 在不在（跟随符号链接，和 existsSync 一样）。服务器连不上时抛 MachineUnavailableError，不当成不在。 */

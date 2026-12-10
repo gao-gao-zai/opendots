@@ -213,7 +213,7 @@ describe("你的目录：崩溃时平台正在快进", () => {
     oldLock(lock);
     const d = deps(applying(), { openEffects: () => [effect("running")] });
     const r = await handleStaleLocksOnStart(d);
-    expect(r.interrupted).toEqual([root]);
+    expect(r.interrupted.map((p) => p.replaceAll("\\", "/"))).toEqual([root.replaceAll("\\", "/")]);
     expect(existsSync(lock)).toBe(true);
     expect(env.git.locks.interrupted(root)).toBe(true);
     expect(env.git.locks.owns(root, lock, await stampOf(nodeHostFs, lock))).toBe(true);
@@ -243,7 +243,7 @@ describe("你的目录：崩溃时平台正在快进", () => {
     const index = path.join(root, ".git", "index");
     ago(index, 60_000);
     const r1 = await handleStaleLocksOnStart(deps(applying(), { openEffects: () => [effect("running")] }));
-    expect(r1.interrupted).toEqual([root]);
+    expect(r1.interrupted.map((p) => p.replaceAll("\\", "/"))).toEqual([root.replaceAll("\\", "/")]);
     expect(env.git.locks.interrupted(root)).toBe(true);
     env.git.locks.clear(root);
     // 索引最后一次改写在这次执行开始之前：平台的快进还没碰过它。
@@ -265,7 +265,7 @@ describe("你的目录：崩溃时平台正在快进", () => {
         ...o,
       });
     const r = await handleStaleLocksOnStart(deps(applying(), { openEffects: () => [timedOut()] }));
-    expect(r.interrupted).toEqual([root]);
+    expect(r.interrupted.map((p) => p.replaceAll("\\", "/"))).toEqual([root.replaceAll("\\", "/")]);
     expect(env.git.locks.owns(root, lock, await stampOf(nodeHostFs, lock))).toBe(true);
     env.git.locks.clear(root);
     // 锁是放回等待之后才出现的：不是那次被结束的 git 留下的。

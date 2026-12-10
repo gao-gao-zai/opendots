@@ -39,16 +39,38 @@ const sh = spawn("sh", ["-c", "sleep 300 & echo $!; wait"], { stdio: ["ignore", 
 const daemon = spawn(process.execPath, ["-e", "setInterval(() => {}, 3600000)"], { detached: true, stdio: "ignore" });
 sh.stdout.once("data", (d) => {
   const f = join(dir, process.pid + ".json");
-  writeFileSync(f + ".tmp", JSON.stringify({ root: process.pid, sh: sh.pid, sleep: Number(String(d).trim()), daemon: daemon.pid }));
+  writeFileSync(f + ".tmp", JSON.stringify({ root: process.pid, child: sh.pid, grandchild: Number(String(d).trim()), daemon: daemon.pid }));
   renameSync(f + ".tmp", f);
+});
+setInterval(() => {}, 3600000);
+`;
+
+/** Windows 的真 Node 子孙树；detached 后代照样继承平台的 Job，不依赖 sh/sleep。 */
+const WINDOWS_CHILD_SRC = `
+const { spawn } = require("node:child_process");
+const grandchild = spawn(process.execPath, ["-e", "setInterval(() => {}, 3600000)"], { stdio: "ignore", windowsHide: true });
+process.stdout.write(String(grandchild.pid));
+setInterval(() => {}, 3600000);
+`;
+const WINDOWS_TREE_SRC = `
+const { spawn } = require("node:child_process");
+const { writeFileSync, renameSync } = require("node:fs");
+const { join } = require("node:path");
+const dir = process.argv[1];
+const child = spawn(process.execPath, ["-e", ${JSON.stringify(WINDOWS_CHILD_SRC)}], { stdio: ["ignore", "pipe", "ignore"], windowsHide: true });
+const daemon = spawn(process.execPath, ["-e", "setInterval(() => {}, 3600000)"], { detached: true, stdio: "ignore", windowsHide: true });
+child.stdout.once("data", (data) => {
+  const file = join(dir, process.pid + ".json");
+  writeFileSync(file + ".tmp", JSON.stringify({ root: process.pid, child: child.pid, grandchild: Number(String(data)), daemon: daemon.pid }));
+  renameSync(file + ".tmp", file);
 });
 setInterval(() => {}, 3600000);
 `;
 
 interface TreePids {
   root: number;
-  sh: number;
-  sleep: number;
+  child: number;
+  grandchild: number;
   daemon: number;
 }
 
@@ -72,7 +94,7 @@ test("场景 102：归档 Agent：代理令牌和汇报令牌作废，状态目�
   const up = await fakeUpstream();
   let n = 0;
   const fake: FakeAcp = new FakeAcp({
-    childCommand: { command: process.execPath, args: ["-e", TREE_SRC, pidDir] },
+    childCommand: { command: process.execPath, args: ["-e", process.platform === "win32" ? WINDOWS_TREE_SRC : TREE_SRC, pidDir] },
     agent: (ctx) => ({
       prompt: async (t) => {
         n += 1;
@@ -96,7 +118,7 @@ test("场景 102：归档 Agent：代理令牌和汇报令牌作废，状态目�
   await waitFile(pidFile);
   const tree = JSON.parse(readFileSync(pidFile, "utf8")) as TreePids;
   expect(tree.root).toBe(first.real.pid);
-  for (const pid of [tree.root, tree.sh, tree.sleep, tree.daemon]) expect(alive(pid), `进程 ${pid} 应该还在`).toBe(true);
+  for (const pid of [tree.root, tree.child, tree.grandchild, tree.daemon]) expect(alive(pid), `进程 ${pid} 应该还在`).toBe(true);
 
   const dir = stateDirOf(sc, agentId);
   expect(existsSync(join(dir, "home", "AGENTS.md"))).toBe(true);
@@ -125,8 +147,8 @@ test("场景 102：归档 Agent：代理令牌和汇报令牌作废，状态目�
   expect(rec).toMatchObject({ status: "exited", terminateReason: "archive" });
   expect(first.child.isExited).toBe(true);
 
-  // 进程树：根、sh、sleep、另开进程组的 node 都没了。
-  for (const pid of [tree.root, tree.sh, tree.sleep, tree.daemon]) expect(alive(pid), `进程 ${pid} 还在`).toBe(false);
+  // 进程树：根、子、孙、detached node 都没了（Linux 的子孙仍为 sh/sleep）。
+  for (const pid of [tree.root, tree.child, tree.grandchild, tree.daemon]) expect(alive(pid), `进程 ${pid} 还在`).toBe(false);
   // 状态目录整个删掉（home 里的会话文件、补丁配置、AGENTS.md，启动目录）。
   expect(existsSync(dir)).toBe(false);
   // 代理令牌作废：查不到，用它请求代理被 401 拒绝，上游没再收到请求。

@@ -5,7 +5,8 @@
 import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { RuntimeLaunch, type AgentRuntime, type DriverProbe, type EffectBody, type RuntimeStatus } from "@opendots/contracts";
-import type { AcpDriverDeps, ClaudeDriverDeps, NpmCommand, RuntimeBindings, RuntimeProbeOutcome, SpawnInstall } from "../runtimes/bindings.ts";
+import type { AcpDriverDeps, BuiltinProbeDeps, ClaudeDriverDeps, NpmCommand, RuntimeBindings, RuntimeProbeOutcome, SpawnInstall } from "../runtimes/bindings.ts";
+import { probeBuiltinRuntime } from "../builtin/driver.ts";
 import { ensureDir, removeDir, tmpName } from "../runtime/tmp.ts";
 import type { Clock, CommandSink, EffectHandlers, Paths, ReadStore } from "../types.ts";
 
@@ -24,6 +25,7 @@ export interface RuntimeEffectDeps {
   probeRemote?: (runtime: AgentRuntime, signal: AbortSignal | undefined) => Promise<RuntimeProbeOutcome>;
   claudeDeps: (runtime: AgentRuntime) => ClaudeDriverDeps;
   acpDeps: (runtime: AgentRuntime) => AcpDriverDeps;
+  builtinDeps?: (runtime: AgentRuntime) => BuiltinProbeDeps;
   npm: () => NpmCommand;
   fetch: typeof globalThis.fetch;
   spawnInstall: SpawnInstall;
@@ -217,6 +219,11 @@ export function createRuntimeEffectHandlers(deps: RuntimeEffectDeps): Pick<Effec
   const probeExternal = async (rt: AgentRuntime, effectId: string, signal: AbortSignal | undefined): Promise<RuntimeProbeOutcome> => {
     try {
       if (rt.kind === "claude") return await untilAborted(bindings.probeClaudeRuntime({ ...deps.claudeDeps(rt), ...(signal ? { signal } : {}) }), signal, "检测");
+      if (rt.kind === "builtin") {
+        const probeFn = bindings.probeBuiltinRuntime ?? probeBuiltinRuntime;
+        const bDeps = deps.builtinDeps ? deps.builtinDeps(rt) : { runtime: rt, paths };
+        return await untilAborted(probeFn({ ...bDeps, ...(signal ? { signal } : {}) }), signal, "检测");
+      }
       const tmpRoot = join(paths.tmpDir, "runs", tmpName(`runtime-probe:${rt.id}:${effectId}`));
       await ensureDir(tmpRoot);
       try {
@@ -289,6 +296,8 @@ export function createRuntimeEffectHandlers(deps: RuntimeEffectDeps): Pick<Effec
           needsChecksumConfirm = !r.ok && r.needsChecksumConfirm === true;
           // 装好的入口换进启动命令，其余的照旧（m4-spec 4.7）
           if (r.ok && r.launch) launch = RuntimeLaunch.parse({ ...rt.launch, ...r.launch });
+        } else if (rt.kind === "builtin") {
+          message = "内置轻量助手随 OpenDots 自带，不用安装";
         } else {
           message = "Codex 不经 OpenDots 安装，请照说明自己装";
         }

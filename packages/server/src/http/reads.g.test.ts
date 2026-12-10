@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // G 块：里程碑 2 的读接口（m2-spec 8.1）——Dot 列表和层级图、任务单筛选和详情、Agent 的新筛选、
 // Dot 消息、信息搜集任务、工具调用记录和抓到的网页；参数校验。
+import { resolve } from "node:path";
 import type {
   Agent,
   Dot,
@@ -241,7 +242,7 @@ describe("G 块：信息搜集任务", () => {
   it("工具调用记录：按 seq 分页，外发的带 outbound；没写完的行跳过", async () => {
     const h = await makeHarness({ infoDir: "/data/info" });
     seed(h);
-    h.files.set("/data/info/inf_2/log.jsonl", LOG);
+    h.files.set(resolve("/data/info/inf_2/log.jsonl"), LOG);
     type Page = { items: InfoLogEntry[]; nextCursor: string | null };
     const all = await json<Page>(h, "/api/v1/info-tasks/inf_2/log");
     expect(all.items.map((e) => [e.seq, e.tool, e.outbound])).toEqual([
@@ -267,7 +268,7 @@ describe("G 块：信息搜集任务", () => {
   it("工具调用记录：logFile 为空时到 infoDir/<编号>/ 下找；还没有记录时返回空列表，任务不存在才 404", async () => {
     const h = await makeHarness({ infoDir: "/data/info" });
     seed(h);
-    h.files.set("/data/info/inf_3/log.jsonl", JSON.stringify({ tool: "fetch_url", params: { url: "https://a.example/" }, outbound: true }));
+    h.files.set(resolve("/data/info/inf_3/log.jsonl"), JSON.stringify({ tool: "fetch_url", params: { url: "https://a.example/" }, outbound: true }));
     const page = await json<{ items: InfoLogEntry[] }>(h, "/api/v1/info-tasks/inf_3/log");
     expect(page.items).toEqual([{ seq: 1, at: "", tool: "fetch_url", params: { url: "https://a.example/" }, resultChars: 0, durationMs: 0, outbound: true, error: null }]);
     // 文件还没有（任务还没开始）：空列表，不是 404（和网页的约定）
@@ -276,7 +277,7 @@ describe("G 块：信息搜集任务", () => {
     // 没有 infoDir：读不到文件，也是空列表
     const bare = await makeHarness();
     seed(bare);
-    bare.files.set("/data/info/inf_2/log.jsonl", LOG);
+    bare.files.set(resolve("/data/info/inf_2/log.jsonl"), LOG);
     expect(await json(bare, "/api/v1/info-tasks/inf_2/log")).toEqual({ items: [], nextCursor: null });
     expect(await json(bare, "/api/v1/info-tasks/inf_3/log")).toEqual({ items: [], nextCursor: null });
     expect(await error(bare, "/api/v1/info-tasks/nope/log", 404)).toContain("不存在");
@@ -295,7 +296,7 @@ describe("G 块：信息搜集任务", () => {
       read.push(p);
       return base(p);
     };
-    h.files.set("/data/outputs/log.jsonl", LOG);
+    h.files.set(resolve("/data/outputs/log.jsonl"), LOG);
     expect(await json(h, "/api/v1/info-tasks/inf_x/log")).toEqual({ items: [], nextCursor: null });
     expect(await error(h, "/api/v1/info-tasks/inf_x/pages/1", 404)).toContain("没有第 1 页");
     expect(read).toEqual([]);
@@ -306,7 +307,7 @@ describe("G 块：信息搜集任务", () => {
     seed(h);
     const evil = '<script>alert(1)</script><a href="javascript:alert(2)">x</a>';
     // inf_2 的 logFile 是 core 写的相对路径 info/inf_2/log.jsonl，按数据目录 /data 解析
-    h.files.set("/data/info/inf_2/pages/1.md", formatInfoPageFile({ url: "https://example.com/", title: "示例 --> 标题", markdown: `# 标题\n\n${evil}` }));
+    h.files.set(resolve("/data/info/inf_2/pages/1.md"), formatInfoPageFile({ url: "https://example.com/", title: "示例 --> 标题", markdown: `# 标题\n\n${evil}` }));
     const res = await h.request("GET", "/api/v1/info-tasks/inf_2/pages/1");
     expect(res.status).toBe(200);
     expect(res.headers.get("content-type")).toContain("application/json");
@@ -314,25 +315,25 @@ describe("G 块：信息搜集任务", () => {
     expect(res.headers.get("content-security-policy")).toContain("default-src 'none'");
     expect((await res.json()) as InfoPage).toEqual({ n: 1, url: "https://example.com/", title: "示例 --> 标题", markdown: `# 标题\n\n${evil}` });
     // 没有说明行的文件：整个当正文
-    h.files.set("/data/info/inf_2/pages/2.md", "只有正文");
+    h.files.set(resolve("/data/info/inf_2/pages/2.md"), "只有正文");
     expect(await json<InfoPage>(h, "/api/v1/info-tasks/inf_2/pages/2")).toEqual({ n: 2, url: "", title: "", markdown: "只有正文" });
     expect(await error(h, "/api/v1/info-tasks/inf_2/pages/3", 404)).toContain("没有第 3 页");
     // logFile 为空时到 infoDir 下找
-    h.files.set("/data/info/inf_3/pages/1.md", formatInfoPageFile({ url: "https://b.example/", title: "B", markdown: "b" }));
+    h.files.set(resolve("/data/info/inf_3/pages/1.md"), formatInfoPageFile({ url: "https://b.example/", title: "B", markdown: "b" }));
     expect(await json<InfoPage>(h, "/api/v1/info-tasks/inf_3/pages/1")).toMatchObject({ url: "https://b.example/", markdown: "b" });
   });
 
   it("抓到的网页：元数据单放在 pages/<n>.json 时（运行器的写法），网址取 finalUrl、title 取它，.md 整个是正文", async () => {
     const h = await makeHarness({ infoDir: "/data/info" });
     seed(h);
-    h.files.set("/data/info/inf_3/pages/1.md", "# 原文\n\n<img src=x onerror=alert(1)>");
-    h.files.set("/data/info/inf_3/pages/1.json", JSON.stringify({ n: 1, url: "https://c.example/", finalUrl: "https://c.example/final", title: "C", contentType: "text/html" }));
+    h.files.set(resolve("/data/info/inf_3/pages/1.md"), "# 原文\n\n<img src=x onerror=alert(1)>");
+    h.files.set(resolve("/data/info/inf_3/pages/1.json"), JSON.stringify({ n: 1, url: "https://c.example/", finalUrl: "https://c.example/final", title: "C", contentType: "text/html" }));
     const res = await h.request("GET", "/api/v1/info-tasks/inf_3/pages/1");
     expect(res.status).toBe(200);
     expect(res.headers.get("content-type")).toContain("application/json");
     expect((await res.json()) as InfoPage).toEqual({ n: 1, url: "https://c.example/final", title: "C", markdown: "# 原文\n\n<img src=x onerror=alert(1)>" });
     // 只有元数据、没有正文：还是 404
-    h.files.set("/data/info/inf_3/pages/2.json", JSON.stringify({ url: "https://d.example/", title: "D" }));
+    h.files.set(resolve("/data/info/inf_3/pages/2.json"), JSON.stringify({ url: "https://d.example/", title: "D" }));
     expect(await error(h, "/api/v1/info-tasks/inf_3/pages/2", 404)).toContain("没有第 2 页");
   });
 
@@ -340,15 +341,15 @@ describe("G 块：信息搜集任务", () => {
     const h = await makeHarness({ infoDir: "/data/info" });
     seed(h);
     // 第 1、3 次抓取失败（占了编号、计入 pagesFetched，但没存网页）；第 2、4 次存下了；第 10 页只有正文、没有元数据
-    h.files.set("/data/info/inf_2/pages/2.md", "二");
-    h.files.set("/data/info/inf_2/pages/2.json", JSON.stringify({ n: 2, url: "https://a.example/", finalUrl: "https://a.example/final", title: "A" }));
-    h.files.set("/data/info/inf_2/pages/10.md", "十");
-    h.files.set("/data/info/inf_2/pages/4.md", "四");
-    h.files.set("/data/info/inf_2/pages/4.json", JSON.stringify({ n: 4, url: "https://b.example/", finalUrl: "https://b.example/", title: "B" }));
+    h.files.set(resolve("/data/info/inf_2/pages/2.md"), "二");
+    h.files.set(resolve("/data/info/inf_2/pages/2.json"), JSON.stringify({ n: 2, url: "https://a.example/", finalUrl: "https://a.example/final", title: "A" }));
+    h.files.set(resolve("/data/info/inf_2/pages/10.md"), "十");
+    h.files.set(resolve("/data/info/inf_2/pages/4.md"), "四");
+    h.files.set(resolve("/data/info/inf_2/pages/4.json"), JSON.stringify({ n: 4, url: "https://b.example/", finalUrl: "https://b.example/", title: "B" }));
     // 不算网页的：只有元数据、编号不对、改写用的临时文件
-    h.files.set("/data/info/inf_2/pages/5.json", JSON.stringify({ n: 5, url: "https://c.example/", title: "C" }));
-    for (const name of ["0.md", "01.md", "x.md", "3.md.purge-1.tmp", "1.txt"]) h.files.set(`/data/info/inf_2/pages/${name}`, "?");
-    h.files.set("/data/info/inf_2/log.jsonl", LOG);
+    h.files.set(resolve("/data/info/inf_2/pages/5.json"), JSON.stringify({ n: 5, url: "https://c.example/", title: "C" }));
+    for (const name of ["0.md", "01.md", "x.md", "3.md.purge-1.tmp", "1.txt"]) h.files.set(resolve(`/data/info/inf_2/pages/${name}`), "?");
+    h.files.set(resolve("/data/info/inf_2/log.jsonl"), LOG);
     const listed = await json<{ items: InfoPageSummary[]; nextCursor: null }>(h, "/api/v1/info-tasks/inf_2/pages");
     expect(listed).toEqual({
       items: [
@@ -364,7 +365,7 @@ describe("G 块：信息搜集任务", () => {
     expect(await json(h, "/api/v1/info-tasks/inf_3/pages")).toEqual({ items: [], nextCursor: null });
     const bare = await makeHarness();
     seed(bare);
-    bare.files.set("/data/info/inf_2/pages/2.md", "二");
+    bare.files.set(resolve("/data/info/inf_2/pages/2.md"), "二");
     expect(await json(bare, "/api/v1/info-tasks/inf_2/pages")).toEqual({ items: [], nextCursor: null });
     expect(await error(h, "/api/v1/info-tasks/nope/pages", 404)).toContain("不存在");
   });
@@ -376,7 +377,7 @@ describe("G 块：信息搜集任务", () => {
       type: "info_task.updated",
       payload: ent<InfoTask>({ id: "inf_x", dotId: "dot_s1", workOrderId: null, mode: "web", status: "running", logFile: "info/../outputs/log.jsonl", createdAt: at(43) }),
     } as EventBody);
-    h.files.set("/data/outputs/pages/1.md", "不该被列出来");
+    h.files.set(resolve("/data/outputs/pages/1.md"), "不该被列出来");
     const listed: string[] = [];
     const base = h.deps.listDir!;
     h.deps.listDir = async (dir) => {

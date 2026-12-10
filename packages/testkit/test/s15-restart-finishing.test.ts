@@ -9,7 +9,7 @@ import { existsSync, readFileSync, readdirSync, watch, writeFileSync } from "nod
 import { dirname, join } from "node:path";
 import { afterEach, expect, test } from "vitest";
 import { isProcessBound, type Command, type CommandOutcome, type EffectType } from "@opendots/contracts";
-import { Scenario, allText, git, type FakeAgentSession, type TurnScript } from "../src/index.ts";
+import { Scenario, allText, git, scenarioProcessesAlive, type FakeAgentSession, type TurnScript } from "../src/index.ts";
 
 let s: Scenario | null = null;
 afterEach(async () => {
@@ -106,6 +106,7 @@ function alive(pid: number): boolean {
   } catch (e) {
     return (e as NodeJS.ErrnoException).code === "EPERM";
   }
+  if (process.platform !== "linux") return true;
   const stat = `/proc/${pid}/stat`;
   if (!existsSync(stat)) return false;
   try {
@@ -237,6 +238,9 @@ type Ctx = Record<string, unknown> & { releases?: (() => void)[]; abortEffects?:
 
 interface Row {
   name: string;
+  /** 通过 /proc 验证真实 Linux 沙箱进程树，不能用 Windows 命令替身代替。 */
+  linuxOnly?: boolean;
+  mockWindowsCommands?: boolean;
   /** 这个 Agent 在 Codex 里怎么做：按 #标签区分；phase 区分崩溃前、重启后。 */
   script?: (sess: FakeAgentSession, turn: { turnId: string; text: string; index: number }, tag: string, phase: Phase) => Promise<void> | void;
   setup(sc: Scenario): Promise<Ctx>;
@@ -246,6 +250,7 @@ interface Row {
 const ROWS: Row[] = [
   {
     name: "finishing（第 1 步等命令结束，这一轮交过汇报）：收尾照常跑完：检查点提交、改动范围检查、项目检查，汇报和检查结果照常投递",
+    mockWindowsCommands: true,
     script(sess, _turn, tag, phase) {
       if (tag !== "done" || phase !== "before") return;
       writeFileSync(join(sess.input.cwd, "NOTES.md"), "# 说明\n");
@@ -253,7 +258,9 @@ const ROWS: Row[] = [
       return sess.submitReport({ summary: "加了 NOTES.md", changes: "NOTES.md" }).then(() => sess.endTurn("completed"));
     },
     async setup(sc) {
-      await approveCheck(sc, "test -f NOTES.md");
+      await approveCheck(sc, process.platform === "win32"
+        ? "if (-not (Test-Path -LiteralPath 'NOTES.md' -PathType Leaf)) { exit 1 }"
+        : "test -f NOTES.md");
       const ws = await worktree(sc, "notes");
       const a = await spawn(sc, { tag: "done", workspaceId: ws, preset: "workspace_write", changeScope: ["NOTES.md"] });
       await sc.until("收尾第 1 步：等命令结束", () => sc.get("agents", a).finishing?.step === 1);
@@ -395,6 +402,7 @@ const ROWS: Row[] = [
   },
   {
     name: "finishing（第 4 步，项目检查正在沙箱里跑）：残留的检查进程被清理，检查重新跑，汇报和检查结果照常投递",
+    linuxOnly: true,
     script(sess, _turn, tag, phase) {
       if (tag !== "check" || phase !== "before") return;
       writeFileSync(join(sess.input.cwd, "NOTES.md"), "# 说明\n");
@@ -585,7 +593,7 @@ async function expectResumedOnce(s2: Scenario, c: Ctx): Promise<void> {
 }
 
 for (const row of ROWS) {
-  test(`场景 15：${row.name}`, async () => {
+  test.runIf(!row.linuxOnly || process.platform === "linux")(`场景 15：${row.name}`, async () => {
     let phase: Phase = "before";
     const tags = new Map<string, string>();
     const script: TurnScript = (sess, turn) => {
@@ -593,7 +601,7 @@ for (const row of ROWS) {
       tags.set(sess.input.agentId, tag);
       return row.script?.(sess, turn, tag, phase);
     };
-    s = await Scenario.create({ script });
+    s = await Scenario.create({ script, mockWindowsCommands: row.mockWindowsCommands });
     const sc = s;
     const ctx = await row.setup(sc);
 
@@ -614,8 +622,9 @@ for (const row of ROWS) {
     await s2.settle();
 
     // 5.8 第 1 步：残留进程清理掉，记录改为已退出（重启清理）。
-    for (const p of leftovers) {
-      expect(alive(p.pid), `残留进程 ${p.pid}（${p.commandLine.slice(0, 80)}）应已结束`).toBe(false);
+    const leftoverAlive = await scenarioProcessesAlive(leftovers.map((p) => ({ processId: p.id, pid: p.pid, startedAtOs: p.startedAtOs, container: p.container })));
+    for (const [i, p] of leftovers.entries()) {
+      expect(leftoverAlive[i], `残留进程 ${p.pid}（${p.commandLine.slice(0, 80)}）应已结束`).toBe(false);
       expect(s2.get("processes", p.id)).toMatchObject({ status: "exited", terminateReason: "restart_cleanup" });
     }
     // 第 2 步：一次对账。

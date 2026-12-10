@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+// Windows 编排覆盖显式使用无隔离假命令 runner；真实沙箱隔离由专用场景验证。
 // 场景 1（9.4）：你交代一件事 → Dot 登记任务单 → 派 Codex Agent → 一轮结束 → 检查点提交 → 改动范围检查
 // → 项目检查（在沙箱里）→ Dot 交回结果。
 import { readFileSync, writeFileSync } from "node:fs";
@@ -19,7 +20,7 @@ async function approveCheck(sc: Scenario, commandLine: string): Promise<void> {
 }
 
 test("场景 1：交代一件事，Dot 派 Agent，检查通过后交回结果", async () => {
-  s = await Scenario.create({
+  s = await Scenario.create({ mockWindowsCommands: true,
     script: async (sess, turn) => {
       // Agent 在 worktree 里改文件、跑一条命令、交汇报、结束这一轮。
       writeFileSync(join(sess.input.cwd, "NOTES.md"), "# 说明\n加了一行说明。\n");
@@ -30,7 +31,7 @@ test("场景 1：交代一件事，Dot 派 Agent，检查通过后交回结果",
     },
   });
   const sc = s;
-  await approveCheck(sc, "test -f NOTES.md");
+  await approveCheck(sc, (process.platform === "win32" ? "if (-not (Test-Path NOTES.md)) { exit 1 }" : "test -f NOTES.md"));
 
   sc.model.script(
     fauxAssistantMessage(fauxToolCall("work_order_open", { title: "加说明", description: "在仓库里加一份说明" })),

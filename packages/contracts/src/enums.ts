@@ -126,8 +126,8 @@ export const PRESET_LABEL: Record<AgentPreset, string> = {
 export const LegacyAgentPreset = z.enum(["read_only", "workspace_write", "full_access"]);
 export type LegacyAgentPreset = z.infer<typeof LegacyAgentPreset>;
 
-/** 外部智能体的种类（m4-spec 2.2）。Agent.driver、Account.driver、AgentDriver.kind 都用它。 */
-export const RuntimeKind = z.enum(["codex", "claude", "acp"]);
+/** 智能体运行时的种类（m4-spec 2.2，D-356）。Agent.driver、Account.driver、AgentDriver.kind 都用它。 */
+export const RuntimeKind = z.enum(["codex", "claude", "acp", "builtin"]);
 export type RuntimeKind = z.infer<typeof RuntimeKind>;
 /**
  * 外部智能体条目从哪来（m4-spec 2.3）：内置、ACP 官方注册表、你填的本地命令。
@@ -178,6 +178,7 @@ export const RequestKind = z.enum([
   "spawn_approval",
   "command_config_approval",
   "dot_proposal",
+  "builtin_suggestion",
   "info_approval",
   // 里程碑 5（m5-spec 7.3，迁移 010 加进 CHECK）。
   "schedule_request",

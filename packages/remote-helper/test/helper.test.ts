@@ -159,6 +159,13 @@ describe("助手进程（从源码跑）", () => {
     let stderr = "";
     child.stderr.on("data", (b: Buffer) => (stderr += b.toString()));
     try {
+      if (process.platform === "win32") {
+        // The remote helper only accepts canonical POSIX roots and Linux facts.
+        // Check its rejection instead of waiting for a HELLO it cannot send.
+        expect((await once(child, "close"))[0]).toBe(2);
+        expect(stderr).toContain("助手不在 <根>/bin/<助手版本>/ 下面，也没给根目录");
+        return;
+      }
       const local = connectLocal(child.stdout, child.stdin);
       const got = once(local.mux, "hello");
       local.mux.sendHello(localHello());

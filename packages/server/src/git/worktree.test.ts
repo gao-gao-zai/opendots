@@ -141,7 +141,7 @@ describe("createWorktree（6.1）", () => {
     const p = path.join(env.dir, "data", "worktrees", "prj_1", "merge_tmp");
     await addDetachedWorktree(env.git, root, p, head);
     await addDetachedWorktree(env.git, root, p, head);
-    const entry = parseWorktreeListZ(rawGit(env, root, ["worktree", "list", "--porcelain", "-z"])).find((e) => e.path === p);
+    const entry = parseWorktreeListZ(rawGit(env, root, ["worktree", "list", "--porcelain", "-z"])).find((e) => path.normalize(e.path) === p);
     expect(entry).toMatchObject({ head, detached: true, branch: null });
     await removeWorktree(env.git, root, p);
     expect(existsSync(p)).toBe(false);

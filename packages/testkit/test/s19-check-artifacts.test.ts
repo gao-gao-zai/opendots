@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+// Windows 编排覆盖显式使用无隔离假命令 runner；真实沙箱隔离由专用场景验证。
 // 场景 19（9.4，D-158）：项目检查留下的构建产物不进检查点提交，不算越界，并提醒 Dot 加进 .gitignore。
 // 也覆盖 6.4 里产物清单的维护：文件被删掉或被加进 .gitignore 后，从清单里移除。
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -100,13 +101,15 @@ function commitFiles(ws: Workspace, commit: string): string[] {
   return git(ws.path, "show", "--name-only", "--format=", commit).split("\n").filter(Boolean).sort();
 }
 
-const BUILD = "mkdir -p dist && echo built > dist/app.js && echo cov > coverage.out";
+const BUILD = process.platform === "win32"
+  ? "New-Item dist -ItemType Directory -Force | Out-Null; Set-Content dist/app.js built; Set-Content coverage.out cov"
+  : "mkdir -p dist && echo built > dist/app.js && echo cov > coverage.out";
 
 // ---------- 测试 ----------
 
 test("场景 19：检查留下的构建产物不进之后的检查点提交（包括停止时那一次），不算越界，并提醒 Dot 加进 .gitignore", async () => {
   const w = world();
-  s = await Scenario.create({ script: w.script });
+  s = await Scenario.create({ mockWindowsCommands: true, script: w.script });
   const sc = s;
   await approveCheck(sc, BUILD);
   const ws = await openWorktree(sc, "build");
@@ -137,7 +140,7 @@ test("场景 19：检查留下的构建产物不进之后的检查点提交（�
   expect(tracked).not.toContain("dist/app.js");
   expect(tracked).not.toContain("coverage.out");
   // 产物本身留在工作目录里，没被删；只是没提交。
-  expect(readFileSync(join(ws.path, "dist/app.js"), "utf8")).toBe("built\n");
+  expect(readFileSync(join(ws.path, "dist/app.js"), "utf8").replaceAll("\r\n", "\n")).toBe("built\n");
   expect(existsSync(join(ws.path, "coverage.out"))).toBe(true);
   expect(t2.scope?.outOfScope).toEqual([]);
   expect(t2.scope?.changed).toEqual(["src/a.ts", "src/b.ts"]);
@@ -157,10 +160,10 @@ test("场景 19：检查留下的构建产物不进之后的检查点提交（�
 
 test("场景 19：产物被删掉或加进 .gitignore 后从清单里移除，之后同名的正常文件照常提交", async () => {
   const w = world();
-  s = await Scenario.create({ script: w.script });
+  s = await Scenario.create({ mockWindowsCommands: true, script: w.script });
   const sc = s;
   // 只有还没有 src/.no-build 时才留下产物。
-  await approveCheck(sc, `if [ ! -f src/.no-build ]; then ${BUILD}; fi`);
+  await approveCheck(sc, process.platform === "win32" ? `if (-not (Test-Path src/.no-build)) { ${BUILD} }` : `if [ ! -f src/.no-build ]; then ${BUILD}; fi`);
   const ws = await openWorktree(sc, "build");
   const agentId = await spawn(sc, w.jobs, ws, { files: { "src/a.ts": "export const a = 1;\n" } }, ["src/**", ".gitignore", "coverage.out"]);
   expect([...sc.get("workspaces", ws.id).artifacts].sort()).toEqual(["coverage.out", "dist/app.js"]);

@@ -215,7 +215,7 @@ test("场景 87：里程碑 2 的库升级到 006：新表、读模型按事件�
 
   // ---- 升级后：006 跑了，新表都在，投影版本 5，读模型按事件重建 ----
   const db = s2.app.db;
-  expect(versions(db)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]);
+  expect(versions(db)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]);
   const names = db.all<{ name: string }>("SELECT name FROM sqlite_master").map((r) => r.name);
   for (const t of M3_TABLES) expect(names, t).toContain(t);
   expect(db.get<{ v: number }>("SELECT schema_version AS v FROM projection_meta WHERE name = ?", PROJECTION_NAME)!.v).toBe(PROJECTION_SCHEMA_VERSION);

@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
 import { afterEach, describe, expect, it } from "vitest";
-import { inPrivateTmp, NOT_RUNNING, parseArgs, PRIVATE_TMP_REFUSAL, runShim, TOKEN_INVALID, type ShimIo } from "./mcp-shim.ts";
+import { clientTokenDir, inPrivateTmp, NOT_RUNNING, parseArgs, PRIVATE_TMP_REFUSAL, runShim, TOKEN_INVALID, type ShimIo } from "./mcp-shim.ts";
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -33,8 +33,8 @@ function io(over: Partial<ShimIo> & { lines?: string[] } = {}): ShimIo & { out: 
   const root = over.home ?? tempDir();
   return {
     argv: [],
-    env: { XDG_CONFIG_HOME: join(root, "config"), TMPDIR: tmpdir() },
-    platform: "linux",
+    env: { XDG_CONFIG_HOME: join(root, "config"), APPDATA: join(root, "config"), TMPDIR: tmpdir() },
+    platform: process.platform,
     home: root,
     stdin: Readable.from((over.lines ?? []).map((l) => `${l}\n`)),
     stdout: { write: (s: string) => out.push(s) },
@@ -84,11 +84,13 @@ describe("pair（5.9）", () => {
     expect(sent).toHaveLength(1);
     expect(sent[0]).toMatchObject({ url: "http://127.0.0.1:7999/api/v1/api-tokens/claim", method: "POST", body: JSON.stringify({ code: "abcd-efgh-jkmn" }) });
     expect(sent[0]!.headers).not.toHaveProperty("Origin");
-    const dir = join(x.home, "config", "opendots", "clients");
+    const dir = clientTokenDir(x.env, x.platform, x.home);
     const file = join(dir, "tok_9.json");
     expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({ version: 1, url: "http://127.0.0.1:7999", tokenId: "tok_9", token: TOKEN });
-    expect(statSync(file).mode & 0o777).toBe(0o600);
-    expect(statSync(dir).mode & 0o777).toBe(0o700);
+    if (process.platform !== "win32") {
+      expect(statSync(file).mode & 0o777).toBe(0o600);
+      expect(statSync(dir).mode & 0o777).toBe(0o700);
+    }
     const out = x.out.join("");
     expect(out).not.toContain(TOKEN);
     expect(out).toContain("claude mcp remove --scope user opendots");
@@ -264,14 +266,14 @@ describe("TMPDIR 在 OpenDots 的私有临时目录下时拒绝启动（5.10 第
     const root = tempDir();
     const data = join(root, "data");
     mkdirSync(join(data, "tmp", "agents", "a1"), { recursive: true });
-    expect(inPrivateTmp({ TMPDIR: join(data, "tmp", "agents", "a1"), OPENDOTS_DATA_DIR: data }, "linux", root)).toBe(true);
-    expect(inPrivateTmp({ TMPDIR: join(root, ".opendots", "tmp", "runs", "r-1") }, "linux", root)).toBe(true);
+    expect(inPrivateTmp({ TMPDIR: join(data, "tmp", "agents", "a1"), OPENDOTS_DATA_DIR: data }, process.platform, root)).toBe(true);
+    expect(inPrivateTmp({ TMPDIR: join(root, ".opendots", "tmp", "runs", "r-1") }, process.platform, root)).toBe(true);
     // 不知道数据目录在哪：靠 opendots.db 认
-    expect(inPrivateTmp({ TMPDIR: join(data, "tmp", "agents", "a1") }, "linux", root)).toBe(false);
+    expect(inPrivateTmp({ TMPDIR: join(data, "tmp", "agents", "a1") }, process.platform, root)).toBe(false);
     writeFileSync(join(data, "opendots.db"), "");
-    expect(inPrivateTmp({ TMPDIR: join(data, "tmp", "agents", "a1") }, "linux", root)).toBe(true);
-    expect(inPrivateTmp({ TMPDIR: tmpdir() }, "linux", root)).toBe(false);
-    expect(inPrivateTmp({ TMPDIR: join(data, "tmpx") }, "linux", root)).toBe(false);
+    expect(inPrivateTmp({ TMPDIR: join(data, "tmp", "agents", "a1") }, process.platform, root)).toBe(true);
+    expect(inPrivateTmp({ TMPDIR: tmpdir() }, process.platform, root)).toBe(false);
+    expect(inPrivateTmp({ TMPDIR: join(data, "tmpx") }, process.platform, root)).toBe(false);
     expect(inPrivateTmp({ TEMP: "C:\\Users\\u\\.opendots\\tmp\\agents\\x" }, "win32", "C:\\Users\\u", () => false)).toBe(true);
     const x = io({ argv: ["pair", "X"], env: { TMPDIR: join(data, "tmp", "agents", "a1") } });
     let called = false;

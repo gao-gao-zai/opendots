@@ -147,7 +147,11 @@ describe("FakeAcp", () => {
     const s2 = await driver.openSession(input({ generation: 2, resume: { nativeThreadId: s1.nativeThreadId } }));
     expect(s2.nativeThreadId).toBe(s1.nativeThreadId);
     expect((await next).agent.resumes).toHaveLength(1);
+    // close 只发关闭协议并关 stdin；等真子进程退出后，Windows 才能删除它仍占用的 launch 工作目录。
+    const nextExit = new Promise((resolve) => s2.onExit(resolve));
     await s2.close();
+    expect(await nextExit).toEqual({ code: 0, signal: null });
+    expect(pm.live()).toBe(0);
   });
 
   it("terminate 经内层进程管理器结束真子进程", async () => {

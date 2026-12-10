@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // review-e2：复制来的数据目录在 confirm_move 关口选「这是搬家」时，原来的目录 X 还有一个 OpenDots 在用（实例锁拿着）。
-// 照样在 X 里写 MOVED-TO.json、把 X 里正在用的 worktree 的 .git 改名、把项目里的 worktree 记录改指新位置。
+// 必须拒绝确认，不写 X 的 MOVED-TO.json、不改 worktree；X 关闭以后才允许搬家。
 import { cpSync, existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect, test } from "vitest";
@@ -11,7 +11,10 @@ import { moveEnv, startAt, worktree, type MoveEnv } from "./m5-e2-move-helpers.t
 const scenarios: Scenario[] = [];
 let env: MoveEnv | null = null;
 afterEach(async () => {
-  for (const x of scenarios.splice(0).reverse()) await x.close();
+  const closing = scenarios.splice(0).reverse();
+  // startAt 把同一临时根目录交给最后一个场景。先关掉两份服务的数据库和句柄，再由它删目录。
+  for (const x of closing) await x.app.stop();
+  for (const x of closing) await x.close();
   env?.cleanup();
   env = null;
 });

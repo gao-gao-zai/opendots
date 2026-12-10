@@ -5,8 +5,8 @@ import { isBuiltin } from "node:module";
 import { readFile, readdir, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { readManifest } from "../../../scripts/package/lib/manifest.ts";
-import { formatFindings, scanBundle } from "../../../scripts/package/lib/scan.ts";
+import { type BundleManifest, readManifest } from "../../../scripts/package/lib/manifest.ts";
+import { type Finding, formatFindings, scanBundle } from "../../../scripts/package/lib/scan.ts";
 import { externalImports } from "../../remote-helper/scripts/build-lib.ts";
 
 const repo = fileURLToPath(new URL("../../../", import.meta.url)).replace(/[\\/]$/, "");
@@ -15,7 +15,19 @@ const pkg = join(repo, "packages", "builtin-toolhost");
 export const ARTIFACT = "builtin-toolhost.mjs";
 export const DEFAULT_OUT = join(pkg, "dist");
 // 只复用进程生命周期实现，不把平台、模型供应商或凭据代码带进工具宿主。
-const serverFiles = new Set(["api", "backend", "pgroup", "proctable", "quote", "windows", "odjob-source"].map((name) => `${repoSlash}/packages/server/src/process/${name}.ts`));
+export function toolHostForeignFindings(manifest: BundleManifest, code: string, repoRoot = repoSlash): Finding[] {
+  const serverFiles = new Set(["api", "backend", "pgroup", "proctable", "quote", "windows", "odjob-source"].map((name) => `${repoRoot}/packages/server/src/process/${name}.ts`));
+  const findings: Finding[] = [];
+  for (const source of manifest.sources) {
+    if (source !== null && !source.startsWith(`${repoRoot}/packages/builtin-toolhost/src/`) && !serverFiles.has(source)) {
+      findings.push({ rule: "sdk-module", artifact: manifest.artifact, line: null, text: `不允许的工具宿主来源：${source}`, sources: [source] });
+    }
+  }
+  for (const specifier of externalImports(code)) {
+    if (!specifier.startsWith("node:") || !isBuiltin(specifier)) findings.push({ rule: "sdk-module", artifact: manifest.artifact, line: null, text: `不允许的外部模块：${specifier}`, sources: [] });
+  }
+  return findings;
+}
 
 export async function buildToolHost(outDir = DEFAULT_OUT): Promise<{ file: string; size: number; sha256: string; sources: string[] }> {
   const tsdown = join(repo, "node_modules", "tsdown");
@@ -37,12 +49,7 @@ export async function buildToolHost(outDir = DEFAULT_OUT): Promise<{ file: strin
   const manifest = readManifest(`${file}.map`, ARTIFACT);
   const findings = formatFindings(scanBundle({ manifest, code, repoRoot: repoSlash }));
   const sources = manifest.sources.filter((s): s is string => s !== null);
-  for (const source of sources) {
-    if (!source.startsWith(`${repoSlash}/packages/builtin-toolhost/src/`) && !serverFiles.has(source)) findings.push(`不允许的工具宿主来源：${source}`);
-  }
-  for (const specifier of externalImports(code)) {
-    if (!specifier.startsWith("node:") || !isBuiltin(specifier)) findings.push(`不允许的外部模块：${specifier}`);
-  }
+  findings.push(...formatFindings(toolHostForeignFindings(manifest, code)));
   if (findings.length) throw new Error(`工具宿主产物审计失败：\n${findings.join("\n")}`);
   return { file, size: bytes.length, sha256: createHash("sha256").update(bytes).digest("hex"), sources };
 }

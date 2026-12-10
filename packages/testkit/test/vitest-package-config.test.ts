@@ -2,14 +2,14 @@
 // 每个有测试的包都要有 vitest.config.ts，并且和根配置用同一组 setupFiles、globalSetup：
 // 不然在包目录里直接跑 vitest 时 HOME 不隔离，测试里起的 codex sandbox、git 会碰真的主目录。
 import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import rootConfig from "../../../vitest.config.ts";
 import { SHARED_GLOBAL_SETUP, SHARED_SETUP_FILES } from "../src/vitest-package-config.ts";
 
 const repo = fileURLToPath(new URL("../../../", import.meta.url));
-const base = (ps: readonly string[]): string[] => ps.map((p) => p.split("/").slice(-1)[0]!);
+const base = (ps: readonly string[]): string[] => ps.map((p) => basename(p));
 
 function hasTests(dir: string): boolean {
   for (const e of readdirSync(dir, { withFileTypes: true })) {

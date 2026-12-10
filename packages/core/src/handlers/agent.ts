@@ -782,7 +782,8 @@ export const agentHandlers: H = {
     const steering = a.capabilities.turns.steering;
     const mode = p.mode === "steer" && steering === "none" ? "queue" : p.mode;
     const steerNote = p.mode !== "steer" ? null : steering === "none" ? "已排队：这个智能体不能中途插话" : steering === "after_tools" ? "会在当前工具结束后送达" : null;
-    const msg: OutboxMessage = { id: d.newId("outbox"), text: p.text, mode, from: p.from, createdAt: d.now };
+    const msg: OutboxMessage = { id: d.newId("outbox"), text: p.text, mode, from: p.from, createdAt: d.now,
+      ...(p.from === "user" ? { userInputSource: d.viaClient ? "client" as const : "user" as const } : {}) };
     let patch: Partial<Agent> = { outbox: [...a.outbox, msg] };
     if (p.mode === "interrupt_then_send" && (a.status === "running" || a.status === "waiting") && a.currentTurnId) {
       patch.interruptRequested = true;
@@ -867,7 +868,7 @@ export const agentHandlers: H = {
     }
     // 归档时删掉了 Agent 自己的状态目录（第 15 节第 16 条）：ACP 的会话文件、API 密钥模式下 Claude 的配置目录都没了。
     // 清掉 nativeThreadId，下一轮开新会话、附接续说明（m4-spec 4.2、5.3、6.2、13.1）。
-    if (a.driver === "acp") patch.nativeThreadId = null;
+    if (a.driver === "acp" || a.driver === "builtin") patch.nativeThreadId = null;
     if (a.driver === "claude") {
       const rt = runtimeOf(d, a.runtimeId);
       const subscription = rt?.claude?.auth === "subscription";
@@ -916,7 +917,13 @@ export const agentHandlers: H = {
     if (!ws) requireHostPlan(plan);
     // 服务器上没有沙箱的 Codex（m7-spec 8.3）：只给完全访问；你在网页上提交就是批准，外部程序建的照样要你批
     const noSandboxRisk = noSandboxSpawnRisk(d, machineId, plan.rt, plan.level);
-    const resolvedModel = p.model ?? (plan.rt.kind === "codex" ? d.settings().codex.defaultModel ?? plan.rt.defaultModel : plan.rt.defaultModel);
+    const resolvedModel =
+      p.model ??
+      (plan.rt.kind === "codex"
+        ? d.settings().codex.defaultModel ?? plan.rt.defaultModel
+        : plan.rt.kind === "builtin"
+          ? plan.rt.builtin?.model?.modelId ?? plan.rt.defaultModel
+          : plan.rt.defaultModel);
     checkModel(plan.rt, resolvedModel);
     ensureAccount(d, { runtimeId: plan.rt.id, driver: plan.rt.kind });
     const id = d.newId("agent");

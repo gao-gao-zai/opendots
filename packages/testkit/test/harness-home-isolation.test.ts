@@ -5,8 +5,8 @@
 // - Codex 大脑找 CODEX_HOME（dotToolCheck 从那里复制 config.toml）、检查用的真 codex sandbox、平台的 git、拒绝读取清单都按场景的主目录算。
 // 以前场景的 HOME 是真的（/root）：后台的 dotToolCheck 复制过真的 ~/.codex/config.toml，codex sandbox 读真的 config.toml、
 // 往 ~/.codex/tmp 写辅助程序，平台的 git 读真的 ~/.gitconfig。
-import { mkdirSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
 import {
@@ -21,11 +21,14 @@ import {
   realHomes,
   testGitEnv,
 } from "../src/index.ts";
+import { mockSandboxOptions } from "./helpers/mock-sandbox.ts";
 
 let s: Scenario | null = null;
+const scratch: string[] = [];
 afterEach(async () => {
   await s?.close();
   s = null;
+  for (const dir of scratch.splice(0)) rmSync(dir, { recursive: true, force: true });
 });
 
 describe("测试进程", () => {
@@ -49,14 +52,16 @@ describe("测试进程", () => {
 
   test("守卫认得出指到真主目录的变量：主目录本身、里面的 .codex、.config、.gitconfig；临时目录不算", () => {
     const real = realHomes()[0]!;
-    expect(homeIsolationProblems({ HOME: real })).toHaveLength(1);
-    expect(homeIsolationProblems({ HOME: "/tmp/x", CODEX_HOME: join(real, ".codex") })[0]).toMatch(/^CODEX_HOME=/);
-    expect(homeIsolationProblems({ HOME: "/tmp/x", XDG_CONFIG_HOME: join(real, ".config") })[0]).toMatch(/^XDG_CONFIG_HOME=/);
-    expect(homeIsolationProblems({ HOME: "/tmp/x", GIT_CONFIG_GLOBAL: join(real, ".gitconfig") })[0]).toMatch(/^GIT_CONFIG_GLOBAL=/);
-    expect(homeIsolationProblems({ HOME: "/tmp/x", CLAUDE_CONFIG_DIR: join(real, ".claude") })[0]).toMatch(/^CLAUDE_CONFIG_DIR=/);
+    const homeKey = process.platform === "win32" ? "USERPROFILE" : "HOME";
+    expect(homeIsolationProblems({ [homeKey]: real })).toHaveLength(1);
+    const safeHome = { [homeKey]: join(process.env.TEMP ?? "/tmp", "opendots-guard") };
+    expect(homeIsolationProblems({ ...safeHome, CODEX_HOME: join(real, ".codex") })[0]).toMatch(/^CODEX_HOME=/);
+    expect(homeIsolationProblems({ ...safeHome, XDG_CONFIG_HOME: join(real, ".config") })[0]).toMatch(/^XDG_CONFIG_HOME=/);
+    expect(homeIsolationProblems({ ...safeHome, GIT_CONFIG_GLOBAL: join(real, ".gitconfig") })[0]).toMatch(/^GIT_CONFIG_GLOBAL=/);
+    expect(homeIsolationProblems({ ...safeHome, CLAUDE_CONFIG_DIR: join(real, ".claude") })[0]).toMatch(/^CLAUDE_CONFIG_DIR=/);
     // 没给 HOME：平台会退回 os.homedir()，也算
     expect(homeIsolationProblems({ PATH: "/bin" })[0]).toMatch(/没有给/);
-    expect(homeIsolationProblems({ HOME: "/tmp/x", GIT_CONFIG_GLOBAL: "/dev/null" })).toEqual([]);
+    expect(homeIsolationProblems({ ...safeHome, GIT_CONFIG_GLOBAL: process.platform === "win32" ? "NUL" : "/dev/null" })).toEqual([]);
   });
 });
 
@@ -90,8 +95,11 @@ describe("场景", () => {
     await expect(Scenario.create({ app: { hostEnv } })).rejects.toThrow(/真的主目录/);
   });
 
-  test("检查用的真 codex sandbox 看到的 HOME、平台的 git 读的全局配置都是场景的主目录", async () => {
+  test("检查进程看到的主目录、平台 git 读的全局配置都是场景的主目录（Windows 使用无隔离假 runner）", async () => {
+    const bin = mkdtempSync(join(tmpdir(), "opendots-home-runner-"));
+    scratch.push(bin);
     s = await Scenario.create({
+      ...(process.platform === "win32" ? { app: mockSandboxOptions(bin) } : {}),
       files: { "README.md": "# demo\n", ".gitignore": "home.txt\n" },
       script: async (sess) => {
         writeFileSync(join(sess.input.cwd, "NOTES.md"), "改了\n");
@@ -103,8 +111,8 @@ describe("场景", () => {
     const home = join(sc.root, "home");
     // 场景主目录里的 git 全局配置：平台的检查点提交按它补提交身份（真的 ~/.gitconfig 里有什么都不该用上）
     writeFileSync(join(home, ".gitconfig"), "[user]\n\tname = 场景主目录\n\temail = scenario-home@example.test\n");
-    // 初始化命令在真的 codex sandbox 里跑（不调模型）：打印它看到的 HOME
-    await sc.approveCommand("init", "home", 'echo "home=$HOME"');
+    // Windows 假 runner 只验证环境传递；Linux 仍运行真的 codex sandbox，不调模型。
+    await sc.approveCommand("init", "home", process.platform === "win32" ? 'echo "home=$env:USERPROFILE"' : 'echo "home=$HOME"');
     sc.model.script(
       fauxAssistantMessage(fauxToolCall("workspace_request", { projectId: sc.projectId, kind: "worktree", shortName: "home" })),
       (ctx) =>

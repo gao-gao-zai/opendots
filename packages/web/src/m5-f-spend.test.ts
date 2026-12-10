@@ -144,7 +144,7 @@ describe("任务单的预算（m5-spec 6.7）", () => {
     expect(out).toContain("$5.00");
     expect(out).toContain("到了 80%");
     expect(out).toContain("改预算");
-    expect(out).toContain("只算这个任务单下有计量的 Agent 和信息搜集，不含 Dot 自己的对话");
+    expect(out).toContain("只算这个任务单下有计量的 Agent、信息搜集和自动审核，不含 Dot 自己的对话");
     expect(out).toContain("已花 $4.10 / 预算 $5.00");
     expect(out).toMatch(/class="progress wo-budget-bar is-warn"[^>]*aria-valuenow="82"/);
     expect(out).toContain("Agent $3.90 · 信息搜集 $0.20");

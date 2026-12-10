@@ -101,7 +101,9 @@ describe("验收脚本的小工具", () => {
     writeFileSync(f, "  sk-unit-test-0001\n", { mode: 0o600 });
     expect(readKeyFile(f)).toEqual({ key: "sk-unit-test-0001", warnings: [] });
     chmodSync(f, 0o644);
-    expect(readKeyFile(f).warnings[0]).toMatch(/644，比 600 宽/);
+    // Windows 使用 ACL，readKeyFile 不以 POSIX mode 位推断权限。
+    if (process.platform === "win32") expect(readKeyFile(f).warnings).toEqual([]);
+    else expect(readKeyFile(f).warnings[0]).toMatch(/644，比 600 宽/);
     writeFileSync(f, "\n");
     expect(() => readKeyFile(f)).toThrow(/是空的/);
     writeFileSync(f, "sk-line-one\nsk-line-two\n");

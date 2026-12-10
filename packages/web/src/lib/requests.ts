@@ -72,6 +72,8 @@ export function responseUi(r: Request): ResponseUi {
       };
     // "按建议创建"不是回复：它打开预填的新建 Dot 表单，提交的 dot.create 带 proposalRequestId（m2-spec 3.2）。
     // 这里只有"不建"，optionId 固定是 decline，理由以 source=user 投给总 Dot。
+    case "builtin_suggestion":
+      return { canRespond, options: [{ id: "dismiss", label: "忽略", tone: "reject" }], allowText: false, textOnly: false, textLabel: "" };
     case "dot_proposal":
       return {
         canRespond,
@@ -125,7 +127,8 @@ export const REQUEST_KIND_ORDER: Record<RequestKind, number> = {
   dot_question: 7,
   // 里程碑 5：定时任务的申请不急，排在后面，只比建新 Dot 的建议靠前。
   schedule_request: 8,
-  dot_proposal: 9,
+  builtin_suggestion: 9,
+  dot_proposal: 10,
 };
 
 export function sortRequests(list: readonly Request[]): Request[] {

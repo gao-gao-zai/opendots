@@ -106,7 +106,7 @@ export function createCodexDriver(deps: CodexDriverDeps): AgentDriver {
       cwd: input.cwd,
       env: sessionEnv(deps, input),
     });
-    const session = new CodexSession({ agentId: input.agentId, generation: input.generation, child, model: input.model, logger, trackSpend: deps.trackSpend ?? false, executionKind: input.executionKind, preset: input.preset });
+    const session = new CodexSession({ agentId: input.agentId, generation: input.generation, child, model: input.model, logger, trackSpend: deps.trackSpend ?? false, executionKind: input.executionKind, preset: input.preset, nativeAutoReview: input.nativeAutoReview });
     const conn = session.connection;
     const expect = expectedSandbox(input);
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -116,7 +116,7 @@ export function createCodexDriver(deps: CodexDriverDeps): AgentDriver {
     const open = async (): Promise<void> => {
       const initialized = await conn.request("initialize", {
         clientInfo: { ...CLIENT_INFO },
-        capabilities: { experimentalApi: false, requestAttestation: false },
+        capabilities: { experimentalApi: input.nativeAutoReview === true, requestAttestation: false },
       });
       if (input.executionKind === "host" && input.preset === "workspace_write" && !supportsHostWorkspaceWrite(deps.platform, parseVersion(initialized.userAgent), windowsSandbox)) {
         throw new Error("此 Codex 版本尚未验证电脑任务的多目录写入沙箱，请使用已验证的版本");
@@ -134,7 +134,7 @@ export function createCodexDriver(deps: CodexDriverDeps): AgentDriver {
       const onResult = (r: ThreadOpenResponse) => {
         modelProvider = r.modelProvider;
         sandboxMatches = session.attachThread(r, expect);
-        if (input.executionKind === "host" && sandboxMatches === false) throw new Error(checkSandbox(r, expect).message);
+        if ((input.executionKind === "host" || input.nativeAutoReview) && sandboxMatches === false) throw new Error(checkSandbox(r, expect).message);
       };
       if (input.resume) await conn.request("thread/resume", buildThreadResumeParams(threadInput, input.resume.nativeThreadId), { onResult });
       else await conn.request("thread/start", buildThreadStartParams(threadInput), { onResult });

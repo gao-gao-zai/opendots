@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+// Windows 编排覆盖显式使用无隔离假命令 runner；真实沙箱隔离由专用场景验证。
 // 场景 26（9.4，D-150）：并发名额已满、写锁被占时排队，释放后按先来先到启动；
 // idle 的 Agent 不占名额；空闲 10 分钟后进程关闭，再发消息时先恢复会话（thread/resume）再开新一轮。
 import { existsSync, writeFileSync } from "node:fs";
@@ -28,7 +29,7 @@ const script: TurnScript = async (sess, turn) => {
 };
 
 async function setup(): Promise<{ sc: Scenario; ws: Workspace }> {
-  s = await Scenario.create({ script });
+  s = await Scenario.create({ mockWindowsCommands: true, script });
   const sc = s;
   const r = await sc.dotTool<{ workspaceId: string }>("workspace_request", { projectId: sc.projectId, kind: "worktree", shortName: "pool" });
   await sc.until("worktree 建好", () => sc.get("workspaces", r.workspaceId).status === "ready");
@@ -140,7 +141,7 @@ test("场景 26：这一轮跑了项目检查：检查进程正常退出不算 A
   // 真 Codex 端到端验收发现的问题：检查进程登记在 Agent 名下，正常退出被当成 Agent 的进程意外退出，
   // 会话被标为没加载，空闲关闭就不会发生，下次发消息还要多换一次代次、恢复一次会话。
   const { sc, ws } = await setup();
-  await sc.approveCommand("check", "test", "true");
+  await sc.approveCommand("check", "test", process.platform === "win32" ? "exit 0" : "true");
   const a = await spawn(sc, ws, "带检查的", "workspace_write", false);
   await sc.until("检查跑完、这一轮结束", () => status(sc, a) === "completed" && sc.find("checkRuns", { agentId: a, status: "passed" }).length === 1);
   const first = sc.codex.session(a)!;
@@ -172,24 +173,30 @@ test("场景 26：任务单结束时归档：进程已经空闲关闭的、会�
   const spawnIn = async (title: string) =>
     (await sc.dotTool<{ agentId: string }>("agent_spawn", { title, brief: `${title}。完成后用 submit_report 汇报。`, workspaceId: ws.id, preset: "workspace_write", workOrderId: wo.workOrderId }))
       .agentId;
-  const tmpOf = (id: string) => agentTmpDir(sc.app.paths.tmpDir, process.platform, id, "workspace_write")!;
+  const tmpOf = (id: string) => agentTmpDir(sc.app.paths.tmpDir, process.platform, id, "workspace_write");
 
   const a = await spawnIn("先做的");
   await sc.until("先做的这一轮结束", () => status(sc, a) === "completed");
-  expect(sc.codex.session(a)!.input.tmpDir).toBe(tmpOf(a));
-  expect(existsSync(tmpOf(a))).toBe(true);
-  writeFileSync(join(tmpOf(a), "scratch"), "x");
+  const aTmp = tmpOf(a);
+  expect(sc.codex.session(a)!.input.tmpDir).toBe(aTmp);
+  // D-170 在 Windows 不创建私有 TMPDIR；归档和空闲会话流程仍全平台验证。
+  if (aTmp) {
+    expect(existsSync(aTmp)).toBe(true);
+    writeFileSync(join(aTmp, "scratch"), "x");
+  } else expect(process.platform).toBe("win32");
   await step(sc, 11 * 60_000);
   await sc.until("空闲关闭", () => !sc.get("agents", a).sessionLoaded);
 
   const b = await spawnIn("后做的");
   await sc.until("后做的这一轮结束", () => status(sc, b) === "completed");
   expect(sc.get("agents", b).sessionLoaded).toBe(true);
-  expect(existsSync(tmpOf(b))).toBe(true);
+  const bTmp = tmpOf(b);
+  expect(sc.codex.session(b)!.input.tmpDir).toBe(bTmp);
+  if (bTmp) expect(existsSync(bTmp)).toBe(true);
 
   await sc.dotTool("work_order_update", { workOrderId: wo.workOrderId, status: "completed", result: "好了" });
   await sc.until("都归档", () => status(sc, a) === "archived" && status(sc, b) === "archived");
-  await sc.until("临时目录都删掉", () => !existsSync(tmpOf(a)) && !existsSync(tmpOf(b)));
+  await sc.until("临时目录都删掉", () => (!aTmp || !existsSync(aTmp)) && (!bTmp || !existsSync(bTmp)));
 });
 
 /** 看门狗每 30 秒看一次：按看门狗的间隔一步一步推进时间（一次推很久只会触发一次检查）。 */

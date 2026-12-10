@@ -16,6 +16,7 @@ export interface SourceCostRow {
   self: number;
   info: number;
   agents: number;
+  review?: number;
   totalUsd: number;
 }
 
@@ -38,6 +39,8 @@ export interface PeriodCost {
   self: number;
   info: number;
   agents: number;
+  /** 自动审核独立计费；旧服务端没有。 */
+  review?: number;
   totalUsd: number;
   /** 只列有花费的来源。 */
   bySource: SourceCostRow[];
@@ -45,6 +48,7 @@ export interface PeriodCost {
   unmeteredUsage?: UnmeteredUsageRow[];
   /** 单价未知（记了用量、没算出钱）的 Agent 轮次（m5-spec 6.8）。 */
   unpricedAgentTurns: number;
+  unpricedReviews?: number;
 }
 
 /** 一种上限的现状（core 的 CapLine）：只列设了的。 */
@@ -89,6 +93,7 @@ export interface CostsByDotItem {
   self: number;
   info: number;
   agents: number;
+  review?: number;
   totalUsd: number;
 }
 
@@ -99,6 +104,7 @@ export interface CostsByDot {
   groupBy: "dot";
   totalUsd: number;
   unpricedAgentTurns: number;
+  unpricedReviews?: number;
   items: CostsByDotItem[];
 }
 

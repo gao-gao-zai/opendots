@@ -84,11 +84,17 @@ export const MachineId = idSchema("machine");
 
 // ---------- 外部智能体条目（m4-spec 2.2、2.3） ----------
 
-/** 内置的三个条目。Codex 一直存在、不能删；Claude、DeepSeek Harness 默认停用。 */
+/** 内置的四个条目。Codex 一直存在、不能删；Claude、DeepSeek Harness、内置轻量助手默认停用（D-356）。 */
 export const CODEX_RUNTIME_ID = "rt:codex";
 export const CLAUDE_RUNTIME_ID = "rt:claude";
 export const DEEPSEEK_HARNESS_RUNTIME_ID = "rt:acp:deepseek-harness";
-export const BUILTIN_RUNTIME_IDS: readonly string[] = [CODEX_RUNTIME_ID, CLAUDE_RUNTIME_ID, DEEPSEEK_HARNESS_RUNTIME_ID];
+export const BUILTIN_RUNTIME_ID = "rt:builtin";
+export const BUILTIN_RUNTIME_IDS: readonly string[] = [
+  CODEX_RUNTIME_ID,
+  CLAUDE_RUNTIME_ID,
+  DEEPSEEK_HARNESS_RUNTIME_ID,
+  BUILTIN_RUNTIME_ID,
+];
 /** Codex 条目的账号：里程碑 1～3 唯一的账号，编号不变（m4-spec 2.1）。 */
 export const CODEX_ACCOUNT_ID = "acc:codex:default";
 
