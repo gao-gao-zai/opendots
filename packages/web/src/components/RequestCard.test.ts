@@ -2,6 +2,7 @@
 // 请求卡上的按钮文字（批准 / 拒绝）、哪几个决定放按钮，以及抽屉状态行里的一句话。
 // 里程碑 4（m4-spec 11.2、3.5、5.7）：派活批准的条目和理由、Claude 审批的四个选项和"本会话都允许"的规则、
 // 一次问几个问题的提问（每个问题一组，一起回答，发 answers 和"q0: …"的 text）。
+import { builtinSuggestionHref } from "./BuiltinSuggestionCard.tsx";
 import { describe, expect, it } from "vitest";
 import { createElement } from "react";
 import type { ReactElement } from "react";
@@ -95,6 +96,86 @@ function setup() {
   return (el: ReactElement) =>
     renderToStaticMarkup(createElement(ServicesContext.Provider, { value: services }, createElement(QueryClientProvider, { client: qc }, el)));
 }
+
+describe("自动审核期间的人工处理", () => {
+  const autoReview: NonNullable<Request["autoReview"]> = {
+    status: "reviewing", model: { provider: "openai", modelId: "review-model", baseUrl: null, apiKeySecret: null, contextWindow: null, reasoning: null },
+    policyHash: "policy", requestHash: "request", requestedAt: AT, startedAt: AT, completedAt: null,
+    workOrderId: null, reason: "", usage: null,
+  };
+
+  it("审核中的请求及旧版转人工历史仍可由用户直接处理", () => {
+    const render = setup();
+    for (const status of ["reviewing", "manual"] as const) {
+      const r = request({ autoReview: { ...autoReview, status } });
+      const html = render(createElement(RequestCard, { request: r }));
+      expect(html).toContain("自动审核");
+      expect(html).toContain(">批准</button>");
+      expect(html).toContain(">拒绝</button>");
+    }
+  });
+
+  it("审核已回复的请求保留审核记录并收起决定按钮", () => {
+    const render = setup();
+    const r = request({ status: "resolved", answeredBy: "auto_review", autoReview: { ...autoReview, status: "allowed", completedAt: AT } });
+    const html = render(createElement(RequestCard, { request: r }));
+    expect(html).toContain("自动审核已批准，回复已送达");
+    expect(html).toContain("审核详情");
+    expect(html).not.toContain(">批准</button>");
+    expect(html).not.toContain(">拒绝</button>");
+  });
+
+  it("工具被自动拒绝后收起决定按钮，按实际状态区分回复中和已送达", () => {
+    const render = setup();
+    for (const status of ["answered", "resolved"] as const) {
+      const r = request({ status, answeredBy: "auto_review", response: { optionId: "decline", text: null }, autoReview: { ...autoReview, status: "denied", reason: "审核超时，拒绝本次", completedAt: AT } });
+      const html = render(createElement(RequestCard, { request: r }));
+      expect(html).toContain(status === "answered" ? "自动审核已拒绝，正在回复" : "自动审核已拒绝，回复已送达");
+      expect(html).toContain("审核超时，拒绝本次");
+      expect(html).not.toContain(">批准</button>");
+      expect(html).not.toContain(">拒绝</button>");
+      expect(html).not.toContain("等你批准");
+      expect(html).not.toContain("转人工");
+    }
+  });
+
+  it("派活被自动拒绝后只显示本次派活决定，不显示待批准或工具回复送达", () => {
+    const render = setup();
+    const reason = "目标机器未获准运行本次任务，已拒绝派活";
+    const r = request({ kind: "spawn_approval", status: "resolved", responseCapability: "platform", answeredBy: "auto_review", response: { decision: "reject", note: reason }, autoReview: { ...autoReview, status: "denied", reason, completedAt: AT } });
+    const html = render(createElement(RequestCard, { request: r }));
+    expect(html).toContain("自动审核已拒绝本次派活");
+    expect(html).toContain(reason);
+    expect(html).not.toContain(">批准并派出</button>");
+    expect(html).not.toContain(">拒绝</button>");
+    expect(html).not.toContain("回复已送达");
+    expect(html).not.toContain("等你批准");
+  });
+
+  it("没有安全拒绝选项时显示已拒绝且无法回复，关闭决定按钮", () => {
+    const render = setup();
+    const r = request({ status: "expired", responseCapability: "not_resumable", notResumableReason: "协议没有安全拒绝选项", autoReview: { ...autoReview, status: "denied", completedAt: AT } });
+    const html = render(createElement(RequestCard, { request: r }));
+    expect(html).toContain("自动审核已拒绝，无法安全回复");
+    expect(html).toContain("未发送工具答复");
+    expect(html).not.toContain(">批准</button>");
+    expect(html).not.toContain(">拒绝</button>");
+    expect(html).not.toContain("回复已送达");
+    expect(html).not.toContain("等你批准");
+    expect(html).not.toContain("转人工");
+  });
+
+  it("用户已先处理的请求保留用户结果，不把失效审核写成自动拒绝或自动批准", () => {
+    const render = setup();
+    const r = request({ status: "resolved", answeredBy: "user", response: { optionId: "accept", text: null }, autoReview: { ...autoReview, status: "stale", reason: "用户已处理，未覆盖决定", completedAt: AT } });
+    const html = render(createElement(RequestCard, { request: r }));
+    expect(html).toContain("自动审核已失效");
+    expect(html).toContain("用户已处理，未覆盖决定");
+    expect(html).not.toContain("自动审核已拒绝");
+    expect(html).not.toContain("自动审核已批准");
+    expect(html).not.toContain(">批准</button>");
+  });
+});
 
 /** claude-runner 写的审批（permissions.ts 的 approvalRequest）。 */
 function claudeApproval(over: Partial<Request> = {}): Request {
@@ -306,5 +387,28 @@ describe("派活批准（m4-spec 3.5）", () => {
     expect(html).not.toContain("<dt>智能体</dt>");
     expect(html).toContain("想派出一个联网的 ");
     expect(html).toContain("联网：Agent 运行的命令可以访问网络");
+  });
+});
+
+
+describe("轻量助手建议卡", () => {
+  it("只渲染白名单动作；处理或过期后没有可点击按钮，渲染不会执行动作", () => {
+    const render = setup();
+    const r = request({ kind: "builtin_suggestion", responseCapability: "platform", title: "检测", body: "请检查", data: { action: { type: "reprobe", runtimeId: "rt:codex" } } });
+    const html = render(createElement(RequestCard, { request: r }));
+    expect(html).toContain(">重新检测</button>");
+    expect(html).not.toContain("本会话都允许");
+    expect(requestSummary(r)).toBe("等你决定轻量助手的建议");
+    for (const status of ["resolved", "expired", "cancelled"] as const) {
+      const done = render(createElement(RequestCard, { request: { ...r, status } }));
+      expect(done).not.toContain("<button");
+    }
+    const note = render(createElement(RequestCard, { request: { ...r, data: { action: { type: "none" } } } }));
+    expect(note).not.toContain(">重新检测</button>");
+  });
+  it("只构造内部路由，模型不能注入URL；设置预填留待用户保存", () => {
+    const r = request({ kind: "builtin_suggestion", data: { action: { type: "open_settings", runtimeId: "rt:builtin", prefill: { name: "轻助手" } } } });
+    expect(builtinSuggestionHref(r)).toBe("#/settings/runtimes/rt%3Abuiltin?suggestion=req_1");
+    expect(builtinSuggestionHref({ ...r, data: { action: { type: "open_settings", runtimeId: "rt:builtin", url: "javascript:alert(1)" } } })).toBeNull();
   });
 });

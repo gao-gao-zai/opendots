@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: MIT
 // query 的固定参数（m4-spec 5.5）和档位对应（3.2）。纯函数，不碰 SDK、不读 process.env。
 import { CLAUDE_BUILTIN_TOOLS_2_1_326, DOT_MCP_SERVER, DOT_TOOL_PREFIX } from "./protocol.ts";
+import { LOCAL_SEARCH_MCP_SERVER, LOCAL_SEARCH_TOOLS, localSearchToolName } from "./local-search-mcp.ts";
 import type { DotSessionOpenParams, OneshotRunParams, RunnerPreset, SessionOpenParams } from "./protocol.ts";
-import type { SdkCanUseTool, SdkEffortLevel, SdkHookCallbackMatcher, SdkMcpHttpServerConfig, SdkMessage, SdkOptions, SdkPermissionMode } from "./sdk-types.ts";
+import type { SdkCanUseTool, SdkEffortLevel, SdkHookCallback, SdkHookCallbackMatcher, SdkMcpHttpServerConfig, SdkMcpSdkServerConfig, SdkMessage, SdkOptions, SdkPermissionMode } from "./sdk-types.ts";
 
 /**
  * 一直禁用的工具（m4-spec 5.5，第 16 节第 17 题）：前十个会在一轮之外继续动作或离开工作区，
@@ -160,11 +161,15 @@ export interface QueryOptionsContext {
   /** 服务器上的（remote）：从 runner 自己的环境里挑出来的变量（inheritedEnv）。 */
   inherited?: Readonly<Record<string, string>>;
   canUseTool: SdkCanUseTool;
+  preToolUse?: SdkHookCallback;
+  permissionDenied?: SdkHookCallback;
+  localSearchServer?: SdkMcpSdkServerConfig;
   stderr?: (data: string) => void;
 }
 
 /** query 的全部参数。每次开会话（包括恢复）都整套重传（m4-spec 5.5、claude 验证 4.7）。 */
 export function buildQueryOptions(p: SessionOpenParams, ctx: QueryOptionsContext): SdkOptions {
+  if (p.nativeAutoReview && (!ctx.preToolUse || !ctx.permissionDenied)) throw new Error("原生 auto 缺少平台权限硬检查钩子");
   const preset = p.preset;
   const opts: SdkOptions = {
     cwd: p.cwd,
@@ -173,7 +178,7 @@ export function buildQueryOptions(p: SessionOpenParams, ctx: QueryOptionsContext
     settingSources: p.remote?.readUserSettings ? ["user"] : [],
     strictMcpConfig: true,
     includePartialMessages: true,
-    permissionMode: permissionModeFor(preset),
+    permissionMode: p.nativeAutoReview ? "auto" : permissionModeFor(preset),
     allowedTools: p.mcpServers.map((s) => reportToolName(s.name)),
     disallowedTools: disallowedToolsFor(preset, p.network),
     mcpServers: mcpServersOf(p),
@@ -183,7 +188,32 @@ export function buildQueryOptions(p: SessionOpenParams, ctx: QueryOptionsContext
   };
   if (ctx.executablePath) opts.pathToClaudeCodeExecutable = ctx.executablePath;
   if (ctx.stderr) opts.stderr = ctx.stderr;
-  if (preset === "full_access") opts.allowDangerouslySkipPermissions = true;
+  if (preset === "full_access" && !p.nativeAutoReview) opts.allowDangerouslySkipPermissions = true;
+  if (p.nativeAutoReview) {
+    // SDK 默认在 hook 失败时继续执行；平台硬边界和拒绝后的禁止重试均须失败即阻止。
+    opts.hooks = {
+      PreToolUse: [{ hooks: [ctx.preToolUse!], timeout: 10, onFailure: "block" }],
+      PermissionDenied: [{ hooks: [ctx.permissionDenied!], timeout: 10, onFailure: "block" }],
+    };
+    // 文件提及和 Skill 注入命令不经过 PreToolUse；关闭这些独立入口。
+    opts.env.CLAUDE_CODE_DISABLE_FILE_MENTIONS = "1";
+    opts.skills = [];
+    opts.disallowedTools.push("Skill", "Task", "Agent");
+    // 用户设置中的钩子能改写已核对的参数；auto 仅使用平台下发的配置。
+    opts.settingSources = [];
+    if (!p.network) {
+      if (!ctx.localSearchServer) throw new Error("离线原生 auto 缺少平台受控搜索服务");
+      if (p.mcpServers.some((server) => server.name === LOCAL_SEARCH_MCP_SERVER)) throw new Error("MCP 名称 opendots_local_search 由平台保留");
+      opts.disallowedTools.push(...LOCAL_SEARCH_TOOLS);
+      opts.toolAliases = Object.fromEntries(LOCAL_SEARCH_TOOLS.map((tool) => [tool, localSearchToolName(tool)]));
+      opts.mcpServers![LOCAL_SEARCH_MCP_SERVER] = ctx.localSearchServer;
+      // MCP 的 readOnlyHint 不等同于 CLI 的只读许可，auto 仍可能要求远端分类器。
+      // 只预许可平台自己实现的三个只读工具；每次执行仍须经过 fail-closed hook、
+      // 与参数/轮次绑定的一次性 permit，以及执行器的路径和禁读范围复核。
+      opts.allowedTools.push(...LOCAL_SEARCH_TOOLS.map(localSearchToolName));
+      opts.systemPrompt = { type: "preset", preset: "claude_code", append: `${systemPromptAppend(p.developerInstructions)}\n离线本地搜索使用 opendots_local_search 的 Grep、Glob、LS；搜索会跳过链接、junction、禁读和非本地挂载。` };
+    }
+  }
   if (p.tmpDir) opts.additionalDirectories = [p.tmpDir];
   if (p.model) opts.model = p.model;
   if (p.reasoningEffort && EFFORTS.has(p.reasoningEffort)) opts.effort = p.reasoningEffort as SdkEffortLevel;

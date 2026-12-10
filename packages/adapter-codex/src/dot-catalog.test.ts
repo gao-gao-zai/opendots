@@ -52,8 +52,11 @@ describe("模型目录（m5-spec 3.3，V1、V1C）", () => {
     expect(a).toBe(join(dataDir, "dots", "codex-catalog", "0.169.0.json"));
     expect(b).toBe(a);
     expect(calls).toEqual(["0.169.0"]);
-    expect((await stat(a)).mode & 0o777).toBe(0o600);
-    expect((await stat(join(dataDir, "dots", "codex-catalog"))).mode & 0o777).toBe(0o700);
+    // Windows does not expose POSIX permission bits; all cache/content checks still run.
+    if (process.platform !== "win32") {
+      expect((await stat(a)).mode & 0o777).toBe(0o600);
+      expect((await stat(join(dataDir, "dots", "codex-catalog"))).mode & 0o777).toBe(0o700);
+    }
     expect(JSON.parse(await readFile(a, "utf8"))).toEqual(dotModelCatalog(BUNDLED));
     await catalogs.path("0.169.0");
     expect(calls).toEqual(["0.169.0"]);

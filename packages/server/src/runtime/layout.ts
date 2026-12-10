@@ -47,6 +47,8 @@ export interface Layout {
    * `pnpm -F @opendots/remote-helper build` 打出的 packages/remote-helper/dist/remote-helper.mjs（还没打时文件可以不在）。
    */
   remoteHelper: string;
+  /** 内置轻量助手的私有工具宿主。 */
+  builtinToolHost: string;
   /** 预编译的 odjob.exe；没有（开发版，照旧在数据目录里现编；Linux 压缩包没有它）为 null。 */
   odjobExe: string | null;
   /** 跑服务的 Node（process.execPath）。 */
@@ -125,6 +127,7 @@ export const PACKAGED_FILES = {
   mcpShim: "opendots-mcp.mjs",
   /** 传到 SSH 服务器上的助手（m7-spec 3.5）。助手是 JS、在 Linux 服务器上跑，Windows 包里也带。 */
   remoteHelper: "remote-helper.mjs",
+  builtinToolHost: "builtin-toolhost.mjs",
   /** 在安装目录里，不在 app 里。 */
   odjob: "odjob.exe",
 } as const;
@@ -171,6 +174,7 @@ function devLayout(moduleDir: string, execPath: string, platform: NodeJS.Platfor
     claudeRunnerEntry: p.join(packagesDir, "claude-runner", "src", "main.ts"),
     mcpShim: p.join(serverSrc, "cli", "mcp-shim-main.ts"),
     remoteHelper: p.join(packagesDir, "remote-helper", "dist", "remote-helper.mjs"),
+    builtinToolHost: p.join(packagesDir, "builtin-toolhost", "src", "main.ts"),
     odjobExe: null,
     nodeExe: execPath,
     installDir: null,
@@ -204,6 +208,7 @@ function packagedLayout(appDir: string, execPath: string, platform: NodeJS.Platf
   const claudeRunnerEntry = file(PACKAGED_FILES.claudeRunner);
   const mcpShim = file(PACKAGED_FILES.mcpShim);
   const remoteHelper = file(PACKAGED_FILES.remoteHelper);
+  const builtinToolHost = file(PACKAGED_FILES.builtinToolHost);
   const odjob = p.join(installDir, PACKAGED_FILES.odjob);
   const hasOdjob = fs.isFile(odjob);
   if (platform === "win32" && !hasOdjob) throw missing(odjob);
@@ -215,6 +220,7 @@ function packagedLayout(appDir: string, execPath: string, platform: NodeJS.Platf
     claudeRunnerEntry,
     mcpShim,
     remoteHelper,
+    builtinToolHost,
     odjobExe: hasOdjob ? odjob : null,
     nodeExe: execPath,
     installDir,

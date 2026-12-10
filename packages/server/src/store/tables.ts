@@ -242,15 +242,22 @@ export const TABLES: { [C in Collection]: TableSpec } = {
     status: "status",
     updated_at: "updatedAt",
   }),
-  requests: payloadTable("requests", "requests", "request_id", {
-    agent_id: "agentId",
-    dot_id: "dotId",
-    kind: "kind",
-    status: "status",
-    response_capability: "responseCapability",
-    created_at: "createdAt",
-    resolved_at: "resolvedAt",
-  }),
+  requests: (() => {
+    const spec = payloadTable("requests", "requests", "request_id", {
+      agent_id: "agentId",
+      dot_id: "dotId",
+      kind: "kind",
+      status: "status",
+      response_capability: "responseCapability",
+      created_at: "createdAt",
+      resolved_at: "resolvedAt",
+    });
+    // 与 017 的表达式索引一致；旧请求缺少审核字段时 json_extract 返回 NULL。
+    for (const field of ["autoReview.startedAt", "autoReview.workOrderId", "autoReview.usage.costUsd"]) {
+      spec.fields[field] = `json_extract(t.payload_json, '$.${field}')`;
+    }
+    return spec;
+  })(),
   notifications: payloadTable("notifications", "notifications", "notification_id", {
     dot_id: "dotId",
     agent_id: "agentId",
@@ -375,6 +382,7 @@ export const TABLES: { [C in Collection]: TableSpec } = {
       launch_json: "launch",
       model_api_json: "modelApi",
       claude_json: "claude",
+      builtin_json: "builtin",
       status_json: "status",
       created_at: "createdAt",
       updated_at: "updatedAt",

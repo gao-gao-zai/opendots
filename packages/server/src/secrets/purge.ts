@@ -2,7 +2,7 @@
 // 清除泄露内容（D-134 第 5 点、m1-spec 5.4）：把含有泄露值的事件、读模型和数据目录下的文本文件原地改写成脱敏版本。
 // 这是"事件永久保留"之下唯一允许的改写（D-129）。HTTP 层先调用它，再提交带着这份报告的 secret.purge_leak 命令，
 // 决策函数据此追加 leak.purged。必须在命令总线的同一个线程里同步调用（不和命令处理交错）。
-import { lstatSync, readdirSync, readFileSync, renameSync, writeFileSync, existsSync } from "node:fs";
+import { chmodSync, lstatSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import type { Collection } from "@opendots/core";
 import type { Db } from "../db/database.ts";
@@ -196,8 +196,22 @@ function rewriteFiles(dir: string, redactor: Redactor): number {
     const after = redactor.text(text);
     if (after === text) continue;
     const tmp = `${p}.purge-${process.pid}.tmp`;
-    writeFileSync(tmp, after, { mode: lstatSync(p).mode & 0o777 });
-    renameSync(tmp, p);
+    const mode = lstatSync(p).mode & 0o777;
+    // Windows refuses replacing a read-only destination. Keep the replacement
+    // read-only and restore the original attribute if publication fails.
+    const readonlyWindows = process.platform === "win32" && (mode & 0o200) === 0;
+    try {
+      writeFileSync(tmp, after, { mode });
+      if (readonlyWindows) chmodSync(p, mode | 0o200);
+      try {
+        renameSync(tmp, p);
+      } catch (error) {
+        if (readonlyWindows) chmodSync(p, mode);
+        throw error;
+      }
+    } finally {
+      rmSync(tmp, { force: true });
+    }
     n++;
   }
   return n;

@@ -42,7 +42,7 @@ describe("拒绝读取列表里的文件（elevated 会把不存在的文件建�
   afterEach(() => rmSync(dir, { recursive: true, force: true }));
   const input = () => {
     const home = join(dir, "home");
-    return { paths: resolvePaths(join(dir, "data"), join(dir, "keys", "master.key")), home, codexHome: join(dir, "codex-home") };
+    return { paths: resolvePaths(join(dir, "data"), join(dir, "keys", "master.key")), home, codexHome: join(dir, "codex-home"), env: {} };
   };
 
   it("每条标出文件还是目录；denyReadPaths 还是原来那份列表", () => {
@@ -62,7 +62,7 @@ describe("拒绝读取列表里的文件（elevated 会把不存在的文件建�
 
   it("要先建的文件：不含主密钥（新旧位置都不建）和目录；.json 写 {}，Codex 的 auth.json 留空", () => {
     const i = input();
-    const files = denyReadFilesToCreate(i);
+    const files = denyReadFilesToCreate({ ...i, platform: "linux" });
     const paths = files.map((f) => f.path);
     expect(paths).not.toContain(i.paths.masterKeyFile);
     expect(paths).not.toContain(legacyMasterKeyFile(i.paths.dataDir));
@@ -150,7 +150,7 @@ describe("拒绝读取列表里的文件（elevated 会把不存在的文件建�
     expect(win).toContain(join(i.home, "AppData", "Roaming", "gcloud"));
     expect(win).toContain(join(i.home, "AppData", "Roaming", "GitHub CLI"));
     const linux = denyReadEntries({ ...i, env: { APPDATA: join(dir, "roaming"), GH_CONFIG_DIR: join(dir, "gh-cfg") }, platform: "linux" });
-    expect(linux.map((e) => e.path).some((p) => p.includes("roaming") || p.includes("AppData") || p.includes("gh-cfg") || p.endsWith("_netrc"))).toBe(false);
+    expect(linux.map((e) => e.path).some((p) => p.startsWith(join(dir, "roaming")) || p.startsWith(join(i.home, "AppData")) || p.startsWith(join(dir, "gh-cfg")) || p.endsWith("_netrc"))).toBe(false);
     expect(linux).toContainEqual({ path: join(i.home, ".netrc"), kind: "file" });
     expect(denyReadFilesToCreate({ ...i, platform: "linux" }).map((f) => f.path)).toContain(join(i.home, ".netrc"));
   });

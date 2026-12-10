@@ -37,7 +37,7 @@ beforeAll(() => {
   w(join(outside, "secret.txt"), "outside secret\n");
   w(join(outside, "inner", "x.txt"), "x\n");
   mkdirSync(home, { recursive: true });
-  symlinkSync("src", join(wt, "src-link"));
+  symlinkSync("src", join(wt, "src-link"), "dir");
 });
 
 afterAll(() => {
@@ -54,7 +54,7 @@ async function open(t: InfoTask, opts: { redact?: (s: string) => string; maxChar
     denyRead: () => [],
     home,
     env: {},
-    platform: "linux",
+    platform: process.platform,
     ...(opts.maxChars ? { limits: { maxChars: opts.maxChars } } : {}),
   });
   const ctx = testCtx(t, { dataDir, settings: settingsWith(), ...(opts.redact ? { redact: opts.redact } : {}) });
@@ -64,7 +64,7 @@ async function open(t: InfoTask, opts: { redact?: (s: string) => string; maxChar
 }
 
 async function guardFor(root: string): Promise<LocalGuard> {
-  return LocalGuard.create({ roots: [root], dataDir, denyPaths: [], platform: "linux", scope: new ScopeFilter([], [root], "linux"), workspaceRoots: true });
+  return LocalGuard.create({ roots: [root], dataDir, denyPaths: [], platform: process.platform, scope: new ScopeFilter([], [root], process.platform), workspaceRoots: true });
 }
 
 describe("glob 不回溯爆炸（模型和 Dot 给的 glob 在主线程上匹配）", () => {
@@ -135,7 +135,7 @@ describe("glob 不回溯爆炸（模型和 Dot 给的 glob 在主线程上匹配
 
 describe("没有 / 的 glob 只按文件名（最后一段）匹配", () => {
   it("ScopeFilter：*.md 选中任意层级下的 .md 文件，不因为上级目录名匹配就选中目录里的别的文件", () => {
-    const f = new ScopeFilter(["*.md"], [wt], "linux");
+    const f = new ScopeFilter(["*.md"], [wt], process.platform);
     expect(f.covers(0, "README.md")).toBe(true);
     expect(f.covers(0, "a/b/readme.md")).toBe(true);
     expect(f.covers(0, "x.md/secret.txt")).toBe(false);
@@ -213,13 +213,13 @@ describe("总 Dot 的根目录按真实路径核对", () => {
     const allowed = join(base, "allowed");
     mkdirSync(join(allowed, "docs-real"), { recursive: true });
     writeFileSync(join(allowed, "docs-real", "n.md"), "笔记\n");
-    symlinkSync(home, join(allowed, "docs"));
+    symlinkSync(home, join(allowed, "docs"), "dir");
     const provider = createLocalToolProvider({
       store: fakeStore({ dots: [dotEntity({ role: "chief", projectIds: [] })] }),
       denyRead: () => [],
       home: join(base, "nohome"),
       env: {},
-      platform: "linux",
+      platform: process.platform,
     });
     const mk = (root: string) => infoTask({ mode: "local", scope: { roots: [root], workspaceIds: [], paths: [] } });
     const settings = settingsWith({ allowedDirs: [allowed] });
@@ -241,7 +241,7 @@ describe("伪文件系统", () => {
       denyRead: () => [],
       home,
       env: {},
-      platform: "linux",
+      platform: process.platform,
     });
     const t = infoTask({ mode: "local", scope: { roots: ["/proc"], workspaceIds: [], paths: [] } });
     await expect(provider(testCtx(t, { dataDir, settings: settingsWith({ allowedDirs: ["/proc"] }) }))).rejects.toThrow(InfoScopeError);

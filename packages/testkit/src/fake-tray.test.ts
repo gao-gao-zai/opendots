@@ -7,19 +7,22 @@ import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
 import { FakeTray } from "./fake-tray.ts";
 
-const savedTmp = process.env.TMPDIR;
+const tmpKeys = process.platform === "win32" ? ["TMPDIR", "TEMP", "TMP"] : ["TMPDIR"];
+const savedTmp = Object.fromEntries(tmpKeys.map((key) => [key, process.env[key]]));
 let scratch: string | null = null;
 afterEach(() => {
-  if (savedTmp === undefined) delete process.env.TMPDIR;
-  else process.env.TMPDIR = savedTmp;
+  for (const key of tmpKeys) {
+    if (savedTmp[key] === undefined) delete process.env[key];
+    else process.env[key] = savedTmp[key];
+  }
   if (scratch) rmSync(scratch, { recursive: true, force: true });
   scratch = null;
 });
 
 it("7787 的各种写法、空串都拒绝，拒绝时不留临时目录；0 照常", async () => {
   scratch = realpathSync(mkdtempSync(join(tmpdir(), "od-fake-tray-port-")));
-  // 只在这个文件的工作进程里改：os.tmpdir() 每次都读 TMPDIR
-  process.env.TMPDIR = scratch;
+  // 只在这个文件的工作进程里改：Windows 的 os.tmpdir() 读取 TEMP/TMP。
+  for (const key of tmpKeys) process.env[key] = scratch;
   for (const port of [7787, "7787", " 7787", "7787.0", "0x1e6b", ""]) {
     expect(() => new FakeTray({ port }), String(port)).toThrow(/7787/);
     expect(() => new FakeTray({ env: { OPENDOTS_PORT: String(port) } }), `env ${String(port)}`).toThrow(/7787/);
@@ -50,7 +53,7 @@ it("server 换成别的 node 和入口（G 块对包跑冒烟）：按给的起�
   try {
     expect(tray.server).toEqual({ node: process.execPath, entry });
     expect(plain.server.node).toBe(process.execPath);
-    expect(plain.server.entry).toMatch(/packages\/server\/src\/main\.ts$/);
+    expect(plain.server.entry.endsWith(join("packages", "server", "src", "main.ts"))).toBe(true);
     const run = tray.launch({ args: ["--x", "1"] });
     const m = await run.waitForText("stdout", /参数 (\[.*\])/);
     expect(JSON.parse(m[1]!)).toEqual(["--x", "1"]);

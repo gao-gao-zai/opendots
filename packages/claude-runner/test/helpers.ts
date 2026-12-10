@@ -13,6 +13,8 @@ import type {
   SdkMessage,
   SdkModelInfo,
   SdkModule,
+  SdkMcpToolDefinition,
+  SdkZodSchema,
   SdkOptions,
   SdkQuery,
   SdkUserMessageIn,
@@ -93,6 +95,8 @@ export class FakeQuery implements SdkQuery {
   nextInterrupt: SdkInterruptResponse | null = null;
   account: SdkAccountInfo = { tokenSource: "none", apiKeySource: "ANTHROPIC_API_KEY", apiProvider: "firstParty" };
   initError: Error | null = null;
+  /** 覆盖当前 query 的初始化能力回执，用于协议缺失和降级回归。 */
+  initResponse: Partial<SdkInitializeResponse> = {};
   closed = false;
   /** 推进来一条消息时调用（Dot 测试用它模拟 CLI 的回应）。 */
   onPush: ((m: SdkUserMessageIn) => void) | null = null;
@@ -138,7 +142,10 @@ export class FakeQuery implements SdkQuery {
 
   async initializationResult(): Promise<SdkInitializeResponse> {
     if (this.initError) throw this.initError;
-    return { models: FAKE_MODELS, account: this.account, claude_code_version: "2.1.326" };
+    return { models: FAKE_MODELS, account: this.account, claude_code_version: "2.1.326",
+      ...(this.options.hooks ? { hooks_applied: true, hook_on_failure_supported: true } : {}),
+      ...(Object.values(this.options.mcpServers ?? {}).some((server) => server.type !== "sdk") ? { mcp_servers_applied: true } : {}),
+      ...this.initResponse };
   }
 
   async supportedModels(): Promise<SdkModelInfo[]> {
@@ -157,6 +164,18 @@ export class FakeQuery implements SdkQuery {
 
 export class FakeSdk implements SdkModule {
   readonly queries: FakeQuery[] = [];
+  readonly searchTools = new Map<string, SdkMcpToolDefinition>();
+  searchServerClosed = false;
+  loadZod: NonNullable<SdkModule["loadZod"]> = async () => {
+    const schema: SdkZodSchema = { optional: () => schema };
+    return { string: () => schema, number: () => schema, boolean: () => schema, unknown: () => schema, enum: () => schema };
+  };
+  tool: NonNullable<SdkModule["tool"]> = (name, description, inputSchema, handler) => {
+    const tool = { name, description, inputSchema, handler };
+    this.searchTools.set(name, tool);
+    return tool;
+  };
+  createSdkMcpServer: NonNullable<SdkModule["createSdkMcpServer"]> = (options) => ({ type: "sdk", name: options.name, instance: { close: async () => { this.searchServerClosed = true; } } });
   /** 新建 query 时调用（测试改 account、initError 用）。 */
   onQuery: ((q: FakeQuery) => void) | null = null;
   query(args: { prompt: AsyncIterable<SdkUserMessageIn>; options: SdkOptions }): FakeQuery {
@@ -170,6 +189,15 @@ export class FakeSdk implements SdkModule {
     if (!q) throw new Error("还没有 query");
     return q;
   }
+}
+
+/** 假 CLI 的 auto 初始化清单；按实际配置报告进程内 MCP，而非跳过安全启动校验。 */
+export function fakeAutoInit(q: FakeQuery, permissionMode = "auto"): SdkMessage {
+  const search = q.options.mcpServers?.opendots_local_search;
+  return { type: "system", subtype: "init", permissionMode,
+    tools: search ? ["mcp__opendots_local_search__Grep", "mcp__opendots_local_search__Glob", "mcp__opendots_local_search__LS"] : [],
+    mcp_servers: search ? [{ name: "opendots_local_search", status: "connected" }] : [],
+  };
 }
 
 /** 手动推进的计时器（中断超时用）。 */

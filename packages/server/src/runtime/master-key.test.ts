@@ -12,6 +12,7 @@ import {
   defaultMasterKeyFile,
   isInsideDir,
   legacyMasterKeyFile,
+  masterKeyConfigDir,
   MasterKeyConflictError,
   MasterKeyMissingError,
   migrateLegacyMasterKey,
@@ -62,7 +63,7 @@ describe("主密钥文件的默认位置", () => {
   it("resolvePaths 用传进来的主密钥文件，不再放进数据目录", () => {
     const p = resolvePaths("/d/data", "/d/keys/master.key");
     expect(p.masterKeyFile).toBe("/d/keys/master.key");
-    expect(p.dbFile).toBe("/d/data/opendots.db");
+    expect(p.dbFile).toBe(join("/d/data", "opendots.db"));
   });
 
   it("拒绝读取：新位置总是挡住；数据目录里的旧位置只在还存在时才列进来", () => {
@@ -80,11 +81,11 @@ describe("主密钥文件的默认位置", () => {
   it("拒绝读取：主密钥在 OpenDots 的配置目录里（含 keys/ 子目录）时整个目录都挡住；显式指到别处时只挡文件本身", () => {
     const root = tmp();
     const home = join(root, "home");
-    const env = { XDG_CONFIG_HOME: join(root, "cfg") };
-    const cfgDir = join(root, "cfg", "opendots");
-    const deny = (dataDir: string, keyFile: string) => denyReadPaths({ paths: resolvePaths(dataDir, keyFile), home, codexHome: null, env, platform: "linux" });
+    const env = { XDG_CONFIG_HOME: join(root, "cfg"), APPDATA: join(root, "cfg") };
+    const cfgDir = masterKeyConfigDir({ env, platform: process.platform, home });
+    const deny = (dataDir: string, keyFile: string) => denyReadPaths({ paths: resolvePaths(dataDir, keyFile), home, codexHome: null, env, platform: process.platform });
     const other = join(root, "other-data");
-    const keyed = defaultMasterKeyFile(other, { env, platform: "linux", home });
+    const keyed = defaultMasterKeyFile(other, { env, platform: process.platform, home });
     expect(keyed.startsWith(join(cfgDir, "keys"))).toBe(true);
     expect(deny(other, keyed)).toContain(cfgDir);
     expect(deny(join(home, ".opendots"), join(cfgDir, "master.key"))).toContain(cfgDir);
@@ -107,16 +108,18 @@ describe("主密钥的默认位置按数据目录区分", () => {
   it("默认数据目录用 <配置目录>/master.key，其他数据目录用 <配置目录>/keys/<哈希>/master.key，互不相同", () => {
     const root = tmp();
     const home = join(root, "home");
-    const env = { XDG_CONFIG_HOME: join(root, "cfg") };
-    const o = { env, platform: "linux" as const, home };
-    expect(defaultMasterKeyFile(join(home, ".opendots"), o)).toBe(join(root, "cfg", "opendots", "master.key"));
+    const env = { XDG_CONFIG_HOME: join(root, "cfg"), APPDATA: join(root, "cfg") };
+    const o = { env, platform: process.platform, home };
+    const cfgDir = masterKeyConfigDir(o);
+    const canonical = (p: string) => process.platform === "win32" ? p.toLowerCase() : p;
+    expect(defaultMasterKeyFile(join(home, ".opendots"), o)).toBe(join(cfgDir, "master.key"));
     const a = defaultMasterKeyFile(join(root, "a"), o);
     const b = defaultMasterKeyFile(join(root, "b"), o);
-    expect(a).toBe(join(root, "cfg", "opendots", "keys", sha16(join(root, "a")), "master.key"));
-    expect(b).toBe(join(root, "cfg", "opendots", "keys", sha16(join(root, "b")), "master.key"));
+    expect(a).toBe(join(cfgDir, "keys", sha16(canonical(join(root, "a"))), "master.key"));
+    expect(b).toBe(join(cfgDir, "keys", sha16(canonical(join(root, "b"))), "master.key"));
     expect(a).not.toBe(b);
     // OPENDOTS_MASTER_KEY_FILE 仍然优先
-    expect(defaultMasterKeyFile(join(root, "a"), { ...o, env: { ...env, OPENDOTS_MASTER_KEY_FILE: "/srv/k" } })).toBe("/srv/k");
+    expect(defaultMasterKeyFile(join(root, "a"), { ...o, env: { ...env, OPENDOTS_MASTER_KEY_FILE: join(root, "custom.key") } })).toBe(join(root, "custom.key"));
   });
 
   it.skipIf(process.platform === "win32")("同一个数据目录换个写法（符号链接、多余的 ..、还没建出来）算出来的位置一样", () => {

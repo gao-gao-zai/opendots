@@ -122,8 +122,8 @@ describe("搬家不复制顶层的 npm-cache/（审查 R5）", () => {
       configDir: join(root, "config"),
       masterKeyFile: join(root, "config", "master.key"),
       denyRead: [],
-      env: {},
-      platform: "linux",
+      env: { USERPROFILE: root },
+      platform: process.platform,
       sizes,
       access: () => undefined,
     };

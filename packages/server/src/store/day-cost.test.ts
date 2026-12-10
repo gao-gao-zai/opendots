@@ -355,6 +355,7 @@ describe("dotCostOnDay：只求和，不随历史增长（审查 F2 的全表读
         ["sum", "dotTurns", "costUsd", { dotId: "dot_1", startedAt: range }],
         ["sum", "infoTasks", "usage.costUsd", { dotId: "dot_1", startedAt: range }],
         ["sum", "agentTurns", "spend.costUsd", { dotId: "dot_1", startedAt: range }],
+        ["sum", "requests", "autoReview.usage.costUsd", { dotId: "dot_1", "autoReview.startedAt": range }],
       ]);
       expect(short.rows).toBe(0);
       expect(long.fast).toEqual(short.fast);
@@ -423,11 +424,12 @@ describe("SQLite：dotCostOnDay 实际发的求和查询走索引", () => {
     const rec = recording(store);
     dotCostOnDay(rec.view, "dot_1", localDayRange(END - HOUR), { skipTurnId: "dtn_x" });
     const sums = rec.calls.filter((x) => x.op === "sum");
-    expect(sums.map((x) => x.c)).toEqual(["dotTurns", "infoTasks", "agentTurns"]);
+    expect(sums.map((x) => x.c)).toEqual(["dotTurns", "infoTasks", "agentTurns", "requests"]);
     const index: Partial<Record<Collection, string>> = {
       dotTurns: "INDEX dot_turns_by_dot",
       infoTasks: "COVERING INDEX info_tasks_by_dot_started",
       agentTurns: "COVERING INDEX agent_turns_by_dot_started",
+      requests: "COVERING INDEX requests_review_by_dot_started",
     };
     for (const x of sums) {
       const q = sumSql(TABLES[x.c], x.field!, x.where);
@@ -435,7 +437,8 @@ describe("SQLite：dotCostOnDay 实际发的求和查询走索引", () => {
         .all<{ detail: string }>(`EXPLAIN QUERY PLAN ${q.sql}`, ...q.params)
         .map((r) => r.detail)
         .join(" | ");
-      expect(plan, x.c).toMatch(new RegExp(`^SEARCH t USING ${index[x.c]} \\(dot_id=\\? AND started_at>\\? AND started_at<\\?\\)$`));
+      if (x.c === "requests") expect(plan).toMatch(/^SEARCH t USING (?:COVERING )?INDEX requests_review_by_dot_started \(dot_id=\? AND <expr>>\? AND <expr><\?\)$/);
+      else expect(plan, x.c).toMatch(new RegExp(`^SEARCH t USING ${index[x.c]} \\(dot_id=\\? AND started_at>\\? AND started_at<\\?\\)$`));
       expect(plan, x.c).not.toMatch(/SCAN t\b/);
     }
     // 两个花费都从单独的列取，不 json_extract 整个 payload。

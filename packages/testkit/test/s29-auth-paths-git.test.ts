@@ -323,12 +323,14 @@ const HOOKS = [
  * 任何一个被执行，log 文件里就多一行。
  */
 function armRepo(repo: string, bin: string, log: string): void {
+  // Git for Windows 使用自己的 sh 执行这些程序；脚本里的路径必须用 /，避免反斜杠被当成 shell 转义。
+  log = log.replaceAll("\\", "/");
   mkdirSync(bin, { recursive: true });
   const script = (name: string, body: string) => {
     const p = join(bin, name);
     writeFileSync(p, `#!/bin/sh\n${body}\n`);
     chmodSync(p, 0o755);
-    return p;
+    return p.replaceAll("\\", "/");
   };
   for (const dir of [join(repo, ".git", "hooks"), join(bin, "evil-hooks")]) {
     mkdirSync(dir, { recursive: true });

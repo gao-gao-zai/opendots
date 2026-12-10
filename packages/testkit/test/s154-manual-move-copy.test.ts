@@ -3,7 +3,7 @@
 // - 手动复制（旧目录还在、没有标记）→ 停在 confirm_move 关口 → 选「这是搬家」→ 旧目录写 MOVED-TO.json、照常启动、做善后；
 // - 手动搬（旧目录不在了）→ 自动善后，主密钥（按数据目录区分的默认位置）自动从旧目录对应的位置复制过来。
 import { cpSync, existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { join, relative } from "node:path";
+import { join, normalize, relative } from "node:path";
 import { afterEach, expect, test } from "vitest";
 import { readMovedTo } from "../../server/src/runtime/data-dir/location.ts";
 import { Scenario, git } from "../src/index.ts";
@@ -26,7 +26,7 @@ function worktreePaths(repo: string): string[] {
   return git(repo, "worktree", "list", "--porcelain")
     .split("\n")
     .filter((l) => l.startsWith("worktree "))
-    .map((l) => l.slice("worktree ".length));
+    .map((l) => normalize(l.slice("worktree ".length)));
 }
 
 test("场景 154（一）：手动复制（旧目录还在）→ confirm_move 关口 → 选「这是搬家」→ 照常", async () => {

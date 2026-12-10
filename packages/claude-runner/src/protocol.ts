@@ -142,6 +142,7 @@ export interface RunnerDriverRequest {
   options: { id: string; label: string }[];
   itemNativeId: string | null;
   grantsNetwork: boolean;
+  nativeReview?: { source: "native_codex" | "native_claude" | "platform"; decision: "allow_once" | "deny"; reason: string };
 }
 
 /** contracts AgentEvent（`event` 通知的参数）。 */
@@ -208,7 +209,7 @@ export type RunnerSteerResult = "steered" | "no_active_turn" | "not_steerable";
 
 /** contracts RequestResponse。 */
 export type RunnerRequestResponse =
-  | { kind: "decision"; optionId: string }
+  | { kind: "decision"; optionId: string; reason?: string }
   | { kind: "answer"; text: string; answers?: Record<string, string> };
 
 /** runner 回的 JSON-RPC 错误码（除了 JSON-RPC 自己的几个）。 */
@@ -344,6 +345,8 @@ export interface ProbeResult {
 export interface SessionOpenParams {
   /** v2：不给就是 agent（m5-spec 4.2）。Dot 模式的参数见 DotSessionOpenParams。 */
   role?: "agent";
+  /** 使用 Claude Code 原生 auto；仍必须经过平台 PreToolUse 硬限制。 */
+  nativeAutoReview?: boolean;
   agentId: string;
   generation: number;
   cwd: string;

@@ -22,7 +22,7 @@ import {
 import { noSandboxRiskCleared } from "@opendots/core";
 import { isMachineUnavailableError, MachineUnavailableError } from "../remote/errors.ts";
 import type { Logger } from "../runtime/basics.ts";
-import { ensureDir } from "../runtime/tmp.ts";
+import { ensureDir, tmpName } from "../runtime/tmp.ts";
 import { EffectFatalError, type ActivityTracker, type Clock, type CommandSink, type EffectHandlers, type OutputFeed, type Paths, type ReadStore } from "../types.ts";
 import { ensureAgentStateDir } from "./dirs.ts";
 import { HostEnvironmentError, validateHostEnvironment, type RemoteHostEnvironments } from "./host-environment.ts";
@@ -68,7 +68,8 @@ export function developerInstructionsFor(
     base += hostPlatform === "win32" ? "Windows 沙箱中的 PowerShell/CIM 可能受限或返回空值，可改用这个只读方法；查询失败或空值不能当成零容量。" : "查询失败或空值不能当成零容量。";
   }
   if (kind === "codex" && supportsMcp) return base;
-  const lines = base.split("\n").map((l) => (supportsMcp || !l.includes("submit_report") ? l : REPORT_BY_REPLY));
+  const keepsReportTool = supportsMcp || kind === "builtin";
+  const lines = base.split("\n").map((l) => (keepsReportTool || !l.includes("submit_report") ? l : REPORT_BY_REPLY));
   if (kind === "claude") lines.push(READ_CLAUDE_MD);
   return lines.join("\n");
 }
@@ -388,8 +389,8 @@ export class AgentSupervisor {
     const extra = driver.kind === "codex" ? await this.codexInput(a, network) : await this.externalInput(a, runtimeId, generation, network);
     // 服务器上的：拒绝读取清单经助手现列，汇报地址是那台机器的转发端口（m7-spec 8.4、5.4）
     const denyRead = remote !== null && machineId !== null ? await remote.denyRead(machineId, runtimeId) : this.deps.denyRead();
-    const mcpUrl = remote !== null && machineId !== null ? remote.mcpUrl(machineId) : this.deps.mcp.url();
-    const token = this.deps.mcp.issueToken(agentId, generation, a.machineId);
+    const mcpUrl = driver.kind === "builtin" ? "" : remote !== null && machineId !== null ? remote.mcpUrl(machineId) : this.deps.mcp.url();
+    const token = driver.kind === "builtin" ? "" : this.deps.mcp.issueToken(agentId, generation, a.machineId);
     let session: AgentSession;
     let openedSession: AgentSession | null = null;
     try {
@@ -402,6 +403,7 @@ export class AgentSupervisor {
         reasoningEffort: a.reasoningEffort,
         preset: a.preset,
         network: a.network,
+        ...((driver.kind === "codex" || driver.kind === "claude") && this.deps.store.settings().approvalReview.enabled ? { nativeAutoReview: true } : {}),
         denyRead,
         developerInstructions: [
           developerInstructionsFor(
@@ -418,7 +420,8 @@ export class AgentSupervisor {
           .filter(Boolean)
           .join("\n\n"),
         // 汇报服务的名字（m5-spec 5.10 第 1 点）：新会话 opendots_agent，M5 之前开始的会话恢复时保留 opendots。
-        mcpServers: [{ name: a.reportServerName, url: mcpUrl, bearerToken: token }],
+        // 内置轻量助手在平台内直接实现 submit_report，不开 HTTP MCP（D-357）。
+        mcpServers: driver.kind === "builtin" ? [] : [{ name: a.reportServerName, url: mcpUrl, bearerToken: token }],
         resume: resume ? { nativeThreadId: resume } : null,
         ...extra,
         ...(hostTmpDir ? { tmpDir: hostTmpDir } : {}),
@@ -433,7 +436,7 @@ export class AgentSupervisor {
       const pid = this.recorder.take(agentId, generation);
       if (pid) await this.deps.processes.terminate(pid, "stop").catch(() => {});
       if (driver.kind !== "codex") {
-        this.deps.external?.modelApi.revokeGeneration(agentId, generation);
+        if (driver.kind !== "builtin") this.deps.external?.modelApi.revokeGeneration(agentId, generation);
         if (looksLikeMissingProgramOrVersion(e)) this.deps.external?.onOpenFailure?.(runtimeId, e);
       }
       throw e;
@@ -463,7 +466,7 @@ export class AgentSupervisor {
       // 流式输出留着的尾巴放出来；新的一代已经起来了就不动（尾巴可能是它的）
       if (!cur || cur.generation === generation) this.deps.output.endAgent?.(agentId);
       // 这代进程结束了：它的模型接口令牌作废（m4-spec 9.2 第 5 条）。
-      if (entry.kind !== "codex") this.deps.external?.modelApi.revokeGeneration(agentId, generation);
+      if (entry.kind !== "codex" && entry.kind !== "builtin") this.deps.external?.modelApi.revokeGeneration(agentId, generation);
     });
     if (entry.sandboxMismatch) throw new EffectFatalError("config_mismatch", entry.sandboxMismatch);
     return entry;
@@ -516,6 +519,15 @@ export class AgentSupervisor {
       // 核心决定要不要状态目录（Agent.stateDir）：订阅登录的 Claude 用条目自己的配置目录，没有
       stateDir = a.stateDir !== null ? ext.stateDir(a.id) : null;
       if (stateDir) await ensureAgentStateDir(stateDir);
+    }
+    if (rt.kind === "builtin") {
+      if (machineId !== null) throw new EffectFatalError("config_mismatch", "内置轻量助手首版只支持本机，不能在服务器上运行");
+      // 内置轻量助手在所有平台（含 Windows）都需要私有临时目录，不经模型代理（D-357、D-269）。
+      tmpDir = ext.tmpDir(a.id) ?? join(this.deps.paths.tmpDir, "agents", tmpName(a.id));
+      await ensureDir(tmpDir);
+      stateDir = a.stateDir !== null ? ext.stateDir(a.id) : null;
+      if (stateDir) await ensureAgentStateDir(stateDir);
+      return { env: {}, tmpDir, runtimeId, stateDir, modelApi: null };
     }
     const env = ext.env({ network, tmpDir });
     const api = rt.modelApi;

@@ -58,9 +58,9 @@ beforeAll(() => {
   w(join(projects, "notes.md"), "笔记 hello\n");
   symlinkSync(join(outside, "secret.txt"), join(wt1, "link-out"));
   symlinkSync("src/a.ts", join(wt1, "link-in"));
-  symlinkSync("src", join(wt1, "src-link"));
+  symlinkSync("src", join(wt1, "src-link"), "dir");
   symlinkSync("../../opendots.db", join(wt1, "link-data"));
-  symlinkSync(outside, join(wt1, "dirlink"));
+  symlinkSync(outside, join(wt1, "dirlink"), "dir");
   symlinkSync("loop2", join(wt1, "loop1"));
   symlinkSync("loop1", join(wt1, "loop2"));
   symlinkSync(".env", join(wt1, "env-link"));
@@ -92,7 +92,7 @@ async function open(task: InfoTask, opts: { store?: ReturnType<typeof fakeStore>
     denyRead: () => [join(dataDir, "opendots.db"), join(home, ".ssh"), join(home, ".docker", "config.json")],
     home,
     env: {},
-    platform: "linux",
+    platform: process.platform,
     ...(opts.limits ? { limits: opts.limits } : {}),
   });
   const ctx = testCtx(task, { dataDir, settings: settingsWith({ allowedDirs: opts.allowedDirs ?? [] }), ...opts.ctx });

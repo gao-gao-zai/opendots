@@ -249,11 +249,13 @@ export type WorkOrderDetail = WorkOrder & {
   cost?: WorkOrderCost;
 };
 
-/** 任务单已经花了多少（m5-spec 6.7）：这张单下的 Agent 轮次（按开始时的归属，含中途转走的）加信息搜集，不含 Dot 自己的对话。 */
+/** 任务单已经花了多少：按开始时归属的 Agent 轮次、信息搜集和自动审核，不含 Dot 自己的对话。 */
 export interface WorkOrderCost {
   totalUsd: number;
   agentsUsd: number;
   infoUsd: number;
+  /** 自动审核费用；旧服务端没有此项。 */
+  reviewUsd?: number;
 }
 
 /** GET /dots/hierarchy 的返回（m2-spec 8.1、8.2 的层级图）。 */

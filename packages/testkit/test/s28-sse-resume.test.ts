@@ -222,6 +222,7 @@ test("场景 28：断线期间的事件：带 Last-Event-ID 重连只补发漏�
   expect(ids.at(-1)).toBe(later);
 });
 
+// Windows 没有 /dev/shm；1001 次 FULL 事务在并行磁盘负载下可超过默认 30 秒。
 test("场景 28：漏掉正好 1000 条照常补发；超过 1000 条改发一条 resync（带最新序号），然后接实时", async () => {
   s = await scenarioOnRamDisk();
   const sc = s;
@@ -260,7 +261,7 @@ test("场景 28：漏掉正好 1000 条照常补发；超过 1000 条改发一�
   await c.untilEvent("synchronized");
   expect(c.eventIds()).toEqual(Array.from({ length: live - last }, (_, i) => last + i + 1));
   expect(c.frames.some((f) => f.event === "resync")).toBe(false);
-});
+}, 60_000);
 
 test("场景 28：按流筛选：只收指定 Dot 的事件，补发和实时都一样", async () => {
   s = await Scenario.create({ http: true });

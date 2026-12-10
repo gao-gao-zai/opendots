@@ -41,6 +41,7 @@ export interface CodexSessionOptions {
   logger: AdapterLogger;
   executionKind?: "workspace" | "host";
   preset?: AgentPreset;
+  nativeAutoReview?: boolean;
   /** 保留多少行 stderr，用在出错信息里。 */
   stderrTailLines?: number;
   /** usage.updated 带上每次采样的 token（sample），平台按轮次算花费（m5-spec 2.15）。默认不带。 */
@@ -67,6 +68,9 @@ export class CodexSession implements AgentSession {
   readonly connection: JsonRpcConnection;
   private readonly logger: AdapterLogger;
   private readonly trackSpend: boolean;
+  private readonly nativeAutoReview: boolean;
+  private readonly completedReviews = new Set<string>();
+  private readonly completedApprovalRequests = new Set<string>();
   private readonly requestPolicy: Pick<CodexSessionOptions, "executionKind" | "preset">;
   private threadId: string | null = null;
   private model: string | null;
@@ -104,6 +108,7 @@ export class CodexSession implements AgentSession {
     this.logger = opts.logger;
     this.stderrMax = opts.stderrTailLines ?? 40;
     this.trackSpend = opts.trackSpend ?? false;
+    this.nativeAutoReview = opts.nativeAutoReview === true;
     this.requestPolicy = { executionKind: opts.executionKind, preset: opts.preset };
     this.connection = new JsonRpcConnection(opts.child, {
       onNotification: (n) => this.guard("通知", () => this.onNotification(n)),
@@ -312,6 +317,24 @@ export class CodexSession implements AgentSession {
     return this.turnOfNative.get(native) ?? null;
   }
 
+  /** 自动审核不能把冷恢复重放、未知轮次或迟到结果补记到当前任务。 */
+  private liveReviewTurnId(native: string | null): string | null {
+    if (native === null || native !== this.activeNativeTurn || this.completedNative.has(native)) return null;
+    return this.turnIdOf(native);
+  }
+
+  private requestNativeTurn(req: InboundRequest): string | null {
+    if (this.isForeign(req.params)) return null;
+    const conversation = req.params && typeof req.params === "object" && "conversationId" in req.params ? req.params.conversationId : null;
+    if (typeof conversation === "string" && this.threadId !== null && conversation !== this.threadId) return null;
+    if (req.params && typeof req.params === "object" && "turnId" in req.params) {
+      const native = (req.params as { turnId?: unknown }).turnId;
+      return typeof native === "string" ? native : null;
+    }
+    // 只有旧版审批缺少 turnId；必须匹配本线程，现代请求缺字段不能借用当前轮次。
+    return ["execCommandApproval", "applyPatchApproval"].includes(req.method) && conversation === this.threadId ? this.activeNativeTurn : null;
+  }
+
   private emitItem(nativeTurnId: string | null, item: DriverItem): void {
     this.emit({ type: "item.updated", turnId: this.turnIdOf(nativeTurnId), item });
   }
@@ -383,6 +406,23 @@ export class CodexSession implements AgentSession {
         // 我们还没回复、Codex 已经不等了（比如轮次被中断）。
         return this.expireWhere((lr) => lr.jsonrpcId === p.requestId);
       }
+      case "item/autoApprovalReview/completed":
+        if (this.nativeAutoReview) this.onNativeReview(n.params as NotificationParams<"item/autoApprovalReview/completed">);
+        return;
+      case "autoApprovalReview/strictReviewRequired": {
+        if (!this.nativeAutoReview) return;
+        const p = n.params as NotificationParams<"autoApprovalReview/strictReviewRequired">;
+        if (!this.liveReviewTurnId(p.turnId)) return;
+        this.syntheticItem(p.turnId, "notice", "Codex 要求严格审核；当前会话不转人工审批，未获得原生批准的操作将被拒绝。");
+        return;
+      }
+      case "guardianWarning": {
+        if (!this.nativeAutoReview) return;
+        const p = n.params as NotificationParams<"guardianWarning">;
+        if (!this.liveReviewTurnId(this.activeNativeTurn)) return;
+        this.syntheticItem(this.activeNativeTurn, "notice", p.message);
+        return;
+      }
       case "configWarning":
       case "warning":
         this.logger.warn(`Codex ${n.method}`, { agentId: this.agentId, params: n.params });
@@ -390,6 +430,26 @@ export class CodexSession implements AgentSession {
       default:
         return;
     }
+  }
+
+  private onNativeReview(p: NotificationParams<"item/autoApprovalReview/completed">): void {
+    const turnId = this.liveReviewTurnId(p.turnId);
+    if (turnId === null) return;
+    if (this.completedReviews.has(p.reviewId)) return;
+    this.completedReviews.add(p.reviewId);
+    const decision = p.review.status === "approved" ? "allow_once" : "deny";
+    const reason = (p.review.rationale?.trim() || `Codex 原生审核${decision === "allow_once" ? "已批准" : "未批准"}（${p.review.status}），未提供详细理由。`).slice(0, 2000);
+    this.emit({
+      type: "request.updated", turnId,
+      request: {
+        id: ids.codexRequest(this.agentId, this.generation, `auto-review:${p.reviewId}`),
+        kind: "agent_approval", status: "resolved", nativeMethod: "item/autoApprovalReview/completed", nativeParams: p,
+        title: "Codex 原生自动审核", body: JSON.stringify(p.action), hasFullText: true, isBlocking: false,
+        options: [{ id: "accept", label: "批准一次" }, { id: "decline", label: "拒绝" }],
+        itemNativeId: p.targetItemId, grantsNetwork: p.action.type === "networkAccess" || (p.action.type === "requestPermissions" && p.action.permissions.network?.enabled === true),
+        nativeReview: { source: "native_codex", decision, reason },
+      },
+    });
   }
 
   /**
@@ -457,20 +517,54 @@ export class CodexSession implements AgentSession {
   }
 
   private onServerRequest(req: InboundRequest): void {
+    const reviewNativeTurn = this.requestNativeTurn(req);
+    const reviewTurnId = this.liveReviewTurnId(reviewNativeTurn);
     const disp = classifyServerRequest(
-      { agentId: this.agentId, generation: this.generation, ...this.requestPolicy, filesOfItem: (id) => this.itemFiles.get(id) ?? null },
+      { agentId: this.agentId, generation: this.generation, ...this.requestPolicy, nativeAutoReview: this.nativeAutoReview, filesOfItem: (id) => this.itemFiles.get(id) ?? null },
       req,
     );
     if (disp.action === "reject") {
       if (disp.error) this.connection.respondError(req.id, disp.error.code, disp.error.message);
       else this.connection.respond(req.id, disp.result);
       if (disp.log) this.logger.warn(`Codex 发来不认识的服务端请求 ${req.method}`, { agentId: this.agentId, params: req.params });
-      if (disp.notice) this.syntheticItem(this.activeNativeTurn, "notice", disp.notice);
+      const approval = disp.approval === true || ["item/commandExecution/requestApproval", "item/fileChange/requestApproval", "item/permissions/requestApproval", "execCommandApproval", "applyPatchApproval", "mcpServer/elicitation/request"].includes(req.method);
+      if (this.nativeAutoReview && approval && disp.notice) {
+        const recorded = this.recordNativeDenial(req, reviewNativeTurn, {
+          id: ids.codexRequest(this.agentId, this.generation, req.id), kind: "agent_approval", status: "resolved",
+          nativeMethod: req.method, nativeParams: req.params, title: disp.approval ? "Codex MCP 审批回落" : "平台权限边界检查", body: disp.notice,
+          hasFullText: true, isBlocking: false, options: [{ id: "decline", label: "拒绝" }], itemNativeId: null, grantsNetwork: false,
+        }, disp.notice);
+        if (recorded) this.syntheticItem(reviewNativeTurn, "notice", disp.notice);
+      } else if (disp.notice && (!this.nativeAutoReview || reviewTurnId !== null)) {
+        this.syntheticItem(this.nativeAutoReview ? reviewNativeTurn : this.activeNativeTurn, "notice", disp.notice);
+      }
       return;
     }
     const nativeTurnId = disp.nativeTurnId ?? this.activeNativeTurn;
+    if (this.nativeAutoReview && disp.request.kind === "agent_approval") {
+      const optionId = disp.request.options.find((o) => ["decline", "denied"].includes(o.id))?.id;
+      const reason = "Codex 原生自动审核未给出批准结果，已拒绝该操作；未提供详细理由。";
+      if (!optionId) {
+        this.connection.respondError(req.id, -32603, reason);
+        if (reviewTurnId !== null) this.syntheticItem(reviewNativeTurn, "notice", reason);
+        return;
+      }
+      this.connection.respond(req.id, disp.format({ kind: "decision", optionId, reason }));
+      this.recordNativeDenial(req, reviewNativeTurn, disp.request, reason);
+      return;
+    }
     this.live.set(disp.request.id, { jsonrpcId: req.id, request: disp.request, nativeTurnId, format: disp.format });
     this.emit({ type: "request.updated", turnId: this.turnIdOf(nativeTurnId), request: disp.request });
+  }
+
+  private recordNativeDenial(req: InboundRequest, nativeTurnId: string | null, request: DriverRequest, reason: string): boolean {
+    const turnId = this.liveReviewTurnId(nativeTurnId);
+    if (turnId === null) return false;
+    const key = JSON.stringify([nativeTurnId, req.id]);
+    if (this.completedApprovalRequests.has(key)) return false;
+    this.completedApprovalRequests.add(key);
+    this.emit({ type: "request.updated", turnId, request: { ...request, status: "resolved", nativeReview: { source: "platform", decision: "deny", reason: reason.trim().slice(0, 2000) } } });
+    return true;
   }
 
   /** 丢掉等待对象，发 expired（提问保留 hasFullText，由决策函数决定是否改用新消息回答）。 */

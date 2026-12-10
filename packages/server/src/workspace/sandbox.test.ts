@@ -100,7 +100,64 @@ describe("sandboxArgs", () => {
   });
 });
 
-describe.skipIf(!hasCodex())("runSandboxed（真实 codex sandbox）", () => {
+describe("runSandboxed 生命周期（模拟进程，不调用 Codex）", () => {
+  let env: TestEnv;
+  let ws: string;
+  beforeEach(() => { env = makeTestEnv("od-sbx-fake-"); ws = initRepo(env, "ws"); });
+  afterEach(() => env.cleanup());
+
+  function controlled(code?: number) {
+    let finish!: (result: { code: number | null; signal: string | null }) => void;
+    const exited = new Promise<{ code: number | null; signal: string | null }>((resolve) => (finish = resolve));
+    const reasons: string[] = [];
+    const child: ManagedChild = {
+      processId: "fake", pid: 1, write() {}, closeStdin() {},
+      onStdout: (listener) => { listener("hello\n"); }, onStderr: (listener) => { listener("oops\n"); }, exited,
+    };
+    const processes: ProcessManager = {
+      async spawn() { if (code !== undefined) finish({ code, signal: null }); return child; },
+      async terminate(_id, reason) { reasons.push(reason); finish({ code: null, signal: "SIGTERM" }); },
+    };
+    return { processes, reasons };
+  }
+  const input = (processes: ProcessManager): SandboxRunInput => ({
+    cwd: ws, commandLine: "fake-command", preset: "workspace_write", network: false, denyRead: [], timeoutMs: 1234,
+    processes, owner: { kind: "check_run", id: "chk_fake" }, agentId: null,
+    outputFile: path.join(env.dir, "out", "fake.log"), tmpDir: path.join(env.dir, "tmp", "private"), hostEnv: {},
+  });
+
+  it("正常退出保留退出码和完整输出，关闭计时器并清理私有临时目录", async () => {
+    const fake = controlled(7);
+    let cancelled = false;
+    const base = input(fake.processes);
+    const r = await runSandboxed({ ...base, schedule: () => () => { cancelled = true; } });
+    expect(r).toMatchObject({ status: "failed", exitCode: 7 });
+    expect(readFileSync(r.outputFile, "utf8")).toBe("hello\noops\n");
+    expect(cancelled).toBe(true);
+    expect(existsSync(base.tmpDir!)).toBe(false);
+    expect(fake.reasons).toEqual([]);
+  });
+
+  it("超时等待进程管理器结束进程后返回 timed_out，再清理临时目录", async () => {
+    const fake = controlled();
+    const base = input(fake.processes);
+    const r = await runSandboxed({ ...base, schedule: (ms, fire) => { expect(ms).toBe(1234); queueMicrotask(fire); return () => {}; } });
+    expect(r).toMatchObject({ status: "timed_out", exitCode: null });
+    expect(fake.reasons).toEqual(["check_timeout"]);
+    expect(existsSync(base.tmpDir!)).toBe(false);
+  });
+
+  it("运行期间停止返回 cancelled 并传递 stop，不把退出算成普通失败", async () => {
+    const fake = controlled();
+    const ac = new AbortController();
+    const r = await runSandboxed({ ...input(fake.processes), signal: ac.signal, onSpawn: () => { queueMicrotask(() => ac.abort()); } });
+    expect(r).toMatchObject({ status: "cancelled", exitCode: null });
+    expect(fake.reasons).toEqual(["stop"]);
+  });
+});
+
+// 真实集成命令使用 sh、/tmp、/proc，只适用于 Linux；codex sandbox 不调用模型。
+describe.skipIf(process.platform !== "linux" || !hasCodex())("runSandboxed（真实 codex sandbox）", () => {
   let env: TestEnv;
   let ws: string;
   let pm: LocalProcessManager;

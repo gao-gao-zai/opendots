@@ -80,12 +80,13 @@ describe("日花费只算今天开始的（m2-spec 3.7）", () => {
     const sum = vi.spyOn(env.host.store, "sum");
     env.host.mutate((d) => d.update("infoTasks", "it_today", { usage: usage(0.2) }));
     await env.idle();
-    // 确实对今天的轮次、今天的信息搜集、今天的 Agent 轮次（m5-spec 6.3）各求了一次和，各只有今天的那一条（没有 Agent）。
+    // 今天的对话、信息搜集、Agent 和自动审核分别在数据库里求和，不读取历史行。
     const range = { gte: today.from, lt: today.to };
     expect(sum.mock.calls.map((args, i) => [...args, sum.mock.results[i]!.value])).toEqual([
       ["dotTurns", "costUsd", { dotId: env.dotId, startedAt: range }, 0.5],
       ["infoTasks", "usage.costUsd", { dotId: env.dotId, startedAt: range }, 0.2],
       ["agentTurns", "spend.costUsd", { dotId: env.dotId, startedAt: range }, 0],
+      ["requests", "autoReview.usage.costUsd", { dotId: env.dotId, "autoReview.startedAt": range }, 0],
     ]);
     // 这段时间里任何查询都没把以前的轮次、信息搜集读出来，也没按开始时间读行。
     const read = find.mock.results.flatMap((r) => (r.value as { id?: string }[]).map((x) => x.id ?? ""));

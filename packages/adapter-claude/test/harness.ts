@@ -19,10 +19,10 @@ export function sdkLayout(dir: string, version = "0.3.326"): string {
   const entry = path.join(pkg, "sdk.mjs");
   fs.writeFileSync(entry, "export {};\n");
   // SDK 自带的 claude（假的，runner 只用它的路径，版本由测试注入）。
-  const native = path.join(dir, "node_modules", "@anthropic-ai", `claude-agent-sdk-linux-${process.arch}`);
+  const native = path.join(dir, "node_modules", "@anthropic-ai", `claude-agent-sdk-${process.platform}-${process.arch}`);
   fs.mkdirSync(native, { recursive: true });
-  fs.writeFileSync(path.join(native, "package.json"), JSON.stringify({ name: `@anthropic-ai/claude-agent-sdk-linux-${process.arch}` }));
-  fs.writeFileSync(path.join(native, "claude"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+  fs.writeFileSync(path.join(native, "package.json"), JSON.stringify({ name: `@anthropic-ai/claude-agent-sdk-${process.platform}-${process.arch}` }));
+  fs.writeFileSync(path.join(native, process.platform === "win32" ? "claude.exe" : "claude"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
   return entry;
 }
 

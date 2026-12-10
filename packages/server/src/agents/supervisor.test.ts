@@ -140,6 +140,16 @@ function setup(host = false, opts: { headCommit?: (ws: { path: string }) => Prom
 }
 
 describe("AgentSupervisor", () => {
+  it.each([false, true])("Codex 开会话在总开关 %s 时选择原生审核，不要求独立模型", async (enabled) => {
+    const t = setup();
+    try {
+      t.sim.run("user", { type: "settings.update", payload: { patch: { approvalReview: { enabled, model: null } } } });
+      await t.sup.handlers()["agent.start"](t.sim.one("agent.start") as never, { attempt: 1, signal: new AbortController().signal });
+      expect(t.opened[0]!.nativeAutoReview).toBe(enabled ? true : undefined);
+      expect(t.opened[0]!.preset).toBe("workspace_write");
+      expect(t.opened[0]!.denyRead).toEqual(["/secret"]);
+    } finally { rmSync(t.dataDir, { recursive: true, force: true }); }
+  });
   it.each(["agent.start", "agent.ensure_session", "agent.send", "agent.followup_report", "agent.steer"] as const)("%s 工作流原生已接受但应答超时，不由Executor重放", async (type) => {
     const t = setup();
     const effects = createTestEffectStore();
@@ -299,7 +309,7 @@ describe("AgentSupervisor", () => {
     const tmp = agentTmpDir(join(dataDir, "tmp"), "linux", agentId, "workspace_write")!;
     expect(opened[0]!.tmpDir).toBe(tmp);
     expect(statSync(tmp).isDirectory()).toBe(true);
-    expect(statSync(tmp).mode & 0o777).toBe(0o700);
+    if (process.platform !== "win32") expect(statSync(tmp).mode & 0o777).toBe(0o700);
     session.emit({ type: "turn.updated", turnId: "agt_x", status: "running", nativeTurnId: "n1" }, 7);
     await new Promise((r) => setTimeout(r, 0));
     expect(submitted[0]!.commandId).toBe(`cmd:ing:${agentId}:1:7`);

@@ -112,6 +112,15 @@ export const Settings = z.object({
     })
     .prefault({}),
   providers: z.array(ProviderConfig).default([]),
+  /** 原生审核优先；独立模型仅审核内置 Agent 工具和可选派活，不扩大平台权限。 */
+  approvalReview: z.object({
+    enabled: z.boolean().default(false),
+    reviewSpawns: z.boolean().default(false),
+    model: ModelRef.nullable().default(null),
+    timeoutSec: z.number().int().min(5).max(120).default(30),
+    maxRequestsPerDay: z.number().int().min(1).max(10000).default(100),
+    dailyCostUsd: z.number().positive().nullable().default(1),
+  }).prefault({}),
   /** 平台默认的编排指引，Dot 没有自己的时用它（3.9）。为空用内置的。 */
   defaultOrchestrationGuide: z.string().nullable().default(null),
   // ---- 里程碑 2（m2-spec 7.6） ----
@@ -388,6 +397,7 @@ export function compactionSettingsProblems(s: Settings): SettingProblem[] {
  * Dot 的 model 里的 baseUrl、apiKeySecret、provider，以及调高 permissionCeiling，由 dot.create、dot.update 另外核对。
  */
 export const CLIENT_FORBIDDEN_SETTING_PATHS: readonly string[] = [
+  "approvalReview.*",
   "codex.*",
   "providers",
   "info.model",

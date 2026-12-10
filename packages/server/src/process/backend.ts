@@ -13,6 +13,8 @@ export interface LaunchInput {
   env: Record<string, string>;
   /** managed：一个登记的受管进程，processId 用来给容器起名；platform：放进平台 git 用的容器。 */
   target: { kind: "managed"; processId: string } | { kind: "platform" };
+  /** 仅本机 POSIX（Linux bwrap --ro-bind-data）：从 startFd 起额外挂 count 条立即 EOF 的空管道。 */
+  extraEmptyPipes?: { startFd: number; count: number };
 }
 
 export interface ContainerHandle {

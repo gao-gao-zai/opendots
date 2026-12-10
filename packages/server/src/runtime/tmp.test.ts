@@ -23,16 +23,16 @@ describe("私有临时目录（D-170）", () => {
   it("只给工作区可写的 Agent；Windows 上都不用；目录名是编号的短哈希", () => {
     const name = tmpName("ag_01a1de6f-52d4-7000-94cc-f0b61187ba87");
     expect(name).toMatch(/^[0-9a-f]{12}$/);
-    expect(agentTmpDir("/d/tmp", "linux", "ag_01a1de6f-52d4-7000-94cc-f0b61187ba87", "workspace_write")).toBe(`/d/tmp/agents/${name}`);
-    expect(agentTmpDir("/d/tmp", "darwin", "ag_1", "workspace_write")).toBe(`/d/tmp/agents/${tmpName("ag_1")}`);
+    expect(agentTmpDir("/d/tmp", "linux", "ag_01a1de6f-52d4-7000-94cc-f0b61187ba87", "workspace_write")).toBe(join("/d/tmp", "agents", name));
+    expect(agentTmpDir("/d/tmp", "darwin", "ag_1", "workspace_write")).toBe(join("/d/tmp", "agents", tmpName("ag_1")));
     expect(agentTmpDir("/d/tmp", "linux", "ag_1", "read_only")).toBeNull();
     expect(agentTmpDir("/d/tmp", "linux", "ag_1", "full_access")).toBeNull();
     expect(agentTmpDir("/d/tmp", "win32", "ag_1", "workspace_write")).toBeNull();
-    expect(runTmpDir("/d/tmp", "linux", "chk_1-init", 2)).toBe(`/d/tmp/runs/${tmpName("chk_1-init#2")}`);
+    expect(runTmpDir("/d/tmp", "linux", "chk_1-init", 2)).toBe(join("/d/tmp", "runs", tmpName("chk_1-init#2")));
     expect(runTmpDir("/d/tmp", "linux", "chk_1", 0)).not.toBe(runTmpDir("/d/tmp", "linux", "chk_1", 1));
     expect(runTmpDir("/d/tmp", "win32", "chk_1", 0)).toBeNull();
     // 编号里有路径字符也拼不出别的路径。
-    expect(agentTmpDir("/d/tmp", "linux", "../../etc", "workspace_write")).toMatch(/^\/d\/tmp\/agents\/[0-9a-f]{12}$/);
+    expect(agentTmpDir("/d/tmp", "linux", "../../etc", "workspace_write")).toBe(join("/d/tmp", "agents", tmpName("../../etc")));
   });
 
   it("建目录只有自己能进；删除不存在的目录不报错", async () => {
@@ -50,6 +50,8 @@ describe("私有临时目录（D-170）", () => {
     mkdirSync(outside);
     writeFileSync(join(outside, "keep"), "x");
     chmodSync(outside, 0o555);
+    const { statSync } = await import("node:fs");
+    const outsideMode = statSync(outside).mode & 0o777;
     const d = join(root, "runs", "x");
     mkdirSync(join(d, "ro", "deep"), { recursive: true });
     writeFileSync(join(d, "ro", "deep", "f"), "x");
@@ -60,8 +62,7 @@ describe("私有临时目录（D-170）", () => {
     expect(existsSync(d)).toBe(false);
     expect(existsSync(join(outside, "keep"))).toBe(true);
     // 符号链接指向的目录权限没被改动。
-    const { statSync } = await import("node:fs");
-    expect(statSync(outside).mode & 0o777).toBe(0o555);
+    expect(statSync(outside).mode & 0o777).toBe(outsideMode);
     chmodSync(outside, 0o700);
   });
 

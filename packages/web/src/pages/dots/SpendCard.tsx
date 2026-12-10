@@ -147,13 +147,14 @@ function SpendBody({ c, dot }: { c: DotCosts; dot: Dot }) {
       </div>
       {!c.metered && (
         <p className="cv-hint">
-          这个 Dot 的大脑走订阅额度或登录方式不明：它自己的对话不计入花费，上限对它不生效；上面的金额只有它的信息搜集和有计量的 Agent，它自己用了多少 token 在下面按来源列出。
+          这个 Dot 的大脑走订阅额度或登录方式不明：它自己的对话不计入花费，上限对它不生效；上面的金额包含它的信息搜集、有计量的 Agent 和自动审核，它自己用了多少 token 在下面按来源列出。
         </p>
       )}
       {quota && <p className="cv-hint spend-quota">{quota}（对方 {friendlyTime(c.quota!.at)} 报的）</p>}
       <BySource title="今天" p={c.today} />
       <BySource title="本月" p={c.month} />
       {(unpricedMonth ?? unpricedToday) && <p className="cv-hint spend-unpriced">{unpricedMonth ?? unpricedToday}</p>}
+      {(c.month.unpricedReviews ?? 0) > 0 && <p className="cv-hint spend-unpriced">本月有 {c.month.unpricedReviews} 次自动审核单价未知，没有算进去，也不计入上限。</p>}
       <Caps c={c} />
       <OverCap c={c} dot={dot} />
       <Fold className="cv-more" summary={<span>怎么算的</span>}>
@@ -161,7 +162,7 @@ function SpendBody({ c, dot }: { c: DotCosts; dot: Dot }) {
           <li>{c.timeZoneNote}。</li>
           <li>{c.notes.unknownPrice}。</li>
           <li>{c.notes.unmetered}。</li>
-          <li>每天、每月的上限按“它自己 + 信息搜集 + 它派出的有计量的 Agent”算；{c.autoResume ? "因上限暂停的，下一个周期自动恢复" : "因上限暂停的不自动恢复（预算里关了），要你放行或恢复"}。</li>
+          <li>每天、每月的上限按“它自己 + 信息搜集 + 它派出的有计量的 Agent + 自动审核”算；{c.autoResume ? "因上限暂停的，下一个周期自动恢复" : "因上限暂停的不自动恢复（预算里关了），要你放行或恢复"}。</li>
         </ul>
       </Fold>
     </>

@@ -155,14 +155,14 @@ describe("内置 dsh（m4-spec 4.8）", () => {
     const mac = await installAcpRuntime(dsh(), deps({ spawnInstall: fakeNpm({ extra }), platform: "darwin", arch: "arm64", libc: null }));
     const root = join(dataDir, "acp", "deepseek-harness", "0.2.2-rc.1");
     expect(mac.ok).toBe(true);
-    expect(await mode(root, "node-pty/prebuilds/darwin-arm64/spawn-helper")).toBe(0o755);
-    expect(await mode(root, "@deepseek-ai/dsh/node_modules/node-pty/build/Release/spawn-helper")).toBe(0o755);
+    if (process.platform !== "win32") expect(await mode(root, "node-pty/prebuilds/darwin-arm64/spawn-helper")).toBe(0o755);
+    if (process.platform !== "win32") expect(await mode(root, "@deepseek-ai/dsh/node_modules/node-pty/build/Release/spawn-helper")).toBe(0o755);
     // 只补 node-pty 里的。
-    expect(await mode(root, "other/spawn-helper")).toBe(0o644);
+    if (process.platform !== "win32") expect(await mode(root, "other/spawn-helper")).toBe(0o644);
 
     await rm(join(dataDir, "acp"), { recursive: true });
     await installAcpRuntime(dsh(), deps({ spawnInstall: fakeNpm({ extra }) }));
-    expect(await mode(root, "node-pty/prebuilds/darwin-arm64/spawn-helper")).toBe(0o644);
+    if (process.platform !== "win32") expect(await mode(root, "node-pty/prebuilds/darwin-arm64/spawn-helper")).toBe(0o644);
   });
 
   it("npm 失败：ok 为 false，带上退出码和输出；什么都不留", async () => {
@@ -310,7 +310,7 @@ describe("注册表的 binary（m4-spec 4.7）", () => {
       message: expect.any(String),
       launch: { command: join(root, "bin", "agent"), args: ["acp"], env: { VT: "1" }, registryId: "agent", registryVersion: "2.0.0" },
     });
-    expect((await stat(r.launch!.command!)).mode & 0o777).toBe(0o755);
+    if (process.platform !== "win32") expect((await stat(r.launch!.command!)).mode & 0o777).toBe(0o755);
     expect(await readFile(join(root, "README"), "utf8")).toBe("说明");
     expect(fetch.urls).toEqual([ACP_REGISTRY_URL, URL_GNU]);
     expect(d.lines).toContain("sha256 校验通过");
@@ -357,7 +357,7 @@ describe("注册表的 binary（m4-spec 4.7）", () => {
     const r = await installAcpRuntime(fromRegistry("agent", "2.0.0"), deps({ fetch, spawnInstall: realSpawn }));
     expect(r.launch!.command).toBe(join(dataDir, "acp", "agent", "2.0.0", "muse"));
     expect(await readFile(r.launch!.command!, "utf8")).toContain("echo muse");
-    expect((await stat(r.launch!.command!)).mode & 0o777).toBe(0o755);
+    if (process.platform !== "win32") expect((await stat(r.launch!.command!)).mode & 0o777).toBe(0o755);
   });
 
   it("压缩包里有指到外面的链接、cmd 跑出安装目录：不装", async () => {

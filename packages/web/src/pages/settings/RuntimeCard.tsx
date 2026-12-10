@@ -6,6 +6,8 @@
 // 里程碑 5（m5-spec 3.3）：启用着的 Codex 多一行"给 Dot 当大脑"：dotToolCheck 的结论和"重新核对"。
 // 保存只有一条规矩：卡片里的改动都自己保存。选的、开关马上交；打字的离开输入框（或按回车）时交，
 // 没填好的不交、在这一行下面说哪里不对；交上了名字旁边短暂写"已保存"。没有保存按钮。
+import { useRoute } from "../../lib/router.ts";
+import { BuiltinSuggestionDraft } from "./BuiltinSuggestionDraft.tsx";
 import { Fragment, useEffect, useId, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { PRESET_LABEL, isDeepseekHarness } from "@opendots/contracts";
@@ -26,6 +28,10 @@ import {
   FILLABLE_LEVELS,
   INSTALLING_MESSAGE,
   attentionText,
+  builtinConfigOf,
+  builtinModelPatch,
+  builtinPositiveIntProblem,
+  builtinSandboxNotice,
   claudeConfigDir,
   claudeLoginCommand,
   envProblem,
@@ -131,7 +137,7 @@ function useRuntimeUpdate(rt: AgentRuntime, probe: ProbeMark) {
     },
   });
   const send = (b: UpdateBody, after?: () => void) => {
-    const probes = b.enabled === true || b.launch !== undefined || b.modelApi !== undefined || b.claude !== undefined;
+    const probes = b.enabled === true || b.launch !== undefined || b.modelApi !== undefined || b.claude !== undefined || b.builtin !== undefined;
     if (probes) probe.mark();
     cmd.mutate(b, {
       onError: () => probe.clear(),
@@ -325,6 +331,13 @@ function StatusLine({ rt, probing, env }: { rt: AgentRuntime; probing: boolean; 
   if (rt.enabled) {
     if (rt.status.version) parts.push(<span key="v">{rt.status.version}</span>);
     if (rt.kind === "codex" && rt.status.state === "ready" && env.system?.codex.loggedIn) parts.push(<span key="l">{rtText.loggedIn}</span>);
+    if (rt.kind === "builtin" && rt.status.sandbox) {
+      parts.push(
+        <span key="sb">
+          {rt.status.sandbox.available ? rtText.builtinSandboxShortReady(rt.status.sandbox.mode) : rtText.builtinSandboxShortNone}
+        </span>,
+      );
+    }
     if (rt.status.versionMessage) parts.push(<span key="vm">{rt.status.versionMessage}</span>);
     if (!rt.status.probedAt && !probing) parts.push(<span key="n">{rtText.never}</span>);
   }
@@ -1005,9 +1018,165 @@ function RemoteConfig({ rt, probe }: { rt: AgentRuntime; probe: ProbeMark }) {
   );
 }
 
+/** 内置轻量助手（D-356～D-363）：定位提醒、沙箱状态、模型配置与单次派活限额。 */
+function BuiltinConfig({ rt, env, probe }: { rt: AgentRuntime; env: RuntimeCardEnv; probe: ProbeMark }) {
+  const cfg = builtinConfigOf(rt);
+  const sandbox = builtinSandboxNotice(rt);
+  const modelSave = useRuntimeUpdate(rt, probe);
+  const [providerDraft, setProviderDraft] = useState(cfg.model?.provider ?? "");
+  const [modelIdDraft, setModelIdDraft] = useState(cfg.model?.modelId ?? "");
+  const [modelProblem, setModelProblem] = useState<string | null>(null);
+  const providerListId = useId();
+  const providerVal = cfg.model?.provider ?? "";
+  const modelIdVal = cfg.model?.modelId ?? "";
+
+  useEffect(() => {
+    setProviderDraft(providerVal);
+    setModelIdDraft(modelIdVal);
+    setModelProblem(null);
+  }, [providerVal, modelIdVal]);
+
+  const commitModelIdentity = (nextProvider: string, nextModelId: string) => {
+    const p = nextProvider.trim();
+    const m = nextModelId.trim();
+    if (p === providerVal && m === modelIdVal) {
+      setModelProblem(null);
+      return;
+    }
+    if ((p && !m) || (!p && m)) {
+      setModelProblem(rtText.builtinNeedProviderAndModel);
+      return;
+    }
+    setModelProblem(null);
+    modelSave.reset();
+    modelSave.send({ builtin: builtinModelPatch(cfg, { provider: p, modelId: m }) });
+  };
+
+  const providers = env.settings?.providers ?? [];
+
+  return (
+    <>
+      <NoteRow>{rtText.builtinRoleNotice}</NoteRow>
+      <NoteRow danger={!sandbox.available}>{sandbox.text}</NoteRow>
+      <FieldRow
+        label={withSaved(rtText.builtinProvider, modelSave.saved)}
+        hint={rtText.builtinProviderHint}
+        error={modelProblem ?? (modelSave.error ? errorMessage(modelSave.error) : undefined)}
+      >
+        <input
+          className="input set-text mono"
+          value={providerDraft}
+          placeholder="openai"
+          list={providers.length > 0 ? providerListId : undefined}
+          autoComplete="off"
+          spellCheck={false}
+          onChange={(e) => {
+            setProviderDraft(e.target.value);
+            setModelProblem(null);
+            if (modelSave.error) modelSave.reset();
+          }}
+          onBlur={() => commitModelIdentity(providerDraft, modelIdDraft)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") {
+              e.preventDefault();
+              commitModelIdentity(providerDraft, modelIdDraft);
+            }
+          }}
+        />
+        {providers.length > 0 && (
+          <datalist id={providerListId}>
+            {providers.map((p) => (
+              <option key={p.provider} value={p.provider} />
+            ))}
+          </datalist>
+        )}
+      </FieldRow>
+      <FieldRow label={rtText.builtinModelId} hint={rtText.builtinModelIdHint}>
+        <input
+          className="input set-text mono"
+          value={modelIdDraft}
+          placeholder="gpt-4o-mini"
+          autoComplete="off"
+          spellCheck={false}
+          onChange={(e) => {
+            setModelIdDraft(e.target.value);
+            setModelProblem(null);
+            if (modelSave.error) modelSave.reset();
+          }}
+          onBlur={() => commitModelIdentity(providerDraft, modelIdDraft)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") {
+              e.preventDefault();
+              commitModelIdentity(providerDraft, modelIdDraft);
+            }
+          }}
+        />
+      </FieldRow>
+      {cfg.model && (
+        <>
+          <RtTextRow
+            rt={rt}
+            probe={probe}
+            label={rtText.builtinSecret}
+            hint={rtText.builtinSecretHint}
+            value={cfg.model.apiKeySecret ?? ""}
+            mono
+            list={env.secretListId}
+            placeholder={rtText.secretPlaceholder}
+            validate={(name) => (name !== "" && !secretNameOk(name) ? rtText.secretBad : null)}
+            toBody={(name) => ({ builtin: builtinModelPatch(cfg, { apiKeySecret: name || null }) })}
+          />
+          <RtTextRow
+            rt={rt}
+            probe={probe}
+            label={rtText.builtinBaseUrl}
+            hint={rtText.builtinBaseUrlHint}
+            value={cfg.model.baseUrl ?? ""}
+            mono
+            placeholder="https://"
+            toBody={(v) => ({ builtin: builtinModelPatch(cfg, { baseUrl: v || null }) })}
+          />
+          <RtTextRow
+            rt={rt}
+            probe={probe}
+            label={rtText.builtinContextWindow}
+            hint={rtText.builtinContextWindowHint}
+            value={cfg.model.contextWindow !== null ? String(cfg.model.contextWindow) : ""}
+            mono
+            placeholder="128000"
+            validate={(v) => builtinPositiveIntProblem(v, 1024, 10_000_000, rtText.builtinContextWindow, true)}
+            toBody={(v) => ({ builtin: builtinModelPatch(cfg, { contextWindow: v ? Number(v) : null }) })}
+          />
+        </>
+      )}
+      <RtTextRow
+        rt={rt}
+        probe={probe}
+        label={rtText.builtinMaxRequests}
+        hint={rtText.builtinMaxRequestsHint}
+        value={String(cfg.maxModelRequests)}
+        mono
+        validate={(v) => builtinPositiveIntProblem(v, 1, 500, rtText.builtinMaxRequests)}
+        toBody={(v) => ({ builtin: { ...cfg, maxModelRequests: Number(v) } })}
+      />
+      <RtTextRow
+        rt={rt}
+        probe={probe}
+        label={rtText.builtinMaxDuration}
+        hint={rtText.builtinMaxDurationHint}
+        value={String(cfg.maxDurationMin)}
+        mono
+        validate={(v) => builtinPositiveIntProblem(v, 1, 240, rtText.builtinMaxDuration)}
+        toBody={(v) => ({ builtin: { ...cfg, maxDurationMin: Number(v) } })}
+      />
+    </>
+  );
+}
+
 function ConfigRows({ rt, env, probe }: { rt: AgentRuntime; env: RuntimeCardEnv; probe: ProbeMark }) {
   if (isRemoteRuntime(rt)) return <RemoteConfig rt={rt} probe={probe} />;
   if (rt.kind === "codex") return <CodexConfig env={env} />;
+  if (rt.kind === "builtin") return <BuiltinConfig rt={rt} env={env} probe={probe} />;
   if (rt.kind === "claude") return <ClaudeConfig rt={rt} env={env} probe={probe} />;
   if (isDeepseekHarness(rt)) return <DshConfig rt={rt} env={env} probe={probe} />;
   return <AcpConfig rt={rt} env={env} probe={probe} />;
@@ -1026,7 +1195,10 @@ export function RuntimeCard({ rt, env, open }: { rt: AgentRuntime; env: RuntimeC
   });
   const [removing, setRemoving] = useState(false);
   const [showLevels, setShowLevels] = useState(!!open?.levels);
-  const [showConfig, setShowConfig] = useState(!!open?.config);
+  const route = useRoute();
+  const selectedBySuggestion = route.page === "settings" && route.section === "runtimes" && route.itemId === rt.id;
+  const [showConfig, setShowConfig] = useState(!!open?.config || selectedBySuggestion);
+  useEffect(() => { if (selectedBySuggestion) setShowConfig(true); }, [selectedBySuggestion]);
 
   // 装好了服务端接着检测：标上"检测中"
   const phase = install.phase;
@@ -1054,6 +1226,7 @@ export function RuntimeCard({ rt, env, open }: { rt: AgentRuntime; env: RuntimeC
 
   return (
     <FormRows className="rt-card">
+      <BuiltinSuggestionDraft rt={rt} />
       <div className="set-row rt-head">
         <div className="lab">
           <div className="rt-title">

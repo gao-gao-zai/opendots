@@ -9,7 +9,7 @@ import { appendFileSync } from "node:fs";
 import { access, mkdir, readFile } from "node:fs/promises";
 import * as path from "node:path";
 import type { ChildProcess } from "node:child_process";
-import type { Readable } from "node:stream";
+import type { Readable, Writable } from "node:stream";
 import type { ManagedProcess } from "@opendots/contracts";
 import type { Logger } from "./api.ts";
 import { assertLocalRecord, instanceKey, readFirstLine, waitExit, type Backend, type ContainerHandle, type LaunchInput, type Launched } from "./backend.ts";
@@ -130,10 +130,17 @@ interface WrappedSpawn {
   unit: string | null;
   slice: string | null;
   strip: readonly string[];
+  extraEmptyPipes?: { startFd: number; count: number };
 }
 
 /** 启动包装进程；返回子进程和 fd 3 上报来的 cgroup（相对路径）。 */
 async function spawnWrapped(w: WrappedSpawn): Promise<{ child: ChildProcess; cgroupLine: Promise<string | null> }> {
+  const extra = w.extraEmptyPipes && w.extraEmptyPipes.count > 0 ? w.extraEmptyPipes : null;
+  if (extra) {
+    if (!Number.isInteger(extra.startFd) || extra.startFd < 4 || !Number.isInteger(extra.count) || extra.count < 1) {
+      throw new Error(`Linux 受管包装器占用 fd 3，extraEmptyPipes.startFd 必须 >= 4（收到 startFd=${extra.startFd}, count=${extra.count}）`);
+    }
+  }
   const tail = ["/bin/sh", "-c", WRAPPER_SCRIPT, w.joinDir ? path.posix.join(w.joinDir, "cgroup.procs") : "opendots", w.mode.envBin, ...envStageArgs(w.strip, w.env, w.argv)];
   let file: string;
   let args: string[];
@@ -157,7 +164,19 @@ async function spawnWrapped(w: WrappedSpawn): Promise<{ child: ChildProcess; cgr
     args = tail.slice(1);
     env = { ...w.env };
   }
-  const child = await spawnChild(file, args, { cwd: w.cwd, env, stdio: ["pipe", "pipe", "pipe", "pipe"] });
+  const stdio: ("pipe" | "ignore")[] = ["pipe", "pipe", "pipe", "pipe"];
+  if (extra) {
+    for (let fd = 4; fd < extra.startFd; fd++) stdio.push("ignore");
+    for (let i = 0; i < extra.count; i++) stdio.push("pipe");
+  }
+  const child = await spawnChild(file, args, { cwd: w.cwd, env, stdio });
+  if (extra) {
+    for (let i = 0; i < extra.count; i++) {
+      const s = child.stdio[extra.startFd + i] as Writable;
+      s.on("error", () => {});
+      s.end();
+    }
+  }
   const fd3 = child.stdio[3] as Readable;
   const cgroupLine = readFirstLine(fd3).then((r) => {
     fd3.destroy();
@@ -316,7 +335,17 @@ export function createLinuxBackend(opts: LinuxBackendOptions): Backend {
     let child: ChildProcess;
     let cgroupLine: Promise<string | null>;
     try {
-      ({ child, cgroupLine } = await spawnWrapped({ mode, argv: input.argv, cwd: input.cwd, env: input.env, joinDir, unit, slice, strip: mode.strip }));
+      ({ child, cgroupLine } = await spawnWrapped({
+        mode,
+        argv: input.argv,
+        cwd: input.cwd,
+        env: input.env,
+        joinDir,
+        unit,
+        slice,
+        strip: mode.strip,
+        ...(input.extraEmptyPipes ? { extraEmptyPipes: input.extraEmptyPipes } : {}),
+      }));
     } catch (e) {
       if (joinDir) await cgroupRemove(joinDir).catch(() => {});
       throw e;

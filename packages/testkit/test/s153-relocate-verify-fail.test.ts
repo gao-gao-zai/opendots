@@ -29,7 +29,10 @@ test("场景 153：核对失败（改一个字节）→ 回到原地照常运行
   const rel = relative(s.dataDir, ws.path);
   tamper = () => writeFileSync(join(target, rel, "README.md"), "# dem0\n");
 
-  const { moveId } = s.app.dataDirService.startRelocation({ target, acceptWarnings: [] });
+  // 目标是临时 HOME 的兄弟目录，Windows 只会提示继承用户目录外的 ACL。
+  const expectedWarnings = process.platform === "win32" ? ["outside_profile"] : [];
+  expect(s.app.dataDirService.check(target).warnings.map((w) => w.code)).toEqual(expectedWarnings);
+  const { moveId } = s.app.dataDirService.startRelocation({ target, acceptWarnings: expectedWarnings });
   await s.app.dataDirService.relocationSettled();
   const req = await s.app.restartRequested;
   // 在原地重启

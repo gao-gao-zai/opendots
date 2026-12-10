@@ -16,7 +16,7 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, join } from "node:path";
+import { delimiter, extname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { randomUUID } from "node:crypto";
 import {
@@ -44,10 +44,15 @@ export const USER_PORT = 7787;
 
 /** 在 PATH 里找一个程序（找不到为 null）。 */
 export function findOnPath(name: string, path = process.env.PATH ?? ""): string | null {
+  const names = process.platform === "win32" && !extname(name)
+    ? [name, ...(process.env.PATHEXT ?? ".COM;.EXE;.BAT;.CMD").split(";").filter(Boolean).map((ext) => `${name}${ext}`)]
+    : [name];
   for (const dir of path.split(delimiter)) {
     if (!dir) continue;
-    const p = join(dir, name);
-    if (existsSync(p)) return p;
+    for (const candidate of names) {
+      const p = join(dir, candidate);
+      if (existsSync(p)) return p;
+    }
   }
   return null;
 }
@@ -128,11 +133,28 @@ export class FakeTray {
     const wanted: Record<string, string | { link: string } | null> = { git: git ? { link: git } : null, node: { link: process.execPath }, ...o.bin };
     for (const [name, v] of Object.entries(wanted)) {
       if (v === null) continue;
-      const p = join(this.binDir, name);
+      // Windows 的可执行查找需要扩展名；链接仍只指向显式允许的 git/node。
+      const suffix = process.platform === "win32" && typeof v !== "string" && !extname(name) ? extname(v.link) : "";
+      const p = join(this.binDir, `${name}${suffix}`);
       if (typeof v === "string") writeFileSync(p, v, { mode: 0o755 });
       else symlinkSync(v.link, p);
     }
+    const windowsEnv: Record<string, string> = {};
+    if (process.platform === "win32") {
+      for (const key of ["SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT"]) {
+        const value = process.env[key];
+        if (value) windowsEnv[key] = value;
+      }
+      Object.assign(windowsEnv, {
+        USERPROFILE: this.home,
+        APPDATA: join(this.home, "AppData", "Roaming"),
+        LOCALAPPDATA: join(this.home, "AppData", "Local"),
+        TEMP: tmp,
+        TMP: tmp,
+      });
+    }
     const env: Record<string, string> = {
+      ...windowsEnv,
       PATH: this.binDir,
       HOME: this.home,
       XDG_CONFIG_HOME: join(this.home, ".config"),
@@ -143,7 +165,6 @@ export class FakeTray {
       ...(this.dataDir !== null ? { OPENDOTS_DATA_DIR: this.dataDir } : {}),
       ...o.env,
     };
-    if (process.platform === "win32") env.USERPROFILE = this.home;
     checkPort(env.OPENDOTS_PORT);
     const problems = homeIsolationProblems(env);
     if (problems.length > 0) throw new Error(`假托盘的环境指到了真的主目录，不起服务：\n${problems.join("\n")}`);
@@ -577,7 +598,7 @@ export async function seedWebSession(tray: FakeTray, o: { dataDir?: string; pass
     dataDir,
     masterKeyFile,
     port: 0,
-    hostEnv: { PATH: tray.binDir, HOME: tray.home, LANG: "C.UTF-8" },
+    hostEnv: { ...tray.env },
     logger: { info: () => {}, warn: () => {}, error: () => {} },
     createDriver: (pm) => new FakeCodex({ processManager: pm }),
     dotBrains: { codex: noRealCodexBrain() },

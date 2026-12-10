@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 请求的回复和撤销（2.3 请求、4.9、D-44、D-45、D-155）。
-import { accountIdFor, type Agent, type Request } from "@opendots/contracts";
+import { BuiltinSuggestionAction, accountIdFor, type Agent, type Request } from "@opendots/contracts";
+import { queueProbe } from "./runtime.ts";
 import { respondWorkflowApproval } from "./workflow.ts";
 import type { HandlerMap } from "../decide.ts";
 import type { Draft } from "../draft.ts";
 import { escapeEnvelope } from "../envelope.ts";
 import { staleSpawnReason, userActedOnAgent } from "./agent.ts";
-import { accountLimited, callerDot, clip, deliver, deliverToAgentDot, must, oneLine, reject, requireOwnedBy, requireRole, setAgent } from "./helpers.ts";
+import { newRequest, accountLimited, callerDot, clip, deliver, deliverToAgentDot, must, oneLine, reject, requireOwnedBy, requireRole, setAgent } from "./helpers.ts";
 import { respondInfoApproval } from "./info.ts";
 import { respondScheduleRequest } from "./scheduled-task.ts";
 import { answerFormatText, formatAnswers, parseAnswers, questionsOf } from "./questions.ts";
@@ -15,7 +16,7 @@ import { markUserActedInPause } from "./platform.ts";
 import { reinitWorkspace } from "./workspace.ts";
 import { projectMachineId } from "./machine.ts";
 
-type H = Pick<HandlerMap, "request.respond" | "request.cancel">;
+type H = Pick<HandlerMap, "request.respond" | "request.cancel" | "builtin.suggest">;
 
 function record(v: unknown): Record<string, unknown> | null {
   return v !== null && typeof v === "object" && !Array.isArray(v) ? v as Record<string, unknown> : null;
@@ -45,6 +46,40 @@ function safeRestrictedPermission(d: Draft, a: Agent, r: Request, optionId: stri
     return ["read", "search", "think"].includes(typeof call?.kind === "string" ? call.kind : "");
   }
   return r.nativeMethod === "can_use_tool" && ["Read", "Grep", "Glob", "LS"].includes(typeof raw.toolName === "string" ? raw.toolName : "");
+}
+
+/** 人工与独立审核共用同一份原生权限边界检查。 */
+export function validateAgentApproval(d: Draft, a: Agent, r: Request, optionId: string): void {
+  if (a.driver === "builtin") {
+    // 内置轻量助手的工具批准由平台在 ToolHost 层强校验并单次绑定（D-358、spec 6.3）。
+    // 无系统沙箱时严格禁止"本会话都允许"；只接受平台声明的 builtin/tool_approval 协议选项。
+    const raw = record(r.nativeParams);
+    const options = Array.isArray(raw?.options) ? raw.options.map(record).filter((o) => o !== null) : [];
+    const selected = options.find((o) => o.optionId === optionId);
+    const kind = typeof selected?.kind === "string" ? selected.kind : undefined;
+    const denied = kind?.startsWith("reject_") || /^(deny|denied|reject|rejected|decline|declined|cancel|abort)([-_:].*)?$/i.test(optionId);
+    if (!denied) {
+      const sandboxed = raw?.sandboxed === true;
+      const allowSession = kind === "allow_always" || /^(allow[_-]?session|allow[_-]?always)$/i.test(optionId);
+      if (r.nativeMethod !== "builtin/tool_approval") {
+        reject("forbidden", "轻量助手只接受平台生成的工具批准请求");
+      }
+      if (allowSession && !sandboxed) {
+        reject("forbidden", "没有系统沙箱时不能使用“本会话都允许”，请逐条批准或拒绝");
+      }
+      const allowOnce = kind === "allow_once" || optionId === "allow_once";
+      if (!allowOnce && !(allowSession && sandboxed)) {
+        reject("forbidden", "不支持的轻量助手批准选项");
+      }
+    }
+  } else if (a.driver !== "codex" && a.preset !== "full_access") {
+    // Native permission grants may leave the configured writable roots. These
+    // drivers cannot quiesce and atomically upgrade a running shared lease.
+    const raw = r.nativeParams as { options?: { optionId?: string; kind?: string }[] } | null;
+    const kind = Array.isArray(raw?.options) ? raw.options.find((o) => o.optionId === optionId)?.kind : undefined;
+    const denied = kind?.startsWith("reject_") || /^(deny|denied|reject|rejected|decline|declined|cancel|abort)([-_:].*)?$/i.test(optionId);
+    if (!denied && !safeRestrictedPermission(d, a, r, optionId)) reject("forbidden", "此请求未能证明只读且不扩大写入权限；请拒绝本次请求，需要任意命令或更宽写入范围时另建完全访问 Agent");
+  }
 }
 
 function answerText(r: Request, optionId: string | null, text: string | null): string {
@@ -83,6 +118,17 @@ function respondPlatform(d: Draft, r: Request, optionId: string | null, text: st
     case "workflow_approval":
       respondWorkflowApproval(d, r, optionId, text);
       return;
+    case "builtin_suggestion": {
+      if (optionId !== "dismiss" && optionId !== "apply") reject("bad_request", "请选择处理建议或忽略");
+      const action = BuiltinSuggestionAction.parse(data.action);
+      if (optionId === "apply") {
+        if (action.type === "none") reject("bad_request", "这条建议只有说明");
+        must(d, "agentRuntimes", action.runtimeId, "运行时条目");
+        if (action.type === "reprobe") queueProbe(d, action.runtimeId);
+      }
+      resolvePlatform(d, r, { optionId, text });
+      return;
+    }
     case "dot_question": {
       const ans = answerText(r, optionId, text);
       if (!ans) reject("bad_request", "回答不能为空");
@@ -251,10 +297,29 @@ function wakeLimitedIfFree(d: Draft, a: Agent): void {
 }
 
 export const requestHandlers: H = {
+  "builtin.suggest"(d, cmd) {
+    if (cmd.actor !== "mcp") reject("forbidden", "建议只能由平台工具提交");
+    const p = cmd.body.payload;
+    const a = must(d, "agents", p.agentId, "Agent");
+    if (a.driver !== "builtin" || a.generation !== p.generation || !["running", "waiting_user"].includes(a.status)) reject("invalid_state", "轻量助手会话已失效");
+    const action = BuiltinSuggestionAction.parse(p.action);
+    if (action.type !== "none") {
+      const rt = must(d, "agentRuntimes", action.runtimeId, "运行时条目");
+      if (action.type === "open_settings" && action.prefill && rt.machineId !== null) reject("bad_request", "服务器条目的显示名跟随机器，不能预填改名");
+    }
+    if (d.find("requests", { kind: "builtin_suggestion", status: "pending" }).length >= 3) reject("limit_exceeded", "已有 3 条待处理的轻量助手建议，请等用户处理");
+    const req = newRequest(d, {
+      kind: "builtin_suggestion", responseCapability: "platform", agentId: a.id, dotId: a.dotId,
+      generation: a.generation, title: p.title, body: p.reason,
+      options: [{ id: "dismiss", label: "忽略" }], data: { action },
+    });
+    d.result = { requestId: req.id };
+  },
   "request.respond"(d, cmd) {
     const p = cmd.body.payload;
     if (cmd.actor === "dot" && p.by !== "dot") reject("forbidden", "Dot 只能以自己的身份回复");
     const r = must(d, "requests", p.requestId, "请求");
+    if (r.kind === "builtin_suggestion" && cmd.actor !== "user") reject("forbidden", "轻量助手建议只能由用户在网页上处理");
     // 外部程序（m5-spec 5.6）：只能回答 Agent 的提问和 Dot 的提问，所有审批只能你在网页上处理。
     if (d.viaClient && r.kind !== "agent_question" && r.kind !== "dot_question") reject("forbidden", "审批只能你在网页上处理");
     if (p.by === "dot") {
@@ -279,14 +344,7 @@ export const requestHandlers: H = {
     if (r.kind === "agent_approval") {
       if (p.answers !== undefined) reject("bad_request", "审批不能按问题回答，请选一个选项");
       if (!p.optionId || !r.options.some((o) => o.id === p.optionId)) reject("bad_request", `请从这些选项里选：${r.options.map((o) => o.id).join("、")}`);
-      if (a.driver !== "codex" && a.preset !== "full_access") {
-        // Native permission grants may leave the configured writable roots. These
-        // drivers cannot quiesce and atomically upgrade a running shared lease.
-        const raw = r.nativeParams as { options?: { optionId?: string; kind?: string }[] } | null;
-        const kind = Array.isArray(raw?.options) ? raw.options.find((o) => o.optionId === p.optionId)?.kind : undefined;
-        const denied = kind?.startsWith("reject_") || /^(deny|denied|reject|rejected|decline|declined|cancel|abort)([-_:].*)?$/i.test(p.optionId);
-        if (!denied && !safeRestrictedPermission(d, a, r, p.optionId)) reject("forbidden", "此请求未能证明只读且不扩大写入权限；请拒绝本次请求，需要任意命令或更宽写入范围时另建完全访问 Agent");
-      }
+      validateAgentApproval(d, a, r, p.optionId);
     }
     const { text, answers } = r.kind === "agent_question" ? splitAnswers(r, p, r.responseCapability === "live") : { text: p.text, answers: null };
     if (r.kind !== "agent_approval" && !text && !p.optionId) reject("bad_request", "回答不能为空");

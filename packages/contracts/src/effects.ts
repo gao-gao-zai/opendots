@@ -3,7 +3,7 @@ import { WorkflowArtifact, WorkflowArtifactKind } from "./workflow.ts";
 // 待执行动作（m1-spec 5.5）。决策函数产生动作，执行器执行，结果作为 effect.result 命令送回。
 import { z } from "zod";
 import { TerminateReason } from "./enums.ts";
-import { InfoFailure, InfoResult, InfoUsage } from "./entities.ts";
+import { ApprovalReviewUsage, ApprovalReviewVerdict, InfoFailure, InfoResult, InfoUsage } from "./entities.ts";
 
 const S = z.string();
 
@@ -12,6 +12,7 @@ function eff<T extends string, P extends z.ZodType>(type: T, payload: P) {
 }
 
 export const EffectBody = z.discriminatedUnion("type", [
+  eff("approval.review", z.object({ requestId: S, requestHash: S, policyHash: S })),
   eff("workflow.capture_artifact", z.object({workflowId:S,revision:z.number().int().positive(),operationId:S,agentId:S,turnId:S,kind:WorkflowArtifactKind})),
   /** 开进程、开线程、发任务简报。工作区 ready 之后才产生。 */
   /**
@@ -37,7 +38,7 @@ export const EffectBody = z.discriminatedUnion("type", [
       agentId: S,
       requestId: S,
       response: z.union([
-        z.object({ kind: z.literal("decision"), optionId: S }),
+        z.object({ kind: z.literal("decision"), optionId: S, reason: S.optional() }),
         z.object({
           kind: z.literal("answer"),
           text: S,
@@ -127,6 +128,7 @@ export type EffectOf<T extends EffectType> = Extract<EffectBody, { type: T }>;
 
 /** 绑定进程的动作：重启后取消（5.5）。 */
 export const PROCESS_BOUND_EFFECTS: readonly EffectType[] = [
+  "approval.review",
   "agent.start",
   "agent.ensure_session",
   "agent.send",
@@ -177,6 +179,9 @@ export function effectQueueKey(body: EffectBody, effectId: string): string {
     return machineQueueKey(p.machineId);
   }
   switch (body.type) {
+    case "approval.review":
+      // 单独串行：不阻塞 Agent 的停止/人工应答，也避免并发突破审核次数上限。
+      return "approval-review";
     case "workflow.capture_artifact":
       return `workflow:${String(p.workflowId)}`;
     case "process.terminate":
@@ -259,6 +264,7 @@ export const InfoMcpChange = z.object({
 export type InfoMcpChange = z.infer<typeof InfoMcpChange>;
 
 export const EffectResults = {
+  "approval.review": z.object({ verdict: ApprovalReviewVerdict, usage: ApprovalReviewUsage.nullable() }),
   "workflow.capture_artifact": z.object({artifact:WorkflowArtifact}),
   "agent.start": z.object({ nativeThreadId: S, processId: S, headCommit: S.nullable(), environmentGeneration: z.number().int().positive().optional() }),
   "agent.ensure_session": z.object({ nativeThreadId: S, processId: S, environmentGeneration: z.number().int().positive().optional() }),

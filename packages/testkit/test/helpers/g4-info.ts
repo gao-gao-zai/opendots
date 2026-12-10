@@ -9,7 +9,7 @@ import { connect as netConnect, type AddressInfo, type Socket } from "node:net";
 import { join } from "node:path";
 import { createGzip } from "node:zlib";
 import { getCurrentTools, getInitialSystemMessage, getSystemMessageText, type AssistantMessage, type Tool, type TranscriptContext } from "@earendil-works/pi-ai";
-import { fauxAssistantMessage, textOf, type InfoStep, type Scenario } from "../../src/index.ts";
+import { fauxAssistantMessage, testHostEnv, textOf, type InfoStep, type Scenario } from "../../src/index.ts";
 import { processTestHome } from "../../src/test-home.ts";
 
 // ---------- HTTP（node:http，Host 头由测试决定） ----------
@@ -229,7 +229,7 @@ export async function startMappingProxy(map: Record<string, number>): Promise<Ma
 
 /** 平台自己的环境变量（和外壳默认的一样只给最少的几个），加上代理。 */
 export function proxyHostEnv(proxyUrl: string): Record<string, string> {
-  return { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: processTestHome(), LANG: "C.UTF-8", HTTP_PROXY: proxyUrl, HTTPS_PROXY: proxyUrl };
+  return { ...testHostEnv(processTestHome()), HTTP_PROXY: proxyUrl, HTTPS_PROXY: proxyUrl };
 }
 
 // ---------- 解压不完的压缩流（场景 56 的压缩炸弹） ----------

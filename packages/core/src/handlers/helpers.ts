@@ -212,6 +212,7 @@ export function deliver(d: Draft, x: DeliverInput): Delivery {
     status: x.held ? "held" : "pending",
     kind: x.kind,
     source: x.source,
+    ...(x.source === "user" ? { userInputSource: d.viaClient ? "client" as const : "user" as const } : {}),
     attrs: x.attrs ?? {},
     text: x.text,
     agentId: x.agentId ?? null,

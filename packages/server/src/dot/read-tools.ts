@@ -324,7 +324,12 @@ function runtimeHead(ctx: ReadToolContext, rt: AgentRuntime): string {
 
 /** 模型（m4-spec 8.1）：model 参数按这里的列表校验，列表为空的不校验。 */
 function runtimeModels(ctx: ReadToolContext, rt: AgentRuntime): string {
-  const dflt = rt.kind === "codex" ? ctx.store.settings().codex.defaultModel : rt.defaultModel;
+  const dflt =
+    rt.kind === "codex"
+      ? ctx.store.settings().codex.defaultModel
+      : rt.kind === "builtin"
+        ? (rt.builtin?.model?.modelId ?? rt.defaultModel)
+        : rt.defaultModel;
   const models = rt.status.models.length > 0 ? rt.status.models : rt.kind === "codex" ? (ctx.store.system()?.codex.models ?? []) : [];
   const head = `模型：默认 ${dflt ?? `${runtimeKindLabel(rt)} 自己的默认模型`}`;
   return models.length > 0 ? `${head}；可选模型：${models.map((m) => short(m, 80)).join("、")}` : `${head}；还没有读到模型列表，model 不校验`;
@@ -367,7 +372,10 @@ function runtimeAbilities(rt: AgentRuntime, onlyFull = false): string {
         ? "能中途插话（等当前工具结束）"
         : "能中途插话";
   const resume = c.sessions.resumable ? "能恢复会话" : "不能恢复会话：进程退出后开新会话，平台附上原来的简报和最近一次汇报";
-  const report = c.reports.supportsMcp ? "" : "；没有 submit_report，按格式写最后一条回复，平台从里面读汇报";
+  const report =
+    c.reports.supportsMcp || rt.kind === "builtin"
+      ? ""
+      : "；没有 submit_report，按格式写最后一条回复，平台从里面读汇报";
   const host = c.execution;
   const hostLevels = host ? [host.hostReadOnly && !onlyFull ? "只读" : "", host.hostWorkspaceWrite && !onlyFull ? "仅工作目录可写" : "", host.hostFullAccess ? "完全访问（需主机写入独占）" : ""].filter(Boolean) : [];
   return `${steer}；${resume}${report}；电脑任务：${hostLevels.length ? hostLevels.join("、") : "尚未支持"}`;

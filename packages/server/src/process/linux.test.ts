@@ -125,7 +125,7 @@ function ownCgroupWritable(): boolean {
 
 const strategies: LinuxStrategy[] = isLinux
   ? [...(systemdAvailable() ? (["systemd"] as const) : []), ...(ownCgroupWritable() ? (["cgroup"] as const) : []), "pgroup"]
-  : [];
+  : ["pgroup"];
 
 describe.skipIf(!isLinux).each(strategies)("Linux 进程管理器：%s", (strategy) => {
   let dataDir: string;

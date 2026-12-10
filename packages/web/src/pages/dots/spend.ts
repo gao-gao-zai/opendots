@@ -99,8 +99,8 @@ export function overCapButtons(c: Pick<DotCosts, "caps" | "capOverride" | "today
 }
 
 /** "自己 $1.20 · 信息搜集 $0.03 · Agent $0.40"。 */
-export function partsText(p: { self: number; info: number; agents: number }): string {
-  return `自己 ${formatCost(p.self)} · 信息搜集 ${formatCost(p.info)} · Agent ${formatCost(p.agents)}`;
+export function partsText(p: { self: number; info: number; agents: number; review?: number }): string {
+  return `自己 ${formatCost(p.self)} · 信息搜集 ${formatCost(p.info)} · Agent ${formatCost(p.agents)}${p.review === undefined ? "" : ` · 自动审核 ${formatCost(p.review)}`}`;
 }
 
 /**

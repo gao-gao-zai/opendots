@@ -9,6 +9,7 @@ import { assertLocalRecord, type Backend, type ContainerHandle, type LaunchInput
 import { createLinuxBackend } from "./linux.ts";
 import { createProcessManager, isRemoteRecord, type ProcessManagerDeps, type RemoteProcesses } from "./manager.ts";
 import { createPgroupBackend } from "./pgroup.ts";
+import { posixJoin, windowsJoin } from "./quote.ts";
 import { createWindowsBackend } from "./windows.ts";
 
 class FakeChild extends EventEmitter {
@@ -84,7 +85,7 @@ function setup(logger?: ProcessManagerDeps["logger"]) {
     sink,
     ids: { newId: () => `prc_${++n}` },
     clock: { now: () => "2026-11-15T00:00:00.000Z", nowMs: () => 0 },
-    platform: "linux",
+    platform: process.platform,
     paths: { dataDir: "/tmp/x" } as never,
     backend: fb.backend,
     logger,
@@ -97,9 +98,9 @@ const spec: SpawnSpec = {
   owner: { kind: "agent", id: "ag_1" },
   agentId: "ag_1",
   generation: 2,
-  command: "/bin/sh",
+  command: process.execPath,
   args: ["-c", "echo hi"],
-  cwd: "/",
+  cwd: process.cwd(),
   env: { PATH: "/bin" },
 };
 
@@ -125,7 +126,7 @@ describe("进程管理器的流程", () => {
     l.child.exit(0, null);
     expect(await child.exited).toEqual({ code: 0, signal: null });
     expect(s.commands.map((c) => c.commandId)).toEqual(["cmd:proc:prc_1:started", "cmd:proc:prc_1:exited"]);
-    expect(s.commands[0]).toMatchObject({ actor: "process", issuedAt: "2026-11-15T00:00:00.000Z", body: { payload: { generation: 2, pid: 4242, container: "fake:1", startedAtOs: "t0", commandLine: "/bin/sh -c 'echo hi'" } } });
+    expect(s.commands[0]).toMatchObject({ actor: "process", issuedAt: "2026-11-15T00:00:00.000Z", body: { payload: { generation: 2, pid: 4242, container: "fake:1", startedAtOs: "t0", commandLine: (process.platform === "win32" ? windowsJoin : posixJoin)([spec.command, ...spec.args]) } } });
     expect(s.commands[1]!.body).toMatchObject({ payload: { exitCode: 0, terminateReason: null } });
   });
 
@@ -440,7 +441,7 @@ describe("本机后端拒绝远端记录（12.4 第 3 条）", () => {
     const table = { startTime: async () => null, argv: async () => null } as unknown as Parameters<typeof createPgroupBackend>[0]["table"];
     const backends = [
       createLinuxBackend({ dataDir: "/tmp/odpm-unused", force: "pgroup" }),
-      createPgroupBackend({ table, platform: "linux", name: "pgroup" }),
+      createPgroupBackend({ table, platform: process.platform, name: "pgroup" }),
       createWindowsBackend({ dataDir: "/tmp/odpm-unused" }),
     ];
     for (const b of backends) {

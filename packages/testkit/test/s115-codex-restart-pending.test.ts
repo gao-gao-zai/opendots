@@ -5,6 +5,7 @@
 // 工具名对照：规格表里写的 work_order_create、agent_create，专业 Dot 的工具集里对应的是 work_order_open（把用户交代的事登记成任务单）
 // 和 agent_spawn（派 Agent）；总 Dot 没有派 Agent 的工具，所以用专业 Dot。
 // 假 app-server 见 m5-codex-dot-s2-harness.ts：工具调用走真的 MCP SDK 客户端、真的 /dot-mcp。
+import { join } from "node:path";
 import { expect, test, vi } from "vitest";
 import { McpClientStandIn, type Scenario } from "../src/index.ts";
 import { rootWs } from "./m4-rules-helpers.ts";
@@ -101,8 +102,8 @@ test("115 平台重启：pending 投递 → 起进程、恢复线程带新凭据
     expect(h.procs).toHaveLength(2);
     const [p1, p2] = h.procs;
     expect(p2!.spec.owner).toEqual({ kind: "dot", id: dotId });
-    expect(p2!.spec.args).toEqual(["app-server", "--disable", "plugins", "--disable", "apps"]);
-    expect(p2!.spec.env.TMPDIR).toContain(`/dots/${dotId}/codex/tmp`);
+    expect(p2!.spec.args).toEqual(["app-server", ...(process.platform === "win32" ? ["-c", 'windows.sandbox="mxc"'] : []), "--disable", "plugins", "--disable", "apps"]);
+    expect(p2!.spec.env.TMPDIR).toBe(join(sc.dataDir, "dots", dotId, "codex", "tmp"));
     expect(p1!.requests("thread/start")).toHaveLength(1);
     // 恢复：thread/resume 原来的线程，excludeTurns，整套参数重发，带新凭据。
     expect(p2!.requests("thread/start")).toHaveLength(0);

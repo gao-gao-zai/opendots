@@ -261,6 +261,11 @@ const M7_FIELDS: Partial<Record<Collection, { schema: ObjectSchema; keys: readon
   dots: { schema: Dot, keys: ["hostMachineIds"] },
 };
 
+/** 内置轻量助手（D-356～D-363）：迁移 016 给 agent_runtimes 加 builtin_json，PROJECTION_SCHEMA_VERSION 升到 12。 */
+const BUILTIN_RUNTIME_FIELDS: Partial<Record<Collection, { schema: ObjectSchema; keys: readonly string[] }>> = {
+  agentRuntimes: { schema: AgentRuntime, keys: ["builtin"] },
+};
+
 /** 默认值要从同一个实体的别的字段推出来的新字段（zod 的默认值做不到）。 */
 const M4_DERIVED: Partial<Record<Collection, Record<string, (row: Record<string, unknown>) => unknown>>> = {
   // 老数据都是 Codex 派的：实际联网照新派的 Agent 一样用 effectiveNetwork 算（m4-spec 3.4、D-259）。
@@ -275,7 +280,7 @@ const LEGACY_CODEX: LevelRuntime = { id: CODEX_RUNTIME_ID, kind: "codex", launch
 export function upcastEntity<C extends Collection>(c: C, e: Entities[C]): Entities[C] {
   const row = e as Record<string, unknown>;
   let out: Record<string, unknown> | null = null;
-  for (const spec of [M2_FIELDS[c], M3_FIELDS[c], M4_FIELDS[c], M5_FIELDS[c], HOST_FIELDS[c], SKILL_WORKFLOW_FIELDS[c], M7_FIELDS[c]]) {
+  for (const spec of [M2_FIELDS[c], M3_FIELDS[c], M4_FIELDS[c], M5_FIELDS[c], HOST_FIELDS[c], SKILL_WORKFLOW_FIELDS[c], M7_FIELDS[c], BUILTIN_RUNTIME_FIELDS[c]]) {
     if (!spec) continue;
     for (const k of spec.keys) {
       if ((out ?? row)[k] !== undefined) continue;

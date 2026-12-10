@@ -8,7 +8,7 @@ import { RUNNER_ERRORS, RUNNER_PROTOCOL_VERSION } from "../src/protocol.ts";
 import { resultOutcome } from "../src/map.ts";
 import { PROBE_API_KEY, PROBE_BASE_URL, Runner } from "../src/runner.ts";
 import type { SdkModule } from "../src/sdk-types.ts";
-import { FakeSdk, tick } from "./helpers.ts";
+import { FakeSdk, fakeAutoInit, tick } from "./helpers.ts";
 import { openParams } from "./replay.ts";
 
 interface Frame {
@@ -31,10 +31,10 @@ beforeEach(() => {
   fs.writeFileSync(path.join(pkg, "package.json"), JSON.stringify({ name: "@anthropic-ai/claude-agent-sdk", version: "0.3.326" }));
   sdkPath = path.join(pkg, "sdk.mjs");
   fs.writeFileSync(sdkPath, "export {};\n");
-  const native = path.join(dir, "node_modules", "@anthropic-ai", `claude-agent-sdk-linux-${process.arch}`);
+  const native = path.join(dir, "node_modules", "@anthropic-ai", `claude-agent-sdk-${process.platform}-${process.arch}`);
   fs.mkdirSync(native, { recursive: true });
-  fs.writeFileSync(path.join(native, "package.json"), JSON.stringify({ name: `@anthropic-ai/claude-agent-sdk-linux-${process.arch}`, version: "0.3.326" }));
-  bundled = path.join(native, "claude");
+  fs.writeFileSync(path.join(native, "package.json"), JSON.stringify({ name: `@anthropic-ai/claude-agent-sdk-${process.platform}-${process.arch}`, version: "0.3.326" }));
+  bundled = path.join(native, process.platform === "win32" ? "claude.exe" : "claude");
   fs.writeFileSync(bundled, "#!/bin/sh\nexit 1\n", { mode: 0o755 });
 });
 
@@ -43,7 +43,7 @@ afterEach(() => {
 });
 
 function harness(
-  over: { loadSdk?: (p: string) => Promise<SdkModule>; sdkPathArg?: string | null; env?: Record<string, string | undefined>; platform?: string } = {},
+  over: { loadSdk?: (p: string) => Promise<SdkModule>; sdkPathArg?: string | null; env?: Record<string, string | undefined>; platform?: string; cliVersion?: string | null } = {},
 ) {
   const frames: Frame[] = [];
   const exits: number[] = [];
@@ -65,7 +65,7 @@ function harness(
       }),
     cliVersion: async (exe) => {
       cliCalls.push(exe);
-      return "2.1.326";
+      return over.cliVersion === undefined ? "2.1.326" : over.cliVersion;
     },
     realpath: (p) => p,
     stderr: () => {},
@@ -86,6 +86,37 @@ function harness(
 }
 
 describe("initialize", () => {
+  it("成功初始化后拒绝再次 initialize，不替换 SDK 或版本", async () => {
+    const h = harness();
+    await h.init();
+    fs.writeFileSync(path.join(path.dirname(sdkPath), "package.json"), JSON.stringify({ name: "@anthropic-ai/claude-agent-sdk", version: "0.3.325" }));
+    expect((await h.init()).error).toMatchObject({ code: RUNNER_ERRORS.invalidRequest, message: expect.stringContaining("不能再次 initialize") });
+    expect(h.loaded).toEqual([sdkPath]);
+    expect(h.cliCalls).toHaveLength(1);
+    expect((await h.call("session.open", openParams())).error).toBeUndefined();
+    expect(h.sdk.queries).toHaveLength(1);
+    await h.call("session.close");
+  });
+
+  it("初始化等待期间拒绝并发 initialize 和 session.open，完成后才发布就绪状态", async () => {
+    const sdk = new FakeSdk();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const h = harness({ loadSdk: async () => { await gate; return sdk; } });
+    const first = h.init();
+    try {
+      await tick(2);
+      expect((await h.init()).error?.code).toBe(RUNNER_ERRORS.invalidRequest);
+      expect((await h.call("session.open", openParams({ nativeAutoReview: true, network: true }))).error?.code).toBe(RUNNER_ERRORS.notReady);
+      expect(sdk.queries).toHaveLength(0);
+      expect(h.cliCalls).toHaveLength(0);
+    } finally { release(); }
+    expect((await first).error).toBeUndefined();
+    expect((await h.call("session.open", openParams())).error).toBeUndefined();
+    expect(sdk.queries).toHaveLength(1);
+    await h.call("session.close");
+  });
+
   it("读 SDK 版本，找 SDK 自带的 claude，问它的版本", async () => {
     const h = harness();
     const r = await h.init();
@@ -95,6 +126,7 @@ describe("initialize", () => {
   });
 
   it("Windows：PATH 叫 Path 也找得到 claude.exe（SDK 自带的没装上时，WIN-06）", async () => {
+    if (process.platform === "win32") fs.rmSync(bundled);
     const bin = path.join(dir, "bin");
     fs.mkdirSync(bin);
     fs.writeFileSync(path.join(bin, "claude.cmd"), "@echo off\r\n", { mode: 0o755 });
@@ -107,6 +139,7 @@ describe("initialize", () => {
   });
 
   it("Windows：PATH 里只有 npm 装的 claude.cmd，initialize 明确报错，之后的方法一律 notReady（WIN-06）", async () => {
+    if (process.platform === "win32") fs.rmSync(bundled);
     const bin = path.join(dir, "npm");
     fs.mkdirSync(bin);
     fs.writeFileSync(path.join(bin, "claude.cmd"), "@echo off\r\n", { mode: 0o755 });
@@ -184,6 +217,48 @@ describe("帧", () => {
     await h.init();
     expect((await h.call("turn.start", { turnId: "t", text: "x", uuid: "u" })).error?.code).toBe(RUNNER_ERRORS.notReady);
     expect((await h.call("request.respond", { requestId: "r", response: { kind: "decision", optionId: "allow" } })).error?.code).toBe(RUNNER_ERRORS.notReady);
+  });
+});
+
+describe("原生 auto 版本准入", () => {
+  it.each([
+    { sdk: null, cli: "2.1.326" },
+    { sdk: "unknown", cli: "2.1.326" },
+    { sdk: "0.3.325", cli: "2.1.326" },
+    { sdk: "0.4.0", cli: "2.1.326" },
+    { sdk: "0.3.326", cli: null },
+    { sdk: "0.3.326", cli: "2.1.325" },
+    { sdk: "0.3.326", cli: "3.0.0" },
+    { sdk: "0.3.327-rc.1", cli: "2.1.327" },
+  ])("SDK $sdk / CLI $cli 不在兼容范围时，在创建 query 前拒绝 auto，普通会话仍可用", async ({ sdk, cli }) => {
+    fs.writeFileSync(path.join(path.dirname(sdkPath), "package.json"), JSON.stringify({ name: "@anthropic-ai/claude-agent-sdk", ...(sdk === null ? {} : { version: sdk }) }));
+    const h = harness({ cliVersion: cli });
+    await h.init();
+    const open = await h.call("session.open", openParams({ nativeAutoReview: true, network: true }));
+    expect(open.error).toMatchObject({ code: RUNNER_ERRORS.openFailed, message: expect.stringContaining("兼容范围") });
+    expect(h.sdk.queries).toHaveLength(0);
+    expect((await h.call("session.open", openParams())).error).toBeUndefined();
+    await h.call("session.close");
+  });
+
+  it.each([
+    { sdk: "0.3.326", cli: "2.1.326" },
+    { sdk: "0.3.327", cli: "2.1.327" },
+    { sdk: "0.3.999", cli: "2.2.0" },
+    { sdk: "0.3.327+vendor.1", cli: "2.99.0+build.7" },
+  ])("兼容范围内 SDK $sdk / CLI $cli 仍须通过当前会话的无模型能力核对", async ({ sdk, cli }) => {
+    fs.writeFileSync(path.join(path.dirname(sdkPath), "package.json"), JSON.stringify({ name: "@anthropic-ai/claude-agent-sdk", version: sdk }));
+    const h = harness({ cliVersion: cli });
+    await h.init();
+    h.sdk.onQuery = (query) => { query.initResponse = { claude_code_version: cli }; query.onPush = (message) => {
+      if (message.shouldQuery !== false) return;
+      query.emit(fakeAutoInit(query));
+      query.emit({ type: "result", subtype: "success", is_error: false, num_turns: 0, user_message_uuids: [message.uuid] });
+    }; };
+    expect((await h.call("session.open", openParams({ nativeAutoReview: true, network: true }))).error).toBeUndefined();
+    expect(h.sdk.queries).toHaveLength(1);
+    expect(h.sdk.last.options.hooks!.PreToolUse![0]!.onFailure).toBe("block");
+    await h.call("session.close");
   });
 });
 

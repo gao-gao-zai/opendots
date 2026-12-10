@@ -24,6 +24,7 @@ import {
   fauxToolCall,
   hit,
   htmlPage,
+  testHostEnv,
   type FakeAgentSession,
   type InfoStep,
   type TurnScript,
@@ -153,7 +154,7 @@ export async function startDemo(opts: DemoOptions): Promise<Demo> {
         port: opts.port,
         staticDir: opts.staticDir,
         // 平台看到的 HOME 是临时目录：不碰真的主目录。
-        hostEnv: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: home, LANG: "C.UTF-8" },
+        hostEnv: { ...testHostEnv(home), LANG: "C.UTF-8" },
         // 检查命令、沙箱探测要用 codex sandbox：指到一个不存在的路径，保证不会启动真的 codex。
         codexBinary: join(root, "no-codex", "codex"),
       },

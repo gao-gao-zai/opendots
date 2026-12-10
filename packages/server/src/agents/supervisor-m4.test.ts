@@ -131,7 +131,7 @@ function setup(rt: AgentRuntime, agentOver: Partial<Agent> = {}, opts: { secrets
   const opened: OpenSessionInput[] = [];
   const sessions: FakeSession[] = [];
   const built: string[] = [];
-  const makeDriver = (kind: "codex" | "claude" | "acp"): AgentDriver => ({
+  const makeDriver = (kind: "codex" | "claude" | "acp" | "builtin"): AgentDriver => ({
     kind,
     capabilities: codexCapabilities(),
     async probe() {
@@ -200,6 +200,15 @@ function setup(rt: AgentRuntime, agentOver: Partial<Agent> = {}, opts: { secrets
 }
 
 describe("外部智能体开会话", () => {
+  it.each([false, true])("Claude 开会话在总开关 %s 时选择原生审核，ACP 不使用该模式", async (enabled) => {
+    for (const rt of [CLAUDE, DSH]) {
+      const t = setup(rt);
+      t.sim.run("user", { type: "settings.update", payload: { patch: { approvalReview: { enabled, model: null } } } });
+      await t.start();
+      expect(t.opened[0]!.nativeAutoReview).toBe(enabled && rt.kind === "claude" ? true : undefined);
+      expect(t.opened[0]!.preset).toBe("workspace_write");
+    }
+  });
   it("Claude：按条目取驱动，状态目录和私有临时目录先建好，传会话编号、令牌和代理地址", async () => {
     const t = setup(CLAUDE, { effectiveNetwork: false, network: false });
     const res = await t.start("0199-session-uuid");
@@ -211,7 +220,8 @@ describe("外部智能体开会话", () => {
     const stateDir = join(t.dataDir, "agents", tmpName(t.agentId));
     expect(input.stateDir).toBe(stateDir);
     for (const sub of ["home", "launch", "claude"]) expect(statSync(join(stateDir, sub)).isDirectory()).toBe(true);
-    expect(statSync(stateDir).mode & 0o777).toBe(0o700);
+    expect(statSync(stateDir).isDirectory()).toBe(true);
+    if (process.platform !== "win32") expect(statSync(stateDir).mode & 0o777).toBe(0o700);
     const tmp = join(t.paths.tmpDir, "agents", tmpName(t.agentId));
     expect(input.tmpDir).toBe(tmp);
     expect(statSync(tmp).isDirectory()).toBe(true);

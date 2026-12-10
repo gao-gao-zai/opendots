@@ -17,6 +17,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { CLAUDE_RUNTIME_ID, type ModelPrice } from "@opendots/contracts";
 import type { OpenDotsOptions } from "@opendots/server";
+import { expect } from "vitest";
 import { resultOutcome, type TurnOutcome } from "../../claude-runner/src/map.ts";
 import type { SdkResultMessage } from "../../claude-runner/src/sdk-types.ts";
 import type { RestartRequest } from "../../server/src/app.ts";
@@ -227,7 +228,10 @@ export interface Relocated {
 export async function relocate(sc: Scenario, rc: RelocationContext, app: Partial<OpenDotsOptions>): Promise<Relocated> {
   const from = sc.dataDir;
   const to = join(sc.root, "moved");
-  const { moveId } = sc.app.dataDirService.startRelocation({ target: to, acceptWarnings: [] });
+  // 目标是临时 HOME 的兄弟目录；只接受这个夹具确定产生的用户目录外 ACL 警告。
+  const expectedWarnings = process.platform === "win32" ? ["outside_profile"] : [];
+  expect(sc.app.dataDirService.check(to).warnings.map((w) => w.code)).toEqual(expectedWarnings);
+  const { moveId } = sc.app.dataDirService.startRelocation({ target: to, acceptWarnings: expectedWarnings });
   await sc.app.dataDirService.relocationSettled();
   const request = await sc.app.restartRequested;
   await sc.app.stop();

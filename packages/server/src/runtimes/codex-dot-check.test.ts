@@ -371,8 +371,8 @@ describe("runCodexDotToolCheck（假 app-server）", () => {
     for (const s of rec.spawns) {
       expect(s.homeFiles).toEqual(["config.toml"]);
       expect(s.configToml).toBe(readFileSync(join(o.codexHome, "config.toml"), "utf8"));
-      expect(s.configMode).toBe(0o600);
-      expect(s.homeMode).toBe(0o700);
+      if (process.platform !== "win32") expect(s.configMode).toBe(0o600);
+      if (process.platform !== "win32") expect(s.homeMode).toBe(0o700);
     }
     expect(readdirSync(o.tmpRoot)).toEqual([]);
     // 你的 CODEX_HOME 原样。

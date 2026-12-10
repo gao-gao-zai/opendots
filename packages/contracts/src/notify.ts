@@ -109,6 +109,7 @@ export const NOTIFY_TEXT = {
     spawn_approval: "派活批准",
     command_config_approval: "命令批准",
     dot_proposal: "新建 Dot 的建议",
+    builtin_suggestion: "轻量助手的建议",
     info_approval: "信息搜集批准",
     schedule_request: "定时任务申请",
   } satisfies Record<RequestKind, string>,

@@ -12,7 +12,7 @@ import {
   runtimeKindLabel,
   supportedLevels,
 } from "@opendots/contracts";
-import type { AgentPreset, AgentRuntime, RuntimeLaunch, RuntimeLevelLaunch } from "@opendots/contracts";
+import type { AgentPreset, AgentRuntime, ModelRef, RuntimeBuiltin, RuntimeLaunch, RuntimeLevelLaunch } from "@opendots/contracts";
 import type { InputOf } from "../../api/commands.ts";
 import type { AcpRegistryEntry } from "../../api/runtimes.ts";
 import type { DotKind } from "../../lib/status.ts";
@@ -95,13 +95,16 @@ export function probeLabel(rt: Pick<AgentRuntime, "status">): string {
 export function showModelRow(rt: Pick<AgentRuntime, "enabled" | "status"> & Partial<Pick<AgentRuntime, "kind" | "machineId">>): boolean {
   // 服务器上的 Codex：默认模型照本机的在设置里（settings.codex，A1），在本机 Codex 的卡片上改，这里不另放一份
   if (rt.machineId && rt.kind === "codex") return false;
+  // 内置轻量助手的模型直接在卡片“更多设置”的 builtin.model 里配置
+  if (rt.kind === "builtin") return false;
   return rt.enabled && rt.status.state !== "unknown" && rt.status.state !== "not_installed";
 }
 
-/** 要选模型密钥、还没选的（启用前要选好，m4-spec 9.2）。 */
-export function needsSecret(rt: Pick<AgentRuntime, "kind" | "modelApi" | "claude"> & Partial<Pick<AgentRuntime, "machineId">>): boolean {
+/** 要选模型密钥（或轻量助手还没选模型），启用前要选好（m4-spec 9.2、D-356）。 */
+export function needsSecret(rt: Pick<AgentRuntime, "kind" | "modelApi" | "claude"> & Partial<Pick<AgentRuntime, "machineId" | "builtin">>): boolean {
   // 服务器上的条目没有密钥（m7-spec 8.1：登录由你在服务器上管）
   if (rt.kind === "codex" || rt.machineId) return false;
+  if (rt.kind === "builtin") return !rt.builtin?.model?.provider.trim() || !rt.builtin?.model?.modelId.trim();
   if (rt.kind === "claude") return rt.claude?.auth !== "subscription" && !rt.modelApi?.secretName;
   return !!rt.modelApi && !rt.modelApi.secretName;
 }
@@ -156,7 +159,7 @@ export interface LevelView {
   shared: { labels: string; text: string }[];
 }
 
-export function levelView(rt: Pick<AgentRuntime, "id" | "kind" | "launch">): LevelView {
+export function levelView(rt: Pick<AgentRuntime, "id" | "kind" | "launch"> & { status?: Pick<AgentRuntime["status"], "sandbox"> }): LevelView {
   const rows = levelRows(rt);
   const count = new Map<string, number>();
   for (const r of rows) if (r.supported) count.set(r.text, (count.get(r.text) ?? 0) + 1);
@@ -177,13 +180,13 @@ export function levelView(rt: Pick<AgentRuntime, "id" | "kind" | "launch">): Lev
 }
 
 /** 折叠开关上的一行：只写支持的档位（不支持的、降成哪一档，展开才看）。 */
-export function supportedLevelsText(rt: Pick<AgentRuntime, "id" | "kind" | "launch">): string {
+export function supportedLevelsText(rt: Pick<AgentRuntime, "id" | "kind" | "launch"> & { status?: Pick<AgentRuntime["status"], "sandbox"> }): string {
   return supportedLevels(rt)
     .map((l) => PRESET_LABEL[l])
     .join("、");
 }
 
-export function levelRows(rt: Pick<AgentRuntime, "id" | "kind" | "launch">): LevelRow[] {
+export function levelRows(rt: Pick<AgentRuntime, "id" | "kind" | "launch"> & { status?: Pick<AgentRuntime["status"], "sandbox"> }): LevelRow[] {
   const supported = supportedLevels(rt);
   return LEVELS_STRICT_TO_WIDE.map((level) => {
     if (supported.includes(level)) {
@@ -248,7 +251,7 @@ export function errorMessage(err: unknown): string {
 export function knownSecretNames(sources: {
   providers?: readonly { apiKeySecret: string | null }[];
   dots?: readonly { model: { apiKeySecret?: string | null } | null }[];
-  runtimes?: readonly Pick<AgentRuntime, "modelApi" | "launch">[];
+  runtimes?: readonly (Pick<AgentRuntime, "modelApi" | "launch"> & Partial<Pick<AgentRuntime, "builtin">>)[];
   extra?: readonly (string | null | undefined)[];
 }): string[] {
   const out = new Set<string>();
@@ -259,10 +262,69 @@ export function knownSecretNames(sources: {
   for (const d of sources.dots ?? []) add(d.model?.apiKeySecret);
   for (const r of sources.runtimes ?? []) {
     add(r.modelApi?.secretName);
+    add(r.builtin?.model?.apiKeySecret);
     for (const v of Object.values(r.launch?.secretEnv ?? {})) add(v);
   }
   for (const n of sources.extra ?? []) add(n);
   return [...out].sort();
+}
+
+// ---------- 内置轻量助手（D-356～D-363） ----------
+
+export const DEFAULT_BUILTIN_CONFIG: RuntimeBuiltin = {
+  model: null,
+  maxModelRequests: 60,
+  maxDurationMin: 30,
+};
+
+/** 取出轻量助手的完整配置（缺省补默认值）。 */
+export function builtinConfigOf(rt: Pick<AgentRuntime, "builtin">): RuntimeBuiltin {
+  return {
+    model: rt.builtin?.model ?? null,
+    maxModelRequests: rt.builtin?.maxModelRequests ?? DEFAULT_BUILTIN_CONFIG.maxModelRequests,
+    maxDurationMin: rt.builtin?.maxDurationMin ?? DEFAULT_BUILTIN_CONFIG.maxDurationMin,
+  };
+}
+
+/** 轻量助手的沙箱状态提醒文字。 */
+export function builtinSandboxNotice(rt: Pick<AgentRuntime, "status">): { available: boolean; text: string } {
+  const sb = rt.status.sandbox;
+  if (sb?.available) {
+    return { available: true, text: rtText.builtinSandboxReady(sb.mode) };
+  }
+  return { available: false, text: rtText.builtinSandboxMissing(sb?.reason ?? null) };
+}
+
+/** 校验正整数输入（请求数上限、时长上限、可选上下文窗口）。 */
+export function builtinPositiveIntProblem(raw: string, min: number, max: number, label: string, optional = false): string | null {
+  const s = raw.trim();
+  if (!s) return optional ? null : rtText.builtinPositiveInt(label, min, max);
+  if (!/^\d+$/.test(s)) return rtText.builtinPositiveInt(label, min, max);
+  const n = Number(s);
+  if (!Number.isSafeInteger(n) || n < min || n > max) return rtText.builtinPositiveInt(label, min, max);
+  return null;
+}
+
+/** 合并修改轻量助手的模型配置：provider 或 modelId 为空时仅在两者都清空时置 null，否则返回校验后的配置。 */
+export function builtinModelPatch(
+  cur: RuntimeBuiltin,
+  patch: Partial<{ provider: string; modelId: string; apiKeySecret: string | null; baseUrl: string | null; contextWindow: number | null }>,
+): RuntimeBuiltin {
+  const prev = cur.model;
+  const provider = (patch.provider !== undefined ? patch.provider : prev?.provider ?? "").trim();
+  const modelId = (patch.modelId !== undefined ? patch.modelId : prev?.modelId ?? "").trim();
+  if (!provider && !modelId) {
+    return { ...cur, model: null };
+  }
+  const model: ModelRef = {
+    provider,
+    modelId,
+    reasoning: prev?.reasoning ?? null,
+    baseUrl: patch.baseUrl !== undefined ? patch.baseUrl : prev?.baseUrl ?? null,
+    apiKeySecret: patch.apiKeySecret !== undefined ? patch.apiKeySecret : prev?.apiKeySecret ?? null,
+    contextWindow: patch.contextWindow !== undefined ? patch.contextWindow : prev?.contextWindow ?? null,
+  };
+  return { ...cur, model };
 }
 
 // ---------- Claude 订阅登录（m4-spec 5.6） ----------

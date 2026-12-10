@@ -6,7 +6,7 @@ import type { AgentSpend, AgentTurn, AgentTurnStatus, WorkOrder, WorkOrderDetail
 import { formatCost } from "../info/info.ts";
 
 /** 预算的说法（每个任务单都写明算哪些，m5-spec 6.7）。 */
-export const WO_BUDGET_SCOPE = "只算这个任务单下有计量的 Agent 和信息搜集，不含 Dot 自己的对话；订阅额度、登录方式不明、单价未知的不计入";
+export const WO_BUDGET_SCOPE = "只算这个任务单下有计量的 Agent、信息搜集和自动审核，不含 Dot 自己的对话；订阅额度、登录方式不明、单价未知的不计入";
 
 /** 到了预算之后会怎样。 */
 export const WO_BUDGET_REACHED = "这个任务单下有计量的 Agent 的新一轮、新派出在排队，正在跑的这一轮不打断，任务单不作废；调高或清掉预算后接着跑";
@@ -52,7 +52,7 @@ export function woBudgetPercent(wo: Pick<WorkOrderDetail, "budget" | "cost">): n
 
 /** 分项："Agent $1.25 · 信息搜集 $0.25"（平台算好的两项）。 */
 export function woCostPartsText(cost: NonNullable<WorkOrderDetail["cost"]>): string {
-  return `Agent ${formatCost(cost.agentsUsd)} · 信息搜集 ${formatCost(cost.infoUsd)}`;
+  return `Agent ${formatCost(cost.agentsUsd)} · 信息搜集 ${formatCost(cost.infoUsd)}${cost.reviewUsd === undefined ? "" : ` · 自动审核 ${formatCost(cost.reviewUsd)}`}`;
 }
 
 /** 填的金额对不对（work_order.set_budget 要求至少 $0.01）。没问题时为 null。 */

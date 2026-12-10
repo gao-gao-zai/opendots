@@ -3,7 +3,8 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { writeFakeCli } from "./fake-cli.ts";
 import { bundledClaude, claudeShimMessage, cliVersion, envValue, findOnPath, findWindowsShim, parseCliVersion, readSdkVersion, resolveClaudeExecutable } from "../src/install-info.ts";
 
 let dir: string;
@@ -55,10 +56,10 @@ describe("install-info", () => {
     const sdk = layout(null);
     const bin = path.join(dir, "bin");
     fs.mkdirSync(bin);
-    fs.writeFileSync(path.join(bin, "claude"), "", { mode: 0o755 });
+    fs.writeFileSync(path.join(bin, process.platform === "win32" ? "claude.exe" : "claude"), "", { mode: 0o755 });
     fs.writeFileSync(path.join(bin, "not-exec"), "", { mode: 0o644 });
     expect(resolveClaudeExecutable(sdk, "/opt/claude", bin)).toBe("/opt/claude");
-    expect(resolveClaudeExecutable(sdk, null, `/nonexistent${path.delimiter}${bin}`)).toBe(path.join(bin, "claude"));
+    expect(resolveClaudeExecutable(sdk, null, `/nonexistent${path.delimiter}${bin}`)).toBe(path.join(bin, process.platform === "win32" ? "claude.exe" : "claude"));
     expect(resolveClaudeExecutable(sdk, null, undefined)).toBeNull();
     expect(findOnPath("not-exec", bin)).toBeNull();
   });
@@ -81,7 +82,12 @@ describe("install-info", () => {
     expect(resolveClaudeExecutable(sdk, null, `${npm};${local}`, "win32")).toBe(path.join(local, "claude.exe"));
     // 别的系统上分号不是分隔符
     expect(findOnPath("claude", `${npm};${local}`, "linux")).toBeNull();
-    expect(findOnPath("claude", `/nonexistent:${npm}`, "linux")).toBe(path.join(npm, "claude"));
+    // POSIX path parsing uses virtual paths, independent of the host drive letter.
+    const executable = path.join("/tools", "claude");
+    const access = vi.spyOn(fs, "accessSync").mockImplementation((file) => { if (file !== executable) throw new Error("missing"); });
+    const stat = vi.spyOn(fs, "statSync").mockReturnValue({ isFile: () => true } as fs.Stats);
+    try { expect(findOnPath("claude", "/nonexistent:/tools", "linux")).toBe(executable); }
+    finally { access.mockRestore(); stat.mockRestore(); }
   });
 
   it("envValue：Windows 上变量名不分大小写（先认一模一样的），别的系统上分", () => {
@@ -92,9 +98,9 @@ describe("install-info", () => {
   });
 
   it("cliVersion：Windows 上 Path 也传给 claude --version（拷的时候不分大小写）", async () => {
-    const fake = path.join(dir, "claude");
-    fs.writeFileSync(fake, `#!${process.execPath}\nconsole.log(process.env.PATH === "/marker" && process.env.DISABLE_AUTOUPDATER === "1" ? "2.1.400 (Claude Code)" : "x")\n`, { mode: 0o755 });
-    expect(await cliVersion(fake, { Path: "/marker" }, 20_000, "win32")).toBe("2.1.400");
+    const fake = path.join(dir, process.platform === "win32" ? "claude.exe" : "claude");
+    writeFakeCli(fake, true);
+    expect(await cliVersion(fake, { Path: "/marker" }, 20_000, "win32")).toBe("2.1.326");
     expect(await cliVersion(fake, { Path: "/marker" }, 20_000, "linux")).toBeNull();
   });
 });

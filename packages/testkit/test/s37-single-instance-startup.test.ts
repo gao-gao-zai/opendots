@@ -24,6 +24,8 @@ import {
   type ProcessManagerDeps,
 } from "@opendots/server";
 import { FakeCodex, Scenario, fauxAssistantMessage, fauxToolCall, lastToolResult, noRealCodexBrain } from "../src/index.ts";
+import { testHostEnv } from "../src/scenario.ts";
+import { mockWindowsSandboxRuntime } from "../src/mock-windows-sandbox.ts";
 
 let s: Scenario | null = null;
 const apps: OpenDots[] = [];
@@ -95,7 +97,8 @@ function bareApp(dataDir: string, extra: Partial<OpenDotsOptions> = {}): OpenDot
     // 主密钥放在数据目录外面（D-78 第 2 点），测试里也不碰真的配置目录。
     masterKeyFile: join(dirname(dataDir), "keys", "master.key"),
     port: null,
-    hostEnv: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: dirname(dataDir), LANG: "C.UTF-8" },
+    hostEnv: testHostEnv(dirname(dataDir)),
+    ...(process.platform === "win32" ? { windowsSandboxRuntime: mockWindowsSandboxRuntime } : {}),
     logger: QUIET,
     createDriver: (pm) => new FakeCodex({ processManager: pm }),
     // 和场景外壳一样：后台的 dotToolCheck 不起真的 codex
@@ -130,7 +133,7 @@ async function runningAgentPid(sc: Scenario): Promise<number> {
 /** 另起一个真的 node packages/server/src/main.ts，指向同一个数据目录。PATH 默认只有 node 所在的目录。 */
 function runMain(dataDir: string, home: string, path = dirname(process.execPath)): Promise<{ code: number | null; stderr: string }> {
   const child = spawn(process.execPath, [MAIN_TS], {
-    env: { PATH: path, HOME: home, OPENDOTS_DATA_DIR: dataDir, OPENDOTS_PORT: "0", LANG: "C.UTF-8" },
+    env: { ...testHostEnv(home), PATH: path, OPENDOTS_DATA_DIR: dataDir, OPENDOTS_PORT: "0" },
     stdio: ["ignore", "pipe", "pipe"],
   });
   let stderr = "";

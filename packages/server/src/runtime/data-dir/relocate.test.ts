@@ -99,11 +99,11 @@ describe("复制（10.4）", () => {
     const opened: string[] = [];
     const r = await copyDataDir({ from: f.from, to: f.to, db: f.db.raw, backup: (db, dest) => sqliteBackup(db, dest), hooks: { onOpen: (p) => opened.push(p) } });
     const bin = join(f.to, "acp", "x", "1.0", "node_modules", ".bin");
-    expect(readlinkSync(join(bin, "rel"))).toBe("../real.js");
+    expect(readlinkSync(join(bin, "rel"))).toBe(readlinkSync(join(f.from, "acp", "x", "1.0", "node_modules", ".bin", "rel")));
     expect(readlinkSync(join(bin, "abs-in"))).toBe(join(f.to, "acp", "x", "1.0", "real.js"));
-    expect(readlinkSync(join(bin, "abs-out"))).toBe("/usr/bin/env");
-    expect(statSync(join(f.to, "outputs", "run.sh")).mode & 0o777).toBe(0o755);
-    expect(statSync(join(f.to, "outputs")).mode & 0o777).toBe(0o750);
+    expect(readlinkSync(join(bin, "abs-out"))).toBe(readlinkSync(join(f.from, "acp", "x", "1.0", "node_modules", ".bin", "abs-out")));
+    if (process.platform !== "win32") expect(statSync(join(f.to, "outputs", "run.sh")).mode & 0o777).toBe(0o755);
+    if (process.platform !== "win32") expect(statSync(join(f.to, "outputs")).mode & 0o777).toBe(0o750);
     expect(statSync(join(f.to, "outputs", "run.sh")).mtimeMs).toBe(statSync(join(f.from, "outputs", "run.sh")).mtimeMs);
     for (const skip of ["instance.lock", "instance.json", "logs", "opendots.db-wal", "opendots.db-shm"]) expect(existsSync(join(f.to, skip)), skip).toBe(false);
     expect(existsSync(join(f.to, "opendots.db"))).toBe(true);
@@ -115,12 +115,12 @@ describe("复制（10.4）", () => {
     expect(opened.some((p) => /instance\.(lock|json)$|opendots\.db/.test(p))).toBe(false);
   });
 
-  it("套接字跳过，列在结果里", async () => {
+  it.skipIf(process.platform === "win32")("套接字跳过，列在结果里", async () => {
     const f = fixture();
     const sock = join(f.from, "outputs", "s.sock");
     const srv = createServer();
     servers.push(srv);
-    await new Promise<void>((r) => srv.listen(sock, () => r()));
+    await new Promise<void>((r, reject) => { srv.once("error", reject); srv.listen(sock, () => r()); });
     mkdirSync(f.to);
     const r = await copyDataDir({ from: f.from, to: f.to, db: f.db.raw, backup: (db, dest) => sqliteBackup(db, dest) });
     expect(r.skipped).toEqual([{ rel: "outputs/s.sock", reason: "套接字" }]);
@@ -202,7 +202,7 @@ describe("主密钥放置（10.3 第 5 步）", () => {
     const dst = join(root, "b", "keys", "x", "master.key");
     expect(placeKeyCopy(src, dst)).toBe("placed");
     expect(readFileSync(dst)).toEqual(Buffer.alloc(32, 7));
-    expect(statSync(dst).mode & 0o777).toBe(0o600);
+    if (process.platform !== "win32") expect(statSync(dst).mode & 0o777).toBe(0o600);
     expect(placeKeyCopy(src, dst)).toBe("same");
     writeFileSync(dst, Buffer.alloc(32, 9));
     expect(() => placeKeyCopy(src, dst)).toThrow(KeyPlacementConflict);

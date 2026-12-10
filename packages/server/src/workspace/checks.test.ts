@@ -3,7 +3,7 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, symlinkSync } from "node:fs";
 import path from "node:path";
-import type { CommandConfig } from "@opendots/contracts";
+import type { CommandConfig, ManagedChild, ProcessManager, SpawnSpec } from "@opendots/contracts";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { prepareMerge } from "../git/merge.ts";
 import { commitAll, initRepo, makeTestEnv, rawGit, write } from "../git/test-helpers.ts";
@@ -336,7 +336,114 @@ describe("coversChecks（6.6 第 2 步）", () => {
   });
 });
 
-describe.skipIf(!hasCodex())("沙箱里的检查和初始化", () => {
+// 只模拟进程边界，仍使用真实 Git、worktree、产物扫描和输出文件；各平台都覆盖编排。
+describe("检查和初始化的编排（真实 Git，模拟沙箱进程）", () => {
+  function scripted(steps: { code?: number; output?: string; run?: (spec: SpawnSpec) => void }[]) {
+    const calls: SpawnSpec[] = [];
+    const processes: ProcessManager = {
+      async spawn(spec) {
+        const step = steps[calls.length];
+        if (!step) throw new Error("unexpected sandbox process");
+        calls.push(spec);
+        const stdout: ((data: string) => void)[] = [];
+        let finish!: (result: { code: number; signal: null }) => void;
+        let fail!: (error: unknown) => void;
+        const exited = new Promise<{ code: number; signal: null }>((resolve, reject) => { finish = resolve; fail = reject; });
+        const child: ManagedChild = {
+          processId: "fake-" + calls.length, pid: 1, write() {}, closeStdin() {},
+          onStdout: (listener) => { stdout.push(listener); }, onStderr() {}, exited,
+        };
+        setImmediate(() => {
+          try {
+            step.run?.(spec);
+            for (const listener of stdout) listener(step.output ?? "ok\n");
+            finish({ code: step.code ?? 0, signal: null });
+          } catch (error) { fail(error); }
+        });
+        return child;
+      },
+      async terminate() {},
+    };
+    return { processes, calls };
+  }
+
+  it("检查执行所有命令、保存失败输出，只收集本次新增且未忽略的产物", async () => {
+    const w = await worktree();
+    write(w.path, "preexisting.txt", "before\n");
+    const fake = scripted([
+      { output: "built\n", run: () => { write(w.path, "out/report.txt", "report\n"); write(w.path, "build.log", "ignored\n"); } },
+      { code: 3, output: "failing\n" },
+    ]);
+    const r = await runChecks({ ...sandbox(), processes: fake.processes, git: env.git, workspacePath: w.path,
+      configs: [cfg("check", "build", "build"), cfg("check", "test", "test")], preset: "workspace_write", checkRunId: "chk_fake", agentId: "ag_1" });
+    expect(r.status).toBe("failed");
+    expect(r.results.map((x) => [x.name, x.status, x.exitCode])).toEqual([["build", "passed", 0], ["test", "failed", 3]]);
+    expect(r.artifacts).toEqual(["out/report.txt"]);
+    expect(readFileSync(r.results[1]!.outputFile!, "utf8")).toBe("failing\n");
+    expect(fake.calls.map((x) => x.owner)).toEqual([{ kind: "check_run", id: "chk_fake" }, { kind: "check_run", id: "chk_fake" }]);
+    expect(fake.calls.every((x) => x.args[0] === "sandbox" && x.agentId === "ag_1")).toBe(true);
+    expect(await pruneArtifacts(env.git, w.path, ["out/report.txt", "gone.txt", "build.log"])).toEqual(["out/report.txt"]);
+  });
+
+  it("只读检查期间别人新建的未跟踪文件不算产物，也不给通过的树", async () => {
+    const w = await worktree();
+    const fake = scripted([{}]);
+    const r = await runChecks({ ...sandbox(), processes: fake.processes, git: env.git, workspacePath: w.path,
+      configs: [cfg("check", "test", "test")], preset: "read_only", checkRunId: "chk_ro_fake", agentId: "ag_ro",
+      onSpawn: () => write(w.path, "src/new.ts", "export const x = 1;\n") });
+    expect(r).toMatchObject({ status: "passed", artifacts: [], tree: null });
+  });
+
+  it("干净工作区和检查产物保留通过的树，检查期间修改跟踪文件使树失效", async () => {
+    const w = await worktree();
+    const tree = rawGit(env, w.path, ["rev-parse", "HEAD^{tree}"]).trim();
+    const base = { ...sandbox(), git: env.git, workspacePath: w.path, configs: [cfg("check", "test", "test")], agentId: "ag_1" };
+    const ro = await runChecks({ ...base, processes: scripted([{}]).processes, preset: "read_only", checkRunId: "chk_clean" });
+    expect(ro).toMatchObject({ status: "passed", artifacts: [], tree });
+    const rw = await runChecks({ ...base, processes: scripted([{ run: () => write(w.path, "out/report.txt", "report\n") }]).processes,
+      preset: "workspace_write", checkRunId: "chk_artifact" });
+    expect(rw).toMatchObject({ status: "passed", artifacts: ["out/report.txt"], tree });
+    const changed = await runChecks({ ...base, processes: scripted([{}]).processes, preset: "read_only", checkRunId: "chk_changed",
+      knownArtifacts: ["out/report.txt"], onSpawn: () => write(w.path, "README.md", "changed\n") });
+    expect(changed).toMatchObject({ status: "passed", tree: null });
+  });
+
+  it("初始化先复制被忽略的文件，失败后不再启动后续命令", async () => {
+    const w = await worktree();
+    const fake = scripted([{ run: () => { expect(readFileSync(path.join(w.path, ".env"), "utf8")).toBe("SECRET=1\n"); }, code: 2, output: "boom\n" }]);
+    const r = await runInit({ ...sandbox(), processes: fake.processes, git: env.git, workspacePath: w.path, projectRoot: root,
+      copyIgnored: [".env", "nope.env"], configs: [cfg("init", "install", "install"), cfg("init", "after", "after")],
+      runId: "chk_init_fake", owner: { kind: "workspace", id: "ws_1" } });
+    expect(r.status).toBe("failed");
+    expect(r.results.map((x) => x.status)).toEqual(["failed", "skipped"]);
+    expect(fake.calls).toHaveLength(1);
+    expect(r.message).toContain('初始化命令"install"失败（退出码 2）');
+    expect(r.message).toContain("nope.env");
+    expect(r.message).toContain("boom");
+  });
+
+  it("合并检查在临时 worktree 中运行，成功及初始化失败都会清理", async () => {
+    write(root, "feature.txt", "feature\n");
+    const head = commitAll(env, root, "feature");
+    const tempPath = path.join(env.dir, "wt", "merge_fake");
+    const fake = scripted([{ run: (spec) => { expect(spec.cwd).toBe(tempPath); expect(existsSync(path.join(spec.cwd, ".env"))).toBe(true); } },
+      { run: (spec) => { expect(readFileSync(path.join(spec.cwd, "feature.txt"), "utf8")).toBe("feature\n"); } }]);
+    const base = { ...sandbox(), git: env.git, projectRoot: root, tempPath, mergeCommit: head, copyIgnored: [".env"],
+      initConfigs: [cfg("init", "install", "install")], checkConfigs: [cfg("check", "test", "test")] };
+    const r = await runMergeCheck({ ...base, processes: fake.processes, checkRunId: "chk_merge_fake" });
+    expect(r).toMatchObject({ status: "passed", phase: "check" });
+    expect(r.results).toHaveLength(2);
+    expect(existsSync(tempPath)).toBe(false);
+    const bad = scripted([{ code: 1 }]);
+    expect(await runMergeCheck({ ...base, processes: bad.processes, checkRunId: "chk_merge_bad" })).toMatchObject({ status: "failed", phase: "init" });
+    expect(bad.calls).toHaveLength(1);
+    expect(existsSync(tempPath)).toBe(false);
+    expect(rawGit(env, root, ["worktree", "list"])).not.toContain("merge_fake");
+  });
+});
+
+// 真实集成命令使用 sh、/tmp、/proc，只适用于 Linux；codex sandbox 不调用模型。
+describe.skipIf(process.platform !== "linux" || !hasCodex())("沙箱里的检查和初始化", () => {
   it("runChecks：每条都跑，结果和产物；产物不含被忽略的和原有的未跟踪文件", async () => {
     const w = await worktree();
     write(w.path, "preexisting.txt", "p\n");

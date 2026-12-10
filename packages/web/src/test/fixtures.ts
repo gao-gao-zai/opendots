@@ -287,6 +287,7 @@ export function runtime(over: Partial<AgentRuntime> = {}): AgentRuntime {
     launch: null,
     modelApi: null,
     claude: null,
+    builtin: null,
     status: {
       state: "ready",
       version: "0.169.0",
@@ -373,7 +374,7 @@ export function dotCosts(over: Partial<DotCosts> = {}): DotCosts {
     notes: {
       unknownPrice: "单价未知的花费不计入上限",
       unmetered: "走订阅额度、登录方式不明的不计入花费，上限对它们不生效",
-      workOrderBudget: "任务单预算只算任务单下有计量的 Agent 和信息搜集，不含 Dot 自己的对话",
+      workOrderBudget: "任务单预算只算任务单下有计量的 Agent、信息搜集和自动审核，不含 Dot 自己的对话",
     },
     ...over,
   };

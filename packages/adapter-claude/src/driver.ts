@@ -37,6 +37,7 @@ export function sessionOpenParams(
   return {
     agentId: input.agentId,
     generation: input.generation,
+    ...(input.nativeAutoReview === undefined ? {} : { nativeAutoReview: input.nativeAutoReview }),
     cwd: input.cwd,
     model: input.model,
     reasoningEffort: input.reasoningEffort,

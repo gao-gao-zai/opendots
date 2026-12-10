@@ -39,6 +39,7 @@ export * from "./path-rewrite.ts";
 export * from "./host-write.ts";
 
 export * from "./skill-catalog.ts";
+export { approvalReviewContext, approvalReviewRequestHash, approvalReviewPolicyHash, approvalReviewProblem } from "./approval-review.ts";
 export * from "./model-catalog.ts";
 
 export { skillSnapshotForDot } from "./handlers/skills-models.ts";

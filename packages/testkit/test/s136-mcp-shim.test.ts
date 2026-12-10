@@ -12,7 +12,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, expect, test } from "vitest";
-import { Scenario } from "../src/index.ts";
+import { Scenario, testHostEnv } from "../src/index.ts";
 import { activeToken, browser, createToken } from "./m5-d-token-helpers.ts";
 
 // 开发时小程序的入口是只做入口的 mcp-shim-main.ts（m6-checks F13：mcp-shim.ts 只当库用，直接跑什么都不做）
@@ -36,7 +36,13 @@ function tempRoot(): string {
 
 /** 小程序进程的环境：HOME、XDG_CONFIG_HOME 都在临时目录里。 */
 function shimEnv(root: string, extra: Record<string, string> = {}): Record<string, string> {
-  return { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: join(root, "home"), XDG_CONFIG_HOME: join(root, "config"), TMPDIR: tmpdir(), LANG: "C.UTF-8", ...extra };
+  return { ...testHostEnv(join(root, "home"), tmpdir()), APPDATA: join(root, "config"), XDG_CONFIG_HOME: join(root, "config"), ...extra };
+}
+
+function tokenDir(root: string): string {
+  return process.platform === "darwin"
+    ? join(root, "home", "Library", "Application Support", "OpenDots", "clients")
+    : join(root, "config", process.platform === "win32" ? "OpenDots" : "opendots", "clients");
 }
 
 /** 起一个小程序进程。lines() 是 stdout 里已经收到的完整行。 */
@@ -114,13 +120,17 @@ test("场景 136：pair 写出 0600 的令牌文件、打印下一步的命令�
   const paired = await pairShim(sc, root, t.pairingCode);
   expect(paired.code, paired.shim.stderr).toBe(0);
   expect(sc.get("apiTokens", t.tokenId).status).toBe("active");
-  const dir = join(root, "config", "opendots", "clients");
+  const dir = tokenDir(root);
   const file = join(dir, `${t.tokenId}.json`);
   const saved = JSON.parse(readFileSync(file, "utf8")) as { version: number; url: string; tokenId: string; token: string };
   expect(saved).toMatchObject({ version: 1, url: `http://127.0.0.1:${sc.app.http!.port}`, tokenId: t.tokenId });
   expect(saved.token).toMatch(/^odt_/);
-  expect(statSync(file).mode & 0o777).toBe(0o600);
-  expect(statSync(dir).mode & 0o777).toBe(0o700);
+  // POSIX permission bits are not represented by Windows stat; content and
+  // bridge/authentication assertions below still run on both platforms.
+  if (process.platform !== "win32") {
+    expect(statSync(file).mode & 0o777).toBe(0o600);
+    expect(statSync(dir).mode & 0o777).toBe(0o700);
+  }
   // 打印下一步的命令（Claude Code、Codex 都有），不打印令牌
   expect(paired.shim.stdout).toContain("claude mcp add --scope user opendots --");
   expect(paired.shim.stdout).toContain("codex mcp add opendots --");
@@ -161,7 +171,7 @@ test("场景 136：平台没起来时对每个请求回错误、不退出；令�
   const root = tempRoot();
   const t = await createToken(web, "read", "脚本");
   expect((await pairShim(sc, root, t.pairingCode)).code).toBe(0);
-  const file = join(root, "config", "opendots", "clients", `${t.tokenId}.json`);
+  const file = join(tokenDir(root), `${t.tokenId}.json`);
   const saved = JSON.parse(readFileSync(file, "utf8")) as { token: string };
 
   // 换一份指向没人听的端口的令牌文件

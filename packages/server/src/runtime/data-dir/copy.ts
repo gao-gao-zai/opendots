@@ -261,7 +261,9 @@ export async function copyDataDir(input: CopyInput): Promise<CopyResult> {
         let kind: "dir" | "file" | "junction" | undefined;
         if (platform === "win32") {
           const target = await stat(s).catch(() => null);
-          kind = target?.isDirectory() ? "junction" : "file";
+          // junction 把相对目标按进程的 cwd 转成绝对路径，搬家后会指错位置。
+          // 相对目录链接必须保留为目录 symlink；绝对目标仍可用不要求开发者模式的 junction。
+          kind = target?.isDirectory() ? (m.isAbsolute(newLink) ? "junction" : "dir") : "file";
         }
         try {
           await symlink(newLink, d, kind);

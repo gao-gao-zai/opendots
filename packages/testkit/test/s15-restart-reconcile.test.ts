@@ -5,11 +5,11 @@
 // 然后模拟崩溃（不走正常退出、子进程不结束、旧服务什么都写不进数据库），对同一个数据库重新启动，
 // 核对对账结果：中断的 Agent、过期或转换的请求、取消的绑定进程动作、重新排队的可重放动作、残留进程的清理、
 // 给 Dot 的重启通知和给你的重启摘要。
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect, test } from "vitest";
 import { isProcessBound, type Command, type CommandOutcome, type EffectType } from "@opendots/contracts";
-import { Scenario, allText, git, type FakeAgentSession, type TurnScript } from "../src/index.ts";
+import { Scenario, allText, git, scenarioProcessesAlive, type FakeAgentSession, type TurnScript } from "../src/index.ts";
 
 let s: Scenario | null = null;
 afterEach(async () => {
@@ -98,22 +98,6 @@ async function crashRestart(sc: Scenario, o: CrashOptions = {}): Promise<Scenari
     return p;
   };
   return sc.restart({ crash: true, ...(o.script ? { script: o.script } : {}) });
-}
-
-/** 进程还活着（僵尸进程算已经结束）。 */
-function alive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-  } catch (e) {
-    return (e as NodeJS.ErrnoException).code === "EPERM";
-  }
-  const stat = `/proc/${pid}/stat`;
-  if (!existsSync(stat)) return false;
-  try {
-    return !/^\d+ \(.*\) Z /.test(readFileSync(stat, "utf8"));
-  } catch {
-    return false;
-  }
 }
 
 interface EffectRow {
@@ -521,8 +505,9 @@ for (const row of ROWS) {
     await s2.settle();
 
     // 5.8 第 1 步：残留进程清理掉，记录改为已退出（重启清理）。
-    for (const p of leftovers) {
-      expect(alive(p.pid), `残留进程 ${p.pid}（${p.commandLine.slice(0, 80)}）应已结束`).toBe(false);
+    const leftoverAlive = await scenarioProcessesAlive(leftovers.map((p) => ({ processId: p.id, pid: p.pid, startedAtOs: p.startedAtOs, container: p.container })));
+    for (const [i, p] of leftovers.entries()) {
+      expect(leftoverAlive[i], `残留进程 ${p.pid}（${p.commandLine.slice(0, 80)}）应已结束`).toBe(false);
       expect(s2.get("processes", p.id)).toMatchObject({ status: "exited", terminateReason: "restart_cleanup" });
     }
     // 第 2 步：一次对账。

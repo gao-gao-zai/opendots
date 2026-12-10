@@ -12,7 +12,7 @@ import { defaultShimCandidates } from "../cli/shim-location.ts";
 import { fatalExitCode, startupFailure } from "../control/fatal.ts";
 import { InstallIncompleteError, installInfo, layout, layoutLogFields, resolveLayout, type BuildInfo, type LayoutFs } from "./layout.ts";
 
-const BUILD: BuildInfo = { version: "0.1.0", commit: "abc1234", builtAt: "2026-11-21T00:00:00.000Z", node: "26.13.1", platform: "linux", arch: "x64", channel: "tar" };
+const BUILD: BuildInfo = { version: "0.1.0", commit: "abc1234", builtAt: "2026-11-21T00:00:00.000Z", node: "26.13.1", platform: process.platform, arch: "x64", channel: "tar" };
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -42,8 +42,9 @@ function fakeInstall(opts: { omit?: string[]; build?: unknown; odjob?: boolean }
   file("app/claude-runner.mjs");
   file("app/opendots-mcp.mjs");
   file("app/remote-helper.mjs");
+  file("app/builtin-toolhost.mjs");
   file("app/server.mjs");
-  if (opts.odjob) file("odjob.exe");
+  if (opts.odjob ?? process.platform === "win32") file("odjob.exe");
   return install;
 }
 
@@ -95,7 +96,7 @@ describe("layout 的开发版（m6-spec 4.1）", () => {
 
   it("按注入的模块目录算，Node 也能换", () => {
     const dir = join("/repo", "packages", "server", "src", "runtime");
-    const x = resolveLayout({ moduleDir: dir, execPath: "/opt/node/bin/node", platform: "linux", fs: emptyFs });
+    const x = resolveLayout({ moduleDir: dir, execPath: "/opt/node/bin/node", platform: process.platform, fs: emptyFs });
     expect(x).toEqual({
       packaged: false,
       webDir: join("/repo", "packages", "web", "dist"),
@@ -104,6 +105,7 @@ describe("layout 的开发版（m6-spec 4.1）", () => {
       claudeRunnerEntry: join("/repo", "packages", "claude-runner", "src", "main.ts"),
       mcpShim: join("/repo", "packages", "server", "src", "cli", "mcp-shim-main.ts"),
       remoteHelper: join("/repo", "packages", "remote-helper", "dist", "remote-helper.mjs"),
+      builtinToolHost: join("/repo", "packages", "builtin-toolhost", "src", "main.ts"),
       odjobExe: null,
       nodeExe: "/opt/node/bin/node",
       installDir: null,
@@ -139,7 +141,7 @@ describe("layout 的打包版（m6-spec 2.1、4.1）", () => {
   it("模块目录旁边有 build.json：按 2.1 的目录给每一项，channel、commit 从 build.json 读", () => {
     const install = fakeInstall();
     const app = join(install, "app");
-    const l = resolveLayout({ moduleDir: app, execPath: join(install, "node", "bin", "node"), platform: "linux" });
+    const l = resolveLayout({ moduleDir: app, execPath: join(install, "node", "bin", "node"), platform: process.platform });
     expect(l).toEqual({
       packaged: true,
       webDir: join(app, "web"),
@@ -148,7 +150,8 @@ describe("layout 的打包版（m6-spec 2.1、4.1）", () => {
       claudeRunnerEntry: join(app, "claude-runner.mjs"),
       mcpShim: join(app, "opendots-mcp.mjs"),
       remoteHelper: join(app, "remote-helper.mjs"),
-      odjobExe: null,
+      builtinToolHost: join(app, "builtin-toolhost.mjs"),
+      odjobExe: process.platform === "win32" ? join(install, "odjob.exe") : null,
       nodeExe: join(install, "node", "bin", "node"),
       installDir: install,
       appDir: app,
@@ -176,11 +179,11 @@ describe("layout 的打包版（m6-spec 2.1、4.1）", () => {
     });
   });
 
-  it("odjob.exe：POSIX 上有就给、没有为 null；Windows 上没有就拒绝启动（正式包只用预编译的）", () => {
+  it.skipIf(process.platform === "win32")("odjob.exe：POSIX 上有就给、没有为 null；Windows 上没有就拒绝启动（正式包只用预编译的）", () => {
     const withOdjob = fakeInstall({ odjob: true });
-    expect(resolveLayout({ moduleDir: join(withOdjob, "app"), platform: "linux" }).odjobExe).toBe(join(withOdjob, "odjob.exe"));
+    expect(resolveLayout({ moduleDir: join(withOdjob, "app"), platform: process.platform }).odjobExe).toBe(join(withOdjob, "odjob.exe"));
     const without = fakeInstall();
-    expect(resolveLayout({ moduleDir: join(without, "app"), platform: "linux" }).odjobExe).toBeNull();
+    expect(resolveLayout({ moduleDir: join(without, "app"), platform: process.platform }).odjobExe).toBeNull();
   });
 
   it.each([
@@ -191,11 +194,13 @@ describe("layout 的打包版（m6-spec 2.1、4.1）", () => {
     ["app/claude-runner.mjs", "app/claude-runner.mjs"],
     ["app/opendots-mcp.mjs", "app/opendots-mcp.mjs"],
     ["app/remote-helper.mjs", "app/remote-helper.mjs"],
+    ["app/builtin-toolhost.mjs", "app/builtin-toolhost.mjs"],
   ])("缺 %s：抛 InstallIncompleteError，name 固定、missing 是相对安装目录的路径、消息照 spec", (omit, missing) => {
     const install = fakeInstall({ omit: [omit] });
+    missing = join(...missing.split("/"));
     let err: unknown;
     try {
-      resolveLayout({ moduleDir: join(install, "app"), platform: "linux" });
+      resolveLayout({ moduleDir: join(install, "app"), platform: process.platform });
     } catch (e) {
       err = e;
     }
@@ -211,21 +216,21 @@ describe("layout 的打包版（m6-spec 2.1、4.1）", () => {
     ["channel 不认识", { ...BUILD, channel: "dev" }],
   ])("build.json %s：当作安装不完整", (_what, build) => {
     const install = fakeInstall({ build });
-    expect(() => resolveLayout({ moduleDir: join(install, "app"), platform: "linux" })).toThrow(new InstallIncompleteError("app/build.json"));
+    expect(() => resolveLayout({ moduleDir: join(install, "app"), platform: process.platform })).toThrow(new InstallIncompleteError(join("app", "build.json")));
   });
 
   it("没有 build.json、模块是 layout.ts 源码：开发版（不看环境变量）", () => {
     const install = fakeInstall({ omit: ["app/build.json"] });
-    expect(resolveLayout({ moduleDir: join(install, "app"), platform: "linux" }).packaged).toBe(false);
-    expect(resolveLayout({ moduleDir: join(install, "app"), moduleFile: join(install, "app", "layout.ts"), platform: "linux" }).packaged).toBe(false);
+    expect(resolveLayout({ moduleDir: join(install, "app"), platform: process.platform }).packaged).toBe(false);
+    expect(resolveLayout({ moduleDir: join(install, "app"), moduleFile: join(install, "app", "layout.ts"), platform: process.platform }).packaged).toBe(false);
   });
 
   it("没有 build.json、模块却是打包好的 server.mjs（审查 E1）：安装不完整，缺 app/build.json", () => {
     const install = fakeInstall({ omit: ["app/build.json"] });
     const app = join(install, "app");
-    expect(() => resolveLayout({ moduleDir: app, moduleFile: join(app, "server.mjs"), platform: "linux" })).toThrow(new InstallIncompleteError("app/build.json"));
+    expect(() => resolveLayout({ moduleDir: app, moduleFile: join(app, "server.mjs"), platform: process.platform })).toThrow(new InstallIncompleteError(join("app", "build.json")));
     // 只给模块文件（目录从它推出来）、Windows 的分隔符
-    expect(() => resolveLayout({ moduleFile: join(app, "server.mjs"), platform: "linux" })).toThrow(new InstallIncompleteError("app/build.json"));
+    expect(() => resolveLayout({ moduleFile: join(app, "server.mjs"), platform: process.platform })).toThrow(new InstallIncompleteError(join("app", "build.json")));
     const winApp = "C:\\Users\\U\\AppData\\Local\\Programs\\OpenDots\\app";
     const noFiles: LayoutFs = { isFile: () => false, isDir: () => false, readText: () => "", list: () => [] };
     expect(() => resolveLayout({ moduleFile: win32.join(winApp, "server.mjs"), platform: "win32", fs: noFiles })).toThrow(new InstallIncompleteError("app\\build.json"));
@@ -244,7 +249,7 @@ describe("layout 的 Windows 路径（m6-spec 11.1）", () => {
   const app = win32.join(install, "app");
   function winFs(omit: string[] = []): LayoutFs {
     const files = new Set(
-      ["app\\build.json", "app\\web\\index.html", "app\\migrations\\001_init.sql", "app\\info-worker.mjs", "app\\claude-runner.mjs", "app\\opendots-mcp.mjs", "app\\remote-helper.mjs", "odjob.exe"]
+      ["app\\build.json", "app\\web\\index.html", "app\\migrations\\001_init.sql", "app\\info-worker.mjs", "app\\claude-runner.mjs", "app\\opendots-mcp.mjs", "app\\remote-helper.mjs", "app\\builtin-toolhost.mjs", "odjob.exe"]
         .filter((f) => !omit.includes(f))
         .map((f) => win32.join(install, f)),
     );
@@ -273,6 +278,7 @@ describe("layout 的 Windows 路径（m6-spec 11.1）", () => {
       claudeRunnerEntry: `${app}\\claude-runner.mjs`,
       mcpShim: `${app}\\opendots-mcp.mjs`,
       remoteHelper: `${app}\\remote-helper.mjs`,
+      builtinToolHost: `${app}\\builtin-toolhost.mjs`,
       odjobExe: `${install}\\odjob.exe`,
       nodeExe: `${install}\\node\\node.exe`,
     });
@@ -281,6 +287,7 @@ describe("layout 的 Windows 路径（m6-spec 11.1）", () => {
   it("Windows 上缺 odjob.exe 拒绝启动；缺的文件按反斜杠写", () => {
     expect(() => resolveLayout({ moduleDir: app, platform: "win32", fs: winFs(["odjob.exe"]) })).toThrow(new InstallIncompleteError("odjob.exe"));
     expect(() => resolveLayout({ moduleDir: app, platform: "win32", fs: winFs(["app\\claude-runner.mjs"]) })).toThrow(new InstallIncompleteError("app\\claude-runner.mjs"));
+    expect(() => resolveLayout({ moduleDir: app, platform: "win32", fs: winFs(["app\\builtin-toolhost.mjs"]) })).toThrow(new InstallIncompleteError("app\\builtin-toolhost.mjs"));
     // 助手在 Linux 服务器上跑，Windows 包里也得带（m7-spec 21 B1）
     expect(() => resolveLayout({ moduleDir: app, platform: "win32", fs: winFs(["app\\remote-helper.mjs"]) })).toThrow(new InstallIncompleteError("app\\remote-helper.mjs"));
   });

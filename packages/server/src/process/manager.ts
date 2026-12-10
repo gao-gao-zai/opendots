@@ -191,7 +191,13 @@ export function createProcessManager(deps: ProcessManagerDeps): PlatformProcessM
 
     let launched: Launched;
     try {
-      launched = await backend.launch({ argv, cwd: spec.cwd, env: spec.env, target: { kind: "managed", processId } });
+      launched = await backend.launch({
+        argv,
+        cwd: spec.cwd,
+        env: spec.env,
+        target: { kind: "managed", processId },
+        ...(spec.extraEmptyPipes ? { extraEmptyPipes: spec.extraEmptyPipes } : {}),
+      });
     } catch (e) {
       return fail(e);
     }

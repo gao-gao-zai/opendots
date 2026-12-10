@@ -197,6 +197,9 @@ export function createWindowsBackend(opts: WindowsBackendOptions): Backend {
   return {
     strategy: async () => "job",
     async launch(input: LaunchInput): Promise<Launched> {
+      if (input.extraEmptyPipes && input.extraEmptyPipes.count > 0) {
+        throw new Error("Windows 进程后端不支持 extraEmptyPipes");
+      }
       const exe = await odjob();
       const name = input.target.kind === "managed" ? jobName(K, input.target.processId) : platformJob;
       const shared = input.target.kind === "platform";

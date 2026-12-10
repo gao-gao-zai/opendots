@@ -40,6 +40,7 @@
     "@opendots/adapter-acp": "workspace:*",
     "@opendots/adapter-claude": "workspace:*",
     "@opendots/adapter-codex": "workspace:*",
+    "@opendots/builtin-toolhost": "workspace:*",
     "@opendots/contracts": "workspace:*",
     "@opendots/core": "workspace:*",
     "@opendots/remote-helper": "workspace:*",

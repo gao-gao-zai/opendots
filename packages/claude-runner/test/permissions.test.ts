@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 // canUseTool 的决定（m4-spec 3.3、5.7）。
+import path from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   DENY_READ_MESSAGE,
@@ -18,9 +19,10 @@ import type { SdkPermissionUpdate } from "../src/sdk-types.ts";
 
 /** 假文件系统：/link → /data/secret，/work/esc → /data；其余路径都存在、不是链接；/missing 下面不存在。 */
 function fakeRealpath(p: string): string {
-  if (p.startsWith("/missing")) throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
-  if (p === "/link" || p.startsWith("/link/")) return `/data/secret${p.slice("/link".length)}`;
-  if (p === "/work/esc" || p.startsWith("/work/esc/")) return `/data${p.slice("/work/esc".length)}`;
+  const missing = path.resolve("/missing"), link = path.resolve("/link"), escaped = path.resolve("/work/esc");
+  if (p === missing || p.startsWith(missing + path.sep)) throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
+  if (p === link || p.startsWith(link + path.sep)) return path.resolve("/data/secret") + p.slice(link.length);
+  if (p === escaped || p.startsWith(escaped + path.sep)) return path.resolve("/data") + p.slice(escaped.length);
   return p;
 }
 
@@ -52,8 +54,8 @@ describe("拒绝读取", () => {
     expect(isReadDenied(c, "/data")).toBe(true);
     expect(isReadDenied(c, "/database/x")).toBe(false);
     expect(isReadDenied(c, "/home/u/.ssh/id_ed25519")).toBe(true);
-    expect(isReadDenied(c, "/proc/self/environ")).toBe(true);
-    expect(isReadDenied(c, "/proc")).toBe(true);
+    expect(isReadDenied(c, "/proc/self/environ")).toBe(process.platform !== "win32");
+    expect(isReadDenied(c, "/proc")).toBe(process.platform !== "win32");
     expect(isReadDenied(c, "/data/tmp/agt_1/scratch.txt")).toBe(false);
     expect(isReadDenied(c, "/data/tmp/agt_2/scratch.txt")).toBe(true);
     // 自己的状态目录能读，别的 Agent 的不能。
@@ -69,9 +71,9 @@ describe("拒绝读取", () => {
   });
 
   it("不存在的路径从最近存在的上级接上去", () => {
-    expect(resolveReal("/missing/a/b", fakeRealpath)).toBe("/missing/a/b");
-    expect(resolveReal("/link/not/yet", (p) => (p === "/link" ? "/data/secret" : p.startsWith("/link/") ? (() => { throw new Error("x"); })() : p))).toBe(
-      "/data/secret/not/yet",
+    expect(resolveReal("/missing/a/b", fakeRealpath)).toBe(path.resolve("/missing/a/b"));
+    expect(resolveReal("/link/not/yet", (p) => (p === path.resolve("/link") ? path.resolve("/data/secret") : p.startsWith(path.resolve("/link") + path.sep) ? (() => { throw new Error("x"); })() : p))).toBe(
+      path.resolve("/data/secret/not/yet"),
     );
   });
 

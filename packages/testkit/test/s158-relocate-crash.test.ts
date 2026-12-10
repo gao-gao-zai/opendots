@@ -4,7 +4,7 @@
 // - 复制完（记录还是 copying）时进程被杀 → 重启时删掉新目录，在旧目录启动。
 // 启动走 main.ts 的同一个函数（resolveStartupDataDir）：先补完或回滚，再按指针定数据目录。
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { join, relative } from "node:path";
+import { join, normalize, relative } from "node:path";
 import { afterEach, expect, test } from "vitest";
 import { assertStartable, readMovedTo, readPointer, readRelocating, writePointer } from "../../server/src/runtime/data-dir/location.ts";
 import { readRecord } from "../../server/src/runtime/data-dir/records.ts";
@@ -43,7 +43,10 @@ async function crashedMove(crashAt: CrashPoint) {
   const ws = await worktree(s, "wip");
   writeFileSync(join(ws.path, "notes.txt"), "改到一半\n");
   const target = join(s.root, "moved");
-  const { moveId } = s.app.dataDirService.startRelocation({ target, acceptWarnings: [] });
+  // 目标是临时 HOME 的兄弟目录，Windows 只会提示继承用户目录外的 ACL。
+  const expectedWarnings = process.platform === "win32" ? ["outside_profile"] : [];
+  expect(s.app.dataDirService.check(target).warnings.map((w) => w.code)).toEqual(expectedWarnings);
+  const { moveId } = s.app.dataDirService.startRelocation({ target, acceptWarnings: expectedWarnings });
   await s.app.dataDirService.relocationSettled();
   expect(s.app.dataDirService.view().relocation).toMatchObject({ active: true, moveId, phase: "crashed" });
   // 进程被杀：不收拾
@@ -55,7 +58,7 @@ function worktreePaths(repo: string): string[] {
   return git(repo, "worktree", "list", "--porcelain")
     .split("\n")
     .filter((l) => l.startsWith("worktree "))
-    .map((l) => l.slice("worktree ".length));
+    .map((l) => normalize(l.slice("worktree ".length)));
 }
 
 test("场景 158（一）：写完指针、没删 RELOCATING.json 时被杀 → 重启补完切换，在新目录启动，善后照做", async () => {

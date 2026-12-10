@@ -52,6 +52,46 @@ export interface SdkMcpHttpServerConfig {
   timeout?: number;
 }
 
+/** SDK 的进程内 MCP 服务，不启动进程或监听端口。实例由 SDK 自己创建和连接。 */
+export interface SdkMcpSdkServerConfig {
+  type: "sdk";
+  name: string;
+  instance: { close(): Promise<void> };
+  timeout?: number;
+}
+
+export interface SdkMcpToolResult {
+  content: { type: "text"; text: string }[];
+  isError?: boolean;
+}
+
+/** SDK 旁边已安装的 Zod 的最小接口；不能将它打进 runner。 */
+export interface SdkZodSchema {
+  optional(): SdkZodSchema;
+}
+
+export interface SdkZod {
+  string(): SdkZodSchema;
+  number(): SdkZodSchema;
+  boolean(): SdkZodSchema;
+  unknown(): SdkZodSchema;
+  enum(values: readonly [string, ...string[]]): SdkZodSchema;
+}
+
+export interface SdkMcpToolDefinition {
+  name: string;
+  description: string;
+  inputSchema: Record<string, SdkZodSchema>;
+  handler(input: Record<string, unknown>, extra: unknown): Promise<SdkMcpToolResult>;
+}
+
+export interface SdkMcpToolAnnotations {
+  readOnlyHint: boolean;
+  destructiveHint: boolean;
+  idempotentHint: boolean;
+  openWorldHint: boolean;
+}
+
 // ---------- 钩子（Dot 模式，m5-spec 4.8） ----------
 
 export interface SdkPreCompactHookInput {
@@ -72,7 +112,10 @@ export type SdkHookInput = SdkPreCompactHookInput | SdkSessionStartHookInput | {
 /** 用到的钩子返回值（SyncHookJSONOutput 的子集）。从不返回 decision: "block"。 */
 export interface SdkHookOutput {
   systemMessage?: string;
-  hookSpecificOutput?: { hookEventName: "SessionStart"; additionalContext?: string };
+  hookSpecificOutput?:
+    | { hookEventName: "SessionStart"; additionalContext?: string }
+    | { hookEventName: "PreToolUse"; permissionDecision?: "deny"; permissionDecisionReason?: string; updatedInput?: Record<string, unknown> }
+    | { hookEventName: "PermissionDenied"; retry?: false };
 }
 
 export type SdkHookCallback = (input: SdkHookInput, toolUseID: string | undefined, options: { signal: AbortSignal }) => Promise<SdkHookOutput>;
@@ -82,6 +125,8 @@ export interface SdkHookCallbackMatcher {
   hooks: SdkHookCallback[];
   /** 秒。 */
   timeout?: number;
+  /** SDK 默认 continue；权限硬边界必须 block，hook 失败或输出无效时阻止动作。 */
+  onFailure?: "continue" | "block";
 }
 
 /** 用到的 query 参数。Dot 模式另用 tools、hooks、skills；oneshot.run 另用 persistSession、maxTurns（m5-spec 4.2、4.3）。 */
@@ -99,13 +144,15 @@ export interface SdkOptions {
   allowedTools: string[];
   disallowedTools: string[];
   /** oneshot.run 不挂 MCP，两项都不给。 */
-  mcpServers?: Record<string, SdkMcpHttpServerConfig>;
+  mcpServers?: Record<string, SdkMcpHttpServerConfig | SdkMcpSdkServerConfig>;
   mcpServersDelivery?: "argv" | "initialize";
+  /** 内置名只作单跳重定向；仍须在 disallowedTools 中禁用对应内置实现。 */
+  toolAliases?: Record<string, string>;
   /** Agent 用 claude_code 预设加开发者指令；Dot 用整段字符串（m5-spec 4.3）。 */
   systemPrompt: { type: "preset"; preset: "claude_code"; append?: string } | string;
   /** Dot 模式：`[]` 去掉全部自带工具（m5-spec 4.3）。 */
   tools?: string[];
-  hooks?: { PreCompact?: SdkHookCallbackMatcher[]; SessionStart?: SdkHookCallbackMatcher[] };
+  hooks?: { PreCompact?: SdkHookCallbackMatcher[]; SessionStart?: SdkHookCallbackMatcher[]; PreToolUse?: SdkHookCallbackMatcher[]; PermissionDenied?: SdkHookCallbackMatcher[] };
   skills?: string[];
   persistSession?: boolean;
   maxTurns?: number;
@@ -154,6 +201,12 @@ export interface SdkInitializeResponse {
   models?: SdkModelInfo[];
   account?: SdkAccountInfo;
   claude_code_version?: string;
+  /** 本次 initialize 的权限 hooks 确实注册到实际会话。 */
+  hooks_applied?: boolean;
+  /** CLI 明确支持 hook matcher 的 onFailure 策略。 */
+  hook_on_failure_supported?: boolean;
+  /** initialize 交付的外部 MCP 配置已应用；不含 sdkMcpServers，连接状态另行核对。 */
+  mcp_servers_applied?: boolean;
   [key: string]: unknown;
 }
 
@@ -183,6 +236,11 @@ export interface SdkQuery extends AsyncIterable<SdkMessage> {
 
 export interface SdkModule {
   query(args: { prompt: AsyncIterable<SdkUserMessageIn>; options: SdkOptions }): SdkQuery;
+  /** 仅原生 auto 的本地搜索需要；其他模式和 FakeSdk 不必实现。 */
+  tool?(name: string, description: string, inputSchema: Record<string, SdkZodSchema>, handler: SdkMcpToolDefinition["handler"], extras?: { annotations?: SdkMcpToolAnnotations; alwaysLoad?: boolean }): SdkMcpToolDefinition;
+  createSdkMcpServer?(options: { name: string; version?: string; instructions?: string; tools?: SdkMcpToolDefinition[]; alwaysLoad?: boolean; timeout?: number }): SdkMcpSdkServerConfig;
+  /** runner 的动态加载器提供，解析位置固定在 sdkPath，绝不从 runner 的工作目录导入。 */
+  loadZod?(): Promise<SdkZod>;
 }
 
 // ---------- 输出的消息 ----------
@@ -255,6 +313,7 @@ export interface SdkResultMessage extends SdkMessage {
   api_error_status?: number | null;
   api_error_type?: string | null;
   user_message_uuids?: string[];
+  permission_denials?: { tool_name: string; tool_use_id: string; tool_input: Record<string, unknown> }[];
 }
 
 export interface SdkStreamEvent extends SdkMessage {

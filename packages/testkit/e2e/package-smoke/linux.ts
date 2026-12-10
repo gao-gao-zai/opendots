@@ -35,6 +35,7 @@ import {
   type TrayWebCall,
 } from "../../src/index.ts";
 import { ConnectProxy, fakeClaudeSdk, hangingDsh, ipv6Routed, recordingCodex, waitDshPid, type CodexStub } from "./fakes.ts";
+import { smokeBuiltinToolHost } from "./builtin.ts";
 import { cmdline, descendants, diffSnapshots, environ, filesUnder, inside, openFiles, snapshotTree, writesOutside } from "./proc.ts";
 
 export interface LinuxSmokeOptions {
@@ -301,6 +302,7 @@ export async function runLinuxSmoke(o: LinuxSmokeOptions): Promise<void> {
   if (tar.status !== 0) throw new SmokeError(`解不开 ${o.tarball}：${tar.stderr}`);
   const root = realpathSync(join(installParent, `opendots-${o.version}-linux-x64`));
   const pkgNode = join(root, "node", "bin", "node");
+  await smokeBuiltinToolHost(root, join(o.work, "builtin"));
   const serverEntry = join(root, "app", "server.mjs");
   const buildJson = JSON.parse(readFileSync(join(root, "app", "build.json"), "utf8")) as { version: string; commit: string; builtAt: string; node: string; platform: string; arch: string; channel: string };
   const installBefore = snapshotTree(root);

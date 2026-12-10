@@ -11,6 +11,7 @@ import { brainText, kbText, notifyText, rtText, t, tokenText } from "../../i18n/
 import { links } from "../../lib/router.ts";
 import type { Route, SettingsSection } from "../../lib/router.ts";
 import { BrainSettings } from "./BrainSettings.tsx";
+import { ApprovalReviewSettings } from "./ApprovalReviewSettings.tsx";
 import { BudgetSettings } from "./BudgetSettings.tsx";
 import { dataDirText } from "./dataDir.ts";
 import { DataDirSettings } from "./DataDirSettings.tsx";
@@ -44,6 +45,7 @@ const TABS: { id: SettingsSection; label: string }[] = [
   { id: "workspaces", label: "工作区" },
   { id: "dots", label: "Dot" },
   { id: "brain", label: brainText.section },
+  { id: "approval-review", label: "自动审核" },
   { id: "skills", label: "Skills" },
   { id: "models", label: "模型资料" },
   { id: "budget", label: "预算" },
@@ -78,6 +80,8 @@ function Section({ route }: { route: Extract<Route, { page: "settings" }> }): Re
       return <DotsSettings itemId={route.itemId} />;
     case "brain":
       return <BrainSettings />;
+    case "approval-review":
+      return <ApprovalReviewSettings />;
     case "skills":
       return <SkillsSettings />;
     case "models":

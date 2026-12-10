@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { chmod, mkdtemp, readFile, rm, symlink, unlink, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, readFile, rm, stat, symlink, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { afterEach, describe, expect, it } from "vitest";
@@ -20,7 +20,7 @@ describe("工作流不可变输入", () => {
   it("派生路径不包含任意ID文本，重复发布幂等，正文和归属均需验证", async () => {
     const t = await setup(); t.owner.workflowId = "../../outside";
     const first = await materializeWorkflowInput(t.root, t.owner, t.body);
-    expect(first.root.startsWith(join(t.root, "workflow-inputs") + "/")).toBe(true);
+    expect(first.root.startsWith(join(t.root, "workflow-inputs", "/"))).toBe(true);
     expect(first.root).not.toContain("outside");
     expect((await materializeWorkflowInput(t.root, t.owner, t.body)).file).toBe(first.file);
     expect((await validateWorkflowInput(t.root, t.owner)).body).toBe(t.body);
@@ -65,10 +65,12 @@ describe("工作流不可变输入", () => {
     const t = await setup(); const body = "设计中的 leaked-value-ZZZZ";
     t.owner.contentHash = workflowContentHash(body);
     const paths = await materializeWorkflowInput(t.root, t.owner, body);
+    const originalMode = (await stat(paths.file)).mode & 0o777;
     const db = openDatabase(":memory:");
     try {
       const result = purgeLeak(db, { reveal: () => null, values: () => [] }, { outputsDir: join(t.root, "outputs"), reportsDir: join(t.root, "reports"), workflowInputsDir: join(t.root, "workflow-inputs") }, { values: ["leaked-value-ZZZZ"], secretNames: [] });
       expect(result.rewrittenFiles).toBe(1);
+      expect((await stat(paths.file)).mode & 0o777).toBe(originalMode);
       expect(await readFile(paths.file, "utf8")).not.toContain("leaked-value-ZZZZ");
       await expect(validateWorkflowInput(t.root, t.owner)).rejects.toThrow("摘要不符");
       await expect(materializeWorkflowInput(t.root, t.owner, body)).rejects.toThrow("摘要不符");

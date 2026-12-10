@@ -10,6 +10,7 @@
 import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { appendFileSync, mkdtempSync, mkdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { Actor, CommandBodyInput, CommandOutcome, DotToolName, DriverFactories } from "@opendots/contracts";
@@ -22,6 +23,8 @@ import { ManualClock } from "./manual-clock.ts";
 import { ScenarioInfo, type ScenarioInfoOptions } from "./scenario-info.ts";
 import { reapScenarioProcesses, spawnedBy, trackScenarioProcesses, type ScenarioProcess } from "./scenario-processes.ts";
 import { homeIsolationProblems, makeTestHome, processTestHome } from "./test-home.ts";
+import { mockWindowsSandboxRuntime } from "./mock-windows-sandbox.ts";
+import { mockSandboxOptions } from "./mock-sandbox.ts";
 
 type Row<C extends Collection> = Entities[C];
 
@@ -57,6 +60,8 @@ export interface DotTarget {
 }
 
 export interface ScenarioOptions {
+  /** Windows 编排测试显式使用无隔离命令替身；不证明沙箱安全性。其他平台仍用真实 sandbox。重启后保留。 */
+  mockWindowsCommands?: boolean;
   /** 每开一轮调用一次的 Codex 脚本。 */
   script?: TurnScript;
   fakeCodex?: Omit<FakeCodexOptions, "processManager" | "script">;
@@ -140,7 +145,16 @@ export function testGitEnv(): Record<string, string> {
 
 /** 跑一条 git，返回标准输出。标准错误不打到测试输出里：失败时在抛出的错误信息里（故意失败的对照不留一行 "gpg failed to sign"）。 */
 export function git(cwd: string, ...args: string[]): string {
-  return execFileSync("git", args, { cwd, encoding: "utf8", env: testGitEnv(), stdio: ["pipe", "pipe", "pipe"] }).trim();
+  try {
+    return execFileSync("git", args, { cwd, encoding: "utf8", env: testGitEnv(), stdio: ["pipe", "pipe", "pipe"] }).trim();
+  } catch (error) {
+    if (error instanceof Error) {
+      // 并发运行时的启动/异常退出有时没有 stderr；保留原错误及退出信息，不能用重试掩盖。
+      const result = error as Error & { status?: number | null; signal?: string | null; pid?: number };
+      error.message += `\nGit fixture: cwd=${cwd}, pid=${result.pid ?? "unknown"}, status=${result.status ?? "unknown"}, signal=${result.signal ?? "none"}`;
+    }
+    throw error;
+  }
 }
 
 /** 建一个带一次提交的 git 仓库。 */
@@ -199,6 +213,8 @@ export class Scenario {
   /** 取消登记子进程的订阅（scenario-processes.ts）。 */
   private untrackProcesses: () => void = () => {};
 
+  private readonly mockWindowsCommands: boolean;
+
   private constructor(
     app: OpenDots,
     codex: FakeCodex,
@@ -210,8 +226,10 @@ export class Scenario {
     repo: string,
     ownsRoot: boolean,
     hostEnv: Readonly<Record<string, string | undefined>>,
+    mockWindowsCommands: boolean,
   ) {
     this.hostEnv = hostEnv;
+    this.mockWindowsCommands = mockWindowsCommands;
     this.app = app;
     this.codex = codex;
     this.model = model;
@@ -253,6 +271,10 @@ export class Scenario {
       port: opts.http ? 0 : null,
       hostEnv,
       logger: testLogger(),
+      // FakeCodex 不执行智能体命令；Windows 的系统探测同样换成显式假边界。
+      // 项目检查仍拒绝执行：这个夹具不证明任何真实沙箱隔离事实。
+      ...(process.platform === "win32" ? { windowsSandboxRuntime: mockWindowsSandboxRuntime } : {}),
+      ...(process.platform === "win32" && opts.mockWindowsCommands ? mockSandboxOptions(join(root, "mock-command-runner")) : {}),
       createDriver: (pm) => {
         codex = new FakeCodex({ processManager: pm, ...(opts.script ? { script: opts.script } : {}), ...opts.fakeCodex });
         return codex;
@@ -266,7 +288,7 @@ export class Scenario {
       ...(clock ? { clock, watchdog: { scheduler: clock } } : {}),
       ...appRest,
     });
-    const s = new Scenario(app, codex!, model, info, clock, root, dataDir, repo, ownsRoot, hostEnv);
+    const s = new Scenario(app, codex!, model, info, clock, root, dataDir, repo, ownsRoot, hostEnv, opts.mockWindowsCommands ?? false);
     // 记下这个服务起的子进程（和库里崩溃前留下的），close 时收掉还活着的（模拟崩溃不结束子进程）。
     s.untrackProcesses = trackScenarioProcesses(app, s, () => s.closed || app.gateControl.phase() === "stopped");
     // 认 Dot 时先按库里每个 Dot 的 roleLine 原样比对（名字里带换行、伪造编号也认得对）；重启后换成新服务的库。
@@ -533,6 +555,7 @@ export class Scenario {
     this.closed = true;
     if (opts.beforeStart) await opts.beforeStart(this.dataDir);
     const next = await Scenario.create({
+      mockWindowsCommands: this.mockWindowsCommands,
       dataDir: this.dataDir,
       repo: this.repo,
       model: opts.model ?? this.model,
@@ -569,7 +592,9 @@ export class Scenario {
       // 停了的场景（这一个，和之前模拟崩溃、没人接着收的）起的子进程，还活着的结束掉，等它们真的没了。
       this.untrackProcesses();
       await reapScenarioProcesses();
-      if (this.ownsRoot) rmSync(this.root, { recursive: true, force: true });
+      // Windows 的进程退出后，Job 包装程序和文件系统仍可能短暂持有目录句柄。
+      // 异步删除让退出回调继续收尾；只有限重试，仍占用的目录照样抛错。
+      if (this.ownsRoot) await rm(this.root, { recursive: true, force: true, ...(process.platform === "win32" ? { maxRetries: 10, retryDelay: 50 } : {}) });
     }
   }
 }

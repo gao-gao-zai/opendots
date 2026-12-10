@@ -35,7 +35,8 @@ function MonthSoFar() {
       {costs.data && costs.data.unpricedAgentTurns > 0 && (
         <p className="set-note">本月有 {costs.data.unpricedAgentTurns} 轮 Agent 单价未知，没有算进去，也不计入上限。</p>
       )}
-      {list.length === 0 ? (
+      {(costs.data?.unpricedReviews ?? 0) > 0 && <p className="set-note">本月有 {costs.data!.unpricedReviews} 次自动审核单价未知，没有算进去，也不计入上限。</p>}
+      {list.length === 0 && !(unowned && unowned.totalUsd > 0) ? (
         dots.isPending || costs.isPending ? (
           <Loading />
         ) : (
@@ -59,7 +60,7 @@ function MonthSoFar() {
               );
             })}
             {unowned && unowned.totalUsd > 0 && (
-              <Row icon="bot" title="你直接派的 Agent" sub="不属于任何 Dot，只计入平台总的上限" trailing={<span className="num-tab">{formatCost(unowned.totalUsd)}</span>} />
+              <Row icon="bot" title="你直接派的 Agent 和自动审核" sub="不属于任何 Dot，只计入平台总的上限" trailing={<span className="num-tab">{formatCost(unowned.totalUsd)}</span>} />
             )}
           </Rows>
         </FormRows>

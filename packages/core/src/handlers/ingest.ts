@@ -7,6 +7,7 @@ import { agentAttrs, clip, deliver, deliverToAgentDot, ensureAccount, lastLines,
 import { advanceFinishing, enterFinishing } from "./lifecycle.ts";
 import { answerFormatText, questionsOf } from "./questions.ts";
 import { noteNewItem, noteTurnOutcome, settleReportStreak } from "../patrol.ts";
+import { escapeEnvelope } from "../envelope.ts";
 
 type H = Pick<HandlerMap, "agent.event.ingest">;
 
@@ -73,6 +74,35 @@ function onItem(d: Draft, a: Agent, turnId: string | null, it: Extract<AgentEven
 
 function onRequest(d: Draft, a: Agent, turnId: string | null, r: Extract<AgentEvent, { type: "request.updated" }>["request"]): void {
   const prev = d.get("requests", r.id);
+  if (r.nativeReview && r.kind === "agent_approval" && r.status === "resolved") {
+    // 原生工具结果已返回执行器；只落审计，不重复审批或补发工具答复。
+    if (prev || !turnId || turnId !== a.currentTurnId || !a.sessionLoaded || a.interruptRequested || !["running", "waiting"].includes(a.status)) return;
+    const turn = d.get("agentTurns", turnId);
+    if (!turn || turn.agentId !== a.id || turn.status !== "running") return;
+    const review = r.nativeReview;
+    if (review.source !== "platform" && review.source !== `native_${a.driver}`) return;
+    if (review.source === "platform" && review.decision !== "deny") return;
+    const reason = review.reason.trim().slice(0, 2000);
+    const req = newRequest(d, {
+      id: r.id, kind: "agent_approval", status: "resolved", responseCapability: "not_resumable",
+      agentId: a.id, dotId: a.dotId, turnId, generation: a.generation,
+      nativeMethod: r.nativeMethod, nativeParams: r.nativeParams, title: r.title, body: r.body,
+      hasFullText: r.hasFullText, isBlocking: false, options: [],
+      data: { itemNativeId: r.itemNativeId, nativeReview: true },
+      response: { decision: review.decision, reason }, answeredBy: "auto_review", answeredAt: d.now, resolvedAt: d.now,
+    });
+    d.put("requests", { ...req, autoReview: {
+      source: review.source, status: review.decision === "allow_once" ? "allowed" : "denied", model: null,
+      policyHash: "native-v1", requestHash: r.id, requestedAt: d.now, startedAt: null, completedAt: d.now,
+      workOrderId: a.workOrderId, reason, usage: null,
+    } });
+    // Codex v2 的拒绝应答没有理由字段；原生已完成拒绝后给当前会话补发一次理由。
+    if (a.driver === "codex" && review.decision === "deny") {
+      setAgent(d, a.id, { outbox: [...a.outbox, { id: d.newId("outbox"), from: "platform", mode: "steer", createdAt: d.now,
+        text: `【平台自动审核拒绝】\n请求：${escapeEnvelope(r.title)}（${r.id}）\n理由：${escapeEnvelope(reason)}` }] });
+    }
+    return;
+  }
   if (!prev) {
     if (r.status !== "pending") return;
     const req = newRequest(d, {

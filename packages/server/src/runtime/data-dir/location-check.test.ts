@@ -68,7 +68,7 @@ describe("启动时定数据目录（10.1）", () => {
     mkdirSync(old);
     mkdirSync(half);
     writeMovedTo(old, { version: 1, moveId: "mov_1", to: join(root, "new"), movedAt: "t", gitFilesRenamed: [] });
-    expect(() => assertStartable(old, "pointer")).toThrow(new RegExp(`已经搬到 ${join(root, "new")}`));
+    expect(() => assertStartable(old, "pointer")).toThrow(`已经搬到 ${join(root, "new")}`);
     expect(() => assertStartable(old, "env")).toThrow(/OPENDOTS_DATA_DIR/);
     expect(() => assertStartable(old, "pointer")).toThrow(/\.git\.moved-mov_1/);
     writeRelocating(half, { version: 1, moveId: "mov_2", from: old });
@@ -80,7 +80,7 @@ describe("启动时定数据目录（10.1）", () => {
     const root = tmp();
     mkdirSync(join(root, "real"));
     symlinkSync(join(root, "real"), join(root, "link"));
-    expect(canonicalPath(join(root, "link", "not-yet", "x"))).toBe(join(root, "real", "not-yet", "x"));
+    expect(canonicalPath(join(root, "link", "not-yet", "x"))).toBe(process.platform === "win32" ? join(root, "real", "not-yet", "x").toLowerCase() : join(root, "real", "not-yet", "x"));
     expect(isInsidePath(join(root, "link", "a"), join(root, "real"))).toBe(true);
     expect(isInsidePath(join(root, "realx"), join(root, "real"))).toBe(false);
     expect(canonicalPath("C:\\Users\\U\\Data", "win32")).toBe("c:\\users\\u\\data");
@@ -101,8 +101,8 @@ function base(root: string, over: Partial<CheckInput> = {}): CheckInput {
     configDir: join(root, "config"),
     masterKeyFile: join(root, "config", "master.key"),
     denyRead: [],
-    env: {},
-    platform: "linux",
+    env: { USERPROFILE: root },
+    platform: process.platform,
     statfs: () => ({ type: 0xef53, bsize: 4096, bavail: 1024 * 1024 * 1024 }),
     access: () => undefined,
     ...over,
@@ -167,7 +167,7 @@ describe("搬家前的检查（10.2）", () => {
   it("网络文件系统（NFS、SMB/CIFS、FUSE）拒绝；Windows 的 UNC 路径拒绝", () => {
     const root = tmp();
     for (const type of [0x6969, 0xff534d42, 0xfe534d42, 0x517b, 0x65735546]) {
-      expect(codes(checkTarget(base(root, { statfs: () => ({ type, bsize: 4096, bavail: 1e9 }) })))).toEqual(["network_fs"]);
+      expect(codes(checkTarget(base(root, { platform: "linux", target: "/target", dataDir: "/data", configDir: "/config", masterKeyFile: "/config/master.key", sizes: { total: 0, parts: [], files: 0, longestRelPath: 0 }, exists: (p) => p === "/" ? "dir" : "missing", statfs: () => ({ type, bsize: 4096, bavail: 1e9 }) })))).toEqual(["network_fs"]);
     }
     expect(codes(checkTarget(base(root, { platform: "win32", target: "\\\\server\\share\\od", dataDir: "C:\\Users\\u\\.opendots", sizes: { total: 0, parts: [], files: 0, longestRelPath: 0 } })))).toEqual([
       "unc_path",
@@ -200,7 +200,7 @@ describe("搬家前的检查（10.2）", () => {
     expect(warns(checkTarget(base(root, { target: join(root, "Dropbox", "od") })))).toEqual(["sync_folder"]);
     expect(warns(checkTarget(base(root, { target: join(root, "OneDrive - Corp", "od") })))).toEqual(["sync_folder"]);
     expect(warns(checkTarget(base(root, { target: join(root, "Google Drive", "od") })))).toEqual(["sync_folder"]);
-    expect(warns(checkTarget(base(root, { target: join(root, "sync", "od"), env: { OneDriveCommercial: join(root, "sync") } })))).toEqual(["sync_folder"]);
+    expect(warns(checkTarget(base(root, { target: join(root, "sync", "od"), env: { USERPROFILE: root, OneDriveCommercial: join(root, "sync") } })))).toEqual(["sync_folder"]);
   });
 
   it("Windows（path.win32）：长路径、不在 %USERPROFILE% 下警告；不分大小写比", () => {

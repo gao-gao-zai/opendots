@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, posix } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { resolvePaths } from "./basics.ts";
 import {
@@ -197,7 +197,7 @@ describe("本机 Linux 的拒绝读取清单（runtime/env.ts）", () => {
     ]);
     expect(entries.map((e) => e.path)).not.toContain("/run/docker.sock");
     // 原有的凭据条目不存在也照旧列着
-    expect(entries.map((e) => e.path)).toContain("/home/me/.ssh");
+    expect(entries.map((e) => e.path)).toContain(join("/home/me", ".ssh"));
     expect(denyReadFilesToCreate(input).map((f) => f.path).filter((p) => p.startsWith("/run/"))).toEqual([]);
     expect(denyReadPaths({ ...input, platform: "darwin" })).not.toContain("/run/dbus/system_bus_socket");
     // /tmp/.X11-unix 是符号链接：不跟随（候选本身不经 realpath），记警告
@@ -226,6 +226,6 @@ describe("本机 Linux 的拒绝读取清单（runtime/env.ts）", () => {
     const list = denyReadPaths(input);
     expect(list).not.toContain("/usr");
     expect(list).not.toContain(join(run, ".X11-unix"));
-    expect(warns).toContainEqual({ path: "/tmp/.X11-unix", real: join(run, ".X11-unix"), why: "是符号链接，不跟随" });
+    expect(warns).toContainEqual({ path: "/tmp/.X11-unix", real: posix.join(run, ".X11-unix"), why: "是符号链接，不跟随" });
   });
 });

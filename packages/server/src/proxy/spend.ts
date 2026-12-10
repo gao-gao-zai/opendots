@@ -248,7 +248,8 @@ export function createSpendService(deps: BlockDeps): SpendService {
     const subscription = remoteSource !== null ? remoteSource !== "agent_reported" : rt.kind === "claude" && rt.claude?.auth === "subscription";
     const proxied = remoteSource === null && !!rt.modelApi?.useProxy && !subscription;
     // 走代理的以代理读到的为准；代理没读到（没请求、读不出）的不拿自报的补，免得两份都算。
-    if (proxied || rt.kind === "codex") return null;
+    // 内置轻量助手（D-357）在平台内按 pi-ai 用量直接记 measured，不从 a.costUsd 差值推。
+    if (proxied || rt.kind === "codex" || rt.kind === "builtin") return null;
     // 会话重开后累计值从零算：比开始时小的，整个当作这一轮的。
     const delta = start === null || a.costUsd < start ? a.costUsd : a.costUsd - start;
     if (!(delta > 0)) return null;

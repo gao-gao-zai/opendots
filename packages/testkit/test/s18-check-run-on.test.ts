@@ -27,7 +27,9 @@ async function approveCheck(sc: Scenario, name: string, commandLine: string, run
 
 const WRITE_PROBE = "if (echo x > probe.txt) 2>/dev/null; then echo write:ok; else echo write:denied; fi; exit 0";
 
-test("场景 18：只读 Agent 交回汇报后只跑「只读 Agent 也跑」的检查，在只读沙箱里写不了工作区", async () => {
+// The shell write-denial probe requires the real Linux sandbox; never substitute
+// an unrestricted command runner for its isolation assertions.
+test.runIf(process.platform === "linux")("场景 18：只读 Agent 交回汇报后只跑「只读 Agent 也跑」的检查，在只读沙箱里写不了工作区", async () => {
   s = await Scenario.create({
     script: async (sess) => {
       sess.message("读完了");
@@ -58,6 +60,7 @@ test("场景 18：只读 Agent 交回汇报后只跑「只读 Agent 也跑」的
 
 test("场景 18：合并检查只跑「合并前跑」的命令；交回汇报后没跑全的，不拿来跳过合并检查", async () => {
   s = await Scenario.create({
+    mockWindowsCommands: true,
     script: async (sess) => {
       writeFileSync(join(sess.input.cwd, "feature.txt"), "新功能\n");
       await sess.submitReport({ status: "done", summary: "加了 feature.txt", changes: "feature.txt" });

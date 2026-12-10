@@ -5,6 +5,7 @@ import { Draft, type DecideContext, type DecideOutput } from "./draft.ts";
 import type { StateView } from "./state.ts";
 import { HANDLERS } from "./handlers/index.ts";
 import { schedule } from "./schedule.ts";
+import { queuePendingApprovalReviews } from "./approval-review.ts";
 import { callerDot } from "./handlers/helpers.ts";
 import { checkClientCommand } from "./handlers/api-token.ts";
 import { holdNoSandboxSpawns, holdUnapprovedSpawns } from "./handlers/agent.ts";
@@ -143,6 +144,7 @@ export function decide(view: StateView, cmd: Command, ctx: DecideContext): Decid
   holdNoSandboxSpawns(d);
   // 要批准而还没批过的 Agent 又要开始干活：重新排队等你批（m5-spec 5.6），排队判断不会去启动它。
   holdUnapprovedSpawns(d);
+  queuePendingApprovalReviews(d);
   // 每条命令之后都检查一遍排队的 Agent、存着的消息和待送答案（5.1）。
   schedule(d);
   // 结果可以是函数：等 schedule 跑完再取，返回的是排队判断之后的状态。

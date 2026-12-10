@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // B1（m7-spec 15.1"testkit 全局准备时打一次包"）：vitest 的全局准备在主进程里打助手单文件，跑 tsdown 的环境不指到真主目录；
 // 打好以后各测试进程调 ensureHelperBundle 直接命中缓存。
+import { basename, dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { HOME_LIKE_ENV } from "../src/test-home.ts";
 import { isolatedBuildEnv } from "../src/vitest-global-setup.ts";
@@ -23,6 +24,7 @@ describe("testkit 全局准备打助手（B1）", () => {
   it("全局准备打好以后，测试进程里拿到的就是缓存里的那份（文件名就是内容的 sha256 所在的目录）", async () => {
     const b = await ensureHelperBundle();
     expect(b.sha256).toMatch(/^[0-9a-f]{64}$/);
-    expect(b.file).toContain(`/opendots-testkit/remote-helper/${b.sha256}/`);
+    expect(basename(b.file)).toBe("remote-helper.mjs");
+    expect(dirname(b.file).endsWith(join("opendots-testkit", "remote-helper", b.sha256))).toBe(true);
   }, 120_000);
 });

@@ -282,6 +282,7 @@ export const requestKind: Record<RequestKind, string> = {
   workflow_approval: "模型协作批准",
   command_config_approval: "命令批准",
   dot_proposal: "新建 Dot 的建议",
+  builtin_suggestion: "轻量助手的建议",
   info_approval: "信息搜集批准",
   schedule_request: "定时任务申请",
 };
@@ -846,6 +847,29 @@ export const rtText = {
   needCommand: "要填命令",
   // 系统（原来“系统和 Codex”里不属于 Codex 的几行，挪到“常规”最下面）
   system: "系统",
+  // 内置轻量助手（D-356～D-363）
+  builtinRoleNotice: "轻量助手随 OpenDots 自带，仅用于配环境与轻量文件/脚本任务，不建议替代 Codex 或 Claude 从事正式开发。",
+  builtinSandboxReady: (mode: string) => `系统沙箱已启用（${mode}）：离线只读、每步审批与工作区可写免派活批准，文件写入与断网由沙箱强制限制。`,
+  builtinSandboxMissing: (reason: string | null) =>
+    `当前无系统沙箱（${reason || "Windows / macOS 或未检测到可用 bwrap"}）：派活需你批准，非完全访问档位的命令每条进收件箱确认，且不提供“本会话都允许”。`,
+  builtinSandboxShortReady: (mode: string) => `沙箱：${mode}`,
+  builtinSandboxShortNone: "无系统沙箱",
+  builtinProvider: "供应商",
+  builtinProviderHint: "如 openai、anthropic、deepseek、ollama（与“供应商和密钥”里的名字一致）",
+  builtinModelId: "模型编号",
+  builtinModelIdHint: "留空时无法启用轻量助手；填好供应商和模型编号后会自动保存并检测",
+  builtinSecret: "密钥名",
+  builtinSecretHint: "密钥库里的名字；留空则沿用对应供应商的默认密钥或环境变量",
+  builtinBaseUrl: "自定义接口地址",
+  builtinBaseUrlHint: "可选；内置目录里没有的 OpenAI 兼容模型需要填，如 http://127.0.0.1:11434/v1",
+  builtinContextWindow: "上下文窗口",
+  builtinContextWindowHint: "可选正整数（token 数）；留空按模型目录默认值，轻量助手不做压缩、用满即停并自动汇报",
+  builtinMaxRequests: "单次派活最多模型请求",
+  builtinMaxRequestsHint: "默认 60 次（1～500），达到上限后停止并自动汇报",
+  builtinMaxDuration: "单次派活最长时长（分钟）",
+  builtinMaxDurationHint: "默认 30 分钟（1～240），超时后停止并自动汇报",
+  builtinNeedProviderAndModel: "供应商和模型编号都要填",
+  builtinPositiveInt: (label: string, min: number, max: number) => `${label}必须是 ${min}～${max} 的整数`,
 } as const;
 
 // ---------- 里程碑 4 · E2 块：派 Agent 的表单、审批卡片、Agent 详情、合并跳过检查（m4-spec 11.2、3.5、5.7、6.2、第 10 节） ----------

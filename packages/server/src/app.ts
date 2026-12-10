@@ -33,7 +33,10 @@ import { CodexOpenError, appServerEnv, createCodexDriver, readWindowsSandboxRead
 import { agentStateDir, agentStateRoot, cleanupAgentStateDirsOnStart } from "./agents/dirs.ts";
 import { AgentSupervisor, SpawnRecorder } from "./agents/supervisor.ts";
 import { inspectHostEnvironment } from "./agents/host-environment.ts";
+import { createBuiltinDriver, type BuiltinDriverDeps } from "./builtin/driver.ts";
+import type { BuiltinTimers } from "./builtin/session.ts";
 import { CommandBus } from "./bus/index.ts";
+import { createApprovalReviewHandler, type ApprovalReviewDeps } from "./approval-review/runner.ts";
 import { openDatabase, fts5Available, fts5TrigramAvailable, sqliteVersion, type Db } from "./db/index.ts";
 import { DotRuntimeManager, type DotRuntimeDeps, type Timers as DotTimers } from "./dot/index.ts";
 import { createCodexDotBrain, type CodexDotBrainOverrides } from "./dot/codex-brain.ts";
@@ -121,6 +124,8 @@ import { createOdjobProvider } from "./process/windows.ts";
 export { VERSION };
 
 export interface OpenDotsOptions {
+  /** 只为测试替换审核模型边界；默认关闭，启用后才发请求。 */
+  approvalReview?: Pick<ApprovalReviewDeps, "resolveModel" | "streamSimple">;
   dataDir: string;
   /** 主密钥文件，必须显式给（D-78 第 2 点：和数据目录分开放）。main.ts 用 defaultMasterKeyFile(数据目录)，测试用临时路径。 */
   masterKeyFile: string;
@@ -168,8 +173,18 @@ export interface OpenDotsOptions {
     localTools?: InfoToolProvider;
     listMcpTools?: (serverId: string) => Promise<McpToolsResponse>;
   };
+  /** 内置轻量助手（测试里换假模型、假流、假定时器或指定 bwrap/入口路径）。 */
+  builtin?: {
+    resolveModel?: (ref: ModelRef) => Promise<{ model: Model<any>; apiKey?: string }>;
+    streamSimple?: StreamFn;
+    timers?: BuiltinTimers;
+    bwrapPath?: string | null;
+    entryPath?: string | null;
+  };
   /** 进程管理器（默认按平台选）。 */
   processManager?: (deps: ProcessManagerDeps) => PlatformProcessManager;
+  /** 测试替换 Windows 沙箱运行时；默认执行真实的就绪探测和初始化。 */
+  windowsSandboxRuntime?: typeof createWindowsSandboxRuntime;
   /** 构建好的网页目录。 */
   staticDir?: string | null;
   executor?: { backoff?: (attempt: number) => number; scheduler?: Scheduler };
@@ -589,7 +604,7 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
   const codexHome = () => settings().codex.codexHome;
   const baseEnv = codexBaseEnv(hostEnv, platform);
   // Windows 沙箱（D-164、D-165）：实现由就绪检查选出来，Agent 和项目检查都按当时的结果用，不用重启。
-  const winSandbox = createWindowsSandboxRuntime({
+  const winSandbox = (opts.windowsSandboxRuntime ?? createWindowsSandboxRuntime)({
     platform,
     mode: () => settings().codex.windowsSandbox,
     // 这三项改了都会重新探测（core 的 codexSettingsChanged）；探测还没开始时也不用按旧设置选出来的实现。
@@ -749,13 +764,53 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
     instanceId: () => machines.instanceId(),
     session: (id) => machines.get(id)?.current ?? null,
   });
+  const builtinOdjob =
+    platform === "win32"
+      ? createOdjobProvider({
+          dataDir: paths.dataDir,
+          ...(L.odjobExe ? { odjobPath: L.odjobExe } : {}),
+          hostEnv: hostEnv as NodeJS.ProcessEnv,
+        })
+      : undefined;
+  const builtinDeps = (rt: AgentRuntime): BuiltinDriverDeps => ({
+    runtime: rt,
+    paths,
+    layout: L,
+    hostEnv: hostEnv as NodeJS.ProcessEnv,
+    platform,
+    getSystemChecks: async () => {
+      const info = await systemInfo();
+      return { checks: info.checks, codexWindowsSandbox: store.system()?.codex.windowsSandbox ?? null };
+    },
+    hasSecret: (name) => store.secretNames().includes(name),
+    processes: recorder,
+    home: hostHome,
+    sink: bus,
+    clock,
+    store,
+    resolveModel: opts.builtin?.resolveModel ?? ((ref) => resolveDotModel(ref, { vault, settings })),
+    streamSimple: opts.builtin?.streamSimple,
+    timers: opts.builtin?.timers,
+    bwrapPath: opts.builtin?.bwrapPath,
+    entryPath: opts.builtin?.entryPath,
+    odjobPath: builtinOdjob,
+    codexHome: codexHome(),
+    claudeConfigDirs: () => claudeConfigDirs(),
+    extraDenyRead: () => dataDirSvc.denyReadExtra(),
+    redactText,
+    logger: adapterLogger("builtin"),
+  });
   const drivers = new RuntimeDriverRegistry({
     codex: gatedDriver,
     runtime: (id) => store.get("agentRuntimes", id),
-    build: (rt) =>
-      rt.kind === "claude"
-        ? (opts.createDrivers?.claude?.(recorder, rt) ?? bindings.createClaudeDriver(claudeDeps(rt)))
-        : (opts.createDrivers?.acp?.(recorder, rt) ?? bindings.createAcpDriver(acpDeps(rt))),
+    build: (rt) => {
+      if (rt.kind === "claude") return opts.createDrivers?.claude?.(recorder, rt) ?? bindings.createClaudeDriver(claudeDeps(rt));
+      if (rt.kind === "builtin") {
+        const createFn = bindings.createBuiltinDriver ?? createBuiltinDriver;
+        return opts.createDrivers?.builtin?.(recorder, rt) ?? createFn(builtinDeps(rt));
+      }
+      return opts.createDrivers?.acp?.(recorder, rt) ?? bindings.createAcpDriver(acpDeps(rt));
+    },
     // 里程碑 7（m7-spec 3.2、12.3）：服务器上的条目。Codex 按 Linux 建、经助手起，不包 Windows 沙箱的就绪等待；
     // Claude 经助手起服务器上的 runner（8.2）
     buildRemote: (rt) => {
@@ -1094,6 +1149,7 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
     },
     claudeDeps,
     acpDeps,
+    builtinDeps,
     npm: () => opts.npm ?? defaultNpmCommand(process.execPath, platform),
     fetch: opts.fetch ?? globalThis.fetch,
     spawnInstall: (command, args, o) =>
@@ -1206,6 +1262,9 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
     probe,
     runtimes: runtimeHandlers,
     info: infoDeps,
+    approvalReview: createApprovalReviewHandler({ store, sink: bus, feed: bus, clock,
+      resolveModel: opts.approvalReview?.resolveModel ?? ((ref) => resolveDotModel(ref, { vault, settings })),
+      ...(opts.approvalReview?.streamSimple ? { streamSimple: opts.approvalReview.streamSimple } : {}), redact: redactText }),
     redactText,
     ...(winSandbox.setup ? { windowsSandboxSetup: winSandbox.setup } : {}),
   });

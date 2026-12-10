@@ -6,8 +6,10 @@
 // 之后没有接着启动、或者接着启动的那个没收干净时，以前就没人管了。
 // 这里记下每个场景的平台登记的进程（编号、pid、启动时间、容器），场景 close 时把"主人已经停了"的场景的、还活着的进程结束掉，
 // 等它们真的没了才返回。核对 pid 时比对操作系统记的启动时间，pid 被别的进程复用了不会误杀。
-// 只认 /proc（Linux）；别的系统只按 pid 查活没活着。
+// Linux 按 /proc 核对身份；Windows 清理走生产进程管理器的 Job 和创建时间核对，绝不按裸 pid 结束。
+import { execFile } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { promisify } from "node:util";
 import type { ManagedProcess } from "@opendots/contracts";
 import type { OpenDots } from "@opendots/server";
 
@@ -27,6 +29,8 @@ interface Entry extends ScenarioProcess {
   ticks: number | null;
   /** 主人（那个场景）停了没有。 */
   stopped: () => boolean;
+  /** Windows 复用生产 Job 清理：结束仍受管的实例，再按原记录核对残留容器。 */
+  cleanupWindows: () => Promise<void>;
 }
 
 const registry = new Map<string, Entry>();
@@ -90,7 +94,62 @@ export function scenarioProcessAlive(p: ScenarioProcess & { ticks?: number | nul
   return startIso(st.ticks) === p.startedAtOs;
 }
 
+/** 按 PID 和创建时间查询原来的进程是否仍在；Windows 一次查询整批，不把复用 PID 的进程算作残留。 */
+export async function scenarioProcessesAlive(records: readonly ScenarioProcess[]): Promise<boolean[]> {
+  if (process.platform !== "win32") return records.map((p) => scenarioProcessAlive(p));
+  if (records.length === 0) return [];
+  for (const p of records) {
+    if (!Number.isSafeInteger(p.pid) || p.pid <= 0 || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{7}Z$/.test(p.startedAtOs)) {
+      throw new Error(`无效的 Windows 进程身份：${p.pid} ${p.startedAtOs}`);
+    }
+  }
+  // 持有查询句柄期间进程对象不会被回收，创建时间不会与另一个复用 PID 的进程混淆。
+  const script = String.raw`$ErrorActionPreference = 'Stop'
+Add-Type -TypeDefinition @'
+using System;
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+public static class ScenarioProcessTimes {
+  [DllImport("kernel32.dll", SetLastError = true)] static extern IntPtr OpenProcess(uint access, bool inherit, int pid);
+  [DllImport("kernel32.dll", SetLastError = true)] static extern bool GetProcessTimes(IntPtr handle, out long creation, out long exit, out long kernel, out long user);
+  [DllImport("kernel32.dll", SetLastError = true)] static extern uint WaitForSingleObject(IntPtr handle, uint milliseconds);
+  [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
+  public static string CreatedAt(int pid) {
+    IntPtr handle = OpenProcess(0x101000, false, pid); // QUERY_LIMITED_INFORMATION | SYNCHRONIZE
+    if (handle == IntPtr.Zero) {
+      int error = Marshal.GetLastWin32Error();
+      if (error == 87) return null;
+      throw new Win32Exception(error);
+    }
+    try {
+      long creation, exit, kernel, user;
+      if (!GetProcessTimes(handle, out creation, out exit, out kernel, out user)) throw new Win32Exception(Marshal.GetLastWin32Error());
+      uint state = WaitForSingleObject(handle, 0);
+      if (state == 0) return null;
+      if (state != 258) throw new Win32Exception(Marshal.GetLastWin32Error());
+      return DateTime.FromFileTimeUtc(creation).ToString("o");
+    } finally { CloseHandle(handle); }
+  }
+}
+'@
+@(${[...new Set(records.map((p) => p.pid))].join(",")}) | ForEach-Object {
+  $created = [ScenarioProcessTimes]::CreatedAt($_)
+  if ($null -ne $created) { Write-Output "$_ $created" }
+}`;
+  const { stdout } = await promisify(execFile)("powershell.exe", ["-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")], { windowsHide: true });
+  const created = new Map<number, string>();
+  for (const line of stdout.trim().split(/\r?\n/).filter(Boolean)) {
+    const match = /^(\d+) (\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{7}Z)$/.exec(line);
+    if (!match) throw new Error(`Windows 进程身份查询返回了无效结果：${line}`);
+    created.set(Number(match[1]), match[2]!);
+  }
+  return records.map((p) => created.get(p.pid) === p.startedAtOs);
+}
+
 function kill(e: Entry): void {
+  // Windows 的 PID 存活探测不能区分复用。close 走 cleanupWindows；exit 钩子不能异步等 Job 清理，
+  // 假子进程的父进程监视负责测试进程意外退出后的兜底，不能在这里按旧 PID 误杀别的 worker。
+  if (process.platform === "win32") return;
   // cgroup 容器：整个容器一起结束（检查命令可能有子孙进程）。路径里带进程编号，不会碰到别人的。
   if (e.container.startsWith("cgroup:")) {
     const dir = e.container.slice("cgroup:".length);
@@ -133,7 +192,12 @@ function hookExit(): void {
 export function trackScenarioProcesses(app: OpenDots, owner: object, stopped: () => boolean): () => void {
   hookExit();
   const add = (p: ManagedProcess, inherited: boolean) => {
-    if (p.status !== "running" || registry.has(p.id)) return;
+    if (p.status !== "running") {
+      registry.delete(p.id);
+      return;
+    }
+    // 远端进程由远端助手清理；其 PID 与本机没有对应关系。
+    if (p.machineId !== null || registry.has(p.id)) return;
     const base: ScenarioProcess = { processId: p.id, pid: p.pid, startedAtOs: p.startedAtOs, container: p.container };
     let ticks: number | null = null;
     if (hasProc()) {
@@ -142,7 +206,15 @@ export function trackScenarioProcesses(app: OpenDots, owner: object, stopped: ()
       if (!st || (inherited && startIso(st.ticks) !== p.startedAtOs)) return;
       ticks = st.ticks;
     }
-    registry.set(p.id, { ...base, owner, ticks, stopped });
+    registry.set(p.id, {
+      ...base, owner, ticks, stopped,
+      cleanupWindows: async () => {
+        await app.processes.terminate(p.id, "restart_cleanup");
+        // terminate 处理内存里仍受管的进程；继承来的记录和崩溃残留交给后端核对 Job/创建时间。
+        const gone = await app.processes.cleanupLeftovers([p]);
+        if (!gone.includes(p.id)) throw new Error(`场景结束后确认不了 Windows 进程容器已清空：${p.id}（${p.container}）`);
+      },
+    });
   };
   for (const p of app.store.find("processes", { status: "running" })) add(p, true);
   return app.bus.subscribe((e) => {
@@ -163,6 +235,12 @@ export async function reapScenarioProcesses(timeoutMs = 10_000): Promise<Scenari
   const killed: Entry[] = [];
   for (const e of registry.values()) {
     if (!e.stopped()) continue;
+    if (process.platform === "win32") {
+      await e.cleanupWindows();
+      registry.delete(e.processId);
+      killed.push(e);
+      continue;
+    }
     if (scenarioProcessAlive(e)) {
       kill(e);
       killed.push(e);
@@ -170,7 +248,8 @@ export async function reapScenarioProcesses(timeoutMs = 10_000): Promise<Scenari
   }
   const deadline = Date.now() + timeoutMs;
   for (;;) {
-    const left = killed.filter((e) => scenarioProcessAlive(e));
+    // Windows 的旧 PID 即使又存在，也可能已经属于另一个进程；Job 清理成功才是退出证据。
+    const left = process.platform === "win32" ? [] : killed.filter((e) => scenarioProcessAlive(e));
     if (left.length === 0) break;
     if (Date.now() > deadline) throw new Error(`场景结束后这些子进程收不掉：${left.map((e) => `${e.pid}（${e.container}）`).join("、")}`);
     // 等内核把它们收走（SIGKILL 之后很快）：不是等某个状态的事件，只能看 /proc

@@ -87,7 +87,7 @@ describe("006_memory_compaction.sql", () => {
 
   it("里程碑 2 的库跑 006：新表建好、都是空的；再跑一遍什么都不做", () => {
     const db = m2Database();
-    expect(runMigrations(db)).toEqual(["006_memory_compaction.sql", "007_agent_runtimes.sql", "008_process_owner_runtime.sql", "009_process_owner_dot.sql", "010_budget_schedules.sql", "011_api_tokens.sql", "012_platform_state.sql", "013_agent_execution_kind.sql", "014_skills_workflows.sql", "015_machines.sql"]);
+    expect(runMigrations(db)).toEqual(["006_memory_compaction.sql", "007_agent_runtimes.sql", "008_process_owner_runtime.sql", "009_process_owner_dot.sql", "010_budget_schedules.sql", "011_api_tokens.sql", "012_platform_state.sql", "013_agent_execution_kind.sql", "014_skills_workflows.sql", "015_machines.sql", "016_builtin_runtime.sql", "017_approval_review_cost.sql"]);
     for (const t of NEW_TABLES) {
       expect(tableNames(db), t).toContain(t);
       expect(db.get<{ n: number }>(`SELECT COUNT(*) AS n FROM ${t}`)?.n, t).toBe(0);

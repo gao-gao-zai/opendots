@@ -400,6 +400,8 @@ export const Delivery = z.object({
   status: E.DeliveryStatus,
   kind: E.DeliveryKind,
   source: E.DeliverySource,
+  /** 仅平台写入；旧投递未记录时不能作为自动审批的用户授权依据。 */
+  userInputSource: z.enum(["user", "client"]).optional(),
   /** 信封条目上的属性，比如 agent、work_order、check（3.3）。值都是平台给的编号或短词。 */
   attrs: z.record(z.string(), z.string()),
   /** 正文。来源不是 user 的，拼信封时再转义（3.3）。 */
@@ -495,7 +497,7 @@ export const WorkOrder = z.object({
   closedAt: Iso.nullable().default(null),
   canceledBy: z.enum(["user", "dot"]).nullable().default(null),
   // ---- 里程碑 5（m5-spec 6.7）。旧事件由 upcast（M5_FIELDS）补上。 ----
-  /** 花费预算：只算这个任务单下有计量的 Agent 和信息搜集，不含 Dot 自己的对话。 */
+  /** 花费预算：只算这个任务单下有计量的 Agent、信息搜集和自动审核，不含 Dot 自己的对话。 */
   budget: WorkOrderBudget.prefault({}),
 });
 export type WorkOrder = z.infer<typeof WorkOrder>;
@@ -505,6 +507,7 @@ export const OutboxMessage = z.object({
   text: z.string(),
   mode: E.SendMode,
   from: z.enum(["dot", "user", "platform"]),
+  userInputSource: z.enum(["user", "client"]).optional(),
   createdAt: Iso,
 });
 export type OutboxMessage = z.infer<typeof OutboxMessage>;
@@ -709,7 +712,8 @@ export const AgentSpend = z.object({
   model: z.string().nullable(),
   /** 单价未知时为 null（m5-spec 6.8）。 */
   costUsd: z.number().nonnegative().nullable(),
-  source: E.SpendSource,
+  /** 内置轻量助手在平台内按 pi-ai 用量记 measured（D-357、spec 13.8）；外部智能体记其余来源。 */
+  source: E.CostSource,
   /** 用的哪份单价：目录编号或条目编号。 */
   priceRef: z.string().nullable(),
   /** 这一轮正常结束时记的为 true。 */
@@ -826,6 +830,30 @@ export const Item = z.object({
 });
 export type Item = z.infer<typeof Item>;
 
+export const ApprovalReviewUsage = z.object({
+  input: z.number().int().nonnegative(), output: z.number().int().nonnegative(),
+  cacheRead: z.number().int().nonnegative(), cacheWrite: z.number().int().nonnegative(),
+  costUsd: z.number().nonnegative().nullable(),
+});
+export type ApprovalReviewUsage = z.infer<typeof ApprovalReviewUsage>;
+/** manual 仅兼容旧审核输出；新审核只产生 allow_once 或 deny。 */
+export const ApprovalReviewVerdict = z.object({
+  decision: z.enum(["allow_once", "deny", "manual"]),
+  reason: z.string().trim().min(1).max(2000),
+}).strict();
+export const ApprovalReviewAudit = z.object({
+  /** 旧记录缺省为 independent；原生决定不产生平台独立模型账单。 */
+  source: z.enum(["independent", "native_codex", "native_claude", "platform"]).optional(),
+  /** manual 保留以读取历史记录；新的自动审核以允许或拒绝结束。 */
+  status: z.enum(["queued", "reviewing", "allowed", "denied", "manual", "stale"]),
+  model: ModelRef.nullable(),
+  policyHash: z.string(), requestHash: z.string(),
+  requestedAt: Iso, startedAt: Iso.nullable(), completedAt: Iso.nullable(),
+  workOrderId: z.string().nullable(),
+  reason: z.string(), usage: ApprovalReviewUsage.nullable(),
+});
+export type ApprovalReviewAudit = z.infer<typeof ApprovalReviewAudit>;
+
 export const Request = z.object({
   id: z.string(),
   kind: E.RequestKind,
@@ -848,7 +876,9 @@ export const Request = z.object({
   /** 这条请求附带的数据：工作区申请、派活批准、命令批准的参数。 */
   data: Json.nullable(),
   response: Json.nullable(),
-  answeredBy: z.enum(["user", "dot", "platform"]).nullable(),
+  answeredBy: z.enum(["user", "dot", "platform", "auto_review"]).nullable(),
+  /** 独立审核记录；旧请求没有该字段，不改写其历史。 */
+  autoReview: ApprovalReviewAudit.optional(),
   notResumableReason: z.string().nullable(),
   /** 看门狗已经提醒过几次（5.6）。 */
   reminders: z.number().int().nonnegative(),
@@ -1012,6 +1042,25 @@ export const RuntimeClaude = z.object({
 });
 export type RuntimeClaude = z.infer<typeof RuntimeClaude>;
 
+/** 内置轻量助手条目的设置（D-356、D-357、D-361）：模型配置与两个独立的派活上限。 */
+export const RuntimeBuiltin = z.object({
+  /** 使用的模型与密钥（复用直接调 API 的 ModelRef 与密钥库）；为空时未配置、不能启用。 */
+  model: ModelRef.nullable().default(null),
+  /** 单次派活最多允许的模型请求次数（默认 60，与时长为两个独立上限，D-361）。 */
+  maxModelRequests: z.number().int().positive().default(60),
+  /** 单次派活最长总时长（分钟，默认 30，与请求次数为两个独立上限，D-361）。 */
+  maxDurationMin: z.number().int().positive().default(30),
+});
+export type RuntimeBuiltin = z.infer<typeof RuntimeBuiltin>;
+
+/** 运行时探测出的系统沙箱状态（D-358、D-360）：轻量助手按实际 bwrap 探测结果决定派活批准。 */
+export const RuntimeSandboxStatus = z.object({
+  mode: z.enum(["bwrap", "none"]),
+  available: z.boolean(),
+  reason: z.string().nullable().default(null),
+});
+export type RuntimeSandboxStatus = z.infer<typeof RuntimeSandboxStatus>;
+
 /**
  * dotToolCheck 没通过的种类（A 块收尾，网页审查 F-04）：结论和下一步按它写。
  * - extra_tools：核对跑完了，请求里多出了自带工具，也就是"自带工具关不干净"。D-308 的退路只放行这一种。
@@ -1103,6 +1152,8 @@ export const RuntimeStatus = z.object({
   probedAt: Iso.nullable().default(null),
   /** Codex 条目的 Dot 工具核对（m5-spec 3.3）。没核对过、别的种类没有。 */
   dotToolCheck: DotToolCheck.nullable().optional(),
+  /** 内置轻量助手的系统沙箱探测结果（D-358）。没探测过或非 builtin 为空，按无沙箱（保守）处理。 */
+  sandbox: RuntimeSandboxStatus.nullable().optional(),
 });
 export type RuntimeStatus = z.infer<typeof RuntimeStatus>;
 
@@ -1120,9 +1171,9 @@ export const RuntimeRemote = z.object({
 });
 export type RuntimeRemote = z.infer<typeof RuntimeRemote>;
 
-/** 外部智能体条目（m4-spec 2.2）：一家外部智能体加一套认证，也是一个账号。 */
+/** 智能体条目（m4-spec 2.2，D-356）：外部智能体或内置轻量助手加一套认证/配置，也是一个账号。 */
 export const AgentRuntime = z.object({
-  /** 内置的 rt:codex、rt:claude、rt:acp:deepseek-harness；你加的 rt_<uuidv7>。 */
+  /** 内置的 rt:codex、rt:claude、rt:acp:deepseek-harness、rt:builtin；你加的 rt_<uuidv7>。 */
   id: z.string(),
   kind: E.RuntimeKind,
   /** 显示名，也是 Dot 在 agent_spawn 里填的名字。全局唯一（m4-spec 8.1）。 */
@@ -1137,6 +1188,7 @@ export const AgentRuntime = z.object({
   launch: RuntimeLaunch.nullable().default(null),
   modelApi: RuntimeModelApi.nullable().default(null),
   claude: RuntimeClaude.nullable().default(null),
+  builtin: RuntimeBuiltin.nullable().default(null),
   status: RuntimeStatus,
   createdAt: Iso,
   updatedAt: Iso,

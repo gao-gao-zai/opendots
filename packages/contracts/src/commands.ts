@@ -3,6 +3,7 @@ import { SkillPackage, ModelProfile, WorkflowPolicy, REPLY_STYLE_VERSION } from 
 import { WorkflowProposeInput, WorkflowAdvanceInput, WorkflowCancelInput } from "./workflow.ts";
 // 命令（m1-spec 5.3）。每条命令带 commandId（5.2），进入全局命令队列串行处理。
 import { z } from "zod";
+import { BuiltinSuggestionAction } from "./builtin-suggestion.ts";
 import * as E from "./enums.ts";
 import { AgentEvent } from "./driver.ts";
 import { AgentTargetV8, validateAgentTarget } from "./agent-target.ts";
@@ -17,6 +18,7 @@ import {
   ModelRef,
   Report,
   PlanStep,
+  RuntimeBuiltin,
   RuntimeClaude,
   RuntimeLaunch,
   RuntimeModelApi,
@@ -531,6 +533,7 @@ export const CommandBody = z.discriminatedUnion("type", [
     z.object({ agentId: S, generation: z.number().int(), report: Report, fullTextFile: S.nullable().default(null) }),
   ),
   // ---- 请求和通知 ----
+  cmd("approval_review.claim", z.object({ requestId: S, requestHash: S, policyHash: S })),
   cmd(
     "request.respond",
     z.object({
@@ -546,6 +549,7 @@ export const CommandBody = z.discriminatedUnion("type", [
       answers: z.partialRecord(z.enum(["q0", "q1", "q2", "q3"]), S).optional(),
     }),
   ),
+  cmd("builtin.suggest", z.object({ agentId: S, generation: z.number().int(), title: S.trim().min(1).max(200), reason: S.trim().min(1).max(4000), action: BuiltinSuggestionAction })),
   cmd("request.cancel", z.object({ requestId: S, dotId: S })),
   cmd("notification.read", z.object({ notificationId: S })),
   // ---- 信息搜集（m2-spec 第 4 节） ----
@@ -849,6 +853,8 @@ export const CommandBody = z.discriminatedUnion("type", [
       launch: RuntimeLaunch.nullable().optional(),
       modelApi: RuntimeModelApi.nullable().optional(),
       claude: RuntimeClaude.nullable().optional(),
+      /** 内置轻量助手设置（D-356、D-361）：只有 kind=builtin 的条目能设，改了重新检测。 */
+      builtin: RuntimeBuiltin.nullable().optional(),
       /** 里程碑 5（m5-spec 6.1）：单价，null 清掉（回到按目录查）。改单价不重新检测。 */
       price: ModelPrice.nullable().optional(),
       /**

@@ -4,7 +4,7 @@
 import { existsSync, readdirSync, readFileSync, readlinkSync, watch, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect, test } from "vitest";
-import { Scenario, fauxAssistantMessage, fauxToolCall, git, lastToolResult } from "../src/index.ts";
+import { Scenario, fauxAssistantMessage, fauxToolCall, git, lastToolResult, scenarioProcessesAlive } from "../src/index.ts";
 
 let s: Scenario | null = null;
 afterEach(async () => {
@@ -70,9 +70,10 @@ function waitFile(dir: string, name: string): Promise<void> {
 function alive(pid: number): boolean {
   try {
     process.kill(pid, 0);
-  } catch {
-    return false;
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code === "EPERM";
   }
+  if (process.platform !== "linux") return true;
   try {
     const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
     const state = stat.slice(stat.lastIndexOf(")") + 2, stat.lastIndexOf(")") + 3);
@@ -128,7 +129,7 @@ interface TreePids {
 
 // ---------- 停止跑长命令的 Agent ----------
 
-test("场景 9：停止正在跑长命令的 Agent，整棵进程树（含另开会话的后代）都结束", async () => {
+test.runIf(process.platform === "linux")("场景 9：停止正在跑长命令的 Agent，整棵进程树（含另开会话的后代）都结束", async () => {
   let pids: TreePids | null = null;
   s = await Scenario.create({
     fakeCodex: { childCommand: { command: process.execPath, args: ["-e", TREE_CHILD_SRC] } },
@@ -197,12 +198,13 @@ test("场景 9：停止时有进行中的轮次，先调 interrupt()，不等它
   const agent = sc.one("agents");
   const sess = sc.codex.session(agent.id)!;
   const turnId = agent.currentTurnId!;
+  const proc = sc.one("processes", { agentId: agent.id, status: "running", pid: sess.child.pid });
 
   await sc.run("user", { type: "agent.stop", payload: { agentId: agent.id, by: "user" } });
   await sc.until("Agent 已停止", () => sc.get("agents", agent.id).status === "stopped");
 
   expect(sess.interrupts).toEqual([turnId]);
-  expect(alive(sess.child.pid)).toBe(false);
+  expect(await scenarioProcessesAlive([{ ...proc, processId: proc.id }])).toEqual([false]);
 });
 
 test("场景 9：停止空闲的 Agent，没有进行中的轮次就不中断，进程照样结束", async () => {
@@ -218,13 +220,14 @@ test("场景 9：停止空闲的 Agent，没有进行中的轮次就不中断，
   await sc.until("Agent 交回汇报", () => sc.find("agents")[0]?.status === "completed");
   const agent = sc.one("agents");
   const sess = sc.codex.session(agent.id)!;
-  expect(alive(sess.child.pid)).toBe(true);
+  const proc = sc.one("processes", { agentId: agent.id, status: "running", pid: sess.child.pid });
+  expect(await scenarioProcessesAlive([{ ...proc, processId: proc.id }])).toEqual([true]);
 
   await sc.run("user", { type: "agent.stop", payload: { agentId: agent.id, by: "user" } });
   await sc.until("Agent 已停止", () => sc.get("agents", agent.id).status === "stopped");
 
   expect(sess.interrupts).toEqual([]);
-  expect(alive(sess.child.pid)).toBe(false);
+  expect(await scenarioProcessesAlive([{ ...proc, processId: proc.id }])).toEqual([false]);
   expect(sc.find("processes", { agentId: agent.id }).every((p) => p.status === "exited")).toBe(true);
 });
 
@@ -232,6 +235,7 @@ test("场景 9：停止空闲的 Agent，没有进行中的轮次就不中断，
 
 test("场景 9：停止正在跑项目检查的 Agent，检查立即结束，不用等它跑完（D-153）", async () => {
   s = await Scenario.create({
+    mockWindowsCommands: true,
     script: async (sess) => {
       writeFileSync(join(sess.input.cwd, "NOTES.md"), "# 说明\n");
       await sess.submitReport({ status: "done", summary: "加了 NOTES.md", changes: "NOTES.md" });
@@ -243,7 +247,9 @@ test("场景 9：停止正在跑项目检查的 Agent，检查立即结束，不
   await sc.tell("加一份说明");
   await sc.until("Agent 交了汇报", () => sc.find("agentTurns")[0]?.report !== null && sc.find("agentTurns").length === 1);
   // 检查要跑两分钟：先建标记文件，再睡。
-  await approveCheck(sc, "touch .od-check-started; sleep 127");
+  await approveCheck(sc, process.platform === "win32"
+    ? "New-Item -ItemType File -Path '.od-check-started' -Force | Out-Null; Start-Sleep -Seconds 127"
+    : "touch .od-check-started; sleep 127");
   await sc.settle();
 
   const agent = sc.one("agents");
@@ -254,11 +260,18 @@ test("场景 9：停止正在跑项目检查的 Agent，检查立即结束，不
   await waitFile(ws.path, ".od-check-started");
   expect(sc.get("agents", agent.id).status).toBe("finishing");
 
-  // 检查正在跑：沙箱里的 sh（以及 sleep）都在这个 worktree 里。
-  const before = processesUnder(ws.path);
-  const checkProcs = before.filter((p) => p.pid !== sess.child.pid);
-  expect(checkProcs.length, JSON.stringify(before)).toBeGreaterThan(0);
-  expect(checkProcs.some((p) => p.cmd.includes("sleep 127")), JSON.stringify(before)).toBe(true);
+  // 各平台都验证真实检查进程存活；Linux 额外检查沙箱内的完整进程树。
+  const runningCheck = sc.one("checkRuns", { kind: "check", agentId: agent.id });
+  const checkProc = sc.one("processes", { ownerKind: "check_run", ownerId: runningCheck.id });
+  const agentProc = sc.one("processes", { agentId: agent.id, status: "running", pid: sess.child.pid });
+  const managedBefore = [agentProc, checkProc].map((p) => ({ ...p, processId: p.id }));
+  expect(await scenarioProcessesAlive(managedBefore)).toEqual([true, true]);
+  const before = process.platform === "linux" ? processesUnder(ws.path) : [];
+  if (process.platform === "linux") {
+    const checkProcs = before.filter((p) => p.pid !== sess.child.pid);
+    expect(checkProcs.length, JSON.stringify(before)).toBeGreaterThan(0);
+    expect(checkProcs.some((p) => p.cmd.includes("sleep 127")), JSON.stringify(before)).toBe(true);
+  }
 
   const t0 = performance.now();
   await sc.run("user", { type: "agent.stop", payload: { agentId: agent.id, by: "user" } });
@@ -269,8 +282,9 @@ test("场景 9：停止正在跑项目检查的 Agent，检查立即结束，不
   expect(elapsed).toBeLessThan(20_000);
   const cr = sc.one("checkRuns", { kind: "check", agentId: agent.id });
   expect(cr.status).toBe("cancelled");
+  expect(await scenarioProcessesAlive(managedBefore)).toEqual([false, false]);
   for (const p of before) expect(alive(p.pid), `${p.cmd}（${p.pid}）应该已经结束`).toBe(false);
-  expect(processesUnder(ws.path)).toEqual([]);
+  if (process.platform === "linux") expect(processesUnder(ws.path)).toEqual([]);
   for (const p of sc.find("processes", { agentId: agent.id })) {
     expect(p.status).toBe("exited");
     expect(p.terminateReason).toBe("stop");

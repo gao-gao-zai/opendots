@@ -1,19 +1,22 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // hostEnv.*（m7-spec 3.6、11.2）：服务器上的电脑任务环境，照本机的 lstat 逐层核对；路径只在本实例的 clients/<实例编号>/ 下面。
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join as nativeJoin, posix } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { hostEnvHandlers } from "../src/hostenv.ts";
 import { OpError } from "../src/protocol/rpc.ts";
 import { HOSTENV_ERROR, hostEnvPathsSchema, hostEnvViewResultSchema, OP_SCHEMAS, RPC_ERROR } from "../src/protocol/schema.ts";
 
+const { join } = posix;
 let base: string;
 let instanceDir: string;
 const AGENT = "ag_0000000000000000000000000001";
 
 beforeEach(() => {
-  base = realpathSync(mkdtempSync(join(tmpdir(), "odr-hostenv-")));
+  // Keep POSIX protocol paths while using a real directory on the current drive.
+  const physical = realpathSync(mkdtempSync(nativeJoin(process.platform === "win32" ? process.cwd() : tmpdir(), "odr-hostenv-")));
+  base = physical.replaceAll("\\", "/").replace(/^[A-Za-z]:/, "");
   instanceDir = join(base, ".opendots-remote", "clients", "0123456789abcdef0123456789abcdef");
   mkdirSync(instanceDir, { recursive: true, mode: 0o700 });
 });
@@ -60,7 +63,7 @@ describe("hostEnv.*", () => {
     expect(await code(h["hostEnv.validate"]({ agentId: AGENT, environmentGeneration: 1 }))).toBe(HOSTENV_ERROR.invalid);
     expect(await h["hostEnv.view"]({ agentId: AGENT, environmentGeneration: 1 })).toMatchObject({ state: "invalid", error: expect.stringContaining("符号链接") });
     expect(await code(h["hostEnv.clean"]({ agentId: AGENT, environmentGeneration: 1 }))).toBe(HOSTENV_ERROR.invalid);
-    expect(realpathSync(join(outside, "keep.txt"))).toBe(join(outside, "keep.txt"));
+    expect(readFileSync(join(outside, "keep.txt"), "utf8")).toBe("x");
   });
 
   it("归属标记对不上（别的 Agent 的）：env_invalid", async () => {

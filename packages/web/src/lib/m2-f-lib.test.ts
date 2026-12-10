@@ -236,19 +236,21 @@ describe("收件箱：建新 Dot 的建议和联网信息搜集的批准", () =>
 
   it("阻塞的在前，再按种类，同类按时间；建新 Dot 的建议排最后", () => {
     const list = [
+      request({ id: "s", kind: "builtin_suggestion", isBlocking: false, createdAt: "2026-11-15T09:00:00.000Z" }),
       request({ id: "p", kind: "dot_proposal", isBlocking: false, createdAt: "2026-11-15T09:00:00.000Z" }),
       request({ id: "q2", kind: "dot_question", isBlocking: false, createdAt: "2026-11-15T11:00:00.000Z" }),
       request({ id: "i", kind: "info_approval", isBlocking: false, createdAt: "2026-11-15T12:00:00.000Z" }),
       request({ id: "q1", kind: "dot_question", isBlocking: false, createdAt: "2026-11-15T10:00:00.000Z" }),
       request({ id: "a", kind: "agent_approval", isBlocking: true, createdAt: "2026-11-15T13:00:00.000Z" }),
     ];
-    expect(sortRequests(list).map((r) => r.id)).toEqual(["a", "i", "q1", "q2", "p"]);
-    expect(list[0]!.id).toBe("p"); // 不改原数组
+    expect(sortRequests(list).map((r) => r.id)).toEqual(["a", "i", "q1", "q2", "s", "p"]);
+    expect(list[0]!.id).toBe("s"); // 不改原数组
   });
 
   it("每种请求都有排序位置，而且互不相同", () => {
     const kinds = Object.keys(REQUEST_KIND_ORDER) as RequestKind[];
     expect(new Set(kinds.map((k) => REQUEST_KIND_ORDER[k])).size).toBe(kinds.length);
+    expect([...Object.values(REQUEST_KIND_ORDER)].sort((a, b) => a - b)).toEqual(Array.from({ length: kinds.length }, (_, i) => i));
     expect(Math.max(...kinds.map((k) => REQUEST_KIND_ORDER[k]))).toBe(REQUEST_KIND_ORDER.dot_proposal);
   });
 });

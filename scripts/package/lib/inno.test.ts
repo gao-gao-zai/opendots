@@ -23,7 +23,7 @@ afterEach(() => {
 
 describe("innoLicenseDefault：不给 --inno-license 时 license.txt 在哪", () => {
   it("给了 wine 前缀（--wineprefix 或 OPENDOTS_WINEPREFIX）：就在这个前缀的 C:\\Inno7 里，不看环境文件", () => {
-    expect(innoLicenseDefault("/w/prefix", null, BASE)).toBe("/w/prefix/drive_c/Inno7/license.txt");
+    expect(innoLicenseDefault("/w/prefix", null, BASE)).toBe(join("/w/prefix", "drive_c", "Inno7", "license.txt"));
     expect(innoLicenseDefault("/w/prefix", join(dir, "no-such-env.sh"), BASE)).toBe(innoLicenseInPrefix("/w/prefix"));
   });
 
@@ -35,7 +35,7 @@ describe("innoLicenseDefault：不给 --inno-license 时 license.txt 在哪", ()
     expect(() => innoLicenseDefault("", null, BASE)).toThrow(/^要 Inno 的 license\.txt/);
   });
 
-  it("环境文件里没有 WINEPREFIX：报错说哪个文件、怎么指；有就用它", () => {
+  it.skipIf(process.platform === "win32")("环境文件里没有 WINEPREFIX：报错说哪个文件、怎么指；有就用它", () => {
     const envSh = join(dir, "env.sh");
     writeFileSync(envSh, "export WINEARCH=win64\n");
     expect(() => innoLicenseDefault(undefined, envSh, BASE)).toThrow(
@@ -56,13 +56,16 @@ describe("innoSetupPlan", () => {
     expect(() => innoSetupPlan({ platform: "linux", toolchainEnv: null, winePrefix: "/w", innoLicense: "/l.txt", baseEnv: BASE })).toThrow(
       /^在 wine 里跑 ISCC 出安装程序要 mono、wine 的环境文件/,
     );
+  });
+
+  it.skipIf(process.platform === "win32")("Linux 计划从 bash 环境文件读取 wine 前缀，也允许显式覆盖", () => {
     const envSh = join(dir, "env.sh");
     writeFileSync(envSh, "export WINEPREFIX=/tc/wine\n");
     expect(innoSetupPlan({ platform: "linux", toolchainEnv: envSh, winePrefix: undefined, innoLicense: undefined, baseEnv: BASE })).toEqual({
       envSh,
-      license: "/tc/wine/drive_c/Inno7/license.txt",
+      license: join("/tc/wine", "drive_c", "Inno7", "license.txt"),
     });
-    expect(innoSetupPlan({ platform: "linux", toolchainEnv: envSh, winePrefix: "/w", innoLicense: undefined, baseEnv: BASE }).license).toBe("/w/drive_c/Inno7/license.txt");
+    expect(innoSetupPlan({ platform: "linux", toolchainEnv: envSh, winePrefix: "/w", innoLicense: undefined, baseEnv: BASE }).license).toBe(join("/w", "drive_c", "Inno7", "license.txt"));
   });
 });
 

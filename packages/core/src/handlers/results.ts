@@ -13,12 +13,13 @@ import {
   type EffectType,
 } from "@opendots/contracts";
 import { workflowCaptureResult } from "./workflow.ts";
+import { applyApprovalReview } from "./approval-review.ts";
 import { workflowTurnFinished, updateWorkflowOperation } from "./workflow-state.ts";
 import type { HandlerMap } from "../decide.ts";
 import type { Draft } from "../draft.ts";
 import { afterRequestSettled } from "./ingest.ts";
 import { onInfoRunResult } from "./info.ts";
-import { clip, deliver, deliverToAgentDot, hasLiveProcesses, noSandboxResults, noSandboxWhere, noSandboxWhereOfWorkspace, notify, setAgent } from "./helpers.ts";
+import { clip, deliver, deliverToAgentDot, hasLiveProcesses, noSandboxResults, noSandboxWhere, noSandboxWhereOfWorkspace, notify, reject, setAgent } from "./helpers.ts";
 import { advanceFinishing, continueStop, enterFinishing, finalizeStop } from "./lifecycle.ts";
 import { failCompaction } from "./compaction.ts";
 import { emptySystem, insertProject } from "./project.ts";
@@ -27,6 +28,7 @@ import { afterPrepare, beginInit, finishMerge, mergeChecksSkippedNoSandbox, retr
 import { runtimeEffectFailed } from "./runtime.ts";
 import { machineEffectFailed } from "./machine.ts";
 import { ROTATE_FAILED_PREFIX, noteDotHealthChange } from "./workorder-health.ts";
+import { escapeEnvelope } from "../envelope.ts";
 
 type H = Pick<HandlerMap, "effect.result">;
 
@@ -177,16 +179,26 @@ function followupResult(d: Draft, x: Ctx<"agent.followup_report">): void {
 
 function respondResult(d: Draft, x: Ctx<"agent.respond">): void {
   const r = d.get("requests", x.body.payload.requestId);
-  if (!r || r.status !== "answered") return;
-  if (x.outcome === "succeeded") {
+  // 原生适配器可能先发 resolved 事件，再完成 agent.respond 动作。
+  if (!r || (r.status !== "answered" && !(r.status === "resolved" && x.outcome === "succeeded" && r.answeredBy === "auto_review" && r.autoReview?.status === "denied"))) return;
+  if (x.outcome === "succeeded" && r.status === "answered") {
     d.put("requests", { ...r, status: "resolved", resolvedAt: d.now });
-  } else if (r.kind === "agent_question" && r.hasFullText) {
+  } else if (x.outcome !== "succeeded" && r.kind === "agent_question" && r.hasFullText) {
     // 没送到：提问保持 answered，下次开新一轮时附上（D-155）。
     d.put("requests", { ...r, responseCapability: "message" });
-  } else {
+  } else if (x.outcome !== "succeeded") {
     d.put("requests", { ...r, status: "expired", responseCapability: "not_resumable", notResumableReason: `回复没有送到：${failText(x)}`, resolvedAt: d.now });
   }
   if (r.agentId) afterRequestSettled(d, r.agentId);
+  // Codex/ACP 的原生拒绝没有理由字段；确认拒绝已送达且仍是同一会话后再反馈理由。
+  const a = r.agentId ? d.get("agents", r.agentId) : null;
+  if (x.outcome === "succeeded" && r.answeredBy === "auto_review" && r.autoReview?.status === "denied"
+    && !d.effects({ effectId: x.effectId, status: ["succeeded", "failed"] }).length
+    && a && (a.driver === "codex" || a.driver === "acp") && a.sessionLoaded && !a.interruptRequested
+    && a.generation === r.generation && a.currentTurnId === r.turnId && ["waiting", "running"].includes(a.status)) {
+    setAgent(d, a.id, { outbox: [...a.outbox, { id: d.newId("outbox"), from: "platform", mode: "steer", createdAt: d.now,
+      text: `【平台自动审核拒绝】\n请求：${escapeEnvelope(r.title)}（${r.id}）\n理由：${escapeEnvelope(r.autoReview.reason)}` }] });
+  }
 }
 
 function terminateResult(d: Draft, x: Ctx<"process.terminate">): void {
@@ -505,6 +517,8 @@ function memoryRepoResult(d: Draft, x: Ctx<"memory.commit"> | Ctx<"memory.repo.r
 // ---------- 其余 ----------
 
 const HANDLE: ResultHandlers = {
+  "approval.review": (d, x) => applyApprovalReview(d, x.body.payload.requestId, x.body.payload.requestHash, x.body.payload.policyHash,
+    x.outcome === "succeeded" ? x.result : x.result ? { ...x.result, verdict: { decision: "deny", reason: x.error ?? "审核已取消，拒绝本次请求" } } : null, x.error),
   "workflow.capture_artifact": (d, x) => workflowCaptureResult(d, x.body.payload, x.outcome === "succeeded" ? x.result?.artifact ?? null : null, x.error),
   "agent.start": (d, x) => sessionStarted(d, x, x.body.payload.generation, x.body.payload.agentId),
   "agent.ensure_session": (d, x) => sessionStarted(d, x, x.body.payload.generation, x.body.payload.agentId),
@@ -650,6 +664,7 @@ export const resultHandlers: H = {
       return;
     }
     const body = rec.body as EffectBody;
+    if (body.type === "approval.review" && cmd.actor !== "executor") reject("forbidden", "自动审核结果只能由平台动作执行器提交");
     let outcome = p.outcome;
     let result: unknown = null;
     let error = p.error;

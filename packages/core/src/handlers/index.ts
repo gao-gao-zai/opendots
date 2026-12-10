@@ -4,6 +4,7 @@ import type { HandlerMap } from "../decide.ts";
 import { workflowHandlers } from "./workflow.ts";
 import { skillsModelHandlers } from "./skills-models.ts";
 import { agentHandlers } from "./agent.ts";
+import { approvalReviewHandlers } from "./approval-review.ts";
 import { apiTokenHandlers } from "./api-token.ts";
 import { autostartHandlers } from "./autostart.ts";
 import { budgetHandlers } from "./budget.ts";
@@ -31,6 +32,7 @@ import { workOrderHandlers } from "./workorder.ts";
 import { workspaceHandlers } from "./workspace.ts";
 
 export const HANDLERS: HandlerMap = {
+  ...approvalReviewHandlers,
   ...skillsModelHandlers,
   ...workflowHandlers,
   ...projectHandlers,

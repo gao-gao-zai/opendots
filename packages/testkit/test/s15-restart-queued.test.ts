@@ -9,7 +9,7 @@ import { existsSync, readFileSync, readdirSync, watch, writeFileSync } from "nod
 import { dirname, join } from "node:path";
 import { afterEach, expect, test } from "vitest";
 import { isProcessBound, type Command, type CommandOutcome, type EffectType } from "@opendots/contracts";
-import { Scenario, allText, fauxAssistantMessage, git, type FakeAgentSession, type TurnScript } from "../src/index.ts";
+import { Scenario, allText, fauxAssistantMessage, git, scenarioProcessesAlive, type FakeAgentSession, type TurnScript } from "../src/index.ts";
 
 let s: Scenario | null = null;
 afterEach(async () => {
@@ -70,6 +70,7 @@ function alive(pid: number): boolean {
   } catch (e) {
     return (e as NodeJS.ErrnoException).code === "EPERM";
   }
+  if (process.platform !== "linux") return true;
   const stat = `/proc/${pid}/stat`;
   if (!existsSync(stat)) return false;
   try {
@@ -207,6 +208,8 @@ type Ctx = Record<string, unknown> & { releases?: (() => void)[]; abortEffects?:
 
 interface Row {
   name: string;
+  /** 通过 /proc 验证真实 Linux 沙箱进程树，不能用 Windows 命令替身代替。 */
+  linuxOnly?: boolean;
   /** 这个 Agent 在 Codex 里怎么做：按 #标签区分；phase 区分崩溃前、重启后。 */
   script?: (sess: FakeAgentSession, turn: { turnId: string; text: string; index: number }, tag: string, phase: Phase) => Promise<void> | void;
   setup(sc: Scenario): Promise<Ctx>;
@@ -350,6 +353,7 @@ const ROWS: Row[] = [
   },
   {
     name: "queued（等工作区初始化）× workspace.init 在跑（初始化命令还在沙箱里）：残留的初始化进程被清理，初始化重新跑，工作区就绪后 Agent 照常启动",
+    linuxOnly: true,
     script(sess, _turn, tag) {
       if (tag === "init") sess.message("开始了");
     },
@@ -398,7 +402,7 @@ async function expectRestingResumes(s2: Scenario, c: Ctx, status: "idle" | "comp
 }
 
 for (const row of ROWS) {
-  test(`场景 15：${row.name}`, async () => {
+  test.runIf(!row.linuxOnly || process.platform === "linux")(`场景 15：${row.name}`, async () => {
     let phase: Phase = "before";
     const tags = new Map<string, string>();
     const script: TurnScript = (sess, turn) => {
@@ -427,8 +431,9 @@ for (const row of ROWS) {
     await s2.settle();
 
     // 5.8 第 1 步：残留进程清理掉，记录改为已退出（重启清理）。
-    for (const p of leftovers) {
-      expect(alive(p.pid), `残留进程 ${p.pid}（${p.commandLine.slice(0, 80)}）应已结束`).toBe(false);
+    const leftoverAlive = await scenarioProcessesAlive(leftovers.map((p) => ({ processId: p.id, pid: p.pid, startedAtOs: p.startedAtOs, container: p.container })));
+    for (const [i, p] of leftovers.entries()) {
+      expect(leftoverAlive[i], `残留进程 ${p.pid}（${p.commandLine.slice(0, 80)}）应已结束`).toBe(false);
       expect(s2.get("processes", p.id)).toMatchObject({ status: "exited", terminateReason: "restart_cleanup" });
     }
     // 第 2 步：一次对账。
@@ -524,7 +529,7 @@ test("场景 15：正常关闭再启动（不是崩溃）：对账结果一样�
   await s2.settle();
 
   // 正常关闭时进程已经结束了（重启清理），对账时没有残留进程。
-  expect(alive(proc.pid)).toBe(false);
+  expect(await scenarioProcessesAlive([{ processId: proc.id, pid: proc.pid, startedAtOs: proc.startedAtOs, container: proc.container }])).toEqual([false]);
   expect(s2.get("processes", proc.id)).toMatchObject({ status: "exited", terminateReason: "restart_cleanup" });
   expect(s2.get("agents", a)).toMatchObject({ status: "interrupted", sessionLoaded: false });
   expect(s2.get("agentTurns", turnId).status).toBe("interrupted");

@@ -4,7 +4,7 @@
 import { z } from "zod";
 import * as E from "./enums.ts";
 import type { AgentCapabilities } from "./capabilities.ts";
-import { FileChange, ItemTool, type AgentRuntime } from "./entities.ts";
+import { FileChange, ItemTool, type AgentRuntime, type RuntimeSandboxStatus } from "./entities.ts";
 
 // ---------- 统一事件（4.3） ----------
 
@@ -44,6 +44,12 @@ export const DriverRequest = z.object({
   itemNativeId: z.string().nullable(),
   /** 能授予联网的权限请求（D-135），网页上标明。 */
   grantsNetwork: z.boolean().default(false),
+  /** 原生审核或平台硬限制已完成的决定；不是等待人工批准的请求。 */
+  nativeReview: z.object({
+    source: z.enum(["native_codex", "native_claude", "platform"]),
+    decision: z.enum(["allow_once", "deny"]),
+    reason: z.string().trim().min(1).max(2000),
+  }).optional(),
 });
 export type DriverRequest = z.infer<typeof DriverRequest>;
 
@@ -151,6 +157,8 @@ export interface DriverProbe {
   supportedLevels?: E.AgentPreset[];
   /** 能力（ACP 的由 initialize 推出，m4-spec 6.1）；不给用驱动的 capabilities。 */
   capabilities?: AgentCapabilities;
+  /** 内置轻量助手探测出的系统沙箱状态（D-358）。 */
+  sandbox?: RuntimeSandboxStatus | null;
 }
 
 export interface OpenSessionInput {
@@ -164,6 +172,8 @@ export interface OpenSessionInput {
   reasoningEffort: string | null;
   preset: E.AgentPreset;
   network: boolean;
+  /** 使用驱动自带的自动审核；不允许退回人工或绕过平台权限上限。 */
+  nativeAutoReview?: boolean;
   /** 给 Agent 执行的命令补上的环境变量（D-162、D-167）。 */
   env: Record<string, string>;
   /**
@@ -195,7 +205,7 @@ export type SteerResult = "steered" | "no_active_turn" | "not_steerable";
 
 /** 回复 live 请求：审批是一个决定（选项编号），提问是答案文本。 */
 export type RequestResponse =
-  | { kind: "decision"; optionId: string }
+  | { kind: "decision"; optionId: string; reason?: string }
   | { kind: "answer"; text: string; answers?: Record<string, string> };
 
 export interface AgentSession {
@@ -241,6 +251,7 @@ export interface DriverFactories {
   codex?: (processes: ProcessManager) => AgentDriver;
   claude?: (processes: ProcessManager, runtime: AgentRuntime) => AgentDriver;
   acp?: (processes: ProcessManager, runtime: AgentRuntime) => AgentDriver;
+  builtin?: (processes: ProcessManager, runtime: AgentRuntime) => AgentDriver;
 }
 
 // ---------- 进程管理器（4.5） ----------
@@ -283,6 +294,11 @@ export interface SpawnSpec {
    * 只是兜底：调用方照旧自己计时、记"超时"。本机进程不看它。不给就不限。
    */
   deadlineMs?: number;
+  /**
+   * 仅本机 POSIX（Linux bwrap --ro-bind-data 遮盖文件/socket，D-358）：从 startFd 开始额外挂 count 条立即可读 EOF 的空管道。
+   * Linux 包装器占用了 fd 3，因此 Linux 下 startFd 必须 >= 4；Windows 或远端不支持，传 count > 0 直接报错。
+   */
+  extraEmptyPipes?: { startFd: number; count: number };
 }
 
 export interface ManagedChild {

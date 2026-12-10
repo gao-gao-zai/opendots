@@ -19,13 +19,13 @@ afterEach(() => env.cleanup());
 
 /** 在仓库里埋好恶意的 hooks、fsmonitor、过滤器和合并驱动；它们一旦执行就在 pwn 目录里留下文件。 */
 function plantTraps(root: string): string {
-  const pwn = path.join(env.dir, "pwn");
+  const pwn = path.join(env.dir, "pwn").replaceAll("\\", "/");
   mkdirSync(pwn, { recursive: true });
   const script = (name: string) => {
     const p = path.join(env.dir, `${name}.sh`);
     write(env.dir, `${name}.sh`, `#!/bin/sh\ntouch '${pwn}/${name}'\ncat\n`);
     chmodSync(p, 0o755);
-    return p;
+    return p.replaceAll("\\", "/");
   };
   const hooks = ["pre-commit", "commit-msg", "prepare-commit-msg", "post-commit", "reference-transaction", "post-checkout", "post-merge", "post-index-change"];
   for (const h of hooks) {

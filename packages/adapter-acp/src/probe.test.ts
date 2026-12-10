@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 检测（m4-spec 7.2、4.8）：协议版本、能力、dsh 的版本和模型列表；临时目录用完删掉；不调模型。
+import { relative, sep } from "node:path";
 import { readdir } from "node:fs/promises";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createAcpDriver } from "./driver.ts";
@@ -35,7 +36,7 @@ describe("dsh 的检测（m4-spec 4.8）", () => {
     const [ver, run] = spawn.calls;
     expect(ver).toMatchObject({ command: "/opt/node", args: ["/data/acp/dsh/0.2.2-rc.1/node_modules/@deepseek-ai/dsh/lib/bin.js", "--version"] });
     expect(run!.args.slice(1, 4)).toEqual(["--profile", "acp", "--patch"]);
-    expect(run!.args[4]).toMatch(new RegExp(`^${dir}/acp-probe-[^/]+/home/opendots-patch\\.yml$`));
+    expect(relative(dir, run!.args[4]!).split(sep)).toEqual([expect.stringMatching(/^acp-probe-[^/\\]+$/), "home", "opendots-patch.yml"]);
     expect(run!.env).toMatchObject({
       DSH_PERMISSION_MODE: "read-only",
       DSH_TELEMETRY_DISABLED: "1",

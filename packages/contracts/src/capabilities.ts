@@ -54,3 +54,27 @@ export const CODEX_CAPABILITIES: AgentCapabilities = deepFreeze({
 export function codexCapabilities(): AgentCapabilities {
   return JSON.parse(JSON.stringify(CODEX_CAPABILITIES)) as AgentCapabilities;
 }
+
+/**
+ * 内置轻量助手（D-356～D-363，builtin-agent-spec 6.1）的能力声明。
+ * 电脑任务在本机验收通过前保持关闭（D-363）。
+ */
+export const BUILTIN_CAPABILITIES: AgentCapabilities = deepFreeze({
+  execution: { hostReadOnly: false, hostWorkspaceWrite: false, hostFullAccess: false },
+  turns: {
+    steering: "after_tools",
+    steeringMergesMessages: false,
+    interruptStopsCommands: true,
+    steerDuringCompaction: false,
+  },
+  sessions: { resumable: true, resumeKeepsConfig: true, pendingRequestsSurviveRestart: false },
+  context: { canCompact: false, compactAcceptsInstructions: false },
+  workspace: { agentCanCommit: false },
+  reports: { supportsMcp: false },
+  usage: { reportsContextUsage: "exact" },
+});
+
+/** BUILTIN_CAPABILITIES 的可变副本。 */
+export function builtinCapabilities(): AgentCapabilities {
+  return JSON.parse(JSON.stringify(BUILTIN_CAPABILITIES)) as AgentCapabilities;
+}

@@ -159,9 +159,25 @@ export interface Range<V> {
 }
 /**
  * 结构化的筛选条件：每个字段等于某个值，或者（给数组时）属于这组值之一，或者（给 Range 时）落在一段范围里。
- * 只用顶层的标量字段，这样 SQLite 实现可以翻译成列比较或 json_extract。
+ * 标量字段可以是顶层字段或对象内的路径，SQLite 翻译成列比较或 json_extract。
  */
-export type Where<T> = { [K in keyof T]?: T[K] extends Scalar ? T[K] | readonly T[K][] | Range<NonNullable<T[K]>> : never };
+type FieldPaths<T, Leaf, Depth extends readonly unknown[] = [1, 1, 1]> = Depth extends readonly [unknown, ...infer Rest]
+  ? {
+      [K in keyof T & string]-?: NonNullable<T[K]> extends Leaf
+        ? K
+        : NonNullable<T[K]> extends readonly unknown[]
+          ? never
+          : NonNullable<T[K]> extends object
+            ? `${K}.${FieldPaths<NonNullable<T[K]>, Leaf, Rest>}`
+            : never;
+    }[keyof T & string]
+  : never;
+type FieldValue<T, Path extends string> = Path extends `${infer Head}.${infer Tail}`
+  ? Head extends keyof T ? FieldValue<NonNullable<T[Head]>, Tail> : never
+  : Path extends keyof T ? T[Path] : never;
+
+/** 顶层标量或至多三层的对象标量路径；数组不能作为查询路径。 */
+export type Where<T> = { [K in FieldPaths<T, Scalar>]?: FieldValue<T, K> | readonly FieldValue<T, K>[] | Range<NonNullable<FieldValue<T, K>>> };
 
 export interface FindOptions<T> {
   /** 排序字段（顶层标量字段）。默认按主键。 */
@@ -170,29 +186,23 @@ export interface FindOptions<T> {
   limit?: number;
 }
 
-/** T 上值为数（或者可以为 null）的顶层字段。 */
-type NumericKey<T> = { [K in keyof T & string]-?: NonNullable<T[K]> extends number ? K : never }[keyof T & string];
 /**
- * 能求和的字段：顶层的数值字段（比如 DotTurn 的 costUsd），或者"对象字段.数值字段"这样的一层路径
- * （比如 InfoTask 的 usage.costUsd）。数组字段不算。
+ * 能求和的字段：至多三层的数值字段路径（比如 costUsd、usage.costUsd、autoReview.usage.costUsd）。数组字段不算。
  */
-export type SumField<T> =
-  | NumericKey<T>
-  | {
-      [K in keyof T & string]-?: NonNullable<T[K]> extends readonly unknown[]
-        ? never
-        : NonNullable<T[K]> extends object
-          ? `${K}.${NumericKey<NonNullable<T[K]>>}`
-          : never;
-    }[keyof T & string];
+export type SumField<T> = FieldPaths<T, number>;
 
-/** 实体上 path（"a" 或 "a.b"）处的数；不是有限的数（null、缺的、别的类型）时返回 null，求和时不计。 */
-export function numberAt(e: unknown, path: string): number | null {
-  let v: unknown = e;
+function valueAt(e: unknown, path: string): unknown {
+  let v = e;
   for (const k of path.split(".")) {
-    if (typeof v !== "object" || v === null) return null;
+    if (typeof v !== "object" || v === null) return undefined;
     v = (v as Record<string, unknown>)[k];
   }
+  return v;
+}
+
+/** 实体上 path 处的数；不是有限的数（null、缺的、别的类型）时返回 null，求和时不计。 */
+export function numberAt(e: unknown, path: string): number | null {
+  const v = valueAt(e, path);
   return typeof v === "number" && Number.isFinite(v) ? v : null;
 }
 
@@ -210,9 +220,9 @@ function inRange(have: unknown, r: Range<string | number | boolean>): boolean {
 }
 
 export function matches<T>(e: T, where: Where<T>): boolean {
-  for (const k in where) {
-    const want = where[k] as unknown;
-    const have = (e as Record<string, unknown>)[k];
+  for (const [k, want] of Object.entries(where)) {
+    if (want === undefined) continue;
+    const have = valueAt(e, k);
     if (Array.isArray(want)) {
       if (!want.includes(have)) return false;
     } else if (isRange(want)) {

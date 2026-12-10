@@ -166,7 +166,8 @@ describe("createCodexDotBrain", () => {
     expect(t.runs).toHaveLength(1);
     const catalog = join(t.dataDir, "dots", "codex-catalog", "0.170.0.json");
     expect(t.runs[0]).toMatchObject({ version: "0.170.0", model: null, modelCatalogJson: catalog, tmpRoot: join(t.dataDir, "tmp"), toolTimeoutSec: 120 });
-    expect((await stat(catalog)).mode & 0o777).toBe(0o600);
+    expect((await stat(catalog)).isFile()).toBe(true);
+    if (process.platform !== "win32") expect((await stat(catalog)).mode & 0o777).toBe(0o600);
     expect(JSON.parse(await readFile(catalog, "utf8"))).toEqual({ models: [{ slug: "gpt-5.5", shell_type: "disabled", experimental_supported_tools: [], supports_search_tool: false }] });
     const st = t.rt().status;
     expect(st).toMatchObject({ state: "ready", version: "0.170.0", models: ["gpt-5.5"], dotToolCheck: { version: "0.170.0", ok: true, configFingerprint: "sha256:new" } });

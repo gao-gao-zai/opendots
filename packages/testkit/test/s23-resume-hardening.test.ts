@@ -7,7 +7,7 @@ import { afterEach, expect, test } from "vitest";
 import { ENV_EXCLUDE, buildThreadResumeParams, buildThreadStartParams } from "@opendots/adapter-codex";
 import { AGENT_MCP_SERVER_NAME, type AgentEvent, type OpenSessionInput } from "@opendots/contracts";
 import { agentTmpDir } from "../../server/src/runtime/tmp.ts";
-import { ManualClock, Scenario, fauxAssistantMessage, fauxToolCall, type FakeAgentSession, type ScenarioOptions, type TurnScript } from "../src/index.ts";
+import { ManualClock, Scenario, fauxAssistantMessage, fauxToolCall, testHostEnv, type FakeAgentSession, type ScenarioOptions, type TurnScript } from "../src/index.ts";
 import { processTestHome } from "../src/test-home.ts";
 
 const MIN = 60_000;
@@ -17,10 +17,8 @@ const PROXY = "http://127.0.0.1:3128";
 
 /** 平台自己的环境里带着密钥和代理设置（D-134、D-162 第 4 点）。 */
 const HOST_ENV: Record<string, string> = {
-  PATH: process.env.PATH ?? "/usr/bin:/bin",
-  // 临时的主目录（不是开发机真的主目录），拒绝读取清单按它算
-  HOME: processTestHome(),
-  LANG: "C.UTF-8",
+  // 临时的主目录（Windows 同时给 USERPROFILE），拒绝读取清单按它算。
+  ...testHostEnv(processTestHome()),
   FOO_API_KEY: SECRET,
   GITHUB_TOKEN: GH_SECRET,
   OPENAI_API_KEY: SECRET,
@@ -117,7 +115,10 @@ function expectHardened(input: OpenSessionInput, sc: Scenario): void {
   expect(input.preset).toBe("workspace_write");
   expect(input.network).toBe(true);
   // 密钥过滤：只补代理设置，平台环境里的密钥一个都不带（D-134 第 1 点、D-162 第 4 点）
-  expect(input.env).toEqual({ HTTP_PROXY: PROXY, HTTPS_PROXY: PROXY, NO_PROXY: "localhost,127.0.0.1" });
+  expect(input.env).toEqual({
+    ...(process.platform === "win32" ? { PSExecutionPolicyPreference: "Bypass" } : {}),
+    HTTP_PROXY: PROXY, HTTPS_PROXY: PROXY, NO_PROXY: "localhost,127.0.0.1",
+  });
   expect(JSON.stringify(input)).not.toContain(SECRET);
   expect(JSON.stringify(input)).not.toContain(GH_SECRET);
   // 拒绝读取（D-134 第 3 点）：主密钥的新位置（数据目录外面）总是挡住；数据目录里的旧位置已经搬走、不存在，就不列进来
@@ -154,7 +155,7 @@ function expectResumeParamsHardened(input: OpenSessionInput): void {
     inherit: "core",
     ignore_default_excludes: false,
     exclude: [...ENV_EXCLUDE],
-    set: { ...input.env, TMPDIR: input.tmpDir },
+    set: { ...input.env, ...(input.tmpDir ? { TMPDIR: input.tmpDir } : {}) },
   });
   expect(config.mcp_servers).toEqual({
     [AGENT_MCP_SERVER_NAME]: { url: input.mcpServers[0]!.url, http_headers: { Authorization: `Bearer ${input.mcpServers[0]!.bearerToken}` }, default_tools_approval_mode: "approve" },
@@ -166,8 +167,11 @@ function expectResumeParamsHardened(input: OpenSessionInput): void {
   expect(config.permissions[name].extends).toBe(":workspace");
   expect(config.permissions[name].network).toEqual({ enabled: true });
   for (const path of input.denyRead) expect(config.permissions[name].filesystem[path]).toBe("deny");
-  // /tmp 只读（D-170）
-  expect(config.permissions[name].filesystem[":slash_tmp"]).toBe("read");
+  // Windows 不使用 POSIX 私有临时目录；各平台仍核对完整的线程权限配置。
+  if (process.platform === "win32") {
+    expect(input.tmpDir).toBeNull();
+    expect(config.permissions[name].filesystem[":slash_tmp"]).toBeUndefined();
+  } else expect(config.permissions[name].filesystem[":slash_tmp"]).toBe("read");
 }
 
 /** 去掉每代都会变的部分（令牌、代次、恢复编号，重启后还有 MCP 端口），剩下的应该和第一次开会话时一模一样。 */

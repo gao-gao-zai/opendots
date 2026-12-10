@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 场景 30（9.4）：停止一个待发列表里有消息的 Agent：消息不再发出，列进"Agent 已停止"的投递；
 // 被结束的检查不重试（4.5）。
-import { existsSync, readFileSync, watch, writeFileSync } from "node:fs";
+import { existsSync, watch, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect, test } from "vitest";
-import { Scenario, allText, fauxAssistantMessage, fauxToolCall, git, lastToolResult } from "../src/index.ts";
+import { Scenario, allText, fauxAssistantMessage, fauxToolCall, git, lastToolResult, scenarioProcessesAlive } from "../src/index.ts";
 
 let s: Scenario | null = null;
 afterEach(async () => {
@@ -75,21 +75,6 @@ function effectRows(sc: Scenario, type: string): { status: string; attempt_count
 /** 所有发给 Agent 的文字：每一轮的输入和每一次插话。 */
 function sentToAgent(sc: Scenario): string {
   return sc.codex.sessions.flatMap((x) => [...x.turns.map((t) => t.text), ...x.steers.map((t) => t.text)]).join("\n");
-}
-
-/** 进程还在不在：僵尸进程（已经结束、还没被回收）算不在。 */
-function alive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-  } catch {
-    return false;
-  }
-  try {
-    const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
-    return stat.slice(stat.lastIndexOf(")") + 2, stat.lastIndexOf(")") + 3) !== "Z";
-  } catch {
-    return false;
-  }
 }
 
 // ---------- 待发列表里有消息 ----------
@@ -168,7 +153,8 @@ test("场景 30：停止命令受理后、结束进程前崩溃重启：残留�
   await sc.tell("把构建目录清理一下");
   await sc.until("Agent 在跑", () => sc.find("agents")[0]?.status === "running");
   const agent = sc.one("agents");
-  const pid = sc.codex.session(agent.id)!.child.pid;
+  const proc = sc.one("processes", { agentId: agent.id, status: "running", pid: sc.codex.session(agent.id)!.child.pid });
+  const processRecord = { ...proc, processId: proc.id };
   await sc.run("user", { type: "agent.message.send", payload: { agentId: agent.id, text: "清理完再更新 CHANGELOG", mode: "queue", from: "user" } });
   await sc.settle();
 
@@ -179,14 +165,14 @@ test("场景 30：停止命令受理后、结束进程前崩溃重启：残留�
   expect(stopping.status).toBe("stopping");
   expect(stopping.outbox).toEqual([]);
   expect(stopping.stopping?.droppedMessages.map((m) => m.text)).toEqual(["清理完再更新 CHANGELOG"]);
-  expect(alive(pid)).toBe(true);
+  expect(await scenarioProcessesAlive([processRecord])).toEqual([true]);
 
   const s2 = await sc.restart({ crash: true });
   s = s2;
   await s2.until("Agent 已停止", () => s2.get("agents", agent.id).status === "stopped");
 
   // 残留的 app-server 进程被重启清理结束（D-138 第 4 点、D-151 第 4 点）；消息没有发出去，列进投递。
-  expect(alive(pid)).toBe(false);
+  expect(await scenarioProcessesAlive([processRecord])).toEqual([false]);
   expect(s2.codex.sessions).toEqual([]);
   const stopped = s2.one("deliveries", { kind: "agent_stopped", agentId: agent.id });
   expect(stopped.text).toContain("清理完再更新 CHANGELOG");
@@ -200,6 +186,7 @@ test("场景 30：停止命令受理后、结束进程前崩溃重启：残留�
 
 test("场景 30：停止正在跑项目检查的 Agent：检查记为 cancelled、不重试；收尾时存着的消息也列进投递", async () => {
   s = await Scenario.create({
+    mockWindowsCommands: true,
     script: async (sess) => {
       writeFileSync(join(sess.input.cwd, "CLEAN.md"), "清理说明\n");
       await sess.submitReport({ status: "done", summary: "写了清理说明", changes: "CLEAN.md" });
@@ -210,7 +197,9 @@ test("场景 30：停止正在跑项目检查的 Agent：检查记为 cancelled�
   scriptSpawn(sc, "check");
   await sc.tell("写一份清理说明");
   await sc.until("Agent 交了汇报", () => sc.find("agentTurns").length === 1 && sc.find("agentTurns")[0]!.report !== null);
-  await approveCheck(sc, "touch .od-check-started; sleep 128");
+  await approveCheck(sc, process.platform === "win32"
+    ? "New-Item -ItemType File -Path '.od-check-started' -Force | Out-Null; Start-Sleep -Seconds 128"
+    : "touch .od-check-started; sleep 128");
   await sc.settle();
 
   const agent = sc.one("agents");
@@ -221,6 +210,11 @@ test("场景 30：停止正在跑项目检查的 Agent：检查记为 cancelled�
   await waitFor(sc, () => sc.find("checkRuns", { kind: "check", agentId: agent.id, status: "running" }).length === 1);
   await waitFile(ws.path, ".od-check-started");
   expect(sc.get("agents", agent.id).status).toBe("finishing");
+  const checkRun = sc.one("checkRuns", { kind: "check", agentId: agent.id });
+  const checkProcs = () => sc.find("processes", { ownerKind: "check_run", ownerId: checkRun.id });
+  expect(checkProcs()).toHaveLength(1);
+  const checkRecords = checkProcs().map((p) => ({ ...p, processId: p.id }));
+  expect(await scenarioProcessesAlive(checkRecords)).toEqual([true]);
   // 检查之前那一次检查点提交已经做了（4.8 第 2 步）。
   expect(git(ws.path, "log", "-1", "--format=%B")).toContain(`OpenDots-Turn: ${turnId}`);
 
@@ -237,14 +231,14 @@ test("场景 30：停止正在跑项目检查的 Agent：检查记为 cancelled�
   const runs = effectRows(sc, "check_run.execute");
   expect(runs).toHaveLength(1);
   expect(runs[0]).toMatchObject({ status: "cancelled", attempt_count: 1, stop_requested: 1 });
-  const sandboxProcs = () => sc.find("processes", { agentId: agent.id }).filter((p) => p.commandLine.includes("sandbox"));
-  expect(sandboxProcs()).toHaveLength(1);
-  expect(sandboxProcs()[0]!.terminateReason).toBe("stop");
+  expect(checkProcs()).toHaveLength(1);
+  expect(checkProcs()[0]!.terminateReason).toBe("stop");
+  expect(await scenarioProcessesAlive(checkRecords)).toEqual([false]);
 
   // 时间过去很久（超过任何退避、超时和看门狗），也不会再跑一次检查，也不会把存着的消息发出去。
   await sc.advance(30 * 60_000);
   expect(effectRows(sc, "check_run.execute")).toHaveLength(1);
-  expect(sandboxProcs()).toHaveLength(1);
+  expect(checkProcs()).toHaveLength(1);
   expect(sc.find("checkRuns", { kind: "check" })).toHaveLength(1);
   expect(sess.turns).toHaveLength(1);
   expect(sentToAgent(sc)).not.toContain("CHANGELOG");
@@ -260,6 +254,7 @@ test("场景 30：停止正在跑项目检查的 Agent：检查记为 cancelled�
 
 test("场景 30：被结束的检查留下的新文件按检查产物排除，不进停止时的检查点提交（4.5 第 4 步）", async () => {
   s = await Scenario.create({
+    mockWindowsCommands: true,
     script: async (sess) => {
       writeFileSync(join(sess.input.cwd, "CLEAN.md"), "清理说明\n");
       await sess.submitReport({ status: "done", summary: "写了清理说明", changes: "CLEAN.md" });
@@ -269,7 +264,9 @@ test("场景 30：被结束的检查留下的新文件按检查产物排除，�
   scriptSpawn(sc, "artifact");
   await sc.tell("写一份清理说明");
   await sc.until("Agent 交了汇报", () => sc.find("agentTurns").length === 1 && sc.find("agentTurns")[0]!.report !== null);
-  await approveCheck(sc, "touch .od-check-started; sleep 129");
+  await approveCheck(sc, process.platform === "win32"
+    ? "New-Item -ItemType File -Path '.od-check-started' -Force | Out-Null; Start-Sleep -Seconds 129"
+    : "touch .od-check-started; sleep 129");
   await sc.settle();
 
   const agent = sc.one("agents");

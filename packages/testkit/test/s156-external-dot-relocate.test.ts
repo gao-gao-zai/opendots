@@ -8,7 +8,7 @@
 // 假的只有大脑（假 app-server、假 Claude runner：会话记录按工作目录存，见 m5-g2-helpers.ts 的 claudeTranscriptsByCwd）；
 // 数据目录服务、搬家、善后、驱动、运行时、/dot-mcp、核心都是真的。配置目录（指针、搬家记录）在场景根目录下。
 import { existsSync } from "node:fs";
-import { join } from "node:path";
+import { join, sep } from "node:path";
 import { afterEach, expect, test, vi } from "vitest";
 import { readPointer } from "../../server/src/runtime/data-dir/location.ts";
 import { readRecord } from "../../server/src/runtime/data-dir/records.ts";
@@ -94,7 +94,7 @@ test("156 Codex Dot 搬家 → 恢复同一个线程，cwd 是新的 work/，不
   expect(proc.spec.cwd).toBe(newWork);
   expect(proc.spec.env.TMPDIR).toBe(newTmp);
   // 恢复的参数里不再有旧数据目录的路径。
-  expect(JSON.stringify(resumes[0]!.params)).not.toContain(`${r.from}/`);
+  expect(JSON.stringify(resumes[0]!.params)).not.toContain(JSON.stringify(`${r.from}${sep}`).slice(1, -1));
   // 这一句进了恢复的线程。
   expect(h.turns.at(-1)!.threadId).toBe("thr-1");
   expect(h.turns.at(-1)!.text).toContain("搬完了，接着看");
@@ -168,7 +168,7 @@ test("156 Claude Dot 搬家 → 会话记录按旧工作目录存、找不到 �
   expect(s1.nativeThreadId).toBe(rs1.nativeThreadId);
   expect(rs1.params.cwd).toBe(newWork);
   expect(rs1.params.tmpDir).toBe(brainDir(r.to, dotId, "claude", "tmp"));
-  expect(rs1.params.configDir.startsWith(`${r.to}/`)).toBe(true);
+  expect(rs1.params.configDir).toBe(brainDir(r.to, dotId, "claude", "config"));
   // 搬家后开出来的会话都在新的 work/。
   expect(fake.dotSessions.slice(sessionsBefore).every((x) => x.params.cwd === newWork)).toBe(true);
 

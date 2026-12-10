@@ -39,6 +39,7 @@ export function secretReferences(d: Draft, names: readonly string[]): string[] {
   for (const m of s.info.mcpServers) hit(m.tokenSecret, `信息搜集的远程 MCP「${m.label}」`);
   for (const rt of d.find("agentRuntimes", {})) {
     hit(rt.modelApi?.secretName, `外部智能体条目「${rt.name}」`);
+    hit(rt.builtin?.model?.apiKeySecret, `轻量助手条目「${rt.name}」`);
     for (const [env, name] of Object.entries(rt.launch?.secretEnv ?? {})) hit(name, `外部智能体条目「${rt.name}」的环境变量 ${env}`);
   }
   for (const dot of d.find("dots", {})) hit(dot.model?.apiKeySecret, `Dot「${dot.name}」的模型`);
@@ -52,6 +53,8 @@ export function runtimeSecretNames(rt: AgentRuntime): string[] {
   const out: string[] = [];
   const api = rt.modelApi?.secretName;
   if (api && !(rt.kind === "claude" && rt.claude?.auth === "subscription")) out.push(api);
+  const builtinKey = rt.builtin?.model?.apiKeySecret;
+  if (builtinKey && !out.includes(builtinKey)) out.push(builtinKey);
   for (const n of Object.values(rt.launch?.secretEnv ?? {})) if (n && !out.includes(n)) out.push(n);
   return out;
 }

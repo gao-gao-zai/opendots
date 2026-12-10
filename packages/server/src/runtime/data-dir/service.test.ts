@@ -61,7 +61,7 @@ function makeApp(e: Env, dataDir: string, o: AppOpts = {}): OpenDots {
     dataDir,
     masterKeyFile: o.masterKeyFile ?? e.keyFor(dataDir),
     port: 0,
-    hostEnv: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: join(e.root, "home"), USERPROFILE: join(e.root, "home") },
+    hostEnv: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: join(e.root, "home"), USERPROFILE: e.root },
     logger: QUIET,
     watchdog: false,
     createDriver: () => ({}) as never,

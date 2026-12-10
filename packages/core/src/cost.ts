@@ -96,11 +96,20 @@ export function infoCostOf(view: Pick<StateView, "sum">, dotId: string, day: Day
   return view.sum("infoTasks", "usage.costUsd", { dotId, startedAt: { gte: day.from, lt: day.to } });
 }
 
-/** 一个 Dot 的花费拆开（m5-spec 6.4：网页上分开显示）：它自己的对话、它的信息搜集、它派出的有计量的 Agent。 */
+/** 一个 Dot 的花费拆开：它自己的对话、信息搜集、有计量的 Agent 和请求自动审核。 */
 export interface CostParts {
   self: number;
   info: number;
   agents: number;
+  review: number;
+}
+
+/** 审核独立计费，归请求的 Dot；未开始、未记录用量或单价未知的记录不算金额。 */
+export function reviewCostInRange(view: Pick<StateView, "sum">, range: DayRange, dotId?: string | null): number {
+  return view.sum("requests", "autoReview.usage.costUsd", {
+    ...(dotId === undefined ? {} : { dotId }),
+    "autoReview.startedAt": { gte: range.from, lt: range.to },
+  });
 }
 
 export interface CostOptions {
@@ -119,16 +128,17 @@ export function dotCostParts(view: CostView, dotId: string, range: DayRange, opt
   }
   const info = infoCostOf(view, dotId, range);
   const agents = view.sum("agentTurns", "spend.costUsd", { dotId, startedAt: { gte: range.from, lt: range.to } } as Where<AgentTurn>);
-  return { self, info, agents };
+  const review = reviewCostInRange(view, range, dotId);
+  return { self, info, agents, review };
 }
 
 /**
- * 一个 Dot 在 range 里花的钱（m5-spec 6.3）：那段时间开始的 Dot 轮次、信息搜集、它派出的 Agent 的轮次（按开始时的归属），
+ * 一个 Dot 在 range 里花的钱：那段时间开始的 Dot 轮次、信息搜集、Agent 轮次和请求审核，
  * 加上调用方另算的 extraUsd（在跑的那一轮还没记下的）。
  */
 export function dotCostInRange(view: CostView, dotId: string, range: DayRange, opts: CostOptions = {}): number {
   const p = dotCostParts(view, dotId, range, { skipTurnId: opts.skipTurnId ?? null });
-  return p.self + p.info + p.agents + (opts.extraUsd ?? 0);
+  return p.self + p.info + p.agents + p.review + (opts.extraUsd ?? 0);
 }
 
 /**
@@ -145,29 +155,31 @@ export function unownedAgentCost(view: Pick<StateView, "sum">, range: DayRange):
 }
 
 /**
- * 平台总的花费（m5-spec 6.3、6.4）：所有 Dot（各自的对话、信息搜集、Agent），加上不属于任何 Dot 的 Agent。
+ * 平台总的花费：所有 Dot（对话、信息搜集、Agent、请求审核），加上不属于任何 Dot 的 Agent 和请求审核。
  * 按 Dot 逐个走 (dot_id, started_at) 索引，不扫整张表。skipTurnId、extraUsd 同 dotCostInRange（只对那一轮所属的 Dot 生效）。
  */
 export function totalCostInRange(view: Pick<StateView, "sum" | "get" | "find">, range: DayRange, opts: CostOptions = {}): number {
-  let sum = unownedAgentCost(view, range) + (opts.extraUsd ?? 0);
+  let sum = unownedAgentCost(view, range) + reviewCostInRange(view, range, null) + (opts.extraUsd ?? 0);
   for (const dot of view.find("dots", {})) sum += dotCostInRange(view, dot.id, range, { skipTurnId: opts.skipTurnId ?? null });
   return sum;
 }
 
-/** 任务单的花费拆开（m5-spec 6.7）：Agent 轮次（按开始时的归属）、信息搜集，和两项的合计。网页的"已花 / 预算"照它显示（不变量 17）。 */
+/** 任务单的花费拆开：Agent 轮次、信息搜集、自动审核和合计，均按开始时的任务单归属。 */
 export interface WorkOrderCostParts {
   agents: number;
   info: number;
+  review: number;
   total: number;
 }
 
 export function workOrderCostParts(view: Pick<StateView, "sum">, workOrderId: string): WorkOrderCostParts {
   const agents = view.sum("agentTurns", "spend.costUsd", { workOrderId } as Where<AgentTurn>);
   const info = view.sum("infoTasks", "usage.costUsd", { workOrderId });
-  return { agents, info, total: agents + info };
+  const review = view.sum("requests", "autoReview.usage.costUsd", { "autoReview.workOrderId": workOrderId, "autoReview.startedAt": {} });
+  return { agents, info, review, total: agents + info + review };
 }
 
-/** 任务单的花费（m5-spec 6.7）：这个任务单下的 Agent 轮次（按开始时的归属）加信息搜集，不含 Dot 自己的对话。 */
+/** 任务单的花费：Agent 轮次、信息搜集和自动审核，不含 Dot 自己的对话。 */
 export function workOrderCost(view: Pick<StateView, "sum">, workOrderId: string): number {
   return workOrderCostParts(view, workOrderId).total;
 }
@@ -194,6 +206,7 @@ export function agentMetered(view: Pick<StateView, "get" | "find">, a: Pick<Agen
   if (!rt) return false;
   if (rt.kind === "claude") return rt.claude?.auth === "api_key";
   if (rt.kind === "acp") return rt.modelApi !== null;
+  if (rt.kind === "builtin") return true;
   return false;
 }
 
@@ -333,15 +346,16 @@ export function totalCapStatus(view: ListView, nowMs: number, opts: CapStatusOpt
 export const COST_SOURCES = ["measured", "proxy_estimate", "token_estimate", "agent_reported", "unmetered", "unknown_auth"] as const;
 export type CostSourceName = (typeof COST_SOURCES)[number];
 
-/** 每种来源的花费，按"它自己 / 信息搜集 / Agent"拆开。 */
+/** 每种来源的花费，按"它自己 / 信息搜集 / Agent / 自动审核"拆开。 */
 export type SourceCosts = Record<CostSourceName, CostParts>;
 
 /**
- * range 里按来源的花费。dotId 为字符串时只算这个 Dot，为 null 时只算不属于任何 Dot 的 Agent，不给时算全部。
- * 信息搜集是平台自己发请求、自己算的，记在 measured 下。和 dotCostInRange、totalCostInRange 算的是同一批行，只是按来源分开。
+ * range 里按来源的花费。dotId 为字符串时只算这个 Dot，为 null 时只算不属于任何 Dot 的 Agent 和审核，不给时算全部。
+ * 信息搜集、自动审核由平台自己发请求、自己计算，记在 measured 下。
  */
 export function costBySource(view: Pick<StateView, "sum" | "find">, range: DayRange, dotId?: string | null): SourceCosts {
-  const out = Object.fromEntries(COST_SOURCES.map((s) => [s, { self: 0, info: 0, agents: 0 }])) as SourceCosts;
+  const out = Object.fromEntries(COST_SOURCES.map((s) => [s, { self: 0, info: 0, agents: 0, review: 0 }])) as SourceCosts;
+  out.measured.review = reviewCostInRange(view, range, dotId);
   const when = { startedAt: { gte: range.from, lt: range.to } };
   const dotWhere = dotId === undefined ? {} : { dotId };
   if (dotId !== null) {
@@ -408,9 +422,17 @@ export function unpricedAgentTurns(view: Pick<StateView, "find">, range: DayRang
   const where = { startedAt: { gte: range.from, lt: range.to }, ...(dotId === undefined ? {} : { dotId }) } as Where<AgentTurn>;
   let n = 0;
   for (const t of view.find("agentTurns", where)) {
-    if (!t.spend || (t.spend.source !== "proxy_estimate" && t.spend.source !== "token_estimate")) continue;
+    if (!t.spend || (t.spend.source !== "measured" && t.spend.source !== "proxy_estimate" && t.spend.source !== "token_estimate")) continue;
     // 整轮没单价，或者这一轮里有的模型没单价（只算了有单价的部分）。
     if (t.spend.costUsd === null || (t.spend.unpricedModels?.length ?? 0) > 0) n++;
   }
   return n;
+}
+
+/** 已开始且有用量、但单价未知的审核次数；不混入 Agent 轮次。 */
+export function unpricedReviews(view: Pick<StateView, "find">, range: DayRange, dotId?: string | null): number {
+  return view.find("requests", {
+    ...(dotId === undefined ? {} : { dotId }),
+    "autoReview.startedAt": { gte: range.from, lt: range.to },
+  }).filter((request) => request.autoReview?.usage?.costUsd === null).length;
 }

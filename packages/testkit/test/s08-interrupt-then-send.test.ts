@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+// Windows 编排覆盖显式使用无隔离假命令 runner；真实沙箱隔离由专用场景验证。
 // 场景 8（9.4，D-154 第 3 点）："打断后发送"：标为"应要求中断"，不投"Agent 异常"；
 // 等这一轮的命令真正结束（4.8 第 1 步），再开新一轮把消息发出去。
 import { writeFileSync } from "node:fs";
@@ -58,9 +59,9 @@ function errorDeliveries(sc: Scenario, agentId: string) {
 }
 
 test("场景 8：打断后发送，不投 Agent 异常，等还在跑的命令结束后才开新一轮", async () => {
-  s = await Scenario.create();
+  s = await Scenario.create({ mockWindowsCommands: true });
   const sc = s;
-  await approveCheck(sc, "true");
+  await approveCheck(sc, process.platform === "win32" ? "exit 0" : "true");
   const { agentId, sess } = await spawnInWorktree(sc);
   const firstTurnId = sc.get("agents", agentId).currentTurnId!;
 
@@ -120,7 +121,7 @@ test("场景 8：打断后发送，不投 Agent 异常，等还在跑的命令�
 });
 
 test("场景 8：打断后命令一直不结束，等满 2 分钟后结束进程树，恢复会话再开新一轮，仍不投异常", async () => {
-  s = await Scenario.create();
+  s = await Scenario.create({ mockWindowsCommands: true });
   const sc = s;
   const { agentId, sess } = await spawnInWorktree(sc);
   sess.command("pnpm test --watch", "in_progress");
@@ -155,7 +156,7 @@ test("场景 8：打断后命令一直不结束，等满 2 分钟后结束进程
 });
 
 test("场景 8：等审批时打断后发送，马上中断（不用等审批），审批过期，这一轮结束后开新一轮", async () => {
-  s = await Scenario.create();
+  s = await Scenario.create({ mockWindowsCommands: true });
   const sc = s;
   const { agentId, sess } = await spawnInWorktree(sc);
   const { id: reqId } = sess.request({ kind: "agent_approval", title: "运行 pnpm test", body: "pnpm test" });
@@ -179,9 +180,9 @@ test("场景 8：等审批时打断后发送，马上中断（不用等审批）
 });
 
 test("场景 8：这一轮交过汇报后被打断后发送：照样投汇报并注明被中断、没跑检查，再开新一轮", async () => {
-  s = await Scenario.create();
+  s = await Scenario.create({ mockWindowsCommands: true });
   const sc = s;
-  await approveCheck(sc, "true");
+  await approveCheck(sc, process.platform === "win32" ? "exit 0" : "true");
   const { agentId, sess } = await spawnInWorktree(sc);
   await sess.submitReport({ summary: "修好了两个测试", status: "partial" });
   await sc.settle();

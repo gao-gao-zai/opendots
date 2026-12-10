@@ -4,6 +4,7 @@
 // 没有搜索来源时只提供抓取；外发的搜索词和网址记进日志；超过 2000 字的 web 问题被拒；
 // 清除泄露后，info/ 下的日志和网页、dot_mails、info_tasks 的 payload 里都没有泄露值（4.3、4.5、4.7、7.7）。
 // 不调用任何真实模型，不联网：搜索是 FakeSearchSource，网页由 127.0.0.1 上的服务器提供，主机名走假解析。
+import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { Scenario, allText, envelopeItems, hit, htmlPage, infoToolNames } from "../src/index.ts";
 import { call, filesContaining, filesUnder, pair, systemPromptOf, tableRows, toolExchanges } from "./helpers/g4-info.ts";
@@ -193,11 +194,11 @@ describe("场景 53：信息搜集（联网）", () => {
     expect(sent.mailId).toBeTruthy();
     await sc.settle();
 
-    const infoRoot = `${sc.dataDir}/info`;
+    const infoRoot = join(sc.dataDir, "info");
     const rowsWithLeak = (table: string) => tableRows(sc, table).filter((row) => JSON.stringify(row).includes(LEAK));
     // 清除之前：都含有泄露值。
-    expect(filesContaining(infoRoot, LEAK).map((f) => f.slice(infoRoot.length))).toEqual(
-      expect.arrayContaining([`/${r.infoTaskId}/log.jsonl`, `/${r.infoTaskId}/pages/1.md`, `/${r.infoTaskId}/result.md`]),
+    expect(filesContaining(infoRoot, LEAK)).toEqual(
+      expect.arrayContaining([join(infoRoot, r.infoTaskId, "log.jsonl"), join(infoRoot, r.infoTaskId, "pages", "1.md"), join(infoRoot, r.infoTaskId, "result.md")]),
     );
     expect(rowsWithLeak("dot_mails")).toHaveLength(1);
     expect(rowsWithLeak("info_tasks")).toHaveLength(1);
@@ -210,8 +211,8 @@ describe("场景 53：信息搜集（联网）", () => {
     await sc.settle();
 
     // 清除之后：info/ 下的日志、网页、结果，dot_mails、info_tasks 都没有了；文件还在（原地改写）。
-    expect(filesUnder(`${infoRoot}/${r.infoTaskId}`).map((f) => f.slice(infoRoot.length))).toEqual(
-      expect.arrayContaining([`/${r.infoTaskId}/log.jsonl`, `/${r.infoTaskId}/pages/1.md`, `/${r.infoTaskId}/result.md`]),
+    expect(filesUnder(join(infoRoot, r.infoTaskId))).toEqual(
+      expect.arrayContaining([join(infoRoot, r.infoTaskId, "log.jsonl"), join(infoRoot, r.infoTaskId, "pages", "1.md"), join(infoRoot, r.infoTaskId, "result.md")]),
     );
     expect(filesContaining(infoRoot, LEAK)).toEqual([]);
     expect(rowsWithLeak("dot_mails")).toEqual([]);

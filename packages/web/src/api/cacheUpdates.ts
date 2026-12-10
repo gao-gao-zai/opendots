@@ -168,7 +168,11 @@ export function planCacheOps(event: StoredEvent): CacheOp[] {
       return [{ op: "paged", key: qk.agentItems(item.agentId), idField: "id", orderField: "ordinal", entity: item }];
     }
     case "request.updated":
-      return [{ op: "list", name: "requests", idField: "id", entity: body.payload }];
+      return [
+        { op: "list", name: "requests", idField: "id", entity: body.payload },
+        ...(body.payload.autoReview?.startedAt ? costOps() : []),
+        ...(body.payload.autoReview?.startedAt && body.payload.autoReview.workOrderId ? [{ op: "invalidate" as const, key: qk.workOrder(body.payload.autoReview.workOrderId) }] : []),
+      ];
     case "notification.updated":
       return [{ op: "list", name: "notifications", idField: "id", entity: body.payload }];
     case "check_run.updated":

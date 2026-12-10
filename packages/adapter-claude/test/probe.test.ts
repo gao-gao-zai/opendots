@@ -6,6 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { CLAUDE_RUNNER_ENTRY } from "@opendots/claude-runner/entry";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { writeFakeCli } from "../../claude-runner/test/fake-cli.ts";
 import { createClaudeDriver } from "../src/driver.ts";
 import type { ClaudeDriverDeps } from "../src/launch.ts";
 import { defaultProbeSpawn, probeClaudeRuntime } from "../src/probe.ts";
@@ -235,8 +236,8 @@ export function query({ prompt, options }) {
 describe("真的 runner 进程", () => {
   it("node main.ts --sdk <假 SDK>：initialize 读到三个版本，probe 不推消息、给假密钥，做完自己退出", async () => {
     fs.writeFileSync(sdkEntry, FAKE_SDK);
-    const claude = path.join(dir, "sdk", "node_modules", "@anthropic-ai", `claude-agent-sdk-linux-${process.arch}`, "claude");
-    fs.writeFileSync(claude, "#!/bin/sh\necho '2.1.326 (Claude Code)'\n", { mode: 0o755 });
+    const claude = path.join(dir, "sdk", "node_modules", "@anthropic-ai", `claude-agent-sdk-${process.platform}-${process.arch}`, process.platform === "win32" ? "claude.exe" : "claude");
+    writeFakeCli(claude);
     const o = await probeClaudeRuntime({
       processes: new FakeProcesses(),
       runtime: runtime(),

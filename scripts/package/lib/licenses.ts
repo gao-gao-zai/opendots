@@ -177,7 +177,7 @@ export function renderNotices(input: NoticesInput): string {
     "OpenDots Copyright (C) 2026 gao-gao-zai",
     "",
     "OpenDots 整体按 GPL-3.0-or-later 发布，全文见同目录的 COPYING。",
-    "OpenDots.exe、odjob.exe 和 app/ 下的 server.mjs、info-worker.mjs、opendots-mcp.mjs、remote-helper.mjs（传到 SSH 服务器上的助手）里我们自己的代码是 GPL-3.0-or-later；",
+    "OpenDots.exe、odjob.exe 和 app/ 下的 server.mjs、info-worker.mjs、opendots-mcp.mjs、remote-helper.mjs（传到 SSH 服务器上的助手）、builtin-toolhost.mjs（轻量助手工具宿主）里我们自己的代码是 GPL-3.0-or-later；",
     "app/claude-runner.mjs 只含 claude-runner 自己的代码（MIT，见同目录的 claude-runner.LICENSE）。",
     `附带的 Node.js ${input.nodeVersion} 是官方原版，它的许可证（含 OpenSSL、ICU、V8、npm 等）在安装目录的 ${input.nodeLicensePath}，全文也附在本文件最后一节。`,
     "Claude Agent SDK 不在包里：第一次启用 Claude 时由附带的 npm 装到数据目录，按它自己的条款使用。",

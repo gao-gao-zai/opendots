@@ -83,6 +83,7 @@ export interface EffectRegistryDeps {
   memory?: MemoryRepoWriter;
   /** 工作流权威产物入库前同样清除当前秘密和临时令牌。 */
   redactText?: (text: string) => string;
+  approvalReview?: EffectHandlers["approval.review"];
 }
 
 function need<T>(v: T | null | undefined, what: string): T {
@@ -172,6 +173,7 @@ export function createEffectHandlers(deps: EffectRegistryDeps): EffectHandlers {
   };
 
   return {
+    "approval.review": deps.approvalReview ?? (async () => ({ verdict: { decision: "deny", reason: "未接入独立审核器，拒绝本次请求" }, usage: null })),
     ...deps.supervisor.handlers(),
     ...dotEffectHandlers(deps.dots),
     "workflow.capture_artifact": async (e) => ({ artifact: await captureWorkflowArtifact({ store, paths, now: () => e.createdAt,

@@ -6,7 +6,7 @@ import { isRange, type FindOptions, type Where } from "@opendots/core";
 import type { SqlValue } from "../db/database.ts";
 import { sqlValue, type TableSpec } from "./tables.ts";
 
-const FIELD_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
+const FIELD_RE = /^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*$/;
 
 export function fieldExpr(spec: TableSpec, field: string): string {
   const col = spec.fields[field];

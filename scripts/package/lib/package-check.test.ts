@@ -26,7 +26,7 @@ function goodLayout(): string[] {
   return [
     "OpenDots.exe",
     "app/",
-    ...["server", "info-worker", "claude-runner", "opendots-mcp", "remote-helper"].flatMap((e) => [`app/${e}.mjs`, `app/${e}.mjs.map`]),
+    ...["server", "info-worker", "claude-runner", "opendots-mcp", "remote-helper", "builtin-toolhost"].flatMap((e) => [`app/${e}.mjs`, `app/${e}.mjs.map`]),
     "app/build.json",
     "app/claude-runner.LICENSE",
     "app/migrations/",
@@ -70,6 +70,7 @@ describe("目录结构（2.1、2.2）", () => {
     ["没有 odjob.exe", (e: string[]) => e.filter((x) => x !== "odjob.exe"), /顶层缺 odjob\.exe/],
     ["少了一个 .map", (e: string[]) => e.filter((x) => x !== "app/info-worker.mjs.map"), /app\/ 缺 app\/info-worker\.mjs\.map/],
     ["没带服务器上的助手（m7-spec 21 B1）", (e: string[]) => e.filter((x) => x !== "app/remote-helper.mjs"), /app\/ 缺 app\/remote-helper\.mjs$/m],
+    ["没带轻量助手宿主", (e: string[]) => e.filter((x) => x !== "app/builtin-toolhost.mjs"), /app\/ 缺 app\/builtin-toolhost\.mjs$/m],
     ["app/ 里多了 node_modules", (e: string[]) => [...e, "app/node_modules/"], /app\/ 多了 app\/node_modules\//],
     ["少一个迁移", (e: string[]) => e.filter((x) => x !== "app/migrations/0002_more.sql"), /缺 app\/migrations\/0002_more\.sql/],
     ["多一个迁移", (e: string[]) => [...e, "app/migrations/0003_extra.sql"], /多了 app\/migrations\/0003_extra\.sql/],
