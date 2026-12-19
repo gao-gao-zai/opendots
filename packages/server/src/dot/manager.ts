@@ -77,7 +77,7 @@ export class DotRuntimeManager {
    */
   async start(): Promise<void> {
     if (!this.unsubscribe) this.unsubscribe = this.deps.feed.subscribe((e) => this.onEvent(e));
-    const dots = this.deps.store.find("dots", {});
+    const dots = this.deps.store.find("dots", {}).filter((d) => !d.archivedAt);
     for (const d of dots) this.noteRole(d);
     await Promise.all(dots.map((d) => this.reconcileDot(d.id)));
     this.noteQueuedInfoCost();
@@ -95,7 +95,7 @@ export class DotRuntimeManager {
    */
   async rotate(dotId: string, oldSessionId: string | null): Promise<void> {
     const dot = this.deps.store.get("dots", dotId);
-    if (!dot) return;
+    if (!dot || dot.archivedAt) return;
     if (this.stopped) throw new Error("DotRuntime 已经停止");
     const target: Owner = dot.brain.kind === "api" ? "api" : "external";
     await this.release(dotId, target === "api" ? "external" : "api");
@@ -117,7 +117,7 @@ export class DotRuntimeManager {
    */
   async compact(dotId: string, compactionId: string, signal?: AbortSignal): Promise<void> {
     const dot = this.deps.store.get("dots", dotId);
-    if (!dot) return;
+    if (!dot || dot.archivedAt) return;
     if (this.stopped) throw new Error("DotRuntime 已经停止");
     const c = this.deps.store.get("dotCompactions", compactionId);
     const session = c ? this.deps.store.get("dotSessions", c.sessionId) : null;
@@ -148,12 +148,16 @@ export class DotRuntimeManager {
   private async reconcileDot(dotId: string): Promise<void> {
     if (this.stopped) return;
     const owner = this.ownerOfId(dotId);
+    if (owner === null) {
+      await Promise.all([this.release(dotId, "api"), this.release(dotId, "external")]);
+      return;
+    }
     if (owner === "external") {
       await this.release(dotId, "api");
       await this.external?.reconcile(dotId);
       return;
     }
-    if (owner === "api") void this.release(dotId, "external");
+    void this.release(dotId, "external");
     await this.runtime(dotId)?.reconcile();
   }
 
@@ -171,7 +175,7 @@ export class DotRuntimeManager {
 
   private ownerOfId(dotId: string): Owner | null {
     const dot = this.deps.store.get("dots", dotId);
-    if (!dot) return null;
+    if (!dot || dot.archivedAt) return null;
     const session = dot.currentSessionId ? this.deps.store.get("dotSessions", dot.currentSessionId) : null;
     return ownerOf(dot, session);
   }

@@ -358,7 +358,7 @@ export function buildSessionContent(view: StateView, dot: Dot, opts: { nonce: st
           const p = view.get("projects", id);
           return p ? [p] : [];
         });
-  const otherDots = view.find("dots", {}, { orderBy: "createdAt" }).filter((d) => d.id !== dot.id);
+  const otherDots = view.find("dots", {}, { orderBy: "createdAt" }).filter((d) => !d.archivedAt && d.id !== dot.id);
   // 完整状态板放在系统提示词的最后一节，快照存进新会话，是这个会话的第一份基线（m2-spec 3.3）。第一个会话也放。
   const board = buildBoard(view, dot, localTimeWithOffset(opts.nowMs));
   const profile = view.get("userProfile", PROFILE_SCOPE) ?? emptyUserProfile();
@@ -450,7 +450,7 @@ export function buildExternalSessionContent(view: StateView, dot: Dot, opts: { n
           const p = view.get("projects", id);
           return p ? [p] : [];
         });
-  const otherDots = view.find("dots", {}, { orderBy: "createdAt" }).filter((d) => d.id !== dot.id);
+  const otherDots = view.find("dots", {}, { orderBy: "createdAt" }).filter((d) => !d.archivedAt && d.id !== dot.id);
   const tools = dotToolJsonSchemas(role).map((t) => ({ name: t.name, description: t.description, parameters: t.parameters }));
   const skillSnapshot = opts.skillSnapshot ? structuredClone([...opts.skillSnapshot]) : snapshotSkills(view, dot);
   const systemPrompt = buildExternalSystemPrompt({ dot, projects, otherDots, settings, nonce: opts.nonce, skillSnapshot, skillReadRefs: opts.skillReadRefs }, opts.kind, tools);

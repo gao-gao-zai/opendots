@@ -23,6 +23,7 @@ export function hourlyLimitHit<T extends { createdAt: string }>(d: Draft, latest
  * 还没有会话的按新会话算。返回拒绝理由，null 表示可以。
  */
 export function oldSessionProblem(d: Draft, dot: Dot): string | null {
+  if (dot.archivedAt) return `「${clip(dot.name, 60)}」已归档`;
   if (!dot.currentSessionId) return null;
   const s = d.get("dotSessions", dot.currentSessionId);
   if (!s || s.toolsetVersion >= DOT_WORK_MIN_TOOLSET) return null;

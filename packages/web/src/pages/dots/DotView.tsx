@@ -16,7 +16,7 @@ import { Menu } from "../../components/Menu.tsx";
 import type { MenuEntry } from "../../components/Menu.tsx";
 import { ErrorBox, Loading } from "../../components/ui.tsx";
 import { dotRole } from "../../i18n/zh.ts";
-import { links } from "../../lib/router.ts";
+import { links, navigate } from "../../lib/router.ts";
 import { useStickToBottom } from "../../lib/useStickToBottom.ts";
 import { BrainCard } from "./BrainCard.tsx";
 import { ChiefSidePanel } from "./ChiefSidePanel.tsx";
@@ -283,6 +283,24 @@ export function DotView({ dotId, sessionId }: { dotId: string; sessionId: string
     return (
       <ConversationLayout title={<TopbarTitle>{dot.error ? "Dot" : "…"}</TopbarTitle>}>
         {dot.error ? <ErrorBox error={dot.error} /> : <Loading />}
+      </ConversationLayout>
+    );
+  }
+  if (dot.data.archivedAt) {
+    const history = [...(sessions.data?.items ?? [])].sort((a, b) => b.startedAt.localeCompare(a.startedAt));
+    const current = sessionId ? history.find((s) => s.id === sessionId) : history[0];
+    return (
+      <ConversationLayout
+        title={<TopbarTitle>{dot.data.name} · 已归档（只读）</TopbarTitle>}
+        actions={
+          <select aria-label="历史会话" value={current?.id ?? ""} onChange={(e) => navigate(links.dot(dotId, e.target.value))}>
+            {history.map((s) => <option key={s.id} value={s.id}>{friendlyTime(s.startedAt)} 开始</option>)}
+          </select>
+        }
+      >
+        {sessions.isPending ? <Loading /> : sessions.error ? <ErrorBox error={sessions.error} /> : current ? (
+          <DotConversation key={current.id} dotId={dotId} sessionId={current.id} nonce={current.nonce} showPending={false} session={current} />
+        ) : <div className="cv-empty">没有找到历史会话。</div>}
       </ConversationLayout>
     );
   }

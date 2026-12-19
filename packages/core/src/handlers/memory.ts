@@ -262,6 +262,7 @@ function writeProfile(d: Draft, cmd: Command, w: Writer, x: { body: string; reas
   d.result = { rev: profile.rev, writeId };
   if (x.confirm) return profile;
   for (const dot of d.find("dots", {}, { orderBy: "createdAt" })) {
+    if (dot.archivedAt) continue;
     // 总 Dot 自己改的不给它投新的（它刚写过，知道内容），但它手上还没送出去的旧版照样作废：
     // 否则下一批里还有"第 N-1 版取代系统提示词里那一版"，把它刚改的又盖回去（6.3 只送最新的一版）。
     if (w.dot && dot.id === w.dot.id) dropOldProfileDeliveries(d, dot.id, profile.rev);

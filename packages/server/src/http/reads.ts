@@ -249,7 +249,8 @@ export function registerReadRoutes(app: Hono, deps: HttpAppDeps): void {
 
   // ---- Dot ----
   get("/dots", async (c) => {
-    const rows = store.find("dots", filterFrom(c, DOTS_QUERY) as Where<Dot>);
+    const archived = c.req.query("archived") === "true";
+    const rows = store.find("dots", filterFrom(c, DOTS_QUERY) as Where<Dot>).filter((d) => !!d.archivedAt === archived);
     const settings = store.settings();
     const lookup = deps.contextWindowOf ?? ((d: Dot) => builtinContextWindow(apiModelOf(d), settings));
     // 查不到窗口不影响列表：当成不知道窗口（触发点就是 warnAbsoluteTokens）
@@ -272,7 +273,7 @@ export function registerReadRoutes(app: Hono, deps: HttpAppDeps): void {
             contextWindow: window,
           };
         }
-        const contextWindow = await windowOf(d);
+        const contextWindow = d.archivedAt ? null : await windowOf(d);
         return {
           ...d,
           compacting: d.compacting ?? false,
@@ -531,7 +532,7 @@ export function registerReadRoutes(app: Hono, deps: HttpAppDeps): void {
 
   /** 层级图（m2-spec 8.1、8.2）：你 → 总 Dot → 专业 Dot → Agent，另有一枝没有 Dot 的 Agent。 */
   function hierarchy(): DotHierarchy {
-    const dots = byCreated(store.find("dots", {}));
+    const dots = byCreated(store.find("dots", {}).filter((d) => !d.archivedAt));
     const openOrders = byCreated(store.find("workOrders", { status: OPEN_WORK_ORDER }));
     const agents = byCreated(store.find("agents", { status: NOT_ARCHIVED }));
     const agentNode = (a: Agent): HierarchyAgent => ({

@@ -262,6 +262,7 @@ export const CommandBody = z.discriminatedUnion("type", [
     }),
   ),
   /** 里程碑 5（m5-spec 6.6）：overCap 是放行，这个周期里不再按这种上限挡。 */
+  cmd("dot.archive", z.object({ dotId: S, confirm: z.literal(true) })),
   cmd("dot.resume", z.object({ dotId: S, overCap: z.enum(["daily", "monthly"]).optional() })),
   cmd("dot.retry", z.object({ dotId: S })),
   cmd("dot.session.start_new", z.object({ dotId: S })),

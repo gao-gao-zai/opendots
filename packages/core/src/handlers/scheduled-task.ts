@@ -227,7 +227,7 @@ export function scheduleDueFired(d: Draft, p: WatchdogPayload): void {
   }
   d.emit({ type: "watchdog.fired", payload: { rule: p.rule, objectId: p.objectId, version: p.version, repeat: p.repeat } });
   const dot = d.get("dots", t.dotId);
-  if (!dot) {
+  if (!dot || dot.archivedAt) {
     // Dot 不在了：任务跟着撤掉（7.3 最后一条）。
     d.put("scheduledTasks", { ...t, status: "deleted", nextRunAt: null, seq: t.seq + 1, updatedAt: d.now });
     return;
@@ -288,8 +288,7 @@ export function scheduleDueFired(d: Draft, p: WatchdogPayload): void {
 }
 
 /**
- * Dot 没了（m5-spec 7.3）：它的定时任务都转 deleted，待批的申请撤销。现在没有删除 Dot 的命令（dot.delete），
- * 没有调用点；以后加删除 Dot 时在那里调它。
+ * Dot 归档（m5-spec 7.3）：它的定时任务都转 deleted，待批的申请撤销。
  */
 export function onDotDeleted(d: Draft, dotId: string): void {
   for (const t of d.find("scheduledTasks", { dotId, status: ["active", "paused", "ended"] })) {

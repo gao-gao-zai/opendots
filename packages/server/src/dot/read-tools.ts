@@ -260,7 +260,7 @@ function legacySession(ctx: ReadToolContext, dot: Dot): boolean {
 }
 
 function specialistDots(ctx: ReadToolContext): Dot[] {
-  return ctx.store.find("dots", {}, { orderBy: "createdAt" }).filter((d) => roleOf(d) === "specialist");
+  return ctx.store.find("dots", {}, { orderBy: "createdAt" }).filter((d) => !d.archivedAt && roleOf(d) === "specialist");
 }
 
 function dotStatusText(d: Dot): string {
@@ -472,7 +472,7 @@ function infoLines(ctx: ReadToolContext): string[] {
 function otherDotLines(ctx: ReadToolContext): string[] {
   const others = ctx.store
     .find("dots", {}, { orderBy: "createdAt" })
-    .filter((d) => d.id !== ctx.dot.id)
+    .filter((d) => !d.archivedAt && d.id !== ctx.dot.id)
     .sort((a, b) => Number(roleOf(b) === "chief") - Number(roleOf(a) === "chief"));
   if (others.length === 0) return ["没有。"];
   return others.map((d) => {

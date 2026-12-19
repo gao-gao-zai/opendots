@@ -42,7 +42,7 @@ export function secretReferences(d: Draft, names: readonly string[]): string[] {
     hit(rt.builtin?.model?.apiKeySecret, `轻量助手条目「${rt.name}」`);
     for (const [env, name] of Object.entries(rt.launch?.secretEnv ?? {})) hit(name, `外部智能体条目「${rt.name}」的环境变量 ${env}`);
   }
-  for (const dot of d.find("dots", {})) hit(dot.model?.apiKeySecret, `Dot「${dot.name}」的模型`);
+  for (const dot of d.find("dots", {})) if (!dot.archivedAt) hit(dot.model?.apiKeySecret, `Dot「${dot.name}」的模型`);
   return out;
 }
 

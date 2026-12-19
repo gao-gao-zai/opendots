@@ -131,7 +131,7 @@ function budgetPeriodFires(view: WatchdogView, input: WatchdogInput, fire: (f: W
   const version = budgetPeriodVersion(input.nowMs);
   const settings = input.settings;
   const bv = budgetView(view, settings);
-  const dots = view.find("dots", {});
+  const dots = view.find("dots", {}).filter((d) => !d.archivedAt);
   let rollover = false;
   for (const dot of dots) {
     if (staleOverride(dot, input.nowMs) || (settings.budget.autoResume && budgetPauseStale(dot, input.nowMs))) rollover = true;

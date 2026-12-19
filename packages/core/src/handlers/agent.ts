@@ -871,6 +871,7 @@ export const agentHandlers: H = {
 
   "agent.reopen"(d, cmd) {
     const a = must(d, "agents", cmd.body.payload.agentId, "Agent");
+    if (a.dotId) must(d, "dots", a.dotId, "Dot");
     if (a.hostEnvironment?.state === "cleaning") reject("conflict", "工作文件还在清理，请完成后再重新打开");
     if (a.status !== "archived" && !(a.executionKind === "host" && ["cleaned", "missing"].includes(a.hostEnvironment?.state ?? "") && ["idle", "completed", "interrupted", "failed", "stopped", "queued"].includes(a.status))) reject("invalid_state", "只有已归档或工作环境已清理/丢失的 Agent 可以重新打开");
     if (d.find("processes", { agentId: a.id, status: "running" }).length > 0) reject("conflict", "Agent 还有存活进程，不能重新打开");

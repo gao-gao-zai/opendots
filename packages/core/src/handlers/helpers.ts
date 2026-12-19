@@ -40,6 +40,8 @@ export function notImplemented(what: string): never {
 export function must<C extends Collection>(d: Draft, c: C, id: string, what: string = c): Entities[C] {
   const e = d.get(c, id);
   if (!e) reject("not_found", `${what} ${id} 不存在`);
+  // 命令不能再操作归档的 Dot。原始读取仍保留它，历史查询和平台总花费都需要。
+  if (c === "dots" && (e as Dot).archivedAt) reject("invalid_state", `Dot ${id} 已归档`);
   return e;
 }
 
@@ -205,18 +207,19 @@ export interface DeliverInput {
 export function deliver(d: Draft, x: DeliverInput): Delivery {
   // 没有 Dot 的 Agent（m2-spec 6.2）要在调用点分流；漏掉的话 deliveries.dot_id NOT NULL 会让整条命令的事务失败。
   if (!x.dotId) throw new Error(`内部错误：${x.kind} 投递没有 dotId`);
+  const archived = d.get("dots", x.dotId)?.archivedAt;
   const dl: Delivery = {
     id: d.newId("delivery"),
     dotId: x.dotId,
     sessionId: null,
-    status: x.held ? "held" : "pending",
+    status: archived ? "dropped" : x.held ? "held" : "pending",
     kind: x.kind,
     source: x.source,
     ...(x.source === "user" ? { userInputSource: d.viaClient ? "client" as const : "user" as const } : {}),
     attrs: x.attrs ?? {},
     text: x.text,
     agentId: x.agentId ?? null,
-    droppedReason: null,
+    droppedReason: archived ? "Dot 已归档" : null,
     createdAt: d.now,
     deliveredAt: null,
   };

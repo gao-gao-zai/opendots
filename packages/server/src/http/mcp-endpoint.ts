@@ -128,7 +128,7 @@ function pageLimit(v: number | undefined, def: number, max: number): number {
 
 function overview(ctx: ToolCtx): CallToolResult {
   const s = ctx.deps.store;
-  const dots = s.find("dots", {}, { orderBy: "createdAt" });
+  const dots = s.find("dots", {}, { orderBy: "createdAt" }).filter((d) => !d.archivedAt);
   const agents = s.find("agents", {});
   const running = agents.filter((a) => (AGENT_HOLDS_SLOT as readonly string[]).includes(a.status)).length;
   const queued = agents.filter((a) => a.status === "queued").length;
