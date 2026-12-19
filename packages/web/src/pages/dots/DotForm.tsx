@@ -19,7 +19,7 @@ import { useRuntimeUserInstructions, useRuntimes } from "../../api/runtimes.ts";
 import { useSkillPackages } from "../../api/skills.ts";
 import { ConfirmDialog } from "../../components/Dialog.tsx";
 import { FieldRow, FormRows, NumberInput, NumberRow, PickRow, SelectRow, SwitchRow, TextAreaRow, TextRow } from "../../components/fields.tsx";
-import { ButtonLink } from "../../components/Button.tsx";
+import { ResponsibilityFields, TemplatePicker, clearProfileDraft } from "./ResponsibilityFields.tsx";
 import { Section } from "../../components/Layout.tsx";
 import { ErrorBox } from "../../components/ui.tsx";
 import { DOT_NAME_MAX_CHARS } from "../../lib/dotName.ts";
@@ -347,13 +347,20 @@ export function DotForm({
 
   const create = useCommand(() => commands.dotCreate(dotCreateBody(form)), {
     invalidate: () => [qk.dots(), qk.requests({ status: "pending" })],
-    onSuccess: (res) => onDone?.(createdDotId(res.result)),
+    onSuccess: (res) => {
+      if (!chief && !params?.proposal) clearProfileDraft();
+      onDone?.(createdDotId(res.result));
+    },
   });
   const update = useCommand(
     (body: NonNullable<ReturnType<typeof dotUpdateBody>>) => commands.dotUpdate(dot?.id ?? "", body),
     {
       invalidate: () => (dot ? [qk.dots(), qk.dot(dot.id)] : []),
-      onSuccess: () => {
+      onSuccess: (_res, submitted) => {
+        if (submitted.responsibility) {
+          const next = { ...submitted.responsibility, version: submitted.responsibility.version + 1 };
+          setForm((f) => ({ ...f, responsibility: next }));
+        }
         setSavedAt(Date.now());
         setConfirmBrain(false);
         onDone?.(dot?.id ?? null);
@@ -403,11 +410,9 @@ export function DotForm({
       }}
     >
       {chief && !dot && <ChiefNotes dailyCostUsd={settings.data?.runaway.dailyCostUsd} />}
-      {!dot && !chief && !params?.template && !params?.proposal && (
-        <div className="notice info">查询电脑信息或处理日常文件，可以从只读的电脑助手开始。<ButtonLink href={links.newDot({ template: "computer-assistant" })}>使用电脑助手模板</ButtonLink></div>
-      )}
-      {!dot && params?.template === "computer-assistant" && !chief && (
-        <div className="notice info">已预填电脑助手模板：无项目、允许电脑任务、权限上限只读。{form.brainKind === "codex" ? "已选用 Codex 大脑，模型留空沿用现有默认设置；你仍可改选，提交后才会创建 Dot。" : "配置大脑后提交，才会创建 Dot。"}</div>
+      {!dot && !chief && !params?.proposal && <TemplatePicker form={form} change={updateForm} />}
+      {!dot && form.responsibility.template === "computer" && !chief && (
+        <div className="notice info">电脑任务须另行开启，建议选择只读上限。{form.brainKind === "codex" ? "已选用 Codex 大脑，模型留空沿用现有默认设置；你仍可改选，提交后才会创建 Dot。" : "配置大脑后提交，才会创建 Dot。"}</div>
       )}
       {proposal.state === "applied" && (
         <div className="notice info">
@@ -439,6 +444,9 @@ export function DotForm({
             value={form.charter}
             onChange={(v) => set("charter", v)}
           />
+          {!chief && <ResponsibilityFields form={form} change={(v) => set("responsibility", v)}
+            projectName={(id) => (projects.data?.items.find((p) => p.id === id)?.name ?? "未登记") + " · " + id}
+            machineName={(id) => onMachineOf(machineNames, id) + " · " + id} />}
         </FormRows>
       </Section>
       <BrainSection
