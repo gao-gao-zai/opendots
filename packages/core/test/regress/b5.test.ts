@@ -18,7 +18,6 @@ test("B8: agent.start success processed after the unexpected exit marks a failed
     const ens = s.pending("agent.ensure_session");
     if (sends.length) s.fail(sends[0]!, "Agent 进程不在", { failureKind: "no_session", message: "Agent 进程不在" });
     else if (ens.length) s.succeed(ens[0]!, { nativeThreadId: "thr", processId: "p2" });
-    const b = s.get("agents", agentId);
   }
   expect(a.sessionLoaded).toBe(false);
 });

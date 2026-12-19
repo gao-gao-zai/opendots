@@ -66,14 +66,14 @@ export class DotLimitTimers {
       this.arm(d);
       keep.add(d.id);
     }
-    for (const id of [...this.armed.keys()]) if (!keep.has(id)) this.disarm(id);
+    for (const id of Array.from(this.armed.keys())) if (!keep.has(id)) this.disarm(id);
   }
 
   stop(): void {
     this.stopped = true;
     this.unsubscribe?.();
     this.unsubscribe = null;
-    for (const id of [...this.armed.keys()]) this.disarm(id);
+    for (const id of Array.from(this.armed.keys())) this.disarm(id);
   }
 
   /** 挂着的定时器（测试、诊断用）。 */

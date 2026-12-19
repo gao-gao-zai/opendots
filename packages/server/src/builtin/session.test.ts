@@ -374,7 +374,7 @@ describe("内置轻量助手 P0-C 模型循环与受管工具宿主", () => {
     const outputs: OutputDelta[] = [];
     session.onEvent((ev) => {
       events.push(ev);
-      for (const fn of [...listeners]) fn(ev);
+      for (const fn of Array.from(listeners)) fn(ev);
     });
     session.onOutput((d) => outputs.push(d));
 
@@ -447,7 +447,7 @@ describe("内置轻量助手 P0-C 模型循环与受管工具宿主", () => {
     const listeners2: ((ev: AgentEvent) => void)[] = [];
     resumed.onEvent((ev) => {
       events2.push(ev);
-      for (const fn of [...listeners2]) fn(ev);
+      for (const fn of Array.from(listeners2)) fn(ev);
     });
     await resumed.startTurn({ turnId: "trn_2", text: "接着做下一步" });
     const term2 = await waitForEvent(events2, listeners2, "turn.terminal", (e) => e.turnId === "trn_2");
@@ -486,7 +486,7 @@ describe("内置轻量助手 P0-C 模型循环与受管工具宿主", () => {
     const listeners: ((ev: AgentEvent) => void)[] = [];
     session.onEvent((ev) => {
       events.push(ev);
-      for (const fn of [...listeners]) fn(ev);
+      for (const fn of Array.from(listeners)) fn(ev);
     });
 
     await session.startTurn({ turnId: "trn_ap", text: "跑两条命令" });
@@ -578,7 +578,7 @@ describe("内置轻量助手 P0-C 模型循环与受管工具宿主", () => {
     const listeners: ((ev: AgentEvent) => void)[] = [];
     session.onEvent((ev) => {
       events.push(ev);
-      for (const fn of [...listeners]) fn(ev);
+      for (const fn of Array.from(listeners)) fn(ev);
     });
 
     await session.startTurn({ turnId: "trn_ro", text: "查看平台状态" });
@@ -627,7 +627,7 @@ describe("内置轻量助手 P0-C 模型循环与受管工具宿主", () => {
     const ls1: ((ev: AgentEvent) => void)[] = [];
     s1.onEvent((e) => {
       ev1.push(e);
-      for (const fn of [...ls1]) fn(e);
+      for (const fn of Array.from(ls1)) fn(e);
     });
     await s1.startTurn({ turnId: "trn_req_lim", text: "列目录" });
     const t1 = await waitForEvent(ev1, ls1, "turn.terminal", (e) => e.turnId === "trn_req_lim");
@@ -664,7 +664,7 @@ describe("内置轻量助手 P0-C 模型循环与受管工具宿主", () => {
     const ls2: ((ev: AgentEvent) => void)[] = [];
     s2.onEvent((e) => {
       ev2.push(e);
-      for (const fn of [...ls2]) fn(e);
+      for (const fn of Array.from(ls2)) fn(e);
     });
     await s2.startTurn({ turnId: "trn_dur_lim", text: "慢慢做" });
     await gate.entered;
@@ -720,7 +720,7 @@ describe("内置轻量助手 P0-C 模型循环与受管工具宿主", () => {
     const ls3: ((ev: AgentEvent) => void)[] = [];
     s3.onEvent((e) => {
       ev3.push(e);
-      for (const fn of [...ls3]) fn(e);
+      for (const fn of Array.from(ls3)) fn(e);
     });
     await s3.startTurn({ turnId: "trn_ctx_lim", text: "读东西" });
     const t3 = await waitForEvent(ev3, ls3, "turn.terminal", (e) => e.turnId === "trn_ctx_lim");
@@ -785,7 +785,7 @@ describe("内置轻量助手 P0-C 模型循环与受管工具宿主", () => {
     const ls: ((ev: AgentEvent) => void)[] = [];
     session.onEvent((e) => {
       evs.push(e);
-      for (const fn of [...ls]) fn(e);
+      for (const fn of Array.from(ls)) fn(e);
     });
 
     expect(await session.steer({ turnId: "trn_none", text: "hi" })).toBe("no_active_turn");

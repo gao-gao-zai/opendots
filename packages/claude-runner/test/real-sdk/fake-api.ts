@@ -192,7 +192,7 @@ export async function startFakeApi(opts: { director?: Director; port?: number; a
         kind: classify(body),
       };
       requests.push(rec);
-      for (const w of [...waiters]) {
+      for (const w of Array.from(waiters)) {
         if (!w.pred(rec)) continue;
         waiters.splice(waiters.indexOf(w), 1);
         w.resolve(rec);

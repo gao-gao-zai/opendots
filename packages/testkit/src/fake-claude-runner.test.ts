@@ -115,7 +115,7 @@ function watch(s: AgentSession) {
   const waiters: { pred: (e: AgentEvent) => boolean; resolve: (e: AgentEvent) => void }[] = [];
   s.onEvent((e) => {
     events.push(e);
-    for (const w of [...waiters]) {
+    for (const w of Array.from(waiters)) {
       if (!w.pred(e)) continue;
       waiters.splice(waiters.indexOf(w), 1);
       w.resolve(e);
@@ -300,7 +300,7 @@ function watchDot(s: DotBrainSession) {
   const waiters: { pred: (e: DotBrainEvent) => boolean; n: number; resolve: (e: DotBrainEvent) => void }[] = [];
   s.onEvent((e) => {
     events.push(e);
-    for (const w of [...waiters]) {
+    for (const w of Array.from(waiters)) {
       if (events.filter(w.pred).length < w.n) continue;
       waiters.splice(waiters.indexOf(w), 1);
       w.resolve(e);

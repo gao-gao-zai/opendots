@@ -794,7 +794,7 @@ export class AntigravitySession implements AgentSession {
   }
 
   private expireWhere(pred: (lr: LiveRequest) => boolean): void {
-    for (const [id, lr] of [...this.live]) {
+    for (const [id, lr] of Array.from(this.live)) {
       if (!pred(lr)) continue;
       this.live.delete(id);
       this.wire.answer(lr.key, { outcome: { outcome: "cancelled" } });
@@ -849,7 +849,7 @@ export class AntigravitySession implements AgentSession {
     this.cancelTimer = undefined;
     this.cancelling = false;
     this.closeText();
-    for (const id of [...this.openTools]) {
+    for (const id of Array.from(this.openTools)) {
       const t = this.tools.get(id);
       this.openTools.delete(id);
       if (t) this.emitTool(t, o.status === "completed" ? "completed" : "failed");

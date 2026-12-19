@@ -84,7 +84,7 @@ export function directedScript(onOther?: Script): Script {
   return (req, srv) => {
     const inp = inputOf(req.body);
     const last = inp[inp.length - 1];
-    if (last && /_output$/.test(String(last.type))) return text(`done: ${itemText(last).slice(0, 2000)}`);
+    if (last && String(last.type).endsWith("_output")) return text(`done: ${itemText(last).slice(0, 2000)}`);
     const t = lastUserText(req.body);
     let m = /\[\[CALL ([^/\s]+)\/(\S+) (\{.*?\})\]\]/s.exec(t);
     if (m) return { kind: "ok", items: [{ type: "function_call", namespace: m[1]!, name: m[2]!, arguments: m[3]! }] } satisfies Reply;

@@ -444,7 +444,8 @@ function usageLimit(): Entry[] {
       params: {
         error: { message: "Reconnecting... 1/5", codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: null } }, additionalDetails: null, misalignment: null },
         willRetry: true,
-        ...{ threadId: THREAD, turnId: T2 },
+        threadId: THREAD,
+        turnId: T2,
       },
     }),
     inn({ method: "error", params: { error: limitErr, willRetry: false, threadId: THREAD, turnId: T2 } }),

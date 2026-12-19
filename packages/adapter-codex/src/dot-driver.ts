@@ -769,7 +769,7 @@ export class CodexDotSession implements DotBrainSession {
       this.backlog.push(e);
       return;
     }
-    for (const l of [...this.listeners]) this.call(l, e);
+    for (const l of Array.from(this.listeners)) this.call(l, e);
   }
 
   private emitItem(item: DotBrainItem): void {

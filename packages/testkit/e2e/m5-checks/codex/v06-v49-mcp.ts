@@ -64,7 +64,7 @@ async function probeThread(env: CheckEnv, params: Record<string, unknown>, call?
   const sr0 = s.serverRequests.length;
   const prompt = call ? `[[CALL ${call.ns}/${call.tool} ${JSON.stringify(call.args ?? { msg: "probe" })}]]` : "hello";
   const t = await s.runTurn(threadId, prompt, {}, 120_000);
-  const reqs = env.fake.requests.slice(n0).filter((r) => r.method === "POST" && /\/responses$/.test(r.path));
+  const reqs = env.fake.requests.slice(n0).filter((r) => r.method === "POST" && r.path.endsWith("/responses"));
   const first = reqs[0];
   const tools = first ? flatToolNames(first.body) : [];
   const items = completedItemsOf(t.notes);

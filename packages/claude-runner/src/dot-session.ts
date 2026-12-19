@@ -628,6 +628,6 @@ export class DotRunnerSession {
   }
 
   private finishHooks(): void {
-    for (const h of [...this.hooks.values()]) h.finish(RESEED_FALLBACK_TEXT);
+    for (const h of Array.from(this.hooks.values())) h.finish(RESEED_FALLBACK_TEXT);
   }
 }

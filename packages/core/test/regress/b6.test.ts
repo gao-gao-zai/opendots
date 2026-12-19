@@ -17,6 +17,5 @@ test("B10: reconcile clears a queued(send) agent's outbox but leaves it queued -
   expect(qa.pendingIntent).toBe("send");
   s.run("startup", { type: "runtime.reconcile", payload: { startedAt: s.now } });
   const after = s.get("agents", a.agentId);
-  const starts = [...s.pending("agent.ensure_session"), ...s.pending("agent.start"), ...s.pending("agent.send")].filter((e) => (e.body.payload as any).agentId === a.agentId);
   expect(after.status).not.toBe("starting");
 });

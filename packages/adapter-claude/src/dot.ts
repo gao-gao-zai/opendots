@@ -538,7 +538,7 @@ export class ClaudeDotSession implements DotBrainSession {
       this.backlog.push(e);
       return;
     }
-    for (const l of [...this.listeners]) this.call(l, e);
+    for (const l of Array.from(this.listeners)) this.call(l, e);
   }
 
   /** 排进事件处理的队列。队列本身从不失败（deliver 等方法要 await 它）。 */

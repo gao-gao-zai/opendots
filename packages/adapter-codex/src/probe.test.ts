@@ -119,7 +119,7 @@ function manualTimers() {
     },
     pending,
     fireAll() {
-      for (const [id, fn] of [...pending]) {
+      for (const [id, fn] of Array.from(pending)) {
         pending.delete(id);
         fn();
       }

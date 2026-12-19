@@ -809,8 +809,8 @@ describe("一次性摘要", () => {
       expect(JSON.stringify(spec.env)).not.toContain("SECRET");
     }
     // Claude 进程那边照样拿到
-    expect((x.r.requests("session.open")[0]?.params as { env: unknown }).env).toEqual(env);
-    expect((x.p.runners[1]!.requests("oneshot.run")[0]?.params as { env: unknown }).env).toEqual(env);
+    expect((x.r.requests("session.open")[0]!.params as { env: unknown }).env).toEqual(env);
+    expect((x.p.runners[1]!.requests("oneshot.run")[0]!.params as { env: unknown }).env).toEqual(env);
   });
 
   it("一次性摘要的 init 里有工具 → 不发提示词，抛错", async () => {

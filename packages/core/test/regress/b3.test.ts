@@ -14,7 +14,7 @@ test("B5: answering a message-capability question while the agent is stopping re
   expect(s.get("agents", agentId).status).toBe("completed");
   s.run("user", { type: "agent.stop", payload: { agentId, by: "user" } });
   expect(s.get("agents", agentId).status).toBe("stopping");
-  const r = s.try("dot", { type: "request.respond", payload: { requestId: "req:codex:q:1:1", by: "dot", text: "SQLite" } });
+  s.try("dot", { type: "request.respond", payload: { requestId: "req:codex:q:1:1", by: "dot", text: "SQLite" } });
   s.run("process", { type: "process.exited", payload: { processId: "prc_x", exitCode: null, terminateReason: "stop" } });
   const after = s.get("agents", agentId);
   expect(after.status).toBe("stopped");

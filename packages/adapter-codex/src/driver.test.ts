@@ -180,7 +180,7 @@ function delayTimers() {
       clearTimeout: ((id: number) => void pending.delete(id)) as unknown as typeof clearTimeout,
     },
     fire(ms: number) {
-      for (const [id, t] of [...pending]) {
+      for (const [id, t] of Array.from(pending)) {
         if (t.ms !== ms) continue;
         pending.delete(id);
         t.fn();

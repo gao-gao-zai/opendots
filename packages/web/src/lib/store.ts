@@ -15,7 +15,7 @@ export function createStore<T>(initial: T): Store<T> {
   const set = (next: T) => {
     if (Object.is(next, value)) return;
     value = next;
-    for (const l of [...listeners]) l();
+    for (const l of Array.from(listeners)) l();
   };
   return {
     get: () => value,

@@ -92,7 +92,7 @@ class Sse {
   }
 
   private check(): void {
-    for (const w of [...this.waiters]) {
+    for (const w of Array.from(this.waiters)) {
       if (w.pred(this.frames)) {
         this.waiters.splice(this.waiters.indexOf(w), 1);
         w.resolve();

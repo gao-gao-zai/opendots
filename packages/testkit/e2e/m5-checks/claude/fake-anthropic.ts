@@ -206,7 +206,7 @@ export async function startFakeAnthropic(opts: { director?: Director } = {}): Pr
       const isCount = p === "/v1/messages/count_tokens";
       const rec: FakeRequest = { n: requests.length, t: Date.now(), method: req.method ?? "", url, path: p, headers, body, kind: isCount ? "count_tokens" : classify(body) };
       requests.push(rec);
-      for (const w of [...waiters]) {
+      for (const w of Array.from(waiters)) {
         if (!w.pred(rec)) continue;
         waiters.splice(waiters.indexOf(w), 1);
         w.resolve(rec);
@@ -227,7 +227,7 @@ export async function startFakeAnthropic(opts: { director?: Director } = {}): Pr
         if (!res.writableEnded) rec.clientClosed = true;
       });
       if (plan.httpError) {
-        res.writeHead(plan.httpError.status, { "content-type": "application/json", "request-id": `req_fake_${rec.n}`, ...(plan.httpError.headers ?? {}) });
+        res.writeHead(plan.httpError.status, { "content-type": "application/json", "request-id": `req_fake_${rec.n}`, ...plan.httpError.headers });
         res.end(JSON.stringify({ type: "error", error: plan.httpError.error }));
         return;
       }
@@ -244,7 +244,7 @@ export async function startFakeAnthropic(opts: { director?: Director } = {}): Pr
       }
       const id = `msg_fake_${++msgCounter}`;
       const model = body?.model ?? "fake-model";
-      const usage: Usage = { ...DEFAULT_USAGE, ...(plan.usage ?? {}) };
+      const usage: Usage = { ...DEFAULT_USAGE, ...plan.usage };
       const stopReason = plan.stop_reason ?? "end_turn";
       if (!body?.stream) {
         res.writeHead(200, { "content-type": "application/json" });

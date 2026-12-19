@@ -200,7 +200,7 @@ async function startCheckResponses(expected: readonly string[]): Promise<CheckRe
       const chunks: Buffer[] = [];
       for await (const c of req) chunks.push(c as Buffer);
       const path = (req.url ?? "/").split("?")[0]!;
-      if (!(req.method === "POST" && /\/responses$/.test(path))) {
+      if (!(req.method === "POST" && path.endsWith("/responses"))) {
         res.writeHead(404, { "content-type": "application/json" });
         res.end(JSON.stringify({ error: { message: `no route ${req.method} ${path}` } }));
         return;
@@ -475,7 +475,7 @@ export async function runCodexDotToolCheck(o: CodexDotCheckOptions): Promise<Dot
     conn = new JsonRpcConnection(child, {
       onNotification: (n) => {
         notes.push(n);
-        for (const w of [...noteWaiters]) {
+        for (const w of Array.from(noteWaiters)) {
           if (w.pred(n)) {
             noteWaiters.splice(noteWaiters.indexOf(w), 1);
             w.resolve(n);

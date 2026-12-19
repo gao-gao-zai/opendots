@@ -111,7 +111,7 @@ export class AcpWire {
     if (this.partial.trim() !== "") this.onLine(this.partial);
     this.partial = "";
     this.ended = true;
-    for (const [key] of [...this.answers]) this.answer(key, CANCELLED);
+    for (const [key] of Array.from(this.answers)) this.answer(key, CANCELLED);
     this.answers.clear();
     try {
       this.controller?.close();

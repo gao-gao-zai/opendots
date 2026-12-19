@@ -578,7 +578,7 @@ export class FakeClaudeSession {
 
   /** 挂着的请求转为过期（SDK 的 signal 中止了）。 */
   expireRequests(): void {
-    for (const [id, w] of [...this.pending]) {
+    for (const [id, w] of Array.from(this.pending)) {
       this.pending.delete(id);
       this.event({ type: "request.updated", turnId: w.turnId, request: { ...w.request, status: "expired" } });
     }
@@ -622,7 +622,7 @@ export class FakeClaudeSession {
   endTurn(status: "completed" | "interrupted" | "failed" = "completed", failure: { kind: "usage_limit" | "context" | "other"; message: string } | null = null): void {
     const turnId = this.activeTurnId;
     if (!turnId) return;
-    for (const [id, w] of [...this.pending]) {
+    for (const [id, w] of Array.from(this.pending)) {
       if (w.turnId !== turnId) continue;
       this.pending.delete(id);
       this.event({ type: "request.updated", turnId, request: { ...w.request, status: "expired" } });
@@ -948,7 +948,7 @@ export class FakeClaudeDotSession {
 
   /** 等着的钩子全回兜底的一句（模拟核心 10 秒内没回答）。 */
   expireHooks(): void {
-    for (const h of [...this.hooks.values()]) h(RESEED_FALLBACK_TEXT);
+    for (const h of Array.from(this.hooks.values())) h(RESEED_FALLBACK_TEXT);
   }
 
   /** CLI 中途又发了 init（每一段轮次开头）：照真的 runner 核对，不过就结束这一轮、报 check.failed、退出（m5-spec 4.4）。 */
@@ -1242,7 +1242,7 @@ export class FakeClaudeRunner {
 
   /** 等所有轮次脚本跑完（场景测试的 settle 用）。 */
   async idle(): Promise<void> {
-    while (this.running.size > 0) await Promise.all([...this.running]);
+    while (this.running.size > 0) await Promise.all(this.running);
   }
 
   session(agentId: string): FakeClaudeSession | null {

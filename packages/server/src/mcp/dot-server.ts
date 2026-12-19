@@ -100,12 +100,12 @@ export class DotMcpServer {
 
   /** 吊销这个 Dot 的全部凭据，关掉它们的 MCP 会话。 */
   revoke(dotId: string): void {
-    for (const c of [...this.#credentials.values()]) if (c.binding.dotId === dotId) this.#revokeCredential(c);
+    for (const c of Array.from(this.#credentials.values())) if (c.binding.dotId === dotId) this.#revokeCredential(c);
   }
 
   /** OpenDots 关闭：全部吊销。 */
   revokeAll(): void {
-    for (const c of [...this.#credentials.values()]) this.#revokeCredential(c);
+    for (const c of Array.from(this.#credentials.values())) this.#revokeCredential(c);
   }
 
   /** 现在有效的凭据数（测试、诊断用）。 */
@@ -116,7 +116,7 @@ export class DotMcpServer {
   #revokeCredential(c: Credential): void {
     c.revoked = true;
     this.#credentials.delete(c.hash);
-    for (const s of [...c.sessions]) void this.#closeSession(s);
+    for (const s of Array.from(c.sessions)) void this.#closeSession(s);
   }
 
   async #closeSession(s: McpSession): Promise<void> {

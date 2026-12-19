@@ -213,7 +213,7 @@ export class ManualTimers {
     this.pending.delete(h as number);
   };
   fireAll(): void {
-    for (const [id, t] of [...this.pending]) {
+    for (const [id, t] of Array.from(this.pending)) {
       this.pending.delete(id);
       t.fn();
     }

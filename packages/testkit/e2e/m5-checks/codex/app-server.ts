@@ -155,7 +155,7 @@ export class AppServer {
   readonly exited: Promise<number | null>;
   onServerRequest: ServerRequestHandler = (method) => {
     // 审批类：一律拒绝。
-    if (/Approval$/.test(method) || /requestApproval$/.test(method)) return { decision: "decline" };
+    if (method.endsWith("Approval")) return { decision: "decline" };
     return null;
   };
 
@@ -224,7 +224,7 @@ export class AppServer {
       } else if (method !== undefined) {
         const n: Note = { method, params: (msg.params ?? {}) as Record<string, unknown>, at: this.ms() };
         this.notes.push(n);
-        for (const w of [...this.waiters]) {
+        for (const w of Array.from(this.waiters)) {
           if (w.pred(n)) {
             this.waiters.splice(this.waiters.indexOf(w), 1);
             w.resolve(n);

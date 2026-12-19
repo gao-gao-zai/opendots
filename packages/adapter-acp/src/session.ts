@@ -763,7 +763,7 @@ export class AcpSession implements AgentSession {
 
   /** 挂着的请求按取消回答，转为过期（D-142、D-155）。 */
   private expireWhere(pred: (lr: LiveRequest) => boolean): void {
-    for (const [id, lr] of [...this.live]) {
+    for (const [id, lr] of Array.from(this.live)) {
       if (!pred(lr)) continue;
       this.live.delete(id);
       this.wire.answer(lr.key, { outcome: { outcome: "cancelled" } });
@@ -794,7 +794,7 @@ export class AcpSession implements AgentSession {
   private finishTurn(turnId: string, o: ReturnType<typeof stopReasonOutcome>): void {
     this.closeText();
     // 没报完成的工具调用：这一轮已经结束，按结果收尾，免得一直显示进行中。
-    for (const id of [...this.openTools]) {
+    for (const id of Array.from(this.openTools)) {
       const t = this.tools.get(id);
       this.openTools.delete(id);
       if (t) this.emitTool(t, o.status === "completed" ? "completed" : "failed");

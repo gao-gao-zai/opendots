@@ -65,7 +65,7 @@ function record(session: AgentSession, player: ReplayPlayer, warnings: string[])
   const waiters: { pred: (e: AgentEvent) => boolean; resolve: (e: AgentEvent) => void; reject: (e: Error) => void }[] = [];
   session.onEvent((event, seq) => {
     events.push({ event, seq });
-    for (const w of [...waiters]) {
+    for (const w of Array.from(waiters)) {
       if (!w.pred(event)) continue;
       waiters.splice(waiters.indexOf(w), 1);
       w.resolve(event);

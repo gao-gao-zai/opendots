@@ -135,7 +135,7 @@ describe("线程配置", () => {
   it("不改动输入", () => {
     const env = { A: "1" };
     const p = buildThreadStartParams({ ...INPUT, env });
-    (p.config?.shell_environment_policy as { set: Record<string, string> }).set.B = "2";
+    (p.config!.shell_environment_policy as { set: Record<string, string> }).set.B = "2";
     expect(env).toEqual({ A: "1" });
   });
 

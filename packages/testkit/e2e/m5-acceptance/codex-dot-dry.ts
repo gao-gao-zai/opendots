@@ -89,7 +89,7 @@ export class DryBrain {
     const brain = new DryBrain(fake, markers, ids);
     fake.script = (req) => brain.reply(req);
     // Codex 先试 WebSocket（GET /v1/responses）：回 426 让它马上退回 HTTP（回 404 会重试约 7 秒）
-    fake.otherHandler = (r) => (r.method === "GET" && /\/responses$/.test(r.path) ? { status: 426, body: { error: { message: "no websocket" } } } : null);
+    fake.otherHandler = (r) => (r.method === "GET" && r.path.endsWith("/responses") ? { status: 426, body: { error: { message: "no websocket" } } } : null);
     await fake.start();
     return brain;
   }

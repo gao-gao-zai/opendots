@@ -10,7 +10,7 @@ test("B11: stopping a crashed (failed) agent cancels its pending crash checkpoin
   s.run("process", { type: "process.started", payload: { processId: "prc_x", ownerKind: "agent", ownerId: agentId, agentId, generation: a.generation, pid: 1, startedAtOs: "x", commandLine: "codex", container: "c" } });
   s.run("process", { type: "process.exited", payload: { processId: "prc_x", exitCode: 137 } });
   expect(s.get("agents", agentId).status).toBe("failed");
-  const cp = s.one("checkpoint.commit");
+  s.one("checkpoint.commit");
   s.run("user", { type: "agent.stop", payload: { agentId, by: "user" } });
   expect(s.pending("checkpoint.commit").length).toBe(1);
 });

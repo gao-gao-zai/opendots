@@ -2247,7 +2247,7 @@ export class DotRuntime {
   }
 
   private async settleSubmits(): Promise<void> {
-    while (this.pendingSubmits.size > 0) await Promise.allSettled([...this.pendingSubmits]);
+    while (this.pendingSubmits.size > 0) await Promise.allSettled(this.pendingSubmits);
   }
 }
 

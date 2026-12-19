@@ -315,7 +315,7 @@ export class FakeHost implements CommandSink, EventFeed {
         body: row.body,
       };
       this.events.push(e);
-      for (const l of [...this.listeners]) l(e);
+      for (const l of Array.from(this.listeners)) l(e);
     }
   }
 

@@ -346,7 +346,7 @@ export class FakeCodex implements AgentDriver {
 
   /** 等所有轮次脚本跑完（场景测试的 settle 用）。 */
   async idle(): Promise<void> {
-    while (this.running.size > 0) await Promise.all([...this.running]);
+    while (this.running.size > 0) await Promise.all(this.running);
   }
 
   session(agentId: string): FakeAgentSession | null {
@@ -978,7 +978,7 @@ export class FakeCodexAppServer {
 
   /** 等所有脚本、请求处理跑完。 */
   async idle(): Promise<void> {
-    while (this.running.size > 0) await Promise.all([...this.running]);
+    while (this.running.size > 0) await Promise.all(this.running);
   }
 
   /** 测试结束：还活着的假 app-server 子进程（都是这里起的）结束掉。正常情况下平台关闭时已经结束了。 */

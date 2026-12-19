@@ -569,7 +569,7 @@ export class CodexSession implements AgentSession {
 
   /** 丢掉等待对象，发 expired（提问保留 hasFullText，由决策函数决定是否改用新消息回答）。 */
   private expireWhere(pred: (lr: LiveRequest) => boolean): void {
-    for (const [id, lr] of [...this.live]) {
+    for (const [id, lr] of Array.from(this.live)) {
       if (!pred(lr)) continue;
       this.live.delete(id);
       this.emit({ type: "request.updated", turnId: this.turnIdOf(lr.nativeTurnId), request: { ...lr.request, status: "expired" } });

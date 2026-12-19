@@ -250,7 +250,7 @@ describe("收件箱：建新 Dot 的建议和联网信息搜集的批准", () =>
   it("每种请求都有排序位置，而且互不相同", () => {
     const kinds = Object.keys(REQUEST_KIND_ORDER) as RequestKind[];
     expect(new Set(kinds.map((k) => REQUEST_KIND_ORDER[k])).size).toBe(kinds.length);
-    expect([...Object.values(REQUEST_KIND_ORDER)].sort((a, b) => a - b)).toEqual(Array.from({ length: kinds.length }, (_, i) => i));
+    expect(Object.values(REQUEST_KIND_ORDER).sort((a, b) => a - b)).toEqual(Array.from({ length: kinds.length }, (_, i) => i));
     expect(Math.max(...kinds.map((k) => REQUEST_KIND_ORDER[k]))).toBe(REQUEST_KIND_ORDER.dot_proposal);
   });
 });

@@ -176,7 +176,7 @@ await runCheck("v26-v27-resume", async () => {
   const sysMsgs = (r0.body?.messages ?? []).filter((m) => m.role === "system").flatMap((m) => blocksOf(m).map((x) => x.text ?? ""));
   const toolsJson = JSON.stringify(r0.body?.tools ?? []);
   const mcpToolsJson = JSON.stringify(mcp.listedTools);
-  const otherFields = { ...(r0.body ?? {}) } as Json;
+  const otherFields = { ...r0.body } as Json;
   for (const k of ["system", "messages", "tools"]) delete otherFields[k];
   out.overhead = {
     cliSystemBlocks: cliSystem.map((t) => ({ chars: t.length, est: est(t), head: t.slice(0, 80) })),

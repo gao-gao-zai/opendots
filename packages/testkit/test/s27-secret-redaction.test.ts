@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 场景 27（9.4）：入库前替换密钥值；清除泄露内容（D-134 第 4、5 点，m1-spec 5.4、7.2）。
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { request as httpRequest, type IncomingHttpHeaders } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -118,7 +118,7 @@ function sqliteFilesContaining(dir: string, needle: string): string[] {
     for (const ent of readdirSync(d, { withFileTypes: true })) {
       const p = join(d, ent.name);
       if (ent.isDirectory()) walk(p);
-      else if (ent.isFile() && (/\.(db|sqlite)(-wal)?$/.test(ent.name) || /-wal$/.test(ent.name)) && statSync(p).size > 0) {
+      else if (ent.isFile() && (/\.(db|sqlite)(-wal)?$/.test(ent.name) || ent.name.endsWith("-wal")) && statSync(p).size > 0) {
         if (readFileSync(p).includes(Buffer.from(needle))) hits.push(p);
       }
     }

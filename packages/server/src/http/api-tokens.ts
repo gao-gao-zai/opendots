@@ -212,7 +212,7 @@ export function createApiTokenCore(deps: ApiTokenCoreDeps): ApiTokenService {
   /** 断开这个令牌的所有连接（吊销、过期）。 */
   function disconnect(tokenId: string, reason: string): void {
     const set = conns.get(tokenId);
-    if (set) for (const c of [...set]) c.abort(new Error(reason));
+    if (set) for (const c of Array.from(set)) c.abort(new Error(reason));
     conns.delete(tokenId);
     for (const [h, t] of tickets) if (t.tokenId === tokenId) tickets.delete(h);
     commandTimes.delete(tokenId);
@@ -416,7 +416,7 @@ export function createApiTokenCore(deps: ApiTokenCoreDeps): ApiTokenService {
 
     sweep() {
       const now = nowMs();
-      for (const tokenId of [...conns.keys()]) if (!usableToken(tokenId)) disconnect(tokenId, "令牌已过期");
+      for (const tokenId of Array.from(conns.keys())) if (!usableToken(tokenId)) disconnect(tokenId, "令牌已过期");
       for (const [h, c] of codes) {
         if (c.expiresMs <= now) {
           codes.delete(h);

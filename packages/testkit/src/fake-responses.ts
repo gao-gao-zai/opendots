@@ -162,7 +162,7 @@ export class FakeResponses {
 
   /** /responses 的请求（不含 /responses/compact）。 */
   get modelRequests(): FakeResponsesRequest[] {
-    return this.requests.filter((r) => r.method === "POST" && /\/responses$/.test(r.path));
+    return this.requests.filter((r) => r.method === "POST" && r.path.endsWith("/responses"));
   }
 
   waitFor(pred: (r: FakeResponsesRequest) => boolean, timeoutMs = 30_000): Promise<FakeResponsesRequest> {
@@ -206,19 +206,19 @@ export class FakeResponses {
     const path = (req.url ?? "/").split("?")[0]!;
     const rec: FakeResponsesRequest = { n: this.requests.length + 1, method: req.method ?? "", path, headers: flatHeaders(req.headers), body, bytes: raw.length, at: Date.now() };
     this.requests.push(rec);
-    for (const w of [...this.waiters]) {
+    for (const w of Array.from(this.waiters)) {
       if (w.pred(rec)) {
         this.waiters.splice(this.waiters.indexOf(w), 1);
         w.resolve(rec);
       }
     }
-    if (req.method === "POST" && /\/responses\/compact$/.test(path)) {
+    if (req.method === "POST" && path.endsWith("/responses/compact")) {
       // 远端压缩（只有内置的 OpenAI 提供方会走）；自定义提供方走本地压缩。记下来，回一段固定的摘要。
       res.writeHead(200, { "content-type": "application/json" });
       res.end(JSON.stringify({ output: [{ type: "message", role: "user", content: [{ type: "input_text", text: "COMPACTED-REMOTE" }] }] }));
       return;
     }
-    if (!(req.method === "POST" && /\/responses$/.test(path))) {
+    if (!(req.method === "POST" && path.endsWith("/responses"))) {
       const other = this.otherHandler?.(rec) ?? null;
       res.writeHead(other?.status ?? 404, { "content-type": "application/json" });
       res.end(JSON.stringify(other?.body ?? { error: { message: `fake: no route ${req.method} ${path}` } }));
@@ -226,7 +226,7 @@ export class FakeResponses {
     }
     const reply = await this.script(rec, this);
     if (reply.kind === "http_error") {
-      res.writeHead(reply.status, { "content-type": "application/json", ...(reply.headers ?? {}) });
+      res.writeHead(reply.status, { "content-type": "application/json", ...reply.headers });
       res.end(JSON.stringify(reply.body));
       return;
     }

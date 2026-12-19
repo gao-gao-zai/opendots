@@ -158,7 +158,7 @@ export function dotOptions(i: DotOptionsInput): Json {
     CLAUDE_AGENT_SDK_DISABLE_BUILTIN_AGENTS: "1",
     ENABLE_TOOL_SEARCH: "false",
     ...(i.cacheTtl === null ? {} : { CLAUDE_CODE_PROMPT_CACHE_TTL: i.cacheTtl ?? "1h" }),
-    ...(i.env ?? {}),
+    ...i.env,
   });
   const opts: Json = {
     cwd: i.run.work,
@@ -185,7 +185,7 @@ export function dotOptions(i: DotOptionsInput): Json {
   if (i.hooks) opts.hooks = i.hooks;
   if (i.resume) opts.resume = i.resume;
   else if (i.sessionId) opts.sessionId = i.sessionId;
-  return { ...opts, ...(i.extra ?? {}) };
+  return { ...opts, ...i.extra };
 }
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -256,7 +256,7 @@ export class Session {
           const rec = { dt: Date.now() - this.t0, ...m } as SdkMsg;
           this.msgs.push(rec);
           fs.appendFileSync(logFile, `${JSON.stringify(rec)}\n`);
-          for (const w of [...this.waiters]) {
+          for (const w of Array.from(this.waiters)) {
             if (!w.pred(rec)) continue;
             this.waiters.splice(this.waiters.indexOf(w), 1);
             w.resolve(rec);

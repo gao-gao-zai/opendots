@@ -43,7 +43,7 @@ export function dotParams(env: CheckEnv, extra: Partial<DotParamsInput> = {}): R
     features: DOT_FEATURES_OFF,
     tools: { ...RECOMMENDED_TOOLS },
     ...extra,
-    extraConfig: { ...RECOMMENDED_EXTRA, ...(extra.extraConfig ?? {}) },
+    extraConfig: { ...RECOMMENDED_EXTRA, ...extra.extraConfig },
   });
 }
 
@@ -84,7 +84,7 @@ export async function checkV3(): Promise<unknown> {
     const mcpItem = completedItemsOf(notes).find((i) => i.type === "mcpToolCall");
     const reqs = env.fake.modelRequests;
     // 第一个同时带工具结果和插话的请求。
-    const after = reqs.filter((q) => inputOf(q.body).some((i) => /_output$/.test(String(i.type)) && itemText(i).includes("SLOW-RESULT-42")));
+    const after = reqs.filter((q) => inputOf(q.body).some((i) => String(i.type).endsWith("_output") && itemText(i).includes("SLOW-RESULT-42")));
     const firstAfter = after[0];
     return {
       steer,

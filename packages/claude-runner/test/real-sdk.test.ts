@@ -106,7 +106,7 @@ class RealRunner {
       } else if (f.method === "event") {
         const e = f.params as RunnerAgentEvent;
         this.events.push(e);
-        for (const w of [...this.waiters]) {
+        for (const w of Array.from(this.waiters)) {
           if (!w.pred(e)) continue;
           this.waiters.splice(this.waiters.indexOf(w), 1);
           w.resolve(e);

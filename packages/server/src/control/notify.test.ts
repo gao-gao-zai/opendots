@@ -34,7 +34,7 @@ function setup(o: { webStreams?: number } = {}) {
   /** 提交一个事件（先进读模型，再发给订阅的，和总线一样）。 */
   const commit = (type: string, payload: unknown): StoredEvent => {
     const e = store.append({ type, payload } as EventBody);
-    for (const l of [...listeners]) l(e);
+    for (const l of Array.from(listeners)) l(e);
     return e;
   };
   const settings = (notify: Partial<Settings["notify"]>) => store.append({ type: "settings.updated", payload: { ...DEFAULT_SETTINGS, notify: { ...DEFAULT_SETTINGS.notify, ...notify } } } as EventBody);

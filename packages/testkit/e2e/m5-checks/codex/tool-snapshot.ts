@@ -32,7 +32,7 @@ export async function toolSnapshot(s: AppServer, fake: FakeResponses, params: Re
   if (!st.ok) return { ok: false, error: { code: st.error.code, message: st.error.message }, tools: [], nested: [], warnings: warnings() };
   const threadId = String((st.result.thread as { id: string }).id);
   const turn = await s.runTurn(threadId, opts.prompt ?? "hello");
-  const req = fake.requests.slice(reqFrom).find((r) => r.method === "POST" && /\/responses$/.test(r.path));
+  const req = fake.requests.slice(reqFrom).find((r) => r.method === "POST" && r.path.endsWith("/responses"));
   if (!opts.keepThread) await s.tryRequest("thread/unsubscribe", { threadId });
   return {
     ok: true,

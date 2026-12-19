@@ -71,7 +71,7 @@ export class OutputStore {
 
   private notify(itemId: string): void {
     const set = this.listeners.get(itemId);
-    if (set) for (const l of [...set]) l();
+    if (set) for (const l of Array.from(set)) l();
   }
 }
 

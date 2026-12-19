@@ -1,18 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 外部大脑的 Dot 的管理（dot/external.ts）和 manager 按大脑种类的分派（m5-spec 2.3、2.13、2.14）：
 // 用 core 真正的决策函数（CoreHost）、假的大脑驱动、pi 的假模型（faux）。不起进程、不调模型、不联网。
-import { mkdtemp, rm, stat } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { fauxAssistantMessage } from "@earendil-works/pi-ai";
-import { CODEX_RUNTIME_ID, ids, type AgentRuntime, type CommandBodyInput, type EffectBody } from "@opendots/contracts";
+import { type CommandBodyInput, type EffectBody } from "@opendots/contracts";
 import type { McpReportServer } from "../mcp/report-server.ts";
-import { brainModel, createExternalDots, ensureDotBrainDirs, tokenEstimateCost, type ExternalDots, type ExternalDotsDeps } from "./external.ts";
-import { EXTERNAL_BRAIN_NOTE } from "./prompt.ts";
+import { createExternalDots, type ExternalDots, type ExternalDotsDeps } from "./external.ts";
 import { DotRuntimeManager, dotEffectHandlers } from "./manager.ts";
-import { CODEX_BRAIN, CoreHost, codexReady, createCodexDot } from "./testing/core-host.ts";
-import { FakeBrainDriver, StepTimers, type FakeBrainSession } from "./testing/fake-brain.ts";
+import { CODEX_BRAIN, CoreHost, codexReady } from "./testing/core-host.ts";
+import { FakeBrainDriver, StepTimers } from "./testing/fake-brain.ts";
 import { createFaux, type FauxSetup } from "./testing/faux.ts";
 
 const quiet = { info: () => {}, warn: () => {}, error: () => {} };

@@ -418,12 +418,12 @@ export class FakeDotAppServer {
 
   bump(): void {
     this.ticks++;
-    for (const l of [...this.listeners]) l();
+    for (const l of Array.from(this.listeners)) l();
   }
 
   /** 等脚本、后台连接都跑完。 */
   async idle(): Promise<void> {
-    while (this.running.size > 0) await Promise.all([...this.running]);
+    while (this.running.size > 0) await Promise.all(this.running);
   }
 
   /** 等某个条件成立（每有一帧、一个动作就看一次，不轮询）。 */

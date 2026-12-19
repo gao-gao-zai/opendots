@@ -261,7 +261,7 @@ export class ClaudeSession implements AgentSession {
 
   private onProcessExit(info: ExitInfo): void {
     // 挂着的审批、提问随进程一起失效（m4-spec 5.9 pendingRequestsSurviveRestart: false，D-155）。
-    for (const [id, lr] of [...this.live]) {
+    for (const [id, lr] of Array.from(this.live)) {
       this.live.delete(id);
       this.emit({ type: "request.updated", turnId: lr.turnId, request: { ...lr.request, status: "expired" } });
     }

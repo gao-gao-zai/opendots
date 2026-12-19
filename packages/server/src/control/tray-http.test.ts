@@ -747,7 +747,7 @@ function attachBus(w: Awaited<ReturnType<typeof wire>>): (id: string) => void {
   const at = "2026-11-21T00:00:00.000Z";
   return (id) => {
     const e = w.h.store.append({ type: "request.updated", payload: { id, status: "pending", kind: "agent_approval", title: `要执行 ${id}`, dotId: null, agentId: null, createdAt: at, updatedAt: at } } as never);
-    for (const l of [...listeners]) l(e as never);
+    for (const l of Array.from(listeners)) l(e as never);
   };
 }
 

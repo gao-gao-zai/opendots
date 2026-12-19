@@ -71,7 +71,7 @@ export class FakeBrainSession implements DotBrainSession {
   }
 
   emit(e: DotBrainEvent): void {
-    for (const l of [...this.listeners]) l(e);
+    for (const l of Array.from(this.listeners)) l(e);
   }
 
   async deliver(text: string, mode: DotBrainDeliverMode): Promise<DotBrainDeliverHandle> {
@@ -216,7 +216,7 @@ export class StepTimers implements Timers {
   /** 触发时长满足条件的定时器，返回触发了几个。 */
   fire(pred: (ms: number) => boolean): number {
     let n = 0;
-    for (const [id, t] of [...this.pending]) {
+    for (const [id, t] of Array.from(this.pending)) {
       if (!pred(t.ms)) continue;
       this.pending.delete(id);
       n++;

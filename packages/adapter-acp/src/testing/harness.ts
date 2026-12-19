@@ -104,7 +104,7 @@ export class Recorder {
     s.onEvent((e, seq) => {
       this.events.push(e);
       this.seqs.push(seq);
-      for (const w of [...this.waiters]) {
+      for (const w of Array.from(this.waiters)) {
         if (w.pred(e)) {
           this.waiters.splice(this.waiters.indexOf(w), 1);
           w.resolve(e);

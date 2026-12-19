@@ -198,7 +198,7 @@ export async function checkV1(opts: { full: boolean; out?: string } = { full: fa
       }
     }
     const recommended = (m: string, extra: Partial<DotParamsInput> = {}) =>
-      base(m, { features: { ...res.recommended.features, ...(extra.features ?? {}) }, tools: { ...RECOMMENDED_TOOLS }, extraConfig: { ...RECOMMENDED_EXTRA, ...(extra.extraConfig ?? {}) } });
+      base(m, { features: { ...res.recommended.features, ...extra.features }, tools: { ...RECOMMENDED_TOOLS }, extraConfig: { ...RECOMMENDED_EXTRA, ...extra.extraConfig } });
     for (const m of allModels) {
       const s = await toolSnapshot(env.s, env.fake, recommended(m));
       res.recommendedResult[m] = { ok: s.ok, nonDot: nonDotTools(s), dotTools: s.tools.filter((t) => t.startsWith("mcp__opendots_dot/")), ...(s.error ? { error: s.error.message } : {}) };

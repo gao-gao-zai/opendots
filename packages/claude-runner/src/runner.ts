@@ -568,7 +568,7 @@ export class Runner {
       const apiKeySource = acct.apiKeySource ?? null;
       const tokenSource = acct.tokenSource ?? null;
       if (remote) {
-        const account = accountInfoOf({ ...(init.account ?? {}), ...acct }) ?? { apiKeySource: null, tokenSource: null, apiProvider: null, subscriptionType: null };
+        const account = accountInfoOf({ ...init.account, ...acct }) ?? { apiKeySource: null, tokenSource: null, apiProvider: null, subscriptionType: null };
         const kind = classifyClaudeAccount(account);
         return {
           models: list,

@@ -529,7 +529,7 @@ export class RunnerSession {
     } catch (e) {
       error = e;
     }
-    for (const id of [...this.live.keys()]) this.expire(id);
+    for (const id of Array.from(this.live.keys())) this.expire(id);
     if (this.closing) {
       // 正常关闭：进程由调用方在回复 session.close 之后结束。
       ended(new Error("会话已关闭"));
@@ -628,7 +628,7 @@ export class RunnerSession {
           break;
         case "terminal": {
           this.cancelSearches();
-          for (const [id, lr] of [...this.live]) if (lr.turnId === a.turnId) this.expire(id);
+          for (const [id, lr] of Array.from(this.live)) if (lr.turnId === a.turnId) this.expire(id);
           if (a.dropped.length) {
             const list = a.dropped.map((t) => `- ${t.length > 200 ? `${t.slice(0, 200)}…` : t}`).join("\n");
             this.event(this.mapper!.notice(a.turnId, `${DROPPED_STEERS_NOTICE}：\n${list}`));

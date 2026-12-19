@@ -14,7 +14,6 @@ test("B15: limit_resume via agent.send (session still loaded) is lost on restart
   s.advance(5 * 60_000);
   s.run("timer", { type: "account.limit_expired", payload: { accountId: "acc:codex:default", limitedUntil: "2026-01-01T00:05:00.000Z" } });
   s.run("timer", { type: "limit.resume_due", payload: { agentId, sinceSequence: a.limited!.sinceSequence } });
-  const r = s.get("agents", agentId);
   s.run("startup", { type: "runtime.reconcile", payload: { startedAt: s.now } });
   const after = s.get("agents", agentId);
   expect(["queued", "starting"]).toContain(after.status);

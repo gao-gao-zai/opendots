@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { realpathSync } from "node:fs";
-import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
+import { dirname, isAbsolute, relative, resolve } from "node:path";
 import type { AgentPreset } from "@opendots/contracts";
 import type { ToolState } from "@opendots/adapter-acp";
 import { parseAntigravityMcpName } from "./translate.ts";
