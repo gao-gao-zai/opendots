@@ -67,7 +67,7 @@ function card(w,d){
   const p=ui("section","",el("orders"));
   ui("small","版本 "+w.revision+" · "+(w.paused?"暂停":w.status)+" · "+(target.ready?"目标就绪":"目标离线，状态待核对"),p);
   ui("h2",w.title,p); ui("p",target.label,p);
-  ui("small","发起端 "+w.source+" · 预算 USD "+(w.budget??"未设")+" · "+w.id,p);
+  ui("small","发起端 "+w.source+" · 已计量 USD "+w.spent.toFixed(4)+" · 预算 USD "+(w.budget??"未设")+" · "+w.id,p);
   if(w.agent)ui("p","执行器 "+w.agent,p);
   const list=ui("ul","",p);for(const c of w.criteria)ui("li",c.status+" · "+c.title+(c.evidence?" — "+c.evidence:""),list);
   if(w.closed)return;
@@ -93,7 +93,7 @@ async function sync(){
   try{
     const d=await api("/snapshot");
     if(seq!==ticket)return;
-    if(instance&&instance!==d.instance)sessionStorage.removeItem("receipt");
+    if(instance&&instance!==d.instance)record([]);
     instance=d.instance;last=new Date(d.at).toLocaleTimeString();
     el("join").hidden=true;el("console").hidden=false;
     text("title",d.label);text("connection",d.device+" · 在线 · "+last+" 同步 · "+(d.permissions.length?"受限操作":"只读")+" · "+new Date(d.expires).toLocaleString()+" 到期");
@@ -108,28 +108,34 @@ async function sync(){
     online=true;lock();
   }catch(e){if(seq!==ticket)return;if(e.status===401)pairing();else offline()}
 }
-function outcome(r){
+function ids(){return (sessionStorage.getItem("receipt")||"").split(",").filter(Boolean)}
+function record(list){
+  if(list.length)sessionStorage.setItem("receipt",list.join(","));else sessionStorage.removeItem("receipt");
+  el("check").hidden=!list.length;
+}
+function discard(id){record(ids().filter(v=>v!==id))}
+function outcome(r,id){
   setNotice(({accepted:"主控已受理，请核对最新任务状态。",pending:"待主控独立验证，请稍后核对回执。",rejected:"主控已拒绝，请重新核对权限和版本。",unknown:"送达待确认，请查询原回执，不要重复提交。"})[r.state]);
-  if(["accepted","rejected"].includes(r.state)){sessionStorage.removeItem("receipt");el("check").hidden=true}
+  if(["accepted","rejected"].includes(r.state))discard(id)
 }
 async function send(action){
   if(!online||busy)return;
-  if(sessionStorage.getItem("receipt"))return setNotice("请先核对上次操作的回执，避免重复提交。");
-  const id=crypto.randomUUID();sessionStorage.setItem("receipt",id);el("check").hidden=false;
+  if(ids().length&&action.op!=="pause")return setNotice("请先核对上次操作的回执，避免重复提交。紧急暂停始终可用。");
+  const id=crypto.randomUUID();record([...ids(),id]);
   ++seq;busy=true;lock();
-  try{const r=await api("/act",{id,action});outcome(r);if(action.op==="create"&&r.state==="accepted"){
+  try{const r=await api("/act",{id,action});outcome(r,id);if(action.op==="create"&&r.state==="accepted"){
     for(const field of ["name","description","criteria","budget"])el(field).value="";
     el("new").querySelector("details").open=false;
   }}
-  catch(e){if(e.status&&e.status<500){sessionStorage.removeItem("receipt");el("check").hidden=true;setNotice(e.message)}
-    else outcome({state:"unknown"})}
+  catch(e){if(e.status&&e.status<500){discard(id);setNotice(e.message)}
+    else outcome({state:"unknown"},id)}
   finally{busy=false;await sync();lock()}
 }
 el("check").hidden=!sessionStorage.getItem("receipt");
-el("check").onclick=guard(async()=>{const id=sessionStorage.getItem("receipt");if(!id)return;
-  const r=await api("/receipt",{id});outcome(r);
+el("check").onclick=guard(async()=>{const id=ids()[0];if(!id)return;
+  const r=await api("/receipt",{id});outcome(r,id);
   if(r.state==="unknown"&&confirm("主控尚无回执。请先核对任务，确认后可清除本机提醒。此操作不会重发。")){
-    sessionStorage.removeItem("receipt");el("check").hidden=true;
+    discard(id);
   }await sync()});
 el("create").onclick=guard(async()=>{
   const target=el("target").value,title=el("name").value.trim(),budget=Number(el("budget").value),description=el("description").value.trim();
