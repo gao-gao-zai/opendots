@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+import { legacyView } from "@opendots/core";
+import { clientOf } from "./auth.ts";
 // 读接口（7.2，READ_ROUTES）：直接读读模型；列表返回 { items, nextCursor }。
 // 里程碑 2 的读接口（m2-spec 8.1）：层级图、任务单详情、Dot 消息、信息搜集任务和它的记录、网页。
 // 网页接口一律返回 JSON、参数都校验（m2-spec 8.2 末尾：外部内容不能被浏览器当成 HTML）。
@@ -179,8 +181,17 @@ function isMissingFile(err: unknown): boolean {
 }
 
 export function registerReadRoutes(app: Hono, deps: HttpAppDeps): void {
+  // 两套闭包各自持有固定读权限，并发请求不能互换 store。
+  const legacy = new Map<string, (c: Context) => Response | Promise<Response>>();
+  readHandlers({ ...deps, store: legacyView(deps.store) }, (path, h) => legacy.set(path, h));
+  readHandlers(deps, (path, owner) => app.get(API_PREFIX + path, c => {
+    const restricted = clientOf(c) || path.endsWith("/deliveries") || (path.startsWith("/work-orders") && c.req.query("managed") !== "1");
+    return restricted ? legacy.get(path)!(c) : owner(c);
+  }));
+}
+
+function readHandlers(deps: HttpAppDeps, get: (path: string, h: (c: Context) => Response | Promise<Response>) => void): void {
   const { store } = deps;
-  const get = (path: string, h: (c: Context) => Response | Promise<Response>) => app.get(API_PREFIX + path, h);
 
   function mustGet<C extends Collection>(coll: C, id: string): Entities[C] {
     const e = store.get(coll, id);

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+import { legacyView, managedRecord } from "@opendots/core";
 // MCP 适配层（m5-spec 5.8）：POST /mcp，只认 `Authorization: Bearer odt_…`，工具 opendots_* 转成同一套读模型和命令。
 // 无状态：每个请求新建一个 McpServer 和传输（SDK 1.32.2 的 webStandardStreamableHttp，sessionIdGenerator: undefined、
 // enableJsonResponse: true），不发会话编号、不推送；只接 POST，别的方法在交给传输之前回 405（V32：无状态的传输对 GET
@@ -127,7 +128,7 @@ function pageLimit(v: number | undefined, def: number, max: number): number {
 // ---------- 读工具 ----------
 
 function overview(ctx: ToolCtx): CallToolResult {
-  const s = ctx.deps.store;
+  const s = legacyView(ctx.deps.store);
   const dots = s.find("dots", {}, { orderBy: "createdAt" }).filter((d) => !d.archivedAt);
   const agents = s.find("agents", {});
   const running = agents.filter((a) => (AGENT_HOLDS_SLOT as readonly string[]).includes(a.status)).length;
@@ -145,7 +146,7 @@ function overview(ctx: ToolCtx): CallToolResult {
 }
 
 function dotRead(ctx: ToolCtx, a: { dotId: string; afterOrdinal?: number | undefined; limit?: number | undefined }): CallToolResult {
-  const s = ctx.deps.store;
+  const s = legacyView(ctx.deps.store);
   const dot = s.get("dots", a.dotId);
   if (!dot) return fail(`没有这个 Dot：${a.dotId}`);
   const lines = [`${dot.id}「${dot.name}」${dot.role === "chief" ? "总 Dot" : "专业 Dot"}，状态 ${dot.status}`];
@@ -175,7 +176,7 @@ function dotRead(ctx: ToolCtx, a: { dotId: string; afterOrdinal?: number | undef
 }
 
 function workOrders(ctx: ToolCtx, a: { action: "list" | "read"; dotId?: string | undefined; status?: string | undefined; workOrderId?: string | undefined }): CallToolResult {
-  const s = ctx.deps.store;
+  const s = legacyView(ctx.deps.store);
   if (a.action === "read") {
     if (!a.workOrderId) return fail("action=read 要带 workOrderId");
     const w = s.get("workOrders", a.workOrderId);
@@ -192,7 +193,7 @@ function agentsTool(
   ctx: ToolCtx,
   a: { action: "list" | "read" | "timeline" | "report"; agentId?: string | undefined; dotId?: string | undefined; status?: string | undefined; after?: number | undefined; limit?: number | undefined },
 ): CallToolResult {
-  const s = ctx.deps.store;
+  const s = legacyView(ctx.deps.store);
   if (a.action === "list") {
     let items = s.find("agents", a.dotId ? { dotId: a.dotId } : {});
     items = a.status ? items.filter((x) => x.status === a.status) : items.filter((x) => x.status !== "archived");
@@ -225,7 +226,7 @@ function agentsTool(
 }
 
 function inbox(ctx: ToolCtx, a: { action: "list" | "read"; requestId?: string | undefined; status?: string | undefined }): CallToolResult {
-  const s = ctx.deps.store;
+  const s = legacyView(ctx.deps.store);
   const web = `http://127.0.0.1:${ctx.deps.port}/`;
   const isQuestion = (k: string) => k === "agent_question" || k === "dot_question";
   if (a.action === "read") {
@@ -248,7 +249,7 @@ function inbox(ctx: ToolCtx, a: { action: "list" | "read"; requestId?: string | 
 }
 
 function projects(ctx: ToolCtx): CallToolResult {
-  const s = ctx.deps.store;
+  const s = legacyView(ctx.deps.store);
   const lines = ["项目和工作区："];
   for (const p of s.find("projects", {}, { orderBy: "createdAt" })) {
     lines.push(`- ${p.id}「${p.name}」${p.rootPath}`);
@@ -299,7 +300,8 @@ function waitMatcher(a: WaitArgs): (e: StoredEvent) => string | null {
 
 async function waitTool(ctx: ToolCtx, a: WaitArgs): Promise<CallToolResult> {
   const { store, feed } = ctx.deps;
-  const match = waitMatcher(a);
+  const accepts = waitMatcher(a);
+  const match = (e: StoredEvent) => managedRecord(store, e.body.payload) ? null : accepts(e);
   const timeoutMs = pageLimit(a.timeoutSec, MCP_WAIT_DEFAULT_SEC, MCP_WAIT_MAX_SEC) * 1000;
   const last = store.lastSequence();
   let cursor = a.afterSequence === undefined ? last : Math.max(0, Math.floor(a.afterSequence));
