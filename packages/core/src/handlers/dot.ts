@@ -353,9 +353,8 @@ export const dotHandlers: H = {
     if (d.find("workflows", { dotId }).some((w) => !["completed", "failed", "cancelled"].includes(w.state))) {
       reject("conflict", "请先结束或取消这个 Dot 的工作流");
     }
-    if (d.find("merges", { status: ["queued", "preparing", "checking", "applying", "blocked"] }).some(
-      (m) => m.dotId === dotId && (m.status !== "blocked" || m.checkSkip === "awaiting_user"),
-    )) reject("conflict", "这个 Dot 还有未完成的合并，请先处理");
+    const merges = d.find("merges", { status: ["queued", "preparing", "checking", "applying", "blocked"] }).filter((m) => m.dotId === dotId);
+    if (merges.some((m) => m.status !== "blocked")) reject("conflict", "这个 Dot 还有未完成的合并，请先处理");
     if (d.find("requests", { dotId, status: ["pending", "answered"] }).some((r) => r.kind !== "schedule_request")) {
       reject("conflict", "请先处理这个 Dot 尚未解决的请求");
     }
@@ -365,6 +364,12 @@ export const dotHandlers: H = {
       reject("conflict", "还有用户或其他 Dot 的消息没有送达，请先让 Dot 处理");
     }
 
+    // 没有沙箱而停下的合并只能由用户批准跳过检查。归档时撤销待批准项，保留分支和合并记录。
+    for (const m of merges) {
+      if (m.checkSkip === "awaiting_user") {
+        d.update("merges", m.id, { checkSkip: null, message: "缺少沙箱，未运行检查，也未合并。Dot 已归档，跳过检查的申请已撤销。" });
+      }
+    }
     // 归档、撤销定时任务、结束会话在同一条命令中落盘。留存历史记录和费用归属。
     onDotDeleted(d, dotId);
     for (const x of d.find("deliveries", { dotId, status: ["pending", "held"] })) {
