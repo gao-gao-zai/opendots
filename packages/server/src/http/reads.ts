@@ -278,7 +278,7 @@ export function registerReadRoutes(app: Hono, deps: HttpAppDeps): void {
           ...d,
           compacting: d.compacting ?? false,
           toolsetVersion: toolsetVersionOf(d),
-          compactionTrigger: d.currentSessionId ? compactionTriggerOf(settings.usage, contextWindow) : null,
+          compactionTrigger: d.currentSessionId && contextWindow !== null ? compactionTriggerOf(settings.usage, contextWindow) : null,
           contextWindow,
         };
       }),

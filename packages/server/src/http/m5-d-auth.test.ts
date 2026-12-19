@@ -52,7 +52,7 @@ describe("专业 Dot 归档", () => {
     const get = async (suffix: string) => (await h.request("GET", `${API}/dots${suffix}`)).json();
     expect(await get("")).toMatchObject({ items: [] });
     expect(await get("/hierarchy")).toMatchObject({ specialists: [] });
-    expect(await get("?archived=true")).toMatchObject({ items: [{ id: dotId, archivedAt: h.clock.now() }] });
+    expect(await get("?archived=true")).toMatchObject({ items: [{ id: dotId, archivedAt: h.clock.now(), contextWindow: null, compactionTrigger: null }] });
     expect(await get(`/${dotId}/sessions`)).toMatchObject({ items: [{ dotId, status: "ended", systemPrompt: "sys" }] });
   });
 });

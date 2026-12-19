@@ -248,7 +248,7 @@ A-LOCK-1 和网页的维护中页那条，审查者报的是高，复核判成�
 
 **已知缺口（都不影响主流程，下一次改时再看）：**
 
-- **只用 Agent 自己报的花费时，开头那个累计值只在内存里。**
+- **Agent 自报费用的恢复（rc.1 后更新）。** Claude 和 ACP 已将轮次的自报起点和最新有效读数落盘，重启时只补记有证据的差额。中断或失败时标注可能不完整。旧记录、未上报的费用和 Codex Agent 内存中的逐次采样无法据此补算。下文两条记录原行为。
   - 这种花费按每轮的累计差值算，一轮开始时的累计值只记在内存里。
   - OpenDots 在一轮中途重启，这一轮的花费就不记。
   - CLI 崩溃时没有最后一次报告，也记不到。
@@ -426,7 +426,7 @@ A-LOCK-1 和网页的维护中页那条，审查者报的是高，复核判成�
 
     跑完 `/root` 下的金丝雀一个都没被读过、改过。唯一新建的是 `~/.local/share/vitest/.vitest-secret-token`：这是 vitest 主进程自己在 setupFiles 之前写的（它的 API 令牌，按 XDG_DATA_HOME 或 `~/.local/share` 放），不是测试写的，干跑没有它。`pnpm typecheck`、`pnpm lint` 0 个错误。网页的测试（`packages/web`，不在 `pnpm test` 里）没改，没重跑。
   - **还会用真 `~/.codex` 的**：只有真验收（不是干跑）的 `real-m5-codex-dot.ts` 和 `real-m5-spend.ts`，它们要用你的 Codex 登录，是有意的，跑之前要你同意。
-- **Dot 自己收到的额度推送不进额度快照**（已知缺口，没改）：
+- **Codex Dot 额度快照（rc.1 后更新）。** 当前会话的额度推送已写入绑定账号的快照，原有到限通知仍保留。下列两点记录此前的验收结果。
   - spec 只要求 Dot 收到到上限的推送时报 `limit.reached`，这个做了。
   - 但额度百分比只来自 Codex Agent 的推送，所以只用 Codex Dot、不跑 Agent 时，花费页上看不到额度百分比。
 - **codex 0.169.0 说 `[features].web_search_request` 已废弃。** Dot 线程下发这个开关时，Codex 推一条 deprecationNotice。已改（`494208245a10`，3.3 实现注）：不再下发它，联网搜索由 `web_search = "disabled"` 关，强制关的特性变成 25 个。用离线的真 codex 0.169.0 核对过：`codex debug models --bundled` 列的 12 个模型 `dotToolCheck` 都通过，只剩 Dot 的工具和 3 个 MCP 资源工具；你在 config.toml 里打开它也不会多出工具（不加工具的已知名单现在 189 个）。
