@@ -14,6 +14,8 @@ export default defineConfig({
       "packages/adapter-{acp,antigravity,claude,codex}/{src,test}/**/*.test.ts",
       "packages/server/src/{approval-review,bus,db,dot,http,memory,secrets,store}/**/*.test.ts",
       "packages/server/src/remote/install-hints.test.ts",
+      "packages/server/src/{managed-context,messaging}/**/*.test.ts",
+      "packages/testkit/test/managed*.test.ts",
       "packages/testkit/test/reported-spend-restart.test.ts",
       "packages/testkit/test/goals.test.ts",
       "packages/testkit/test/s05-approval-inbox.test.ts",

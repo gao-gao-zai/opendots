@@ -357,13 +357,13 @@ export class VaultManager implements SecretVault {
 
   // ---------- 切换（9.7），都要已经解锁 ----------
 
-  /** 默认 → 口令：目标为口令模式的轮换。 */
   /** 仅用于本机已配对会话核验具体的私聊挑战，不导出密钥、不改变密钥库状态。 */
   async verifyBotOwner(passphrase: string): Promise<void> {
     if (this.modeValue !== "passphrase") throw new VaultStateError("conflict", "请先在主控设置密钥库口令");
     await this.exclusive("verify_bot_owner", () => this.checkCurrentPassphrase(passphrase));
   }
 
+  /** 默认 → 口令：目标为口令模式的轮换。 */
   async enablePassphrase(passphrase: string): Promise<{ keyId: string; secrets: number }> {
     this.requireKey();
     if (this.modeValue !== "default") throw new VaultStateError("conflict", "已经是口令模式");

@@ -41,6 +41,10 @@ export function createMessaging(deps: BotDeps) {
   const { db } = deps;
   const bots = new Map<BotPlatform, Bot>();
   return {
+    isBotAudienceCurrent(dotId: string, audience: string) {
+      for (const bot of bots.values()) if (bot.isAudienceCurrent(dotId, audience)) return true;
+      return false;
+    },
     start() {
       // 本地配对数据和收发回执不进公共事件流，投影重建不回放外发动作。
       db.exec(`CREATE TABLE IF NOT EXISTS private_bots(platform TEXT PRIMARY KEY, config TEXT NOT NULL);
@@ -84,6 +88,9 @@ class Bot {
   constructor(deps: BotDeps, cfg: Binding) {
     this.deps = deps;
     this.cfg = cfg;
+  }
+  isAudienceCurrent(dotId: string, audience: string) {
+    return this.conversation?.isAudienceCurrent(dotId, audience) === true;
   }
   view(): BotView {
     const { platform, enabled, botId, secretName, account, allow, defaultDot, features } = this.cfg;
