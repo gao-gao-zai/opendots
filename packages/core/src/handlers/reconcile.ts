@@ -6,6 +6,7 @@ import type { HandlerMap } from "../decide.ts";
 import type { Draft } from "../draft.ts";
 import { reconcileCompactions } from "./compaction.ts";
 import { clip, deliver, notify, oneLine, setAgent } from "./helpers.ts";
+import { reconcileReportedSpend } from "./spend.ts";
 import { reconcileInfoTasks } from "./info.ts";
 import { advanceFinishing, continueStop, formatReport, isPlatformWorktree, markUnconfirmedHostCommands } from "./lifecycle.ts";
 import { settleReportStreak } from "../patrol.ts";
@@ -198,6 +199,8 @@ export const reconcileHandlers: H = {
       }
     }
 
+    // 所有被中断轮次已经收尾，必须在本命令末尾的第一次调度之前补齐花费。
+    reconcileReportedSpend(d);
     reconcileMemoryRepos(d);
     // 压缩（m3-spec 7.10、8.8 第 2 条）：排着的 dot.compact 照常重跑；compacting 却没有动作的记失败。
     const compactions = reconcileCompactions(d);

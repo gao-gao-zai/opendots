@@ -13,7 +13,7 @@
 // - 挡板：Dot 的令牌（外部大脑经代理）发模型请求前查 capStatus（加上这个会话经代理花了、还没记进 Dot 轮次的），到了回专用错误。
 // 定时任务到点、周期翻过走看门狗（watchdog/rules.ts），不在这里。求和只在 core/cost.ts（不变量 17）。
 import { ids, type AgentEvent, type AgentSpend, type AgentTurn, type Command, type Dot, type DotTurn, type SpendSource, type StoredEvent } from "@opendots/contracts";
-import { anyCapConfigured, capStatus, dotMetered, usd } from "@opendots/core";
+import { anyCapConfigured, capStatus, dotMetered, reportedSpend, usd } from "@opendots/core";
 import { clampDelay, realScheduler, type Scheduler, type TimerHandle } from "../executor/scheduler.ts";
 import { errorMessage } from "../executor/logger.ts";
 import type { BlockDeps, BlockService } from "../wiring.ts";
@@ -232,27 +232,6 @@ export function createSpendService(deps: BlockDeps): SpendService {
     else scheduleAcc(acc);
   }
 
-  /** 没走代理的 Agent 一轮结束时：按自报的累计花费的差值记（m5-spec 6.1、6.2）。 */
-  function reportedSpend(turn: AgentTurn): AgentSpend | null {
-    const r = turn.reportedCost;
-    if (!r || r.lastUsd === null || r.lastUsd <= r.startUsd || turn.spend) return null;
-    return {
-      seq: 1,
-      requests: 0,
-      inputTokens: 0,
-      outputTokens: 0,
-      cacheReadTokens: 0,
-      cacheWriteTokens: 0,
-      cacheWrite1hTokens: 0,
-      model: r.model,
-      costUsd: r.source === "agent_reported" ? r.lastUsd - r.startUsd : null,
-      source: r.source,
-      priceRef: null,
-      // 中断或失败时最后一次读数可能在轮次结束之前，只计已知差额，保留页面上的不完整提示。
-      complete: turn.status === "completed",
-    };
-  }
-
   function noteAgentEvent(agentId: string, generation: number, ev: AgentEvent): void {
     if (!running) return;
     if (ev.type === "session.updated") {
@@ -444,7 +423,7 @@ export function createSpendService(deps: BlockDeps): SpendService {
       offs.push(modelProxy.onUsageEvent(onUsage));
       offs.push(modelProxy.addGate(gate));
       offs.push(bus.subscribe(onEvent));
-      // runtime.reconcile 在订阅之前已把跑到一半的轮次记为中断。也补交结束后、记账前崩溃的轮次。
+      // 整个平台重启由 runtime.reconcile 在调度前原子补记。这里兜底只重启记账服务的情况。
       for (const turn of store.find("agentTurns", { "reportedCost.lastUsd": { gte: 0 } })) await onTurn(turn);
       // 启动对齐（m5-spec 6.9）：每个设了上限的空闲 Dot 查一次，到了就暂停。
       await checkIdleDots();
