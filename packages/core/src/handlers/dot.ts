@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+import { managedBinding } from "../managed-context.ts";
 // Dot 的命令（2.3、3.2、3.7、3.8）。
 import {
   AGENT_NOT_ARCHIVED,
@@ -253,6 +254,14 @@ function pendingProposal(d: Draft, requestId: string): Request {
   return r;
 }
 
+function updatedResponsibility(d: Draft, profile: NonNullable<Dot["responsibility"]>, dot: Pick<Dot, "role" | "projectIds" | "hostMachineIds" | "allowHostAgents" | "responsibility" | "archivedAt">) {
+  if (d.viaClient || dot.role !== "specialist" || dot.archivedAt) reject("forbidden", "只能在网页上为在用的专业 Dot 设置推荐偏好");
+  if (profile.version !== (dot.responsibility?.version ?? 0)) reject("conflict", "职责已在其他窗口修改，请刷新后核对");
+  if (profile.defaultProjects.some((p) => !dot.projectIds.includes(p))) reject("bad_request", "只能设为已绑定项目的默认负责人");
+  if (profile.defaultMachines.some((m) => !dot.allowHostAgents || (m !== null && !dot.hostMachineIds.includes(m)))) reject("bad_request", "只能设为已允许电脑的默认负责人");
+  return { ...profile, version: profile.version + 1 };
+}
+
 export const dotHandlers: H = {
   "dot.create"(d, cmd) {
     const p = cmd.body.payload;
@@ -283,6 +292,7 @@ export const dotHandlers: H = {
       id,
       name,
       charter: p.charter,
+      ...(p.responsibility && { responsibility: updatedResponsibility(d, p.responsibility, { ...p, hostMachineIds: [] }) }),
       skillIds: validateDotSkills(d, p.skillIds ?? (d.viaClient ? [] : DEFAULT_SKILL_IDS)),
       workflowPolicy: p.workflowPolicy ?? (d.viaClient ? "off" : "ask_before_design_build"),
       model: p.model,
@@ -452,6 +462,25 @@ export const dotHandlers: H = {
     if (p.patrolIntervalMin !== undefined) patch.patrolIntervalMin = p.patrolIntervalMin;
     // 花费上限（m5-spec 6.4）：C 块核对。
     if (p.budget !== undefined) patch.budget = validateBudgetPatch(d, dot.budget, p.budget);
+    if (p.responsibility) {
+      patch.responsibility = updatedResponsibility(d, p.responsibility, { ...dot, ...patch });
+    } else if (dot.responsibility && (patch.projectIds || patch.hostMachineIds || patch.allowHostAgents !== undefined || patch.charter !== undefined)) {
+      // 旧客户端解绑后清掉偏好，重新绑定时也不能复活。
+      const next = { ...dot, ...patch };
+      const r = dot.responsibility;
+      patch.responsibility = {
+        ...r, version: r.version + 1,
+        defaultProjects: r.defaultProjects.filter((id) => next.projectIds.includes(id)),
+        defaultMachines: r.defaultMachines.filter((id) => next.allowHostAgents && (id === null || next.hostMachineIds.includes(id))),
+      };
+    }
+    if (brainChanged || JSON.stringify(model) !== JSON.stringify(dot.model) ||
+        (patch.projectIds && !sameSet(patch.projectIds, dot.projectIds)) || patch.hostMachineIds ||
+        (patch.allowHostAgents !== undefined && patch.allowHostAgents !== dot.allowHostAgents) ||
+        (patch.permissionCeiling && patch.permissionCeiling !== dot.permissionCeiling) ||
+        (patch.charter !== undefined && patch.charter !== dot.charter)) {
+      patch.contextGeneration = (dot.contextGeneration ?? 1) + 1;
+    }
     const next = setDot(d, p.dotId, patch);
     // 名字、职责、绑定的项目真的变了：给其他 Dot 投 held 的名册通知（m2-spec 3.6 第 4 条）。
     const changes: string[] = [];
@@ -675,6 +704,19 @@ export const dotHandlers: H = {
   "dot.message.send"(d, cmd) {
     const p = cmd.body.payload;
     const dot = must(d, "dots", p.dotId, "Dot");
+    if (p.managed) {
+      if (d.viaClient || cmd.actor !== "user") reject("forbidden", "受管会话仅限本机网页");
+      const managed = managedBinding(d, dot, p.managed);
+      if (!managed) reject("forbidden", "受管会话无效或授权已变更");
+      const order = d.get("workOrders", managed.workOrderId)!;
+      if (dot.brain.kind !== "api" || !dot.model) reject("invalid_state", "当前大脑无法隔离原生线程。请使用 API 大脑。");
+      if (!WORK_ORDER_OPEN.includes(order.status) || order.managed?.paused || d.platformState("paused") ||
+          dot.status === "paused" || dot.rotating || dot.compacting) reject("invalid_state", "受管会话当前不可运行");
+      if (p.text.length > 24000 || !p.text.trim()) reject("bad_request", "消息为空或过长");
+      const dl = deliver(d, { dotId: dot.id, managed, kind: "user_message", source: "user", text: p.text });
+      d.result = { deliveryId: dl.id, sessionId: managed.sessionId };
+      return;
+    }
     const dl = deliver(d, { dotId: dot.id, kind: "user_message", source: "user", text: p.text });
     d.result = { deliveryId: dl.id };
   },
@@ -732,7 +774,23 @@ export const dotHandlers: H = {
   "dot.turn.record"(d, cmd) {
     const p = cmd.body.payload;
     const dot = must(d, "dots", p.dotId, "Dot");
-    requireCurrentSession(d, dot, p.sessionId);
+    const managed = p.managedDeliveryId ? d.get("deliveries", p.managedDeliveryId)?.managed : undefined;
+    if (managed) {
+      if (cmd.actor !== "runtime" || managed.dotId !== dot.id || managed.sessionId !== p.sessionId ||
+          p.dotTurnId !== "managed:" + p.managedDeliveryId) reject("forbidden", "无效的受管轮次");
+      if (p.phase === "start") {
+        const order = d.get("workOrders", managed.workOrderId);
+        if (dot.status !== "idle" || dot.rotating || dot.compacting || dot.brain.kind !== "api" || !dot.model ||
+            d.platformState("paused") || !order?.managed || order.managed.paused || !WORK_ORDER_OPEN.includes(order.status) ||
+            managedBinding(d, dot, managed)?.sessionId !== p.sessionId || d.count("dotTurns", { dotId: dot.id, endedAt: null }) ||
+            capStatus(d, dot.id, Date.parse(d.now))) reject("invalid_state", "受管会话当前不可运行");
+      }
+    } else {
+      requireCurrentSession(d, dot, p.sessionId);
+      if (p.phase === "start" && d.find("dotTurns", { dotId: dot.id, endedAt: null }).some(t => t.sessionId.startsWith("managed:"))) {
+        reject("conflict", "受管轮次尚未结束");
+      }
+    }
     if (p.phase === "start") {
       if (d.get("dotTurns", p.dotTurnId)) reject("conflict", "这一轮已经开始过");
       d.put("dotTurns", {
@@ -761,6 +819,7 @@ export const dotHandlers: H = {
       return;
     }
     const t = must(d, "dotTurns", p.dotTurnId, "Dot 轮次");
+    if (managed && (t.dotId !== dot.id || t.sessionId !== p.sessionId || t.endedAt)) reject("conflict", "轮次已结束或所属会话不匹配");
     d.put("dotTurns", {
       ...t,
       endedAt: d.now,
@@ -774,6 +833,16 @@ export const dotHandlers: H = {
       errorKind: p.errorKind,
       errorMessage: p.errorMessage,
     });
+    if (managed) {
+      const order = d.get("workOrders", managed.workOrderId);
+      if (p.managedReply && dot.status === "running" && !d.platformState("paused") && order?.managed &&
+          !order.managed.paused && WORK_ORDER_OPEN.includes(order.status) && managedBinding(d, dot, managed)?.sessionId === p.sessionId) {
+        deliver(d, { dotId: dot.id, managed, kind: "platform_notice", source: "platform", text: p.managedReply,
+          attrs: { reply_to: p.managedDeliveryId! } });
+      }
+      if (dot.status === "running") setDot(d, dot.id, { status: "idle" });
+      return;
+    }
     // 拿到供应商的读数以后，lastContextTokens 不再是平台的估算（m3-spec 2.2）。
     const sess = d.get("dotSessions", p.sessionId);
     if (sess && p.contextTokens !== null) {

@@ -1,0 +1,86 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+import { expect, it } from "vitest";
+import { CommandBody, goalSummary } from "@opendots/contracts";
+import { boot, endTurn, report, setup } from "./regress/helpers.ts";
+import { managedAgentProblem } from "../src/index.ts";
+
+function fixture() {
+  const ctx = setup();
+  const { s, dotId, projectId, rootWs } = ctx;
+  const item = { dotId, title: "整理", description: "列出发现", criteria: ["有出处"], scope: { kind: "materials" } };
+  const project = { ...item, title: "审查", scope: { kind: "project", projectId, workspaceId: rootWs } };
+  const create = (...items: unknown[]) => CommandBody.parse({ type: "goal.create", payload: { title: "发布准备", items } });
+  const open = (...items: unknown[]) => (s.run("user", create(...items)).result as { workOrderIds: string[] }).workOrderIds;
+  return { ...ctx, item, project, open, create };
+}
+const dispatch = (workOrderId: string, revision = 1) => CommandBody.parse({ type: "work_order.dispatch",
+  payload: { workOrderId, revision, runtimeId: "rt:codex", preset: "read_only" } });
+const review = (workOrderId: string, revision = 1, status = "passed", n = 1) => CommandBody.parse({ type: "work_order.review",
+  payload: { workOrderId, revision, criterionId: `r${revision}-c${n}`, status, evidence: "对照记录 A" } });
+const control = (workOrderId: string, revision: number, action: string) => CommandBody.parse({ type: "work_order.control",
+  payload: { workOrderId, revision, action, ...(action === "revise" ? { description: "新范围", criteria: ["有记录"] } : {}) } });
+
+it("rejects cycles, missing grants, mismatched targets and duplicate criteria atomically", () => {
+  const { s, item, project, create } = fixture();
+  for (const invalid of [
+    { ...item, dependsOn: [1] }, { ...item, dependsOn: [2] }, { ...item, criteria: ["x", "x"] },
+    { ...project, scope: { ...project.scope, workspaceId: "ws_other" } },
+    { ...item, scope: { kind: "project", projectId: "prj_other" } },
+    { ...item, scope: { kind: "host", machineId: null } },
+  ]) expect(s.try("user", create(item, invalid))).toMatchObject({ ok: false });
+  expect(s.try("dot", create(item))).toMatchObject({ ok: false });
+  expect(s.state.find("workOrders", {})).toHaveLength(0);
+});
+it("waits for all upstream evidence, rejects legacy completion and new execution outside a scope", () => {
+  const { s, item, project, open } = fixture();
+  const [a, b] = open({ ...item, criteria: ["包含依据", "评估影响"] }, { ...project, dependsOn: [0] }) as [string, string];
+  expect(s.try("user", dispatch(a))).toMatchObject({ ok: false });
+  expect(s.try("dot", { type: "work_order.update", payload: { dotId: item.dotId, workOrderId: a, status:"completed", result: "x" } })).toMatchObject({ ok: false });
+  s.run("user", review(a));
+  expect(s.try("user", review(a))).toMatchObject({ ok: false });
+  expect(s.try("user", dispatch(b))).toMatchObject({ ok: false });
+  expect(s.try("user", review(b))).toMatchObject({ ok: false });
+  s.run("user", review(a, 1, "passed", 2));
+  expect(s.get("workOrders", a).status).toBe("completed");
+  s.run("user", dispatch(b));
+  expect(s.try("user", dispatch(b))).toMatchObject({ ok: false });
+  const id = s.get("workOrders", b).managed!.agentId!;
+  boot(s, id);
+  report(s, id);
+  expect(s.try("user", review(b))).toMatchObject({ ok: false });
+  endTurn(s, id);
+  expect(s.get("workOrders", b).status).toBe("working");
+  s.run("user", review(b));
+  expect(s.get("workOrders", b).status).toBe("completed");
+  expect(goalSummary([s.get("workOrders", a), s.get("workOrders", b)]).status).toBe("completed");
+});
+it("invalidates a launch on pause and rejects stale controls", () => {
+  const { s, project, open } = fixture();
+  const id = open(project)[0]!;
+  s.run("user", dispatch(id));
+  const agent = s.get("agents", s.get("workOrders", id).managed!.agentId!);
+  expect(managedAgentProblem(s.state, agent, agent.createdAt)).toBeNull();
+  s.run("user", control(id, 1, "pause"));
+  expect(managedAgentProblem(s.state, agent, agent.createdAt)).toBeTruthy();
+  expect(s.try("user", control(id, 1, "resume"))).toMatchObject({ ok: false });
+  expect(s.try("user", review(id, 2))).toMatchObject({ ok: false });
+});
+it("preserves failed evidence on revision and never replays a prior verdict", () => {
+  const { s, item, open } = fixture();
+  const id = open(item)[0]!;
+  s.run("user", review(id, 1, "failed"));
+  expect(s.try("user", review(id))).toMatchObject({ ok: false });
+  s.run("user", control(id, 1, "revise"));
+  expect(s.try("user", review(id))).toMatchObject({ ok: false });
+  s.run("user", review(id, 2));
+  expect(s.get("workOrders", id).managed!.history[0]!.criteria[0]!.status).toBe("failed");
+});
+it("does not accept an unreported execution", () => {
+  const { s, project, open } = fixture();
+  const id = open(project)[0]!;
+  s.run("user", dispatch(id));
+  const agentId = s.get("workOrders", id).managed!.agentId!;
+  boot(s, agentId);
+  endTurn(s, agentId);
+  expect(s.try("user", review(id))).toMatchObject({ ok: false });
+});

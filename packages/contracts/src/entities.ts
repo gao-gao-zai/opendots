@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+import { ManagedBinding } from "./managed-context.ts";
 import { SkillPackage, WorkflowPolicy, DEFAULT_SKILL_IDS } from "./skills.ts";
 import { WorkOrderExecutionPolicy } from "./workflow.ts";
 import { ManagedOrder } from "./goals.ts";
@@ -8,6 +9,7 @@ import * as E from "./enums.ts";
 import { AgentCapabilities, codexCapabilities } from "./capabilities.ts";
 import { CODEX_RUNTIME_ID } from "./ids.ts";
 import { absPath, posixAbsPath } from "./abs-path.ts";
+import { Responsibility } from "./responsibility.ts";
 import { HostEnvironment } from "./agent-target.ts";
 
 const Iso = z.string(); // ISO 8601 时间
@@ -175,12 +177,14 @@ export const DotBudget = z.object({
 export type DotBudget = z.infer<typeof DotBudget>;
 
 export const Dot = z.object({
+  contextGeneration: z.number().int().positive().optional(),
   skillIds: z.array(z.string()).default(DEFAULT_SKILL_IDS),
   workflowPolicy: WorkflowPolicy.default("off"),
   id: z.string(),
   name: z.string(),
   /** 职责说明（3.9）。 */
   charter: z.string(),
+  responsibility: Responsibility.optional(),
   /** API 大脑的模型。外部大脑时为 null（m5-spec 2.1），用 apiModelOf 取。 */
   model: ModelRef.nullable(),
   projectIds: z.array(z.string()),
@@ -397,6 +401,7 @@ export const DotTurn = z.object({
 export type DotTurn = z.infer<typeof DotTurn>;
 
 export const Delivery = z.object({
+  managed: ManagedBinding.optional(),
   id: z.string(),
   dotId: z.string(),
   sessionId: z.string().nullable(),

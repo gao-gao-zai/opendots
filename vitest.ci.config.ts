@@ -15,6 +15,7 @@ export default defineConfig({
       "packages/server/src/{approval-review,bus,db,dot,http,memory,secrets,store}/**/*.test.ts",
       "packages/server/src/remote/install-hints.test.ts",
       "packages/testkit/test/reported-spend-restart.test.ts",
+      "packages/testkit/test/goals.test.ts",
       "packages/testkit/test/s05-approval-inbox.test.ts",
       "packages/testkit/test/s33-codex-probe-status.test.ts",
       "packages/testkit/test/s40-work-order-lifecycle.test.ts",

@@ -30,6 +30,7 @@ export type RouteTokenScope = "operate" | "admin" | "web";
 
 export const COMMAND_ROUTES: readonly CommandRoute[] = [
   { method: "POST", path: "/goals", command: "goal.create", params: {}, tokenScope: "web" },
+  { method: "POST", path: "/goals/:id/control", command: "goal.control", params: { id: "goalId" }, tokenScope: "web" },
   { method: "POST", path: "/work-orders/:id/review", command: "work_order.review", params: { id: "workOrderId" }, tokenScope: "web" },
   { method: "POST", path: "/work-orders/:id/control", command: "work_order.control", params: { id: "workOrderId" }, tokenScope: "web" },
   { method: "POST", path: "/work-orders/:id/dispatch", command: "work_order.dispatch", params: { id: "workOrderId" }, tokenScope: "web" },

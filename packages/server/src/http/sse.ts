@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+import { managedRecord } from "@opendots/core";
 // SSE 事件流（7.3，D-145）：先订阅实时事件并缓冲，再读最高序号，补发 after 之后的事件，
 // 发 synchronized，冲掉缓冲（跳过已发过的序号），然后转实时。补发超过上限时改发 resync。
 import type { StoredEvent } from "@opendots/contracts";
@@ -99,6 +100,7 @@ export class StreamCounter {
 export interface StreamPolicy {
   /** 返回 true 的事件不推（序号照样算处理过）。 */
   hide?: (type: string) => boolean;
+  legacyOnly?: boolean;
   /** 触发时关掉这条流。 */
   close?: AbortSignal;
   /** 这条流关掉时调一次（释放连接表的登记）。 */
@@ -155,9 +157,10 @@ export function openEventStream(opts: EventStreamOptions): ReadableStream<Uint8A
   if (policy?.onClose) cleanups.push(policy.onClose);
 
   const wantsEvent = (e: StoredEvent): boolean =>
-    !policy?.hide?.(e.body.type) && (streams === null || streams.some((s) => s.kind === e.streamKind && s.id === e.streamId));
+    !(e.body.type === "delivery.updated" && e.body.payload.managed) &&
+    !(policy?.legacyOnly && managedRecord(store, e.body.payload)) && !policy?.hide?.(e.body.type) && (streams === null || streams.some((s) => s.kind === e.streamKind && s.id === e.streamId));
   const wantsOutput = (c: OutputChunk): boolean =>
-    streams === null || streams.some((s) => s.kind === "agent" && s.id === c.agentId);
+    !(policy?.legacyOnly && managedRecord(store, c)) && (streams === null || streams.some((s) => s.kind === "agent" && s.id === c.agentId));
   const wantsDotOutput = (c: DotOutputFrame): boolean =>
     streams === null || streams.some((s) => s.kind === "dot" && s.id === c.dotId);
 

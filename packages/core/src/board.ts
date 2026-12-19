@@ -19,6 +19,7 @@ import {
   type ScheduledTask,
   type WorkOrder,
 } from "@opendots/contracts";
+import { legacyView } from "./visibility.ts";
 import { escapeEnvelope, type BatchExtra } from "./envelope.ts";
 import { describeSchedule } from "./schedule-time.ts";
 import { sortAndLimit, type StateView } from "./state.ts";
@@ -390,6 +391,7 @@ function renderFull(data: BoardData, at: string, maxChars: number): string {
  * 它自己的提问和手下 Agent 的审批、提问。总 Dot：它下发的、没结束的任务单，专业 Dot 的异常，信息搜集，它自己的请求。
  */
 export function buildBoard(view: StateView, dot: Dot, at: string, opts: BoardOptions = {}): Board {
+  view = legacyView(view);
   const data = collect(view, dot);
   const snapshot = snapshotOf(view, data, at, opts.prev ?? null);
   const full = renderFull(data, at, opts.maxChars ?? view.settings().dots.boardMaxChars);

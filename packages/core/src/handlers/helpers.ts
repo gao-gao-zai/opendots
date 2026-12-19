@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+import { managedBinding } from "../managed-context.ts";
+import { managedRecord } from "../visibility.ts";
 // 各个处理函数共用的小工具：取实体、改 Agent、投递、通知、名额和写锁。
 import {
   AGENT_HOLDS_SLOT,
@@ -202,6 +204,7 @@ export interface DeliverInput {
   attrs?: Record<string, string>;
   agentId?: string | null;
   held?: boolean;
+  managed?: import("@opendots/contracts").ManagedBinding;
 }
 
 export function deliver(d: Draft, x: DeliverInput): Delivery {
@@ -223,6 +226,27 @@ export function deliver(d: Draft, x: DeliverInput): Delivery {
     createdAt: d.now,
     deliveredAt: null,
   };
+  // 受管单从不进入旧 pending/held 队列。晚到的旧执行结果仍在 Agent 账本，
+  // 只有当前执行、原办理人和授权均匹配时才复制到该单会话。
+  const agent = x.agentId ? d.get("agents", x.agentId) : null;
+  const orderId = agent?.workOrderId ?? x.attrs?.work_order;
+  const order = orderId ? d.get("workOrders", orderId) : null;
+  if (x.managed || order?.managed || managedRecord(d, x)) {
+    const dot = d.get("dots", x.dotId);
+    const binding = x.managed ?? (dot && order?.managed && (!agent || order.managed.agentId === agent.id)
+      ? managedBinding(d, dot, { workOrderId: order.id, revision: order.managed.revision }) : null);
+    if (!binding || archived) {
+      dl.status = "dropped";
+      dl.text = "";
+      dl.droppedReason = "受管会话已失效";
+    } else {
+      dl.managed = binding;
+      dl.sessionId = binding.sessionId;
+      dl.status = "delivered";
+      dl.deliveredAt = d.now;
+    }
+    return d.put("deliveries", dl);
+  }
   d.put("deliveries", dl);
   if (x.kind === "interim" && x.agentId) foldInterims(d, x.dotId, x.agentId);
   return dl;
@@ -308,6 +332,10 @@ export function notify(
   body: string,
   refs: { dotId?: string | null; agentId?: string | null; workOrderId?: string | null; id?: string } = {},
 ): void {
+  if (managedRecord(d, refs)) {
+    title = "受管任务有更新";
+    body = "请在本机打开对应的任务详情。";
+  }
   d.put("notifications", {
     // id：要按编号认出同一件事时由调用方拼（`ntf:<确定性的部分>`，contracts 的 idSchema 认这种写法），比如 info_mcp_changed 的去重。
     id: refs.id ?? d.newId("notification"),

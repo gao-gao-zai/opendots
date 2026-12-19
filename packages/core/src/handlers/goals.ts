@@ -8,11 +8,12 @@ import type { Draft } from "../draft.ts";
 import type { StateView } from "../state.ts";
 import { checkTitle, must, reject, requireRole } from "./helpers.ts";
 import { agentHandlers } from "./agent.ts";
-import { newWorkOrderRecord } from "./workorder.ts";
+import { builtinRuntime } from "./runtime-records.ts";
+import { newWorkOrderRecord, workOrderHandlers } from "./workorder.ts";
 import { archiveWorkOrderAgents } from "./lifecycle.ts";
 import { newExecutionPolicy, runtimeConfigurationHash, workflowRuntime } from "./workflow-state.ts";
 
-type H = Pick<HandlerMap, "goal.create" | "work_order.review" | "work_order.control" | "work_order.dispatch">;
+type H = Pick<HandlerMap, "goal.create" | "goal.control" | "work_order.review" | "work_order.control" | "work_order.dispatch">;
 
 function accessProblem(d: StateView, dotId: string, scope: GoalScope): string | null {
   const dot = d.get("dots", dotId);
@@ -35,7 +36,7 @@ function dependenciesReady(d: StateView, m: ManagedOrder): boolean {
 }
 
 // Recheck the current grant at dequeue as well as on explicit dispatch.
-export function managedAgentProblem(d: StateView, a: Agent, _now: string): string | null {
+export function managedAgentProblem(d: StateView, a: Agent, now: string): string | null {
   const wo = a.workOrderId ? d.get("workOrders", a.workOrderId) : null;
   const m = wo?.managed;
   if (!wo || !m) return null;
@@ -48,7 +49,7 @@ export function managedAgentProblem(d: StateView, a: Agent, _now: string): strin
   const sameTarget = m.scope.kind === "project" ? a.executionKind === "workspace" && a.workspaceId === m.scope.workspaceId :
     m.scope.kind === "host" && a.executionKind === "host" && (a.machineId ?? null) === m.scope.machineId;
   if (!sameTarget || a.network || a.effectiveNetwork || a.preset === "full_access") return "执行器的实际权限或目标超出任务范围";
-  const rt = d.get("agentRuntimes", a.runtimeId);
+  const rt = d.get("agentRuntimes", a.runtimeId) ?? builtinRuntime(a.runtimeId, now);
   if (m.runtimeHash && (!rt || runtimeConfigurationHash(rt, d) !== m.runtimeHash)) return "执行器配置已经变更";
   return null;
 }
@@ -66,7 +67,7 @@ export function guardManagedCommand(d: Draft, cmd: Command): void {
   }
   if (typeof p.basedOnWorkOrderId === "string" && d.get("workOrders", p.basedOnWorkOrderId)?.managed)
     reject("forbidden", "不能把受管单转为普通任务");
-  if (cmd.actor === "runtime") return;
+  if (cmd.actor !== "user" && cmd.actor !== "dot") return;
   const agentId = typeof p.agentId === "string" ? p.agentId :
     typeof p.requestId === "string" ? d.get("requests", p.requestId)?.agentId : null;
   const workOrderId = agentId && d.get("agents", agentId)?.workOrderId;
@@ -142,7 +143,7 @@ export const goalHandlers: H = {
       const problem = accessProblem(d, dot.id, item.scope);
       if (problem) reject("forbidden", problem);
       const managed: ManagedOrder = {
-        goalId, goalTitle, revision: 1, paused: false, history: [], scope: item.scope,
+        goalId, goalTitle, members: workOrderIds, revision: 1, paused: false, history: [], scope: item.scope,
         criteria: criteriaFor(item.criteria, 1),
         dependsOn: [...new Set(item.dependsOn)].map(j => workOrderIds[j]!),
       };
@@ -154,6 +155,33 @@ export const goalHandlers: H = {
       }));
     });
     d.result = { goalId, workOrderIds };
+  },
+
+  "goal.control"(d, cmd) {
+    const { goalId, action, revisions } = cmd.body.payload;
+    const revisionById = new Map(revisions.map(r => [r.workOrderId, r.revision]));
+    const root = d.get("workOrders", revisions[0]!.workOrderId)?.managed;
+    const ids = root?.members;
+    if (!root || root.goalId !== goalId || !ids || ids.length !== revisions.length || revisionById.size !== ids.length)
+      reject("conflict", "必须确认目标的全部任务版本，请刷新");
+    const changed = [];
+    for (const workOrderId of ids) {
+      const wo = must(d, "workOrders", workOrderId, "任务单");
+      const m = wo.managed;
+      if (!m || m.goalId !== goalId || m.revision !== revisionById.get(workOrderId)) reject("conflict", "任务版本已改变，请刷新");
+      if (WORK_ORDER_TERMINAL.includes(wo.status)) continue;
+      if (action === "cancel") {
+        workOrderHandlers["work_order.cancel"](d, { ...cmd, body: { type: "work_order.cancel",
+          payload: { workOrderId, by: "user", dotId: null, reason: "用户停止整个目标" } } });
+      } else {
+        if (m.paused === (action === "pause")) continue;
+        goalHandlers["work_order.control"](d, { ...cmd, body: { type: "work_order.control",
+          payload: { workOrderId, revision: m.revision, action } } });
+      }
+      changed.push(workOrderId);
+    }
+    if (!changed.length) reject("conflict", "没有可执行该操作的任务");
+    d.result = { goalId, changed };
   },
 
   "work_order.review"(d, cmd) {
@@ -226,7 +254,7 @@ export const goalHandlers: H = {
     if (!a || a.runtimeId !== p.runtimeId || a.preset !== p.preset || a.effectiveNetwork || a.network)
       reject("forbidden", "执行器实际权限、网络或身份与本次授权不符");
     const rt = workflowRuntime(d, a.runtimeId, d.now);
-    const runtimeHash = d.get("agentRuntimes", a.runtimeId) ? runtimeConfigurationHash(rt, d) : undefined;
+    const runtimeHash = runtimeConfigurationHash(rt, d);
     d.update("workOrders", wo.id, { managed: { ...m, agentId: a.id, runtimeHash }, updatedAt: d.now });
   },
 };

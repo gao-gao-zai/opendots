@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+import { ManagedAddress } from "./managed-context.ts";
 import { SkillPackage, ModelProfile, WorkflowPolicy, REPLY_STYLE_VERSION } from "./skills.ts";
 import { WorkflowProposeInput, WorkflowAdvanceInput, WorkflowCancelInput } from "./workflow.ts";
-import { GoalCreate, OrderControl, OrderDispatch, OrderReview } from "./goals.ts";
+import { GoalControl, GoalCreate, OrderControl, OrderDispatch, OrderReview } from "./goals.ts";
 // 命令（m1-spec 5.3）。每条命令带 commandId（5.2），进入全局命令队列串行处理。
 import { z } from "zod";
 import { BuiltinSuggestionAction } from "./builtin-suggestion.ts";
@@ -29,6 +30,7 @@ import {
   ScheduleInput,
   WorkOrderRefs,
 } from "./entities.ts";
+import { Responsibility } from "./responsibility.ts";
 import { posixAbsPath } from "./abs-path.ts";
 import {
   HostKeyFingerprint,
@@ -139,6 +141,7 @@ export const MEMORY_USAGE_MAX_PER_TURN = 50;
 
 export const CommandBody = z.discriminatedUnion("type", [
   cmd("goal.create", GoalCreate),
+  cmd("goal.control", GoalControl),
   cmd("work_order.review", OrderReview),
   cmd("work_order.control", OrderControl),
   cmd("work_order.dispatch", OrderDispatch),
@@ -202,6 +205,7 @@ export const CommandBody = z.discriminatedUnion("type", [
       workflowPolicy: WorkflowPolicy.optional(),
       name: S,
       charter: S.default(""),
+      responsibility: Responsibility.optional(),
       /** API 大脑必填；外部大脑必须为 null（m5-spec 2.1）。 */
       model: ModelRef.nullable(),
       projectIds: z.array(S).default([]),
@@ -227,6 +231,7 @@ export const CommandBody = z.discriminatedUnion("type", [
       dotId: S,
       name: S.optional(),
       charter: S.optional(),
+      responsibility: Responsibility.optional(),
       /** 外部大脑时改成 null（m5-spec 2.1）。 */
       model: ModelRef.nullable().optional(),
       projectIds: z.array(S).optional(),
@@ -280,7 +285,7 @@ export const CommandBody = z.discriminatedUnion("type", [
       newSession: NewSessionContent,
     }),
   ),
-  cmd("dot.message.send", z.object({ dotId: S, text: S.min(1) })),
+  cmd("dot.message.send", z.strictObject({ dotId: S, text: S.min(1), managed: ManagedAddress.optional() })),
   cmd(
     "dot.message.append",
     z.object({
@@ -346,6 +351,8 @@ export const CommandBody = z.discriminatedUnion("type", [
   cmd(
     "dot.turn.record",
     z.object({
+      managedDeliveryId: S.optional(),
+      managedReply: S.optional(),
       dotId: S,
       sessionId: S,
       dotTurnId: S,
@@ -1051,4 +1058,3 @@ export type Command = z.infer<typeof Command>;
 export type CommandOutcome =
   | { status: "accepted"; commandId: string; sequence: number; result: unknown; duplicate: boolean }
   | { status: "rejected"; commandId: string; code: string; message: string; duplicate: boolean };
-

@@ -24,6 +24,7 @@ export type HandlerMap = { [T in CommandType]: Handler<T> };
  */
 export const USER_ONLY_COMMANDS: ReadonlySet<CommandType> = new Set<CommandType>([
   "goal.create",
+  "goal.control",
   "work_order.review",
   "work_order.control",
   "work_order.dispatch",
