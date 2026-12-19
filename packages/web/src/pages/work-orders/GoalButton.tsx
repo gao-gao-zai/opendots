@@ -35,8 +35,8 @@ export function useDirectory() {
   };
 }
 
-function ItemFields({ item, earlier, d, change, owner }: {
-  item: ItemDraft; earlier: ItemDraft[]; d: Directory; change: (item: ItemDraft) => void; owner: string;
+export function ItemFields({ item, earlier, d, change, owner, reassign = false }: {
+  item: ItemDraft; earlier: ItemDraft[]; d: Directory; change: (item: ItemDraft) => void; owner: string; reassign?: boolean;
 }) {
   const set = (patch: Partial<ItemDraft>) => change({ ...item, ...patch });
   const s = item.scope;
@@ -64,7 +64,7 @@ function ItemFields({ item, earlier, d, change, owner }: {
         <SelectRow label="固定工作区" ariaLabel="固定工作区" value={s.workspaceId ?? ""}
           hint="派发前必须有固定工作区。切换工作区会清空本项草稿。"
           onChange={(id) => change(blankItem(owner, { kind: "project", projectId: s.projectId, ...(id && { workspaceId: id }) }))}
-          options={[{ value: "", label: "先建单，不派发" }, ...d.workspaces.filter((w) => w.projectId === s.projectId && w.status === "ready" && w.kind !== "merge_temp")
+          options={[{ value: "", label: "不指定 · 本单将无法派发" }, ...d.workspaces.filter((w) => w.projectId === s.projectId && w.status === "ready" && w.kind !== "merge_temp")
             .map((w) => ({ value: w.id, label: [w.branch, w.path, w.id].filter(Boolean).join(" · ") }))]} />
       )}
       {!s && item.description && <p className="goal-summary msg-text">{item.title} · {item.description}</p>}
@@ -72,7 +72,7 @@ function ItemFields({ item, earlier, d, change, owner }: {
         {!!duties.length && <SelectRow label="默认职责" value={item.duty} onChange={(duty) => set({ duty })}
           options={[{ value: "", label: "不指定" }, ...duties.map((v) => ({ value: v, label: v }))]} />}
         <SelectRow label="调整负责人" ariaLabel="调整负责人" value={item.dotId} onChange={(dotId) => set({ dotId })}
-          options={[{ value: "", label: "按范围和职责推荐" }, ...d.dots.filter((x) => x.role === "specialist" && !x.archivedAt).map((x) => ({
+          options={[{ value: "", label: reassign ? "明确选择新负责人" : "按范围和职责推荐" }, ...d.dots.filter((x) => x.role === "specialist" && !x.archivedAt).map((x) => ({
             value: x.id, label: [x.name, x.charter.split("\n")[0], x.id, candidateProblem(x, s, d)].filter(Boolean).join(" · "),
           }))]} />
         <div className="notice info goal-summary" aria-live="polite">
@@ -80,8 +80,9 @@ function ItemFields({ item, earlier, d, change, owner }: {
           <p>{scopeLabel(d, s)}</p>
           {dot && <p>不接事项 · {dot.responsibility?.exclusions || "未注明"}。未授权合并、发布、删除或外发。</p>}
           {dot && !ready && <p>目标机器暂不可用或缺少符合权限的执行器，只能先建单。</p>}
+          {dot && dot.brain.kind !== "api" && <p>该负责人的大脑不支持隔离对话。仍可登记任务，派发能力单独核对。</p>}
         </div>
-        <TextRow label="交付项" hint="留空沿用目标标题" maxLength={160} value={item.title} onChange={(title) => set({ title })} />
+        <TextRow label="交付项" hint={reassign ? "请重新填写标题" : "留空沿用目标标题"} maxLength={160} value={item.title} onChange={(title) => set({ title })} />
         <TextAreaRow label="具体要求与禁止事项" value={item.description} onChange={(description) => set({ description })} />
         <TextAreaRow label="验收清单" hint="每行一条，最多 20 条，每条最多 1000 字。" value={item.criteria} onChange={(criteria) => set({ criteria })} />
         {earlier.map((other, i) => <PickRow key={i} label={"等待第 " + (i + 1) + " 项验收 · " + other.title}

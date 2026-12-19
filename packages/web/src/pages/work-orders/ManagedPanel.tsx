@@ -13,6 +13,7 @@ import { ErrorBox } from "../../components/ui.tsx";
 import { links } from "../../lib/router.ts";
 import { WORK_ORDER_DONE } from "../../lib/status.ts";
 import { AttemptEvidence, ProofReferences, useAttemptEvidence } from "./AcceptanceChecks.tsx";
+import { Reassign } from "./Reassign.tsx";
 import { GoalControls } from "./GoalControls.tsx";
 import { ManagedConversation } from "./ManagedConversation.tsx";
 import { useDirectory } from "./GoalButton.tsx";
@@ -159,14 +160,16 @@ export function ManagedPanel({ wo, m, compact = false }: Props & { compact?: boo
   const attempt = useAttemptEvidence(m, wo.id);
   const control = useManagedAction(wo, "control");
   const owner = d.dots.find((x) => x.id === wo.dotId);
-  const active = !WORK_ORDER_DONE.includes(wo.status);
-  const siblings = orders.data?.items.filter((x) => x.managed?.goalId === m.goalId) ?? [];
+  const active = !m.supersededBy && !WORK_ORDER_DONE.includes(wo.status);
+  const siblings = orders.data?.items.filter((x) => x.managed?.goalId === m.goalId && !x.managed.supersededBy) ?? [];
   const waiting = m.dependsOn.filter((id) => !siblings.some((x) => x.id === id && x.status === "completed" && x.managed?.criteria.every((c) => c.status === "passed")));
   const settled = m.criteria.filter((c) => c.status === "passed").length;
   const ready = active && !m.paused && !waiting.length && !orders.error;
   return <section className="goal-summary">
     <h2>{m.goalTitle} · 第 {m.revision} 版</h2>
-    <GoalControls m={m} items={siblings} compact={compact} />
+    {m.replaces && <a className="link" href={links.workOrder(m.replaces)}>查看被接替的原单</a>}
+    {m.supersededBy ? <p className="notice">本单已改派，仅供查阅。<a href={links.workOrder(m.supersededBy)}>查看接替单</a></p> :
+      <GoalControls m={m} items={siblings} compact={compact} />}
     <div className="goal-actions">
       <DotChip dotId={wo.dotId} />
       <strong>{!active ? "已结束" : m.paused ? "已暂停" : waiting.length ? "等待前置项" : m.criteria.some((c) => c.status === "failed") ? "验收未通过" : m.agentId ? "已派发" : "待办理"}</strong>
@@ -174,7 +177,7 @@ export function ManagedPanel({ wo, m, compact = false }: Props & { compact?: boo
         {m.paused ? "恢复任务" : "暂停并停止执行"}
       </Button>}
     </div>
-    {m.paused && <p>已阻止新执行。请在 Agent 时间线确认停止结果，恢复不会自动重派。</p>}
+    {active && m.paused && <p>已阻止新执行。请在 Agent 时间线确认停止结果，恢复不会自动重派。</p>}
     <ErrorBox error={control.error ?? d.error ?? orders.error} />
     <p>{scopeLabel(d, m.scope)}</p>
     {m.agentId && <AttemptEvidence agentId={m.agentId} attempt={attempt} />}
@@ -193,6 +196,9 @@ export function ManagedPanel({ wo, m, compact = false }: Props & { compact?: boo
     {compact ? <a className="link" href={links.workOrder(wo.id)}>打开详情核对与办理</a> : <>
       {ready && !d.error && !d.pending && <Dispatch wo={wo} m={m} d={d} />}
       {active && <Revise wo={wo} m={m} />}
+      {active && m.paused && m.members?.includes(wo.id) && !d.error && !d.pending && (
+        <Reassign d={d} currentId={wo.dotId} workOrderId={wo.id} revision={m.revision} />
+      )}
       {owner && !d.error && <ManagedConversation key={owner.contextGeneration ?? 1} dot={owner} workOrderId={wo.id} m={m} ready={ready} />}
       {m.history.map((h) => <details className="fold" key={h.revision}>
         <summary>历史 · 第 {h.revision} 版 · <DayTime iso={h.changedAt} /></summary>

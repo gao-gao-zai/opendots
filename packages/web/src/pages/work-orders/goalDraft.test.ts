@@ -9,9 +9,9 @@ import { emptyPage, ssr } from "../../test/ssr.ts";
 import { EMPTY_DOT_FORM, dotCreateBody, dotUpdateBody, formFromDot } from "../dots/dotForm.ts";
 import { blankProfile, draftOf, readDraft, templateFields, templates } from "../dots/responsibilityForm.ts";
 import { handoverWorkOrders } from "../agents/handover.ts";
-import { matchesWorkOrderSearch } from "./workOrders.ts";
+import { filterWorkOrders, matchesWorkOrderSearch } from "./workOrders.ts";
 import { ManagedPanel } from "./ManagedPanel.tsx";
-import { blankItem, executors, goalPreview, proposalItems, recommend, type Directory } from "./goalDraft.ts";
+import { blankItem, executors, goalPreview, proposalItems, recommend, replacementPreview, type Directory } from "./goalDraft.ts";
 
 const first = dot({ responsibility: { ...blankProfile, defaultDuty: "开发" } });
 const second = dot({ id: "dot_2", responsibility: { ...blankProfile, defaultProjects: ["prj_1"] } });
@@ -76,6 +76,17 @@ describe("职责建档与范围推荐", () => {
     expect(goalPreview(d, "目标", [a, b])?.items.map((x) => x.dependsOn)).toEqual([[], [0]]);
   });
 
+  it("改派必须重新指定不同的负责人、范围、标题和验收，只提交本次填入的字段", () => {
+    const item = { ...blankItem(second.id, project), title: "新任务", description: "允许分享的文字", criteria: "有结果" };
+    expect(replacementPreview(d, first.id, blankItem(), "")).toBeNull();
+    expect(replacementPreview(d, second.id, item, "")).toBeNull();
+    expect(replacementPreview(d, first.id, { ...item, title: "" }, "")).toBeNull();
+    expect(replacementPreview(d, first.id, item, "-1")).toBeNull();
+    expect(replacementPreview(d, first.id, item, "2.5")).toEqual({
+      dotId: second.id, scope: project, title: "新任务", description: "允许分享的文字", criteria: ["有结果"], budgetUsd: 2.5,
+    });
+  });
+
   it("本轮报告完成但平台子项失败时禁止记录通过，隐藏错轮证据，已验收保留核对人和指纹", () => {
     const m: ManagedOrder = {
       goalId: "goal", goalTitle: "项目", scope: project, dependsOn: [], revision: 1, agentId: "ag_1", paused: false, history: [],
@@ -112,6 +123,7 @@ describe("职责建档与范围推荐", () => {
       criteria: [{ id: "c", title: "当前检查", status: "failed", evidence: "运行失败", source: "check" }],
       history: [{ revision: 1, changedAt: first.createdAt, description: "旧要求", criteria: [{ id: "p", title: "旧检查", status: "passed" }] }],
     };
+    m.members = ["wo_1"];
     const wo = { ...workOrder({ managed: m }), agents: [], infoTasks: [], dotMails: [] };
     const render = ssr((qc) => {
       qc.setQueryData(qk.projects(), { items: d.projects });
@@ -126,6 +138,13 @@ describe("职责建档与范围推荐", () => {
     expect(html).toContain("未通过 · 当前检查");
     expect(html).toContain("历史 · 第 1 版");
     expect(html).toContain("恢复任务");
+    expect(html).toContain("改派给其他专业 Dot");
+    const previous = { ...m, supersededBy: "wo_2" };
+    const old = { ...wo, managed: previous, status: "canceled" as const };
+    expect(filterWorkOrders([old, wo], {})).toEqual([wo]);
+    const oldHtml = render(createElement(ManagedPanel, { wo: old, m: previous }));
+    expect(oldHtml).toContain("查看接替单");
+    expect(oldHtml).not.toContain("改派给其他专业 Dot");
     expect(html).not.toMatch(/选择执行器并派发|人工核对/);
   });
 });

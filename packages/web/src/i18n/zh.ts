@@ -428,7 +428,6 @@ export const envelopeKind: Record<string, string> = {
   compaction_flush: "压缩前存记忆",
   compaction_request: "请 Dot 写摘要",
   compaction_summary: "压缩摘要",
-  goal_preview: "目标提案",
   earlier_user_message: "你之前说过的话",
 };
 
