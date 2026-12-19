@@ -74,8 +74,13 @@ it.each(["telegram", "qq"])("private %s through real authenticated HTTP, vault, 
     const dots = (await api()).dots;
     const original = dots[0]!.id;
     const second = dots[1]!.id;
+    const chief = await app.run("user", { type: "dot.create", payload: {
+      name: "统筹", role: "chief", model: { provider: "fake", modelId: "fake", reasoning: null },
+    } });
+    if (chief.status !== "accepted") throw Error(chief.message);
+    const chiefId = (chief.result as { dotId: string }).dotId;
     const credential = platform === "telegram" ? "123:fake-private-key" : "fake-qq-secret";
-    const config = { action: "configure", botId: "123", allow: [original, second], defaultDot: original, disclose: true,
+    const config = { action: "configure", botId: "123", allow: [original, second, chiefId], defaultDot: original, disclose: true,
       features: { markdown: false, stream: false, template: "", buttons: true } };
     await api({ ...config, credential, allow: [] }, 400);
     const configured = await api({ ...config, credential });
@@ -173,6 +178,30 @@ it.each(["telegram", "qq"])("private %s through real authenticated HTTP, vault, 
     const stale = app.store.find("workOrders", { title: "旧记录0" })[0]!;
     await app.run("user", { type: "work_order.control", payload: { workOrderId: stale.id, revision: 1, action: "pause" } });
     expect((await send(page)).card.title).toContain("失效");
+    await send("/use " + chiefId);
+    await vi.waitFor(() => expect(app.store.get("dots", chiefId)?.rotating).toBe(false));
+    const item = { title: "列清单", description: "列出事实", criteria: ["有来源"], candidate: 0, dependsOn: [] };
+    faux.setResponses([fauxAssistantMessage(JSON.stringify({ title: "两项交付", questions: [],
+      items: [item, { ...item, title: "写报告", dependsOn: [0] }] }))]);
+    const beforePlanning = inputs.length;
+    const beforeOrders = app.store.find("workOrders", {}).length;
+    await send("/plan 列出清单并撰写报告");
+    expect(inputs).toHaveLength(beforePlanning);
+    await send(button("生成提案"));
+    await vi.waitFor(() => expect(mock.sent.at(-1)!.card.title).toContain("第 1/2 项"), { timeout: 5000 });
+    for (let index = 0; index < 2; index++) {
+      await send(button("选择负责人"));
+      await send(button(dots[0]!.name));
+      await send(button("资料任务"));
+      await send(button("确认此项"));
+    }
+    expect(app.store.find("workOrders", {})).toHaveLength(beforeOrders);
+    await send(button("确认全部建单"));
+    const planned = app.store.find("workOrders", {}).filter(o => o.managed?.goalTitle === "两项交付");
+    expect(planned).toHaveLength(2);
+    expect(planned.find(o => o.title === "写报告")!.managed!.dependsOn).toEqual([planned.find(o => o.title === "列清单")!.id]);
+    expect(app.store.find("agents", {})).toHaveLength(0);
+    expect(inputs).toHaveLength(beforePlanning + 1);
     if (platform === "telegram") {
       const passphrase = "offline verification for private challenge";
       await app.vault.enablePassphrase(passphrase);

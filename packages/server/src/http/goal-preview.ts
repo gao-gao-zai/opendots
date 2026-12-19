@@ -47,20 +47,33 @@ export function registerGoalPreview(app: Hono, deps: HttpAppDeps) {
     if (clientOf(c)) throw new HttpError("web_only", "需要主控网页");
     const parsed = input.safeParse(await readJsonObject(c));
     if (!parsed.success) throw badRequest("请核对需求与范围");
-    const { commandId, prompt, scope } = parsed.data;
-    const planner = deps.goalPlanner;
-    const chief = deps.store.find("dots", { role: "chief" }).find(d => !d.archivedAt);
-    if (!chief?.model || chief.brain.kind !== "api" || !planner) throw new HttpError("invalid_state", "请配置使用 API 模型的总 Dot，或手动规划");
     const token = readSessionToken(c.req.header("cookie"));
     const signal = AbortSignal.any([c.req.raw.signal, AbortSignal.timeout(60_000)]);
+    const proposal = await planGoal(deps, parsed.data, signal,
+      () => verifyWebSession(deps.sessions, deps.clock, token), () => true);
+    return c.json(proposal);
+  });
+}
+
+export type Proposal = Awaited<ReturnType<typeof planGoal>>;
+
+/** Only the authenticated caller supplies the permitted directory. No model tools or dispatch. */
+export async function planGoal(
+    deps: Pick<HttpAppDeps, "goalPlanner" | "store" | "clock" | "ids" | "sink" | "gate">,
+    request: z.infer<typeof input>, signal: AbortSignal, authorized: () => boolean, allowed: (id: string) => boolean,
+) {
+    const { commandId, prompt, scope } = request;
+    const planner = deps.goalPlanner;
+    const chief = deps.store.find("dots", { role: "chief" }).find(d => !d.archivedAt && allowed(d.id));
+    if (!chief?.model || chief.brain.kind !== "api" || !planner) throw new HttpError("invalid_state", "请配置使用 API 模型的总 Dot，或手动规划");
     const guard = () => {
       const current = deps.store.get("dots", chief.id);
-      if (signal.aborted || (deps.gate?.() ?? "open") !== "open" || !verifyWebSession(deps.sessions, deps.clock, token) ||
+      if (signal.aborted || (deps.gate?.() ?? "open") !== "open" || !authorized() || !allowed(chief.id) ||
           deps.store.platformState("paused") || current?.status !== "idle" || current.archivedAt || current.brain.kind !== "api" ||
           JSON.stringify(current.model) !== JSON.stringify(chief.model)) throw new HttpError("conflict", "总 Dot 或会话已变化，请核对后重试");
     };
     guard();
-    const directory = deps.store.find("dots", {}).filter(d => eligible(d, scope)).slice(0, 50);
+    const directory = deps.store.find("dots", {}).filter(d => allowed(d.id) && eligible(d, scope)).slice(0, 50);
     const content = planner.redact(JSON.stringify({
       prompt, scope: scope?.kind ?? "未定", directory: directory.map((d, index) => ({
         index, name: d.name, charter: d.charter?.slice(0, 360), examples: d.responsibility?.examples.slice(0, 240),
@@ -99,15 +112,14 @@ export function registerGoalPreview(app: Hono, deps: HttpAppDeps) {
         if (item.dependsOn.some(n => n >= i) || new Set(item.criteria).size !== item.criteria.length) throw Error();
         const target = candidate === null ? null : directory[candidate];
         const dot = target && deps.store.get("dots", target.id);
-        return { ...item, scope: scope ?? null, dotId: dot && eligible(dot, scope) ? dot.id : null };
+        return { ...item, scope: scope ?? null, dotId: dot && allowed(dot.id) && eligible(dot, scope) ? dot.id : null };
       });
       success = true;
-      return c.json({ ...result, items });
+      return { ...result, items };
     } catch (e) {
       if (e instanceof HttpError) throw e;
       throw new HttpError("invalid_state", "没有得到有效提案，未创建任务，请手动规划或重新请求");
     } finally {
       await record("end", { modelRequests: requests, ...usage, errorKind: success ? null : "other" });
     }
-  });
 }

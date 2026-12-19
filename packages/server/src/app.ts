@@ -111,6 +111,7 @@ import { acquireInstanceLock, type InstanceLock } from "./runtime/instance-lock.
 import { StartupCheckError, argon2Problem, nodeVersionOk, startupProblems } from "./runtime/self-check.ts";
 import { PrivateConsole } from "./console/gateway.ts";
 import { createMessaging } from "./messaging/service.ts";
+import { planGoal, type GoalPlanner } from "./http/goal-preview.ts";
 import { GateController } from "./runtime/gate.ts";
 import { DataDirService, type DataDirContext } from "./runtime/data-dir/service.ts";
 import { installInfo, layout as processLayout, layoutLogFields, type Layout } from "./runtime/layout.ts";
@@ -1460,7 +1461,16 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
     const bot = /^cmd:bot:(bot:[a-f0-9]{64}):[a-f0-9]{64}$/.exec(commandId);
     return bot ? messaging.isBotAudienceCurrent(dotId, bot[1]!) : privateConsole.permitCurrent(commandId, dotId);
   };
-  const messaging = createMessaging({ db, vault, store, clock, bus, redact: redactText, open: () => gate.gate() === "open" });
+  const goalPlanner: GoalPlanner = {
+    resolveModel: opts.dot?.resolveModel ?? ((ref) => resolveDotModel(ref, { vault, settings })),
+    streamSimple: opts.dot?.streamSimple, redact: redactText,
+  };
+  const messaging = createMessaging({
+    db, vault, store, clock, bus, redact: redactText, open: () => gate.gate() === "open",
+    plan: (prompt, key, signal, authorized, allowed) => planGoal(
+      { store, clock, sink: bus, ids: idGen, goalPlanner, gate: () => gate.gate() },
+      { prompt, commandId: "private:" + key }, signal, authorized, allowed),
+  });
   const startHttp = async (requestedPort: number): Promise<void> => {
     const port = requestedPort === 0 ? await freePort() : requestedPort;
     const pairing = new PairingManager({ port, clock });
@@ -1468,10 +1478,7 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
       managedContexts,
       privateConsole,
       messaging,
-      goalPlanner: {
-        resolveModel: opts.dot?.resolveModel ?? ((ref) => resolveDotModel(ref, { vault, settings })),
-        streamSimple: opts.dot?.streamSimple, redact: redactText,
-      },
+      goalPlanner,
       sink: bus,
       feed: bus,
       output,

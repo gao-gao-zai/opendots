@@ -39,6 +39,7 @@ export const BOT_MENU = {
   new: "新建目标", tasks: "列出任务", status: "查看进度", evidence: "查看验收证据",
   ask: "向该任务的 Dot 提问", reply: "查看私聊回复", review: "核对验收项",
   goal: "汇总同一目标的交付情况",
+  plan: "让总 Dot 拆解目标，确认后调用模型",
   revise: "暂停并修订任务", dispatch: "选择执行器",
   pause: "暂停任务", resume: "恢复任务", cancel: "取消任务", inbox: "查看待办", open: "在主控定位",
 } as const;

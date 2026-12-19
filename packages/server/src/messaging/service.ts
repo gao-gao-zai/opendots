@@ -19,6 +19,8 @@ export interface BotDeps {
   bus: CommandBus;
   redact: (s: string) => string;
   open: () => boolean;
+  plan?: (prompt: string, key: string, signal: AbortSignal, authorized: () => boolean, allowed: (id: string) => boolean)
+    => Promise<import("../http/goal-preview.ts").Proposal>;
 }
 export interface Binding extends Endpoint {
   enabled: boolean;
@@ -195,7 +197,7 @@ class Bot {
     const transport: Transport = c.platform === "telegram" ? telegram(c, token, c.account) : qq(c, token);
     this.status = "正在连接";
     let queue = Promise.resolve();
-    const chat = this.conversation = new Conversation(this.deps, c, current, () => this.persist());
+    const chat = this.conversation = new Conversation(this.deps, c, current, () => this.persist(), signal);
     chat.onSend = (event, key, output) => {
       queue = queue.then(async () => {
         if (!current() || !output.visible()) return;

@@ -6,6 +6,7 @@ import { BOT_MENU, type CommandBody, goalReport, WORK_ORDER_TERMINAL, type BotCa
 import { createHash, randomBytes } from "node:crypto";
 import { HttpError } from "../http/errors.ts";
 import type { Binding, BotDeps } from "./service.ts";
+import type { Proposal } from "../http/goal-preview.ts";
 
 type Context = { e: BotEvent; key: string };
 interface Output {
@@ -46,13 +47,15 @@ export class Conversation {
   private chosen = new Map<string, string>();
   private audiences = new Set<string>();
   private verification?: Pending;
+  private signal: AbortSignal;
   onSend!: (e: BotEvent, key: string, output: Output) => void;
 
-  constructor(deps: BotDeps, binding: Binding, current: () => boolean, persist: () => void) {
+  constructor(deps: BotDeps, binding: Binding, current: () => boolean, persist: () => void, signal = new AbortController().signal) {
     this.deps = deps;
     this.binding = binding;
     this.current = current;
     this.persist = persist;
+    this.signal = signal;
   }
   private dot(id: string) {
     if (!this.current() || !this.binding.allow.includes(id)) return null;
@@ -162,6 +165,78 @@ export class Conversation {
       .filter(d => !query || d.name.includes(query) || d.id.includes(query) || code(d.id) === query)
       .map(d => ({ label: code(d.id) + " " + d.name + (d.role === "chief" ? " · 总 Dot" : ""), run: c => change(c, d) })));
   }
+  private plan(ctx: Context, prompt: string) {
+    const chief = this.dot(this.chosen.get(ctx.e.thread) ?? this.binding.defaultDot);
+    const request = this.deps.plan;
+    if (!chief || chief.role !== "chief" || chief.brain.kind !== "api" || !chief.model || !request)
+      return this.say(ctx, "请先用 /use 切换到已授权的 API 总 Dot");
+    if (!prompt || prompt.length > 900) return this.say(ctx, "请在 /plan 后填写需求，最多 900 字");
+    const permitted = (id: string) => !!this.dot(id);
+    const stamp = () => hash(this.binding.allow.map(id => {
+      const dot = this.dot(id);
+      return [id, dot?.contextGeneration, dot?.responsibility?.version, dot?.name, dot?.model, dot?.brain.kind];
+    }));
+    const initial = stamp();
+    const valid = () => this.current() && this.chosen.get(ctx.e.thread) === chief.id && stamp() === initial;
+    this.say(ctx, "确认请求总 Dot 拆解", [prompt,
+      "将发送需求及已授权候选的名称、职责和示例摘要。调用一次模型，可能计费。你逐项选定负责人和范围后才能建单。"], [{
+      label: "生成提案", run: c => {
+        const signal = AbortSignal.any([this.signal, AbortSignal.timeout(60000)]);
+        // Keep receiving pause and revoke events while the model is working.
+        void request(prompt, c.key, signal, valid, permitted).then(proposal => {
+          if (!valid()) return;
+          if (proposal.questions.length) return this.say(c, "请补充需求后重新 /plan", proposal.questions, [], valid);
+          if (proposal.items.some(i => i.description.length + i.criteria.join("").length > 1000) ||
+              noSecrets.test(JSON.stringify(proposal))) return this.say(c, "提案过长或含敏感内容，请在主控中分项规划");
+          this.assignPlan(c, proposal, valid);
+        }).catch(() => { if (valid()) this.say(c, "未得到可用提案，未建单或重试"); });
+      },
+    }], valid);
+  }
+  private assignPlan(ctx: Context, proposal: Proposal, authorized: () => boolean) {
+    const selected: { dotId: string; scope: GoalScope; title: string; description: string; criteria: string[]; dependsOn: number[] }[] = [];
+    let step = 0;
+    const once = (n: number) => () => authorized() && n === step;
+    const next = (c: Context): void => {
+      const item = proposal.items[selected.length];
+      const n = ++step;
+      if (!item) {
+        const recap = selected.map((s, i) => (i + 1) + ". " + clip(s.title, 34) + " · " + this.dot(s.dotId)?.name);
+        this.say(c, "确认登记 · " + proposal.title, [...recap, "建单不派发，未设置预算。每单执行另行批准。"], [{
+          label: "确认全部建单", run: event => this.execute(event,
+            { type: "goal.create", payload: { title: proposal.title, items: selected } }, once(n)),
+        }], once(n));
+        return;
+      }
+      const title = "第 " + (selected.length + 1) + "/" + proposal.items.length + " 项 · " + item.title;
+      const candidates = this.binding.allow.map(id => this.dot(id)).filter((d): d is Dot =>
+        !!d && d.role === "specialist" && d.status !== "paused" && d.status !== "error");
+      if (!candidates.length) return this.say(c, "没有可用的专业负责人，未建单");
+      const lines = [item.description, "验收 · " + item.criteria.join("、"),
+        "前置项 · " + (item.dependsOn.map(i => i + 1).join("、") || "无")];
+      this.say(c, title, lines, [{ label: "选择负责人", run: event => {
+        const pick = ++step;
+        this.list(event, title, candidates.map(d => ({
+          label: (item.dotId === d.id ? "建议 · " : "") + d.name + " · " + code(d.id),
+          run: choose => {
+            const scopeStep = ++step;
+            const choices = this.scopes(d);
+            this.list(choose, "选择范围 · " + d.name, choices.map(({ scope, name }) => ({
+              label: name, run: confirm => {
+                const review = ++step;
+                const check = () => once(review)() && this.scopes(d).some(x => hash(x) === hash({ name, scope }));
+                this.say(confirm, title, [d.name, name, ...lines], [{ label: "确认此项", run: pickNext => {
+                  selected.push({ ...item, scope, dotId: d.id });
+                  next(pickNext);
+                } }], check);
+              },
+            })), 0, once(scopeStep));
+          },
+        })), 0, once(pick));
+      } }], once(n));
+    };
+    next(ctx);
+  }
   private begin(ctx: Context, text: string, specialist?: string): void {
     const d = this.dot(specialist ?? this.chosen.get(ctx.e.thread) ?? this.binding.defaultDot);
     if (!d || d.status === "paused") return this.say(ctx, "当前负责人不可用，请用 /use 重新选择");
@@ -179,6 +254,17 @@ export class Conversation {
     const criteria = rest.length ? rest : [description ?? ""];
     if (!description || criteria.length > 20 || criteria.some(x => !x || x.length > 1000)) return this.say(ctx, "请补充需求及验收条件，每项不超过 1000 字");
     const title = clip(description, 70);
+    const valid = () => this.dot(d.id)?.updatedAt === d.updatedAt;
+    this.list(ctx, "选择目标 · " + d.name, this.scopes(d).map(({ name, scope }) => ({
+      label: name, run: c => {
+        const item = { title, description, criteria, scope, dotId: d.id, budgetUsd };
+        this.say(c, "确认登记 · " + d.name, [name, description, "美元预算 · " + (budgetUsd ?? "未设置"), "验收 · " + criteria.join("；"), "只登记。派发执行另行批准。"], [
+          { label: "确认建单", run: next => this.execute(next, { type: "goal.create", payload: { title, items: [item] } }, valid) },
+        ], valid);
+      },
+    })), 0, valid);
+  }
+  private scopes(d: Dot) {
     const choices: { name: string; scope: GoalScope }[] = [{ name: "资料任务（不执行）", scope: { kind: "materials" } }];
     for (const projectId of d.projectIds) {
       const project = this.deps.store.get("projects", projectId);
@@ -192,16 +278,7 @@ export class Conversation {
     if (d.allowHostAgents) for (const machineId of [null, ...d.hostMachineIds]) {
       choices.push({ name: "电脑只读 · " + (machineId ?? "本机"), scope: { kind: "host", machineId } });
     }
-    this.list(ctx, "选择目标 · " + d.name, choices.map(({ name, scope }) => ({
-      label: name, run: c => {
-        const valid = () => this.dot(d.id)?.updatedAt === d.updatedAt;
-        if (!valid()) return this.say(c, expired);
-        const item = { title, description, criteria, scope, dotId: d.id, budgetUsd };
-        this.say(c, "确认登记 · " + d.name, [name, description, "美元预算 · " + (budgetUsd ?? "未设置"), "验收 · " + criteria.join("；"), "只登记。派发执行另行批准。"], [
-          { label: "确认建单", run: next => this.execute(next, { type: "goal.create", payload: { title, items: [item] } }, valid) },
-        ], valid);
-      },
-    })));
+    return choices;
   }
   private status(ctx: Context, w: WorkOrder, prefix = "任务", evidence = false, edit?: string) {
     const m = w.managed;
@@ -377,7 +454,8 @@ export class Conversation {
     if (r.kind === "spawn_approval" && agent && agent.dotId === r.dotId && agent.spawnApprovalRequestId === r.id && agent.status === "queued") {
       lines.push(agent.id, agent.title, agent.preset, agent.runtimeId, agent.machineId ?? "本机",
         agent.workspaceId ?? "电脑任务", agent.network || agent.effectiveNetwork ? "联网" : "断网");
-      const low = agent.preset === "read_only" && !agent.machineId && !!agent.workspaceId && !agent.network && !agent.effectiveNetwork &&
+      const low = !(r.data as { noSandboxRisk?: unknown } | null)?.noSandboxRisk &&
+        agent.preset === "read_only" && !agent.machineId && !!agent.workspaceId && !agent.network && !agent.effectiveNetwork &&
         w?.managed?.agentId === agent.id && w.dotId === r.dotId && !!w.budget.costUsd && w.budget.costUsd <= 1;
       actions.push({ label: "允许派出 " + code(agent.id), run: c => low ? this.execute(c, respond("approve", null), valid) :
         this.challenge(c, lines.join(" · "), respond("approve", null), valid) },
@@ -410,6 +488,7 @@ export class Conversation {
     if (cmd === "start" || cmd === "help") return this.say(ctx, "本人私聊", [
       ...Object.entries(BOT_MENU).map(([k, v]) => "/" + k + " · " + v), "请勿发送密钥或口令。"]);
     if (["use", "default", "dots"].includes(cmd)) return this.choose(ctx, cmd, arg);
+    if (cmd === "plan") return this.plan(ctx, arg);
     if (cmd === "inbox") {
       const items = this.deps.store.find("requests", { status: "pending" }).filter(r => this.mayReadRequest(r));
       return this.list(ctx, "待本人处理", items.map(r => ({ label: code(r.id) + " · " + r.title, run: c => this.request(c, r) })),
