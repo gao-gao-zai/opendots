@@ -47,7 +47,7 @@ import {
   type DotTurnPurpose,
   type ModelRef,
 } from "@opendots/contracts";
-import { buildBoard, capStatus, diffBoard, nonceFromBytes, renderBatch, type BoardExtra, type CapHit } from "@opendots/core";
+import { buildBoard, capStatus, diffBoard, hasManagedTurn, nonceFromBytes, renderBatch, type BoardExtra, type CapHit } from "@opendots/core";
 import { compactionTriggerOf, windowOfModel } from "../http/memory-reads.ts";
 import { cleanText } from "../info/scan.ts";
 import {
@@ -714,7 +714,7 @@ export class DotRuntime {
   private isBlocked(): boolean {
     const dot = this.dot();
     return !dot || dot.rotating || BLOCKED_STATUSES.includes(dot.status) || dot.currentSessionId !== this.session?.id ||
-      (dot.status === "running" && this.deps.store.find("dotTurns", { dotId: dot.id, endedAt: null }).some(t => t.sessionId.startsWith("managed:")));
+      ((dot.status === "running" || dot.role === "chief") && hasManagedTurn(this.deps.store, dot.id));
   }
 
   private undelivered(): Delivery[] {

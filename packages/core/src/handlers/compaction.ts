@@ -17,6 +17,7 @@ import {
   type Settings,
 } from "@opendots/contracts";
 import { dotCostOnDay, localDayRange } from "../cost.ts";
+import { hasManagedTurn } from "../managed-context.ts";
 import type { HandlerMap } from "../decide.ts";
 import type { Draft } from "../draft.ts";
 import { brainNeedsHandover, dropStaleProfileDeliveries } from "./dot.ts";
@@ -93,6 +94,7 @@ export const compactionHandlers: H = {
     const dot = must(d, "dots", p.dotId, "Dot");
     if (dot.rotating) reject("conflict", "正在换会话");
     if (dot.compacting) reject("conflict", "已经在压缩了");
+    if (hasManagedTurn(d, dot.id)) reject("conflict", "受管轮次尚未结束");
     if (!dot.currentSessionId) reject("invalid_state", "这个 Dot 还没有会话");
     const session = must(d, "dotSessions", dot.currentSessionId, "会话");
     const auto = p.trigger !== "manual";

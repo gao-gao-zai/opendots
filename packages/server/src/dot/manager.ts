@@ -365,6 +365,10 @@ export class DotRuntimeManager {
       case "dot_session.ended":
       case "dot_session.updated":
       case "dot.turn.updated":
+        // 提案独占总 Dot 的 API 轮次，但不切换旧会话。结束后恢复积压的正常消息。
+        if (b.type === "dot.turn.updated" && b.payload.purpose === "goal_preview" && b.payload.endedAt) {
+          void this.reconcileDot(b.payload.dotId);
+        }
         // dot_status 列专业 Dot 的会话（新旧、上下文用量）和最近一轮。总 Dot 自己的不算，免得每一轮都让缓存失效。
         if (b.payload.dotId !== this.chiefDotId) chief = true;
         break;

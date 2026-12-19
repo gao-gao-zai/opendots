@@ -148,6 +148,14 @@ it("owner HTTP reads and sends only within the selected order and revision", asy
   const h = await makeHarness({ managedContexts: contexts, store, sink: bus });
   const path = API + "/dots/" + dotId + "/managed-context";
   const get = (id: string) => h.request("GET", path + "?workOrderId=" + id + "&revision=1");
+  const forged = { ...a, audience: "bot:" + "1".repeat(64) };
+  expect((await h.request("POST", path, { body: { ...forged, action: save, commandId: "fake" } })).status).toBe(400);
+  for (const commandId of ["fake", "cmd:bot:fake"]) {
+    expect((await h.request("POST", API + "/dots/" + dotId + "/messages", {
+      body: { managed: forged, text: needle, commandId },
+    })).status).toBe(400);
+  }
+  expect(store.find("deliveries", {})).toEqual([]);
   expect((await h.request("POST", path, { body: { ...a, action: save, commandId: "x" } })).status).toBe(200);
   faux.setResponses([fauxAssistantMessage("answer-A")]);
   expect((await h.request("POST", API + "/dots/" + dotId + "/messages", {
@@ -229,5 +237,24 @@ it("private bot sessions require trusted issuance and never inherit web content 
   await runtime.drain();
   expect(inputs[2]).not.toMatch(/private-question|private-answer|local-message|only-A/);
   expect(readBotReply(store, dotId, next)).toMatchObject({ reply: "new-answer" });
+  await runtime.stop();
+});
+
+it("drops an in-flight private answer after unlinking and never releases it to the web", async () => {
+  const privateAddress = { ...a, audience: "bot:" + "3".repeat(64) };
+  let linked = true;
+  const { store, runtime, send, faux, contexts } = setup(() => linked);
+  const gate = new Gate();
+  faux.setResponses([gated(gate, fauxAssistantMessage("removed-private-answer"))]);
+  expect((await send(privateAddress, "pending question", "cmd:bot:pending")).status).toBe("accepted");
+  await gate.entered;
+  linked = false;
+  gate.open();
+  await runtime.drain();
+  expect(readBotReply(store, dotId, privateAddress)).toMatchObject({ reply: null });
+  expect(contexts.read(dotId, a).messages).toEqual([]);
+  expect(JSON.stringify(store.find("deliveries", {}))).not.toContain("removed-private-answer");
+  expect(store.find("dotTurns", {})).toMatchObject([{ modelRequests: 1, errorKind: "aborted" }]);
+  expect(store.get("dots", dotId)?.status).toBe("idle");
   await runtime.stop();
 });
