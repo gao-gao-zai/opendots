@@ -56,7 +56,7 @@ it.each(["telegram", "qq"])("private %s through real authenticated HTTP, vault, 
     expect((await api()).enabled).toBe(false);
     expect(mock.received).toHaveLength(0);
     for (const name of ["红", "蓝"]) {
-      const result = await app.run("user", { type: "dot.create", payload: { name, model: { provider: "fake", modelId: "fake", reasoning: null } } });
+      const result = await app.run("user", { type: "dot.create", payload: { name, allowHostAgents: true, model: { provider: "fake", modelId: "fake", reasoning: null } } });
       expect(result.status, JSON.stringify(result)).toBe("accepted");
     }
     const dots = (await api()).dots;
@@ -124,6 +124,39 @@ it.each(["telegram", "qq"])("private %s through real authenticated HTTP, vault, 
     expect(browser.status).toBe("accepted");
     expect((await send(resume)).card.title).toContain("失效");
     expect(app.store.get("workOrders", id)?.managed?.revision).toBe(3);
+    await send("/revise " + id + " 只读核对 | 交付记录");
+    expect(app.store.get("workOrders", id)?.managed?.paused).toBe(true);
+    await send(button("保存修订"));
+    expect(app.store.get("workOrders", id)?.description).toBe("只读核对");
+    if (platform === "telegram") {
+      const passphrase = "offline verification for private challenge";
+      await app.vault.enablePassphrase(passphrase);
+      await send("/use " + original);
+      await send("列出运行状态 | 不作变更");
+      await send(button("电脑只读"));
+      await send(button("确认建单"));
+      await send(button("选择执行器"));
+      await send(button("只读"));
+      await send(button("发起验证"));
+      const pending = (await api()).verification!;
+      expect(pending.summary).toContain("电脑任务");
+      const submit = app.bus.submitGuarded.bind(app.bus);
+      let dispatch = 0;
+      const isolated = vi.spyOn(app.bus, "submitGuarded").mockImplementation(async (cmd, guard) => {
+        if (cmd.body.type !== "work_order.dispatch") return submit(cmd, guard);
+        expect(guard?.()).toBe(true);
+        dispatch++;
+        return { status: "accepted", commandId: cmd.commandId, result: null, sequence: 1, duplicate: false };
+      });
+      const check = { action: "verify", challenge: pending.challenge, passphrase };
+      await api({ ...check, challenge: "wrong" }, 409);
+      expect(dispatch).toBe(0);
+      await api(check);
+      await api(check, 409);
+      expect(dispatch).toBe(1);
+      expect(JSON.stringify(mock.sent)).not.toContain(passphrase);
+      isolated.mockRestore();
+    }
     await send("/cancel " + id);
     const cancel = button("取消任务");
     const old = hooks();
