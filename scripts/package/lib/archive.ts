@@ -14,7 +14,7 @@ function windowsTar(): string {
 }
 
 /**
- * 解开官方 Node 包并去掉顶层目录（m6-checks F5）：解到 <dest>.x/，要求里面只有一个叫 expectedTop 的目录，把它改名成 dest。
+ * 解开官方 Node 包或本次 Git 导出的源码包并去掉顶层目录（m6-checks F5）：解到 <dest>.x/，要求里面只有一个叫 expectedTop 的目录，把它改名成 dest。
  * dest 必须还不存在。
  */
 export async function extractStripTop(archive: string, dest: string, expectedTop: string): Promise<void> {
@@ -26,6 +26,8 @@ export async function extractStripTop(archive: string, dest: string, expectedTop
     else await run("unzip", ["-q", archive, "-d", tmp]);
   } else if (archive.endsWith(".tar.xz")) {
     await run("tar", ["-xJf", archive, "-C", tmp]);
+  } else if (archive.endsWith(".tar.gz")) {
+    await run(process.platform === "win32" ? windowsTar() : "tar", ["-xzf", archive, "-C", tmp]);
   } else {
     throw new Error(`不认识的压缩包：${archive}`);
   }
