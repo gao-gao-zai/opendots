@@ -6,8 +6,8 @@
 
 | 批 | 块 | 合到 |
 | --- | --- | --- |
-| 第一批 | K1、K2、K3、K4、H1、C1、H2、T1、E1、F1、C2 | main `75c29ee` |
-| 第二批 | P1、G1、R1、L1、U1、D1、G2、W1、A1、O1，加 P1、R1 的复核修复和测试编号的修复 | main `36f052b` |
+| 第一批 | K1、K2、K3、K4、H1、C1、H2、T1、E1、F1、C2 | main `438463343aad` |
+| 第二批 | P1、G1、R1、L1、U1、D1、G2、W1、A1、O1，加 P1、R1 的复核修复和测试编号的修复 | main `fa26a44cfdae` |
 | 第三批 | F2、N1、A2、U2、B1、S1、Z1 | Z1 的整合分支 |
 
 第三批里 N1（没有沙箱的服务器）和 F2（前两批的遗留）不在第 21 节的表里，是第二批之后补的块。X0 的实测做了第一轮（X1～X6、X8、X9、X11，见实测记录），V 还没做。
@@ -274,7 +274,7 @@
 
 ## 2026-12-02 沙箱的三处修复
 
-X13、X14 实测之后另有人按 OpenDots 拼的配置复核（`codex sandbox`，不调模型），找出三个真问题，本机和服务器都受影响。修在 `b3a9ffb`，规则写在 spec 8.3、8.4，复测记在 docs/spikes/m7-remote.md。
+X13、X14 实测之后另有人按 OpenDots 拼的配置复核（`codex sandbox`，不调模型），找出三个真问题，本机和服务器都受影响。修在 `898c2025d4b2`，规则写在 spec 8.3、8.4，复测记在 docs/spikes/m7-remote.md。
 
 - 权限配置名固定（高）：仓库里的 `.codex/config.toml` 写 `[permissions.opendots.filesystem]` 就能给我们的权限配置加可写目录，改掉助手逃出沙箱。项目检查、沙箱探测的 `opendots_check` 同理。
   - 改成每次现生成：Agent 每开一次会话一个（`newPermissionProfileName`，adapter-codex/src/config.ts；驱动生成一次，开线程、恢复、核对都用它，回放测试用 `permissionProfileName` 固定），检查和探测每跑一次一个（`sandboxArgs`，S/workspace/sandbox-args.ts）。

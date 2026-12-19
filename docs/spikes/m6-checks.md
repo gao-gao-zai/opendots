@@ -10,7 +10,7 @@
 | Node | v26.13.1（本机的，和官方 linux-x64 包同版本；F2 起的服务用的是下载校验过的官方包） |
 | 打包器 | tsdown 0.23.7（npm 上最新，2026-11-06 发布），rolldown 1.3.3 |
 | 网页 | vite 8.3.8 |
-| 代码 | 分支 `worktree-wf_94d494a1-41c-1`，基于 main `319b547`；`packages/` 下的代码没改 |
+| 代码 | 分支 `worktree-wf_94d494a1-41c-1`，基于 main `d6ca50bfccd6`；`packages/` 下的代码没改 |
 
 **没有调用任何真模型。** 没跑 `codex`、`claude`、`dsh`。F7 的模型请求打到 testkit 的假 Responses 服务（127.0.0.1），Codex 是一个只会回 `--version` 的 shell 脚本；F7 另在 `unshare -rn` 的断网命名空间里重跑了一遍，结果一样。服务、小程序的 HOME、TMPDIR、数据目录、`GIT_CONFIG_GLOBAL` 都在 `/tmp/od-*` 临时目录里（由 `release/.stage/tools/` 下的 Node 驱动脚本设，见"做法"）。没读写 `~/.codex`、`~/.claude`、`~/.config`、`~/.wine`、`~/.mono`；gpgv 用的是临时目录里的 keyring，没有建 `~/.gnupg`。没碰 7787 端口。
 

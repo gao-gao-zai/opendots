@@ -1,8 +1,8 @@
 # OpenDots 里程碑 3 细化设计
 
-草案 v0.1，2026-11-17。在 [m1-spec.md](./m1-spec.md) v0.4、[m2-spec.md](./m2-spec.md) v0.2 和已经写完的里程碑 2 代码（main `b8bede3`）之上，只写增量。第 13 节列了要你拍板的 31 个问题，每题附推荐，已经按推荐记为 D-209～D-239（decisions.md 第二十六节）。凡写了"修订 D-xx"或"补充 D-xx"的题，都标"待你确认"；被修订、补充的原条目和 design.md 的相关段落都加了注。你改了哪题，就按 decisions.md 的规矩再记一条。
+草案 v0.1，2026-11-17。在 [m1-spec.md](./m1-spec.md) v0.4、[m2-spec.md](./m2-spec.md) v0.2 和已经写完的里程碑 2 代码（main `47faa0e0676f`）之上，只写增量。第 13 节列了要你拍板的 31 个问题，每题附推荐，已经按推荐记为 D-209～D-239（decisions.md 第二十六节）。凡写了"修订 D-xx"或"补充 D-xx"的题，都标"待你确认"；被修订、补充的原条目和 design.md 的相关段落都加了注。你改了哪题，就按 decisions.md 的规矩再记一条。
 
-实现后（main `5f42abc`）：和代码不一致的地方就地加了"实现时改为"或"实现注"，原文没删；实现中定下的、改变了行为的选择记为 D-240～D-254（decisions.md 第二十七节），细节见 [m3-impl-notes.md](./m3-impl-notes.md)。
+实现后（main `4465867545c9`）：和代码不一致的地方就地加了"实现时改为"或"实现注"，原文没删；实现中定下的、改变了行为的选择记为 D-240～D-254（decisions.md 第二十七节），细节见 [m3-impl-notes.md](./m3-impl-notes.md)。
 
 [design.md](./design.md) 讲"做什么、为什么"，m1-spec、m2-spec 讲前两个里程碑怎么做，本文讲里程碑 3 在它们上面加什么。冲突时以 design.md 为准。已有的类型、命令、表、文件名都照现有代码写；新的名字集中列在第 8 节。
 
@@ -688,8 +688,8 @@ DotRuntime 收到 `dot_session.started` 后建新的正式 Agent（`state.messag
 
 实现注：
 
-- **被打断的输入（D-240，待你确认）：** 不是紧急压缩、也不接着做（`resume=false`）的压缩，打断了一段没有回复的输入时（退避重试被取消、你暂停了这一轮、硬上限停下了这一轮、要接着做的压缩被手动压缩顶掉；`interruptedInputFrom` 按旧会话的行算，重启后一样），放得下就把这段输入原样带进新会话：先连同 `keepRecentTokens` 的原文，再只带它，取第一个估算低于触发点的。放不下就照平常选原文，它只以用户原话、摘要的形式在种子里。两种都接着做。同一个会话上早先失败的压缩被截停的存记忆那一轮不算这样的输入（审查之后的修正，`cfde7b1`）。
-- **换完会话什么时候接着做：** `resume=true` 的直接 `continue()`。不接着做的压缩，新会话只有种子（`cutOrdinal = null`）、还没成功过一次请求时，不因为以种子消息结尾就 `continue()`，等新投递；例外是压缩打断了上面那种输入，或者种子之后已经有了新投递（它的第一次请求被暂停、重启、出错打断了，后一条是审查之后的修正，`cfde7b1`），都照 m1-spec 3.10 第 5 步接着做（`holdAfterCompaction`）。
+- **被打断的输入（D-240，待你确认）：** 不是紧急压缩、也不接着做（`resume=false`）的压缩，打断了一段没有回复的输入时（退避重试被取消、你暂停了这一轮、硬上限停下了这一轮、要接着做的压缩被手动压缩顶掉；`interruptedInputFrom` 按旧会话的行算，重启后一样），放得下就把这段输入原样带进新会话：先连同 `keepRecentTokens` 的原文，再只带它，取第一个估算低于触发点的。放不下就照平常选原文，它只以用户原话、摘要的形式在种子里。两种都接着做。同一个会话上早先失败的压缩被截停的存记忆那一轮不算这样的输入（审查之后的修正，`555267a82208`）。
+- **换完会话什么时候接着做：** `resume=true` 的直接 `continue()`。不接着做的压缩，新会话只有种子（`cutOrdinal = null`）、还没成功过一次请求时，不因为以种子消息结尾就 `continue()`，等新投递；例外是压缩打断了上面那种输入，或者种子之后已经有了新投递（它的第一次请求被暂停、重启、出错打断了，后一条是审查之后的修正，`555267a82208`），都照 m1-spec 3.10 第 5 步接着做（`holdAfterCompaction`）。
 - **用户原话的截断（D-249）：** 截点落在一串"密钥样的字"（ASCII 字母、数字和 `- _ . + / = ~ % :`）中间时，往回退到 200 字内最后一个别的字之后；200 字内没有，截在上限减 200 处（`userMessageClipPoint`，`USER_MESSAGE_CLIP_BACKOFF = 200`）。已经截过的不再截，压缩链上传下去不变。带符号、空格、跨行的值仍可能截成半截，由清除时补换（3.7 的注）。
 
 见 m3-impl-notes"整体对抗审查"。
@@ -718,8 +718,8 @@ DotRuntime 收到 `dot_session.started` 后建新的正式 Agent（`state.messag
 
 实现注：
 
-- **通知的说法（`0ac6ee4`）：** core `handlers/compaction.ts` 的 `failedNextStep(status)` 按失败时 Dot 的状态写下一步：`context_full` 写"上下文还是满的，可以再点"重试压缩"，或者"新开会话"从头开始。"；`error` 写"它还停在出错状态，可以点"重试"或者"新开会话"。"；`paused` 写"它还暂停着，恢复后在原来的会话上继续。"；其他照原来写"它会在原来的会话上继续。"。
-- **接着做（D-243）：** 要接着做的压缩（`resume=true`），和打断了一段没有回复的输入的压缩（7.6 的注），失败后先在旧会话末尾追加一条平台通知 `COMPACTION_FAILED_RESUME_TEXT`："这次压缩没有成功，上下文没有变。存记忆那一轮已经结束，现在所有工具都能用了：接着做压缩前没做完的事。"，再 `continue()`。不追加的话上下文以存记忆那一轮结尾，模型会以为还只能用记忆工具。这件事由幂等的 `afterFailedCompaction` 做：压缩每一步结束看到失败时查一次，建正式 Agent 时（`build()`）再查一次，所以重启、重启对账记的失败、结果处理记的失败都管得到，通知不会追加两遍；`dot.compact` 动作抛错时下次重建。上下文停在失败压缩的、被截停的存记忆那一轮时，建 Agent 不照"以输入结尾就接着做"再 `continue()`，接不接着做只归 `afterFailedCompaction` 管（审查之后的修正，`cfde7b1`）。
+- **通知的说法（`1265d777dd1a`）：** core `handlers/compaction.ts` 的 `failedNextStep(status)` 按失败时 Dot 的状态写下一步：`context_full` 写"上下文还是满的，可以再点"重试压缩"，或者"新开会话"从头开始。"；`error` 写"它还停在出错状态，可以点"重试"或者"新开会话"。"；`paused` 写"它还暂停着，恢复后在原来的会话上继续。"；其他照原来写"它会在原来的会话上继续。"。
+- **接着做（D-243）：** 要接着做的压缩（`resume=true`），和打断了一段没有回复的输入的压缩（7.6 的注），失败后先在旧会话末尾追加一条平台通知 `COMPACTION_FAILED_RESUME_TEXT`："这次压缩没有成功，上下文没有变。存记忆那一轮已经结束，现在所有工具都能用了：接着做压缩前没做完的事。"，再 `continue()`。不追加的话上下文以存记忆那一轮结尾，模型会以为还只能用记忆工具。这件事由幂等的 `afterFailedCompaction` 做：压缩每一步结束看到失败时查一次，建正式 Agent 时（`build()`）再查一次，所以重启、重启对账记的失败、结果处理记的失败都管得到，通知不会追加两遍；`dot.compact` 动作抛错时下次重建。上下文停在失败压缩的、被截停的存记忆那一轮时，建 Agent 不照"以输入结尾就接着做"再 `continue()`，接不接着做只归 `afterFailedCompaction` 管（审查之后的修正，`555267a82208`）。
 
 ### 7.9 紧急压缩（D-34 第 6 点，第 13 节第 20 题，待你确认）
 
@@ -1006,7 +1006,7 @@ CREATE INDEX dot_compactions_open ON dot_compactions(dot_id) WHERE status NOT IN
 **配套的代码改动：**
 
 - `store/tables.ts` 登记六张表（`payloadTable`），`READ_MODEL_TABLES` 加上它们和 `memory_fts`、`memory_fts_rows`。
-- `store/projector.ts`：`PROJECTION_SCHEMA_VERSION` 从 4 升到 5（新集合要从事件重建）（实现时补充：整体审查后 DotCompaction 加了 `coveredFrom`，读模型表里的行读回来只是 `JSON.parse`、不经过 upcast，所以又升到 6，版本 5 的库启动时再按事件重建一次；审查之后的修正，`cfde7b1`）；`memories` 的写入同步 `memory_fts`（4.1）。
+- `store/projector.ts`：`PROJECTION_SCHEMA_VERSION` 从 4 升到 5（新集合要从事件重建）（实现时补充：整体审查后 DotCompaction 加了 `coveredFrom`，读模型表里的行读回来只是 `JSON.parse`、不经过 upcast，所以又升到 6，版本 5 的库启动时再按事件重建一次；审查之后的修正，`555267a82208`）；`memories` 的写入同步 `memory_fts`（4.1）。
 - `db/schema.test.ts`：`EXPECTED` 加上新的 CHECK（`memories.status`、`memories.type`、`memory_writes.op`、`memory_writes.by_kind`、`user_profile.profile_id`、`dot_compactions.trigger`、`dot_compactions.status`），值和 contracts 里的枚举核对；扫描表结构时跳过 FTS5 的影子表（`memory_fts_data`、`memory_fts_idx`、`memory_fts_content`、`memory_fts_docsize`、`memory_fts_config`）。
 - `core/src/memory.ts`：`M3_FIELDS` 给旧事件里的 Dot、DotSession、DotTurn 补新字段的默认值（2.2）。
 - `secrets/purge.ts`：新表自动被扫到；`rewriteReadModels` 本来就对改写过的行调 `projector.upsert`，`memory_fts` 随之更新，不另写循环；改写之后、`VACUUM` 之前加 `INSERT INTO memory_fts(memory_fts) VALUES('rebuild')`，清掉旧段里的词条（3.7）。

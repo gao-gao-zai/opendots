@@ -1,6 +1,6 @@
 # OpenDots 里程碑 4 细化设计
 
-草案 v0.2，2026-11-18（v0.1 经一轮对抗审查后修订）。在 [m1-spec.md](./m1-spec.md) v0.4、[m2-spec.md](./m2-spec.md) v0.2、[m3-spec.md](./m3-spec.md) v0.1 和已经写完的里程碑 3 代码（main `4bf8b3c`）之上，只写增量。最后一节列了要你拍板的问题，每题附推荐，已经按推荐记为 D-256 起的决定（decisions.md 第二十九节）；修订或补充已有决定的，标"待你确认"。
+草案 v0.2，2026-11-18（v0.1 经一轮对抗审查后修订）。在 [m1-spec.md](./m1-spec.md) v0.4、[m2-spec.md](./m2-spec.md) v0.2、[m3-spec.md](./m3-spec.md) v0.1 和已经写完的里程碑 3 代码（main `334143e2397b`）之上，只写增量。最后一节列了要你拍板的问题，每题附推荐，已经按推荐记为 D-256 起的决定（decisions.md 第二十九节）；修订或补充已有决定的，标"待你确认"。
 
 [design.md](./design.md) 讲"做什么、为什么"，前三份 spec 讲前三个里程碑怎么做，本文讲第 4 步"接入更多智能体"在它们上面加什么。冲突时以 design.md 为准。技术验证的结论在 [spikes/acp.md](./spikes/acp.md) 和 [spikes/claude-agent-sdk.md](./spikes/claude-agent-sdk.md)；本文引用时写"（acp 验证）""（claude 验证）"。
 
