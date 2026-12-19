@@ -65,6 +65,7 @@ export interface InfoProbeUsage {
 }
 
 export interface HttpAppDeps {
+  messaging?: import("../messaging/service.ts").Messaging;
   sink: CommandSink;
   feed: EventFeed;
   output: OutputFeed;
