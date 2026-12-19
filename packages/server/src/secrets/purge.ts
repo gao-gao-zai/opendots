@@ -105,6 +105,7 @@ function rewriteAll(db: Db, redactor: Redactor, needles: string, report: PurgeLe
       extraWhere: "event_type <> 'secret.updated'",
     });
     rewriteReadModels(db, redactor, needles, touched);
+    for (const column of ["title", "body"]) rewriteTextColumn(db, redactor, needles, { table: "managed_memories", key: "id", column });
     rewriteJsonColumn(db, redactor, needles, { table: "settings", key: "key", column: "value_json" });
     rewriteJsonColumn(db, redactor, needles, { table: "effects", key: "effect_id", column: "payload_json" });
     rewriteJsonColumn(db, redactor, needles, { table: "command_receipts", key: "command_id", column: "result_json" });

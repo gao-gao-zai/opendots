@@ -2147,7 +2147,7 @@ export class DotRuntime {
     const nowMs = this.deps.clock.nowMs();
     const skillReadRefs = skillReadReferences(old.skillSnapshot, rows);
     const content = buildSessionContent(store, dot, { nonce: old.nonce, nowMs, skillSnapshot: old.skillSnapshot, skillReadRefs });
-    const deliveries = store.find("deliveries", { dotId: this.dotId, source: "user" });
+    const deliveries = store.find("deliveries", { dotId: this.dotId, source: "user" }).filter(delivery => !delivery.managed);
     const userMessages = collectUserMessages({ messages: rows, seedCount: old.seedCount, nonce: old.nonce, deliveries });
     const window = await this.windowOf(dot);
     const triggerTokens = compactionTriggerOf(settings.usage, window);

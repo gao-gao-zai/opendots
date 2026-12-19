@@ -26,6 +26,7 @@ export const reconcileHandlers: H = {
   "runtime.reconcile"(d, cmd) {
     const p = cmd.body.payload;
     const notes = new Map<string, DotNote>();
+    const managedNotes = new Map<string, DotNote>();
     const noteOf = (dotId: string): DotNote => {
       let n = notes.get(dotId);
       if (!n) {
@@ -112,7 +113,9 @@ export const reconcileHandlers: H = {
       if (a.sessionLoaded || dropped.length > 0 || answerIds.length > 0) {
         a = setAgent(d, a.id, { sessionLoaded: false, outbox: [], pendingAnswerRequestIds: [] });
       }
-      const n = a.dotId ? noteOf(a.dotId) : userNoteOf(a.id, a.title);
+      const managed = !!a.workOrderId && !!d.get("workOrders", a.workOrderId)?.managed;
+      const n: DotNote = managed ? { interrupted: [], undelivered: [], answers: [] } : a.dotId ? noteOf(a.dotId) : userNoteOf(a.id, a.title);
+      if (managed) managedNotes.set(a.id, n);
       // 标题折成一行、截到 120 字，带上编号（和"被中断"那一行一样）：标题前 120 字相同的两个 Agent 也分得清，
       // Dot 要用 agent_send 重发时知道原来发给谁。
       const who = `「${oneLine(a.title, 120)}」（${a.id}）`;
@@ -129,7 +132,7 @@ export const reconcileHandlers: H = {
       switch (a.status) {
         case "starting": {
           agentCount++;
-          if (a.executionKind === "host" || a.workflowId) {
+          if (managed || a.executionKind === "host" || a.workflowId) {
             setAgent(d, a.id, { briefSent: true, pendingIntent: null });
             interruptAgent(d, a.id, n);
             break;
@@ -211,6 +214,13 @@ export const reconcileHandlers: H = {
 
     // 第 6 步：通知 Dot 和你。"通知了几个 Dot"把只收到 info_failed 的也算上（同一个 Dot 只算一次）。
     const affectedDots = new Set(info.notifiedDotIds);
+    for (const [agentId, n] of managedNotes) {
+      const dotId = d.get("agents", agentId)?.dotId;
+      const lines = [...n.interrupted, ...n.undelivered, ...n.answers];
+      if (!dotId || !lines.length) continue;
+      deliver(d, { dotId, agentId, kind: "platform_notice", source: "platform", text: ["平台重启，请先核对执行结果。", ...lines].join("\n") });
+      affectedDots.add(dotId);
+    }
     for (const [dotId, n] of notes) {
       if (n.interrupted.length + n.undelivered.length + n.answers.length === 0) continue;
       affectedDots.add(dotId);

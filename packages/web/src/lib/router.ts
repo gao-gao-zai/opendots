@@ -15,6 +15,7 @@ export const SETTINGS_SECTIONS = [
   "general",
   "shortcuts",
   "notify",
+  "private-bots",
   "providers",
   "machines",
   "projects",

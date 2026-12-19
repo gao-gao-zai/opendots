@@ -28,11 +28,21 @@ export function legacyView<T extends StateView>(view: T): T {
   };
   filtered.find = <C extends Collection>(c: C, where: Where<Entities[C]>, opts?: FindOptions<Entities[C]>) => {
     if (!scoped.has(c)) return view.find(c, where, opts);
+    // 常见的最近一轮查询先试读一页，只有遇到隐藏记录才需要补足。
+    if (opts?.limit !== undefined) {
+      const page = view.find(c, where, opts);
+      if (!page.some(row => managedRecord(view, row))) return page;
+    }
     const { limit, ...sort } = opts ?? {};
     const rows = view.find(c, where, sort).filter(row => !managedRecord(view, row));
     return limit === undefined ? rows : rows.slice(0, limit);
   };
-  filtered.count = <C extends Collection>(c: C, where: Where<Entities[C]>) =>
-    scoped.has(c) ? filtered.find(c, where).length : view.count(c, where);
+  filtered.count = <C extends Collection>(c: C, where: Where<Entities[C]>) => {
+    if (c === "workOrders") {
+      const orders = where as Where<Entities["workOrders"]>;
+      return view.count("workOrders", orders) - view.count("workOrders", { ...orders, "managed.revision": { gte: 1 } });
+    }
+    return scoped.has(c) ? filtered.find(c, where).length : view.count(c, where);
+  };
   return filtered;
 }

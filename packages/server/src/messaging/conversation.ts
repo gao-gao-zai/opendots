@@ -31,7 +31,7 @@ const noSecrets = /(?:\b(?:sk-|ghp_|odt_|ods_|AKIA)[\w-]{8,}|\d{5,}:[\w-]{16,}|b
 
 // 只渲染已完成的字段。分片先合并再做密钥匹配，拒绝从模型或日志直接转发流。
 export function safeField(parts: string[], redact: (text: string) => string) {
-  const text = redact(parts.join("")).replace(/[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/g, " ");
+  const text = redact(parts.join("")).replace(/[\p{Cc}\u202a-\u202e\u2066-\u2069]/gu, " ");
   return noSecrets.test(text) ? "（敏感内容已隐藏）" : text.replace(/\/(?:do|bind)\s+/gi, "／操作 ");
 }
 
