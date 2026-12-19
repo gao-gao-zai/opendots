@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { randomUUID } from "node:crypto";
 import { Script } from "node:vm";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { CommandBody, type ConsolePermission } from "@opendots/contracts";
 import { decide } from "@opendots/core";
 import { openDatabase } from "../db/database.ts";
@@ -102,6 +102,49 @@ describe("独立的私网控制台", () => {
       expect(access.recent().some(a => a.operation === "pause" && a.revision === 1)).toBe(true);
       access.close();
       expect((await post("/snapshot", {}, other.cookie)).status).toBe(401);
+    } finally { close(); }
+  });
+  it("短效邀请和设备过期后均需重新配对", async () => {
+    const { access, post, pair, close } = await setup();
+    const now = Date.now();
+    const time = vi.spyOn(Date, "now").mockReturnValue(now);
+    try {
+      const token = access.issue();
+      time.mockReturnValue(now + 181000);
+      expect((await post("/join", { token, label: "手机" })).status).toBe(403);
+      const d = await pair();
+      time.mockReturnValue(now + 4000000);
+      expect((await post("/snapshot", {}, d.cookie)).status).toBe(401);
+    } finally { time.mockRestore(); close(); }
+  });
+  it("只读申请须由主控独立核验，验证后只能派发一次，撤销作废旧验证", async () => {
+    const { access, bus, post, pair, action, close } = await setup();
+    try {
+      const target = access.info(origin).targets.find(t => t.label.includes("电脑只读"))!.id;
+      const d = await pair(["create", "request"], target);
+      const send = async (action: unknown) => (await post("/act", { id: randomUUID(), action }, d.cookie)).json() as Promise<{ order: string; state: string }>;
+      const first = await send({ ...action, target });
+      const req = { op: "request", id: first.order, revision: 1, runtime: "rt:codex" };
+      expect(await send(req)).toMatchObject({ state: "pending" });
+      const approval = () => access.info(origin).approvals[0]!.id;
+      const id = approval();
+      await expect(access.verify(id, "wrong", () => true)).rejects.toThrow();
+      await expect(access.verify(id, "test", () => true)).rejects.toThrow();
+      await send(req);
+      const pass = approval();
+      const guard = vi.spyOn(bus, "submitGuarded").mockImplementationOnce(async (cmd, valid) => {
+        expect(valid?.()).toBe(true);
+        expect(cmd.body).toMatchObject({ type: "work_order.dispatch", payload: { workOrderId: first.order, preset: "read_only" } });
+        return { status: "accepted", sequence: 1, commandId: cmd.commandId, duplicate: false, result: null };
+      });
+      await expect(access.verify(pass, "test", () => true)).resolves.toMatchObject({ state: "accepted" });
+      await expect(access.verify(pass, "test", () => true)).rejects.toThrow();
+      expect(guard).toHaveBeenCalledTimes(1);
+      guard.mockRestore();
+      await send(req);
+      const revoked = approval();
+      access.revoke(d.id);
+      await expect(access.verify(revoked, "test", () => true)).rejects.toThrow();
     } finally { close(); }
   });
   it("授权在提交事务出队时撤销，不创建任务", async () => {

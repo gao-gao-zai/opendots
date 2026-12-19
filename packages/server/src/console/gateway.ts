@@ -10,7 +10,7 @@ import { z } from "zod";
 import { readCookie, clientOf, readSessionToken, verifyWebSession } from "../http/auth.ts";
 import { API_PREFIX, readJsonObject } from "../http/commands.ts";
 import type { HttpAppDeps } from "../http/deps.ts";
-import { badRequest, HttpError } from "../http/errors.ts";
+import { badRequest, HttpError, STATUS_BY_CODE } from "../http/errors.ts";
 import { Access, Intent, type ConsoleDeps } from "./access.ts";
 import { HTML, JS, CSS } from "./page.ts";
 
@@ -36,7 +36,7 @@ export function restrictedApp(origin: string, access: Access) {
     if (!body.success) throw badRequest("参数不符合受限入口要求");
     return body.data;
   };
-  app.onError((e, c) => e instanceof HttpError ? c.json({ error: e.message }, e.status) : c.json({ error: "请求失败" }, 500));
+  app.onError((e, c) => e instanceof HttpError ? c.json({ error: e.message }, STATUS_BY_CODE[e.code]) : c.json({ error: "请求失败" }, 500));
   app.use("*", async (c, next) => {
     c.header("Cache-Control", "no-store");
     c.header("Referrer-Policy", "no-referrer");

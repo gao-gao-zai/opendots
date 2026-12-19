@@ -18,6 +18,7 @@ export const SETTINGS_SECTIONS = [
   "private-bots",
   "providers",
   "machines",
+  "private-console",
   "projects",
   "workspaces",
   "runtimes",
