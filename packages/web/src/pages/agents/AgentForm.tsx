@@ -369,9 +369,9 @@ export function AgentForm({ initialKind = "workspace" }: { initialKind?: AgentFo
           <FormRows>
             <SwitchRow
               label="允许联网"
-              hint={networkHint(levelRt, actual)}
+              hint={host && rt?.kind === "builtin" && rt.status.sandbox?.mode === "windows_mxc" ? "Windows MXC 的电脑任务仅支持离线。" : networkHint(levelRt, actual)}
               checked={f.network || netForced}
-              disabled={netForced}
+              disabled={netForced || (host && rt?.kind === "builtin" && rt.status.sandbox?.mode === "windows_mxc")}
               onChange={(v) => set("network", v)}
             />
             {f.network && !netForced && (

@@ -35,7 +35,7 @@ import { launchWindowsManagedToolHost } from "./windows-sandbox.ts";
 /** Windows 私有工作副本只在命令树已结束后回写；失败时停止本代并保留副本。 */
 export interface ManagedToolHostHooks {
   policyDigest: string;
-  afterTool(tool: ToolName): Promise<void>;
+  afterTool(tool: ToolName, result: unknown): Promise<void>;
   cleanup(exit: ManagedExit, preserveWorkspace: boolean): Promise<void>;
 }
 
@@ -87,6 +87,7 @@ export interface LaunchManagedToolHostInput {
   tmpDir?: string | null;
   outputDir?: string;
   hostWorkRoot?: string;
+  hostEnvironmentGeneration?: number;
   preset: Preset;
   network: boolean;
   /** 若调用方未获得无沙箱批准，必须传 false，禁止静默降级为无沙箱运行。 */
@@ -275,7 +276,7 @@ export class ManagedToolHost {
         timeoutMs: opts.timeoutMs,
         signal: opts.signal,
       });
-      await this.#hooks?.afterTool(tool);
+      await this.#hooks?.afterTool(tool, result);
       return result;
     } catch (err) {
       // Ordinary read/list/grep denials cannot dirty a private working copy.
@@ -375,9 +376,10 @@ export async function launchManagedToolHost(
   input: LaunchManagedToolHostInput,
 ): Promise<ManagedToolHost> {
   const platform = deps.platform ?? process.platform;
-  if (!!input.hostWorkRoot !== !!input.outputDir || (input.hostWorkRoot && (platform !== "linux" || input.allowUnconfinedFallback))) {
-    throw new BuiltinHostLaunchError("unprobed_sandbox", "电脑任务需要已验证的 Linux bwrap 沙箱和受管结果目录");
+  if (!!input.hostWorkRoot !== !!input.outputDir || (input.hostWorkRoot && ((platform !== "linux" && platform !== "win32") || input.allowUnconfinedFallback))) {
+    throw new BuiltinHostLaunchError("unprobed_sandbox", "电脑任务需要已验证的系统沙箱和受管结果目录");
   }
+  if (input.hostWorkRoot && platform === "win32") return launchWindowsManagedToolHost(deps, input);
   if (platform === "win32" && !deps.buildLaunch && !deps.probeLaunch) return launchWindowsManagedToolHost(deps, input);
   const hostEnv = deps.hostEnv ?? process.env;
   const nodePath = deps.nodePath ?? deps.layout?.nodeExe ?? process.execPath;

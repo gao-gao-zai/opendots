@@ -738,5 +738,13 @@ describe("P0-B RuntimeDriverRegistry 与条目探测", () => {
     expect(hostProbeFailed.state).toBe("ready");
     expect(hostProbeFailed.capabilities?.execution.hostReadOnly).toBe(false);
     expect(hostProbeFailed.message).toContain("结果目录探测失败");
+    const windows = { mode: "windows_mxc" as const, available: true, reason: null };
+    const win = await probeBuiltinRuntime({ ...previewDeps, platform: "win32", probeSandbox: async () => windows });
+    expect(win.capabilities?.execution).toEqual({ hostReadOnly: true, hostWorkspaceWrite: true, hostFullAccess: false });
+    expect(win.supportedLevels).toEqual(["read_only", "ask", "workspace_write"]);
+    const unverifiedWin = await probeBuiltinRuntime({ ...previewDeps, platform: "win32",
+      probeSandbox: async purpose => purpose === "host_preview" ? { ...windows, available: false, reason: "结果写回失败" } : windows,
+    });
+    expect(unverifiedWin.capabilities?.execution.hostWorkspaceWrite).toBe(false);
   });
 });

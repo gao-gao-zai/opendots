@@ -94,7 +94,8 @@ function isFullPaths(p: Pick<Paths, "tmpDir"> & Partial<Paths>): p is Paths {
 const HOST_PREVIEW_ENV = "OPENDOTS_BUILTIN_HOST_PREVIEW";
 
 function hostPreviewEnabled(deps: BuiltinProbeDeps): boolean {
-  return (deps.platform ?? process.platform) === "linux" && (deps.hostEnv ?? process.env)[HOST_PREVIEW_ENV] === "1";
+  const platform = deps.platform ?? process.platform;
+  return (platform === "linux" || platform === "win32") && (deps.hostEnv ?? process.env)[HOST_PREVIEW_ENV] === "1";
 }
 
 /** 构造只读平台状态摘要（用于 opendots_status 工具，不含任何密钥、令牌或其他 Dot 的消息）。 */
@@ -161,18 +162,20 @@ export async function probeBuiltinRuntime(deps: BuiltinProbeDeps): Promise<Runti
 
   const nodePath = deps.layout?.nodeExe ?? process.execPath;
   const entryPath = resolveToolHostEntry({ layout: deps.layout, override: deps.entryPath });
+  const platform = deps.platform ?? process.platform;
+  const windowsProbe = {
+    dataDir: deps.paths.dataDir ?? deps.paths.tmpDir,
+    nodePath, entryPath, helperPath: deps.layout?.builtinSandboxExe ?? undefined,
+    odjobPath: deps.layout?.odjobExe ?? undefined,
+    brokerPath: deps.layout?.builtinSandboxBroker ?? undefined,
+    sdkEntry: deps.layout?.builtinSandboxSdk ?? undefined,
+    sdkManifestPath: deps.layout?.builtinSandboxSdkManifest ?? undefined,
+    hostEnv: deps.hostEnv,
+  };
   const sandbox = deps.probeSandbox
     ? await deps.probeSandbox()
-    : (deps.platform ?? process.platform) === "win32"
-      ? await probeWindowsSandbox({
-          dataDir: deps.paths.dataDir ?? deps.paths.tmpDir,
-          nodePath, entryPath, helperPath: deps.layout?.builtinSandboxExe ?? undefined,
-          odjobPath: deps.layout?.odjobExe ?? undefined,
-          brokerPath: deps.layout?.builtinSandboxBroker ?? undefined,
-          sdkEntry: deps.layout?.builtinSandboxSdk ?? undefined,
-          sdkManifestPath: deps.layout?.builtinSandboxSdkManifest ?? undefined,
-          hostEnv: deps.hostEnv,
-        })
+    : platform === "win32"
+      ? await probeWindowsSandbox(windowsProbe)
       : await probeBuiltinSandbox({
         nodePath,
         entryPath,
@@ -216,14 +219,15 @@ export async function probeBuiltinRuntime(deps: BuiltinProbeDeps): Promise<Runti
     : `${sandbox.reason ?? "当前系统没有可用沙箱，命令按档位逐条审批"}；仅建议用于配环境与轻量任务`;
 
   const capabilities = builtinCapabilities();
-  const hostProbe = hostPreviewEnabled(deps) && sandbox.mode === "bwrap" && sandbox.available
-    ? await (deps.probeSandbox ? deps.probeSandbox("host_preview") : probeBuiltinSandbox({
+  const expectedHostMode = platform === "win32" ? "windows_mxc" : "bwrap";
+  const hostProbe = hostPreviewEnabled(deps) && sandbox.mode === expectedHostMode && sandbox.available
+    ? await (deps.probeSandbox ? deps.probeSandbox("host_preview") : platform === "win32" ? probeWindowsSandbox({ ...windowsProbe, hostPreview: true }) : probeBuiltinSandbox({
       nodePath, entryPath, hostEnv: deps.hostEnv, bwrapPath: deps.bwrapPath, platform: deps.platform,
       probeBaseDir: path.join(deps.paths.tmpDir, "runs"), hostPreview: true,
     }))
     : null;
-  const hostReady = hostProbe?.mode === "bwrap" && hostProbe.available;
-  if (hostReady) capabilities.execution = { hostReadOnly: true, hostWorkspaceWrite: true, hostFullAccess: true };
+  const hostReady = hostProbe?.mode === expectedHostMode && hostProbe.available;
+  if (hostReady) capabilities.execution = { hostReadOnly: true, hostWorkspaceWrite: true, hostFullAccess: expectedHostMode === "bwrap" };
   return {
     state: (deps.platform ?? process.platform) === "win32" && !sandbox.available ? "error" : "ready",
     version: VERSION,
@@ -233,7 +237,7 @@ export async function probeBuiltinRuntime(deps: BuiltinProbeDeps): Promise<Runti
     supportedLevels: supportedLevels({ ...rt, status: { sandbox } }),
     capabilities,
     sandbox,
-    message: `${sandboxNote}；电脑任务${hostReady ? "预览已开启" : `未开放（${hostProbe?.reason ?? "需要启用预览且通过本机 Linux bwrap 探测"}）`}`,
+    message: `${sandboxNote}；电脑任务${hostReady ? "预览已开启" : `未开放（${hostProbe?.reason ?? "需要启用预览且通过本机电脑任务探测"}）`}`,
   };
 }
 
@@ -275,6 +279,7 @@ export function createBuiltinDriver(deps: BuiltinDriverDeps): AgentDriver {
         throw new EffectFatalError("config_mismatch", "内置轻量助手首版只支持本机，不能在服务器上运行");
       }
       let hostWorkRoot: string | undefined;
+      let hostEnvironmentGeneration: number | undefined;
       if (input.executionKind === "host") {
         if (!hostPreviewEnabled(deps)) throw new EffectFatalError("config_mismatch", "内置轻量助手的电脑任务预览未开启或系统尚未验收");
         const problem = builtinHostTaskProblem(currentRt, input.preset, input.network);
@@ -292,6 +297,7 @@ export function createBuiltinDriver(deps: BuiltinDriverDeps): AgentDriver {
           throw new EffectFatalError("config_mismatch", "轻量助手收到的目录不是当前受管电脑任务工作环境");
         }
         hostWorkRoot = path.dirname(dirs.agentRoot);
+        hostEnvironmentGeneration = agent.hostEnvironment.generation;
       }
       let builtinCfg;
       try {
@@ -348,7 +354,7 @@ export function createBuiltinDriver(deps: BuiltinDriverDeps): AgentDriver {
             generation: input.generation,
             root: input.cwd,
             tmpDir: input.tmpDir ?? null,
-            ...(hostWorkRoot ? { hostWorkRoot, outputDir: input.hostOutputDir } : {}),
+            ...(hostWorkRoot ? { hostWorkRoot, outputDir: input.hostOutputDir, hostEnvironmentGeneration } : {}),
             preset: input.preset,
             network: input.network,
             allowUnconfinedFallback,
@@ -361,9 +367,10 @@ export function createBuiltinDriver(deps: BuiltinDriverDeps): AgentDriver {
         throw err;
       }
 
-      if (hostWorkRoot && (!host.sandboxed || host.sandboxStatus.mode !== "bwrap")) {
+      const expectedSandbox = platform === "win32" ? "windows_mxc" : "bwrap";
+      if (hostWorkRoot && (!host.sandboxed || host.sandboxStatus.mode !== expectedSandbox)) {
         await host.stop("stop");
-        throw new EffectFatalError("config_mismatch", "电脑任务未得到已验证的 bwrap 沙箱，已停止工具宿主");
+        throw new EffectFatalError("config_mismatch", `电脑任务未得到已验证的 ${expectedSandbox} 沙箱，已停止工具宿主`);
       }
 
       const nativeThreadId = input.resume?.nativeThreadId ?? generateBuiltinThreadId(input.sessionId);
@@ -379,7 +386,7 @@ export function createBuiltinDriver(deps: BuiltinDriverDeps): AgentDriver {
           root: host.dirs.root,
           executionKind: input.executionKind ?? "workspace",
           developerInstructions: hostWorkRoot
-            ? `${input.developerInstructions}\n当前电脑任务的结果目录：${host.dirs.outputDir}`
+            ? `${input.developerInstructions}\n当前电脑任务的结果目录：${host.dirs.outputDir}${platform === "win32" ? input.preset === "read_only" ? "（只读任务在此保留临时命令输出）" : `（写入通过校验后同步到 ${input.hostOutputDir}）` : ""}`
             : input.developerInstructions,
           stateDir: input.stateDir ?? null,
           resume: input.resume !== null,

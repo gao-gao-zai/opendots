@@ -86,6 +86,7 @@ export async function stageWindowsRuntime(input: {
   odjobPath?: string;
   hostEnv?: NodeJS.ProcessEnv;
   gitPath?: string;
+  stageGit?: boolean;
 }): Promise<StagedWindowsRuntime> {
   if (process.platform !== "win32") throw new Error("Windows 运行时暂存只能在 Windows 上执行");
   localPath(input.runtimeDir, "runtimeDir");
@@ -117,7 +118,7 @@ export async function stageWindowsRuntime(input: {
   const systemRoot = Object.entries(host).find(([key]) => key.toUpperCase() === "SYSTEMROOT")?.[1] ?? "C:\\Windows";
   localPath(path.win32.join(systemRoot, "System32"), "SystemRoot");
   const pathValue = Object.entries(host).find(([key]) => key.toUpperCase() === "PATH")?.[1] ?? "";
-  const candidates = input.gitPath ? [input.gitPath] : pathValue.split(";").filter(Boolean).flatMap(dir => [
+  const candidates = input.stageGit === false ? [] : input.gitPath ? [input.gitPath] : pathValue.split(";").filter(Boolean).flatMap(dir => [
     path.win32.join(dir, "git.exe"), ...["mingw64", "ucrt64"].map(arch => path.win32.join(dir, "..", arch, "bin", "git.exe")),
   ]);
   let gitSource: string | undefined;

@@ -17,7 +17,7 @@ import { ensureBuiltin, probeResult, putSecret, setupToolset } from "./m4-a-help
 import { boot, setup } from "./regress/helpers.ts";
 
 describe("内置轻量助手 P0-B 契约与核心规则", () => {
-  it("电脑任务预览仅接受已探测的本机 bwrap 及明确支持的档位", () => {
+  it("电脑任务预览仅接受已探测的本机沙箱及明确支持的档位", () => {
     const { s } = setup();
     ensureBuiltin(s);
     s.run("user", { type: "runtime.update", payload: {
@@ -34,11 +34,11 @@ describe("内置轻量助手 P0-B 契约与核心规则", () => {
     const optIn = { ...caps, execution: { hostReadOnly: true, hostWorkspaceWrite: true, hostFullAccess: true } };
     probeResult(s, BUILTIN_RUNTIME_ID, { capabilities: optIn, sandbox: { ...sandbox, available: false } });
     expect(create("ask")).toMatchObject({ ok: false, message: expect.stringContaining("通过探测") });
+    probeResult(s, BUILTIN_RUNTIME_ID, { capabilities: caps, sandbox: { ...sandbox, mode: "windows_mxc" } });
+    expect(create("ask")).toMatchObject({ ok: false, message: expect.stringContaining("预览尚未开启") });
     probeResult(s, BUILTIN_RUNTIME_ID, { capabilities: optIn, sandbox: { ...sandbox, mode: "windows_mxc" } });
-    expect(create("ask")).toMatchObject({ ok: false, message: expect.stringContaining("尚未通过本机验收") });
     expect(create("full_access")).toMatchObject({ ok: false, message: expect.stringContaining("不支持完全访问") });
     expect(create("ask", true)).toMatchObject({ ok: false, message: expect.stringContaining("仅支持离线") });
-    probeResult(s, BUILTIN_RUNTIME_ID, { capabilities: optIn, sandbox });
     const task = create("ask");
     expect(task).toMatchObject({ ok: true });
     const { agentId } = (task as { result: { agentId: string } }).result;

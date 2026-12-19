@@ -4,7 +4,8 @@ import { createHash } from "node:crypto";
 import { access } from "node:fs/promises";
 import path from "node:path";
 import type { ManagedChild, RuntimeSandboxStatus } from "@opendots/contracts";
-import type { ToolHostConfig } from "@opendots/builtin-toolhost/protocol";
+import { isRecord, type ToolHostConfig } from "@opendots/builtin-toolhost/protocol";
+import { validateHostEnvironment } from "../agents/host-environment.ts";
 import { resolveCommand } from "../process/resolve.ts";
 import { ApprovalBinder } from "./approvals.ts";
 import { ToolHostClient, ToolHostRpcError } from "./client.ts";
@@ -79,6 +80,19 @@ async function launchWindowsToolHost(deps: ManagedToolHostDeps, input: LaunchMan
   if (input.preset === "full_access") throw unavailable("Windows 内置 Agent 沙箱不提供完全访问，拒绝放宽权限");
   if (input.network) throw unavailable("Windows 内置 Agent 沙箱当前仅支持离线，拒绝联网或无沙箱降级");
   const hostEnv = deps.hostEnv ?? process.env;
+  const hostGeneration = input.hostEnvironmentGeneration;
+  let hostEnvironment: { dirs: Awaited<ReturnType<typeof validateHostEnvironment>>; generation: number } | null = null;
+  if (input.hostWorkRoot) {
+    if (hostEnv.OPENDOTS_BUILTIN_HOST_PREVIEW !== "1" || !hostGeneration || input.allowUnconfinedFallback) {
+      throw unavailable("Windows 内置电脑任务需要启用预览并提供受管环境代数");
+    }
+    const dirs = await validateHostEnvironment(deps.paths.dataDir, input.agentId, hostGeneration);
+    if (input.root !== dirs.cwd || input.tmpDir !== dirs.tmpDir || input.outputDir !== dirs.outputDir || input.hostWorkRoot !== path.dirname(dirs.agentRoot)) {
+      throw unavailable("Windows 内置电脑任务目录不属于当前受管环境");
+    }
+    hostEnvironment = { dirs, generation: hostGeneration };
+  }
+  const hostDirs = hostEnvironment?.dirs;
   const sourceNode = deps.nodePath ?? deps.layout?.nodeExe ?? process.execPath;
   const entry = await windowsToolHostBundle(resolveToolHostEntry({ layout: deps.layout, override: deps.entryPath }));
   if (!deps.odjobPath) throw unavailable("Windows 内置 Agent 缺少受管命令进程树启动器");
@@ -92,26 +106,31 @@ async function launchWindowsToolHost(deps: ManagedToolHostDeps, input: LaunchMan
     brokerPath: deps.layout?.builtinSandboxBroker ?? undefined,
     sdkEntry: deps.layout?.builtinSandboxSdk ?? undefined,
     sdkManifestPath: deps.layout?.builtinSandboxSdkManifest ?? undefined, hostEnv,
+    hostPreview: !!hostEnvironment,
   });
   if (!actual.available) throw unavailable(actual.reason ?? "Windows MXC 实际边界验证失败，拒绝启动");
   const hostPath = Object.entries(hostEnv).find(([name]) => name.toUpperCase() === "PATH")?.[1] ?? "";
-  const hostGit = resolveCommand("git", { env: { PATH: hostPath }, cwd: deps.paths.dataDir, platform: "win32" });
+  const gitOptions = hostEnvironment ? {} : {
+    initializeGit: { executable: resolveCommand("git", { env: { PATH: hostPath }, cwd: deps.paths.dataDir, platform: "win32" }) },
+  };
   // Keep platform bookkeeping under agents, but use an identity-bound short
   // scratch base: PSEC appends its own package suffix to the private TEMP path.
-  const originalDirs = await ensureBuiltinAgentDirs({ root: input.root, paths: deps.paths, agentId: input.agentId });
+  const originalDirs = hostDirs ? { root: hostDirs.cwd, tmpDir: hostDirs.tmpDir, outputDir: hostDirs.outputDir }
+    : await ensureBuiltinAgentDirs({ root: input.root, paths: deps.paths, agentId: input.agentId });
   const protectedPaths = await collectProtectedPaths({
     paths: deps.paths, home: deps.home, codexHome: deps.codexHome, claudeConfigDirs: deps.claudeConfigDirs,
     env: hostEnv, platform: "win32", root: originalDirs.root, tmpDir: originalDirs.tmpDir,
+    hostWorkRoot: input.hostWorkRoot,
     nodePath: sourceNode, entryPath: entry, installDir: deps.layout?.installDir, appDir: deps.layout?.appDir,
     extraDenyRead: deps.extraDenyRead, extraDenyWrite: deps.extraDenyWrite,
     warn: (message, metadata) => deps.logger?.warn(message, metadata),
   });
   const privateBase = await createWindowsTemporaryBase();
   const workspace = await prepareWindowsWorkspace({
-    sourceRoot: originalDirs.root, privateBase: privateBase.path,
+    sourceRoot: hostDirs?.root ?? originalDirs.root, privateBase: privateBase.path,
     privateBaseIdentity: privateBase.identity, cleanupPrivateBase: true, preset: input.preset,
     denyRead: protectedPaths.policyDenyRead, denyWrite: protectedPaths.policyDenyWrite,
-    initializeGit: { executable: hostGit },
+    ...(hostEnvironment ? { hostEnvironment: { agentId: input.agentId, generation: hostEnvironment.generation } } : gitOptions),
   }).catch(async error => {
     await privateBase.cleanupEmpty().catch(() => {});
     throw error;
@@ -129,16 +148,16 @@ async function launchWindowsToolHost(deps: ManagedToolHostDeps, input: LaunchMan
     });
     const helper = await createWindowsSandboxProvider({ dataDir: deps.paths.dataDir, helperPath: deps.layout?.builtinSandboxExe ?? undefined, hostEnv })();
     recoveryHelper = helper;
-    const runtime = await stageWindowsRuntime({ runtimeDir: workspace.runtimeDir, nodePath: sourceNode, entryPath: entry, odjobPath: odjob, hostEnv });
+    const runtime = await stageWindowsRuntime({ runtimeDir: workspace.runtimeDir, nodePath: sourceNode, entryPath: entry, odjobPath: odjob, hostEnv, stageGit: !hostDirs });
     const requestedEnv = { ...runtime.env, HOME: workspace.tmpDir, USERPROFILE: workspace.tmpDir, TEMP: workspace.tmpDir, TMP: workspace.tmpDir, TMPDIR: workspace.tmpDir };
     const policy = await writeWindowsSandboxPolicy({
       controlDir: workspace.controlDir, sandboxRoot: workspace.sandboxRoot, workspace: workspace.root,
       tmpDir: workspace.tmpDir, runtimeDir: workspace.runtimeDir, executable: runtime.nodePath,
       args: ["--no-warnings", "--preserve-symlinks-main", "--preserve-symlinks", runtime.entryPath], env: requestedEnv, runtimeFiles: runtime.runtimeFiles,
       readOnly: input.preset === "read_only", network: false,
-      ...mxcFiles, sourceRoot: originalDirs.root,
-      denyRead: [...protectedPaths.policyDenyRead, deps.paths.dataDir, deps.home, originalDirs.root, workspace.controlDir],
-      denyWrite: [...protectedPaths.policyDenyWrite, deps.paths.dataDir, deps.home, originalDirs.root, workspace.controlDir],
+      ...mxcFiles, sourceRoot: hostDirs?.root ?? originalDirs.root,
+      denyRead: [...protectedPaths.policyDenyRead, deps.paths.dataDir, deps.home, workspace.controlDir],
+      denyWrite: [...protectedPaths.policyDenyWrite, deps.paths.dataDir, deps.home, hostDirs?.root ?? originalDirs.root, workspace.controlDir],
     });
     const env = { ...policy.policy.env };
     recoveryPolicy = policy;
@@ -180,11 +199,27 @@ async function launchWindowsToolHost(deps: ManagedToolHostDeps, input: LaunchMan
       shutdownTimeoutMs: input.shutdownTimeoutMs ?? 10_000, exitGraceMs: input.exitGraceMs ?? 5_000, logger: deps.logger,
       hooks: {
         policyDigest,
-        afterTool: async tool => {
-          if (input.preset !== "read_only" && (tool === "write" || tool === "edit" || tool === "patch" || tool === "run")) {
-            try { await workspace.reconcile(); } catch (error) {
-              throw new ToolHostRpcError(-32000, "workspace_conflict", `沙箱改动回写失败，已停止本代并保留工作副本 ${workspace.root}：${String(error)}`);
+        afterTool: async (tool, result) => {
+          const mutates = tool === "write" || tool === "edit" || tool === "patch" || tool === "run";
+          if (!mutates || (!hostDirs && input.preset === "read_only")) return;
+          try {
+            // Failed or cancelled commands can leave incomplete artifacts. Keep the private copy without publishing it.
+            let outputName: string | null = null;
+            if (hostDirs && tool === "run") {
+              if (!isRecord(result) || result.reason !== "completed" || result.exitCode !== 0 || result.treeCleaned !== true) {
+                throw new Error("命令没有成功完成，保留私有工作副本且不发布本次改动");
+              }
+              if (typeof result.outputFile !== "string") throw new Error("命令结果缺少受管输出文件");
+              outputName = path.win32.relative(dirs.outputDir, result.outputFile);
+              if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\.log$/.test(outputName)) throw new Error("命令结果输出路径不属于本次电脑任务");
             }
+            const publishOutput = outputName && input.preset !== "read_only" ? outputName : undefined;
+            await workspace.reconcile(undefined, publishOutput);
+            if (outputName && hostDirs && input.preset !== "read_only" && isRecord(result)) {
+              result.persistedOutputFile = path.win32.join(hostDirs.outputDir, outputName);
+            }
+          } catch (error) {
+            throw new ToolHostRpcError(-32000, "workspace_conflict", `沙箱改动回写失败，已停止本代并保留工作副本 ${workspace.root}：${String(error)}`);
           }
         },
         cleanup: async (exit, preserve) => {

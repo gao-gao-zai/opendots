@@ -40,7 +40,8 @@ public static class OpenDotsWindowsWorkspaceV1 {
   [DllImport("kernel32.dll")] static extern IntPtr LocalFree(IntPtr value);
   public sealed class Limits { public int maxEntries,maxDepth,maxFileBytes,maxTotalBytes; }
   public sealed class Entry { public string path,identity,sha256; public bool directory,denyWrite; }
-  public sealed class Request { public string operation,sourceRoot,privateBase,privateBaseIdentity,sandboxRoot,controlDir,preset,sourceIdentity,sandboxIdentity,controlIdentity; public bool cleanupPrivateBase; public string[] denyRead,denyWrite; public Entry[] baseline; public Limits limits; }
+  public sealed class Request { public string operation,sourceRoot,privateBase,privateBaseIdentity,sandboxRoot,controlDir,preset,sourceIdentity,sandboxIdentity,controlIdentity,hostAgentId,workspaceIdentity,tmpIdentity,outputIdentity,expectedOutput; public long hostGeneration; public bool cleanupPrivateBase; public string[] denyRead,denyWrite; public Entry[] baseline; public Limits limits; }
+  public sealed class HostOwner { public int version; public string agentId; public long environmentGeneration; }
   sealed class Failure:Exception { public Failure(string message):base(message){} }
   sealed class Missing:Exception {}
   sealed class Node:IDisposable {
@@ -136,28 +137,72 @@ public static class OpenDotsWindowsWorkspaceV1 {
       Node parent=Pin(Path.GetDirectoryName(r.privateBase));Node child;try{child=Open(parent.Handle,Path.GetFileName(r.privateBase),Volume(parent),true,0x30181);}catch(Missing){return new{removed=true};}
       using(child){CheckBase(child);bool empty=true;Each(child,delegate(string name,bool directory){empty=false;});if(!empty)throw new Failure("Temporary workspace base is not empty; retained");Delete(child);}return new{removed=true};
     }
+    bool IsHost { get { return !String.IsNullOrEmpty(r.hostAgentId); } }
+    bool PublishHostOutput { get { return IsHost&&r.preset!="read_only"; } }
+    void CheckHostOwner(Node source){
+      if(!IsHost)return;
+      if(r.hostGeneration<1||r.hostAgentId.Length>128||Path.GetFileName(r.sourceRoot)!="env-"+r.hostGeneration.ToString(System.Globalization.CultureInfo.InvariantCulture))throw new Failure("Invalid computer task environment generation");
+      Node marker=Open(source.Handle,"owner.json",Volume(source),false,Read,1,1);pins.Add(marker);
+      if(marker.Information.SizeHigh!=0||marker.Information.SizeLow>4096)throw new Failure("Invalid computer task owner marker");
+      HostOwner value=new JavaScriptSerializer{MaxJsonLength=4096,RecursionLimit=4}.Deserialize<HostOwner>(Encoding.UTF8.GetString(ReadBytes(marker)));
+      if(value==null||value.version!=1||value.agentId!=r.hostAgentId||value.environmentGeneration!=r.hostGeneration)throw new Failure("Computer task environment owner or generation changed");
+    }
+    void CopyHostChild(Node source,string name,Node stage){
+      using(Node actual=Open(source.Handle,name,Volume(source),true)){
+        if(Denied(actual.Full,reads)||Denied(actual.Full,writes))throw new Failure("Computer task source directory is protected");
+        Budget(1);manifest.Add(new Entry{path=name,directory=true,identity=actual.Identity});
+        Copy(actual,stage,name+"/",2);
+      }
+    }
+    void CheckPrivateIdentity(Node node,string expected){
+      if(String.IsNullOrEmpty(expected)||node.Identity!=expected)throw new Failure("Private computer task directory identity changed");
+    }
     public object Prepare(){
       Node source=Pin(r.sourceRoot),parent=Pin(r.privateBase);CheckBase(parent);if(Inside(parent.Full,source.Full)||Inside(source.Full,parent.Full))throw new Failure("Private workspace and source root must not overlap");
+      CheckHostOwner(source);
       foreach(string value in r.denyRead??new string[0])reads.Add(Alias(value));foreach(string value in r.denyWrite??new string[0])writes.Add(Alias(value));if(Denied(source.Full,reads)||Denied(source.Full,writes))throw new Failure("Source root is protected");
       IntPtr descriptor=Descriptor();Node sandbox=null,control=null;try{
         string name=r.cleanupPrivateBase?"s":"wsb-"+Guid.NewGuid().ToString("N"),controlName=r.cleanupPrivateBase?"c":"wsb-control-"+Guid.NewGuid().ToString("N");
         sandbox=Open(parent.Handle,name,Volume(parent),true,0x1f01ff,2,3,descriptor);pins.Add(sandbox);Owner(sandbox);control=Open(parent.Handle,controlName,Volume(parent),true,0x1f01ff,2,3,descriptor);pins.Add(control);Owner(control);
-        using(Node workspace=Open(sandbox.Handle,"workspace",Volume(sandbox),true,0x1f01ff,2))using(Node tmp=Open(sandbox.Handle,"tmp",Volume(sandbox),true,0x1f01ff,2))using(Node runtime=Open(sandbox.Handle,"runtime",Volume(sandbox),true,0x1f01ff,2)){Copy(source,workspace,"",1);}
+        string workspaceIdentity=null,tmpIdentity=null,outputIdentity=null;
+        using(Node workspace=Open(sandbox.Handle,"workspace",Volume(sandbox),true,0x1f01ff,2))using(Node tmp=Open(sandbox.Handle,"tmp",Volume(sandbox),true,0x1f01ff,2))using(Node runtime=Open(sandbox.Handle,"runtime",Volume(sandbox),true,0x1f01ff,2)){
+          if(IsHost){
+            CopyHostChild(source,"work",workspace);
+            using(Node output=Open(tmp.Handle,"output",Volume(tmp),true,0x1f01ff,2)){
+              if(PublishHostOutput)CopyHostChild(source,"output",output);
+              outputIdentity=output.Identity;
+            }
+            workspaceIdentity=workspace.Identity;tmpIdentity=tmp.Identity;
+          }else Copy(source,workspace,"",1);
+        }
         string sandboxPath=Path.Combine(r.privateBase,name),controlPath=Path.Combine(r.privateBase,controlName);
-        return new{sandboxRoot=sandboxPath,controlDir=controlPath,sourceIdentity=source.Identity,sandboxIdentity=sandbox.Identity,controlIdentity=control.Identity,baseline=manifest};
+        return new{sandboxRoot=sandboxPath,controlDir=controlPath,sourceIdentity=source.Identity,sandboxIdentity=sandbox.Identity,controlIdentity=control.Identity,workspaceIdentity=workspaceIdentity,tmpIdentity=tmpIdentity,outputIdentity=outputIdentity,baseline=manifest};
       }catch{visited=0;foreach(Node created in new Node[]{sandbox,control})if(created!=null)try{Remove(created,1);Delete(created);}catch{}throw;}finally{LocalFree(descriptor);}
     }
-    void Scan(Node directory,string prefix,int depth){Each(directory,delegate(string name,bool isDirectory){string relative=prefix+name;Budget(depth);if(relative==".git"||(relative.StartsWith(".git/",StringComparison.OrdinalIgnoreCase)))return;if(Excluded(relative))throw new Failure("Sandbox produced an excluded credential or control path");Node child=Open(directory.Handle,name,Volume(directory),isDirectory,Read,1,isDirectory?3u:1u);pins.Add(child);opened.Add(relative,child);if(isDirectory)Scan(child,relative+"/",depth+1);});}
+    void Scan(Node directory,string prefix,int depth){Each(directory,delegate(string name,bool isDirectory){string relative=prefix+name;Budget(depth);if(!IsHost&&(relative==".git"||relative.StartsWith(".git/",StringComparison.OrdinalIgnoreCase)))return;if(Excluded(relative))throw new Failure("Sandbox produced an excluded credential or control path");Node child=Open(directory.Handle,name,Volume(directory),isDirectory,Read,1,isDirectory?3u:1u);pins.Add(child);opened.Add(relative,child);if(isDirectory)Scan(child,relative+"/",depth+1);});}
     Node SourceParent(Node source,string relative,Dictionary<string,Node> dirs,bool create){string[] parts=Parts(relative);Node current=source;string prefix="";for(int i=0;i<parts.Length-1;++i){prefix+=parts[i];Node child;if(!dirs.TryGetValue(prefix,out child)){bool created=false;try{child=Open(current.Handle,parts[i],Volume(current),true);}catch(Missing){if(!create)throw;child=Open(current.Handle,parts[i],Volume(current),true,0x1f01ff,2);created=true;createdDirs.Add(child);}pins.Add(child);dirs.Add(prefix,child);Entry original;if(!created&&(!expected.TryGetValue(prefix,out original)||!original.directory||original.identity!=child.Identity))throw new Failure("Original workspace directory changed concurrently");}current=child;prefix+="/";}return current;}
     sealed class Change { public string Relative; public Node Target; public byte[] Before,After; public bool Created; }
     long ControlUsage(Node directory,int depth,ref int count){int seen=count;long total=0;Each(directory,delegate(string name,bool isDirectory){if(++seen>r.limits.maxEntries||depth>r.limits.maxDepth)throw new Failure("Workspace recovery journals exceeded entry budget");using(Node child=Open(directory.Handle,name,Volume(directory),isDirectory,isDirectory?0x81u:0x80u)){if(isDirectory)total+=ControlUsage(child,depth+1,ref seen);else{ulong size=((ulong)child.Information.SizeHigh<<32)|child.Information.SizeLow;if(size>(ulong)r.limits.maxTotalBytes)throw new Failure("Workspace recovery journals exceeded byte budget");total+=(long)size;}if(total>r.limits.maxTotalBytes)throw new Failure("Workspace recovery journals exceeded byte budget");}});count=seen;return total;}
     public object Reconcile(){
       Node baseNode=Pin(r.privateBase);CheckBase(baseNode);PrivateName(r.sandboxRoot,false);PrivateName(r.controlDir,true);
       Node source=Pin(r.sourceRoot),sandbox=Pin(r.sandboxRoot),control=Pin(r.controlDir);Owner(sandbox);Owner(control);if(source.Identity!=r.sourceIdentity||sandbox.Identity!=r.sandboxIdentity||control.Identity!=r.controlIdentity||Inside(control.Full,sandbox.Full))throw new Failure("Private workspace identity changed");
-      Node workspace=Open(sandbox.Handle,"workspace",Volume(sandbox),true);pins.Add(workspace);Scan(workspace,"",1);
+      CheckHostOwner(source);
+      Node workspace=Open(sandbox.Handle,"workspace",Volume(sandbox),true);pins.Add(workspace);
+      if(IsHost){
+        CheckPrivateIdentity(workspace,r.workspaceIdentity);
+        Node tmp=Open(sandbox.Handle,"tmp",Volume(sandbox),true);pins.Add(tmp);CheckPrivateIdentity(tmp,r.tmpIdentity);
+        Node output=Open(tmp.Handle,"output",Volume(tmp),true);pins.Add(output);CheckPrivateIdentity(output,r.outputIdentity);
+        Budget(1);opened.Add("work",workspace);Scan(workspace,"work/",2);
+        if(PublishHostOutput){Budget(1);opened.Add("output",output);Scan(output,"output/",2);}
+      }else Scan(workspace,"",1);
       Dictionary<string,Entry> baseline=expected;foreach(Entry entry in r.baseline??new Entry[0]){Parts(entry.path);if(Excluded(entry.path)||baseline.ContainsKey(entry.path))throw new Failure("Invalid workspace baseline");baseline.Add(entry.path,entry);Node staged;if(!opened.TryGetValue(entry.path,out staged))throw new Failure("Workspace deletion is not supported; private changes were retained");if(entry.directory!=staged.IsDirectory)throw new Failure("Workspace entry changed its file type");}
       foreach(string value in r.denyRead??new string[0])reads.Add(Alias(value));foreach(string value in r.denyWrite??new string[0])writes.Add(Alias(value));
       Dictionary<string,Node> sourceDirs=new Dictionary<string,Node>(StringComparer.OrdinalIgnoreCase);List<Change> changes=new List<Change>();List<string> newDirs=new List<string>();int unchanged=0;
+      if(IsHost){
+        // Both destinations are pinned and identity-checked before any journal or write.
+        SourceParent(source,"work/placeholder",sourceDirs,false);
+        if(PublishHostOutput)SourceParent(source,"output/placeholder",sourceDirs,false);
+      }
       foreach(KeyValuePair<string,Node> item in opened)if(item.Value.IsDirectory&&!baseline.ContainsKey(item.Key)){if(r.preset=="read_only")throw new Failure("Read-only workspace was modified");if(Denied(source.Full+"\\"+item.Key.Replace('/','\\'),reads)||Denied(source.Full+"\\"+item.Key.Replace('/','\\'),writes))throw new Failure("Sandbox change targets a protected path");try{SourceParent(source,item.Key+"/placeholder",sourceDirs,false);}catch(Missing){}newDirs.Add(item.Key);}
       // Preflight every path and retain exclusive source handles before any writes.
       foreach(KeyValuePair<string,Node> item in opened){if(item.Value.IsDirectory)continue;byte[] data=ReadBytes(item.Value);string hash=Hash(data);Entry previous;if(baseline.TryGetValue(item.Key,out previous)&&previous.sha256==hash){++unchanged;continue;}if(r.preset=="read_only")throw new Failure("Read-only workspace was modified");if((previous!=null&&previous.denyWrite)||Denied(source.Full+"\\"+item.Key.Replace('/','\\'),reads)||Denied(source.Full+"\\"+item.Key.Replace('/','\\'),writes))throw new Failure("Sandbox change targets a protected path");
@@ -167,6 +212,7 @@ public static class OpenDotsWindowsWorkspaceV1 {
       }
       // Journal is host-only and durable before touching source files. A failed or
       // interrupted transaction is never labelled committed or silently recovered.
+      if(r.expectedOutput!=null&&(!PublishHostOutput||!Regex.IsMatch(r.expectedOutput,@"^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}\.log$")||!changes.Exists(c=>c.Created&&c.Relative=="output/"+r.expectedOutput)))throw new Failure("The expected computer task result was not produced; nothing was published");
       if(changes.Count==0&&newDirs.Count==0)return new{written=new string[0],unchanged=unchanged,baseline=new List<Entry>(baseline.Values),journal=(string)null};
       List<object> records=new List<object>();long backupBytes=0;int backups=0;for(int i=0;i<changes.Count;++i){Change c=changes[i];if(c.Before!=null){backupBytes+=c.Before.Length;++backups;}records.Add(new{path=c.Relative,identity=c.Target==null?null:c.Target.Identity,created=c.Created,before=c.Before==null?null:Hash(c.Before),after=Hash(c.After)});}
       foreach(string directory in newDirs)records.Add(new{path=directory,created=true,directory=true});

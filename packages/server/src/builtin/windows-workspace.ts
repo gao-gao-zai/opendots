@@ -30,6 +30,8 @@ export interface PrepareWindowsWorkspaceInput {
   limits?: Partial<WindowsWorkspaceLimits>;
   /** Absolute trusted host git executable. No source .git/config/hooks are copied. */
   initializeGit?: { executable: string };
+  /** For a computer task, sourceRoot is the managed environment, not the work child. */
+  hostEnvironment?: { agentId: string; generation: number };
 }
 export interface WindowsWorkspaceReconcileResult {
   written: string[];
@@ -45,7 +47,7 @@ export interface WindowsWorkspace {
   readonly runtimeDir: string;
   readonly controlDir: string;
   readonly policyDigest: string;
-  reconcile(signal?: AbortSignal): Promise<WindowsWorkspaceReconcileResult>;
+  reconcile(signal?: AbortSignal, expectedOutput?: string): Promise<WindowsWorkspaceReconcileResult>;
   /** Call only after the entire sandbox process tree is confirmed gone. */
   cleanup(options?: { discardFailed?: boolean }): Promise<void>;
 }
@@ -62,6 +64,9 @@ interface Prepared {
   sourceIdentity: string;
   sandboxIdentity: string;
   controlIdentity: string;
+  workspaceIdentity?: string;
+  tmpIdentity?: string;
+  outputIdentity?: string;
   baseline: Entry[];
 }
 interface Reconciled extends WindowsWorkspaceReconcileResult { baseline: Entry[] }
@@ -225,11 +230,26 @@ export async function prepareWindowsWorkspace(input: PrepareWindowsWorkspaceInpu
   if (privateBaseIdentity !== undefined && !identityPattern.test(privateBaseIdentity)) throw new Error("Invalid Windows private base identity");
   if (cleanupPrivateBase && (!privateBaseIdentity || !temporaryBasePattern.test(path.win32.basename(privateBase)))) throw new Error("Temporary workspace cleanup requires an identity-bound w-32hex base");
   if (inside(sourceRoot, privateBase) || inside(privateBase, sourceRoot)) throw new Error("Private workspace and source root must not overlap");
+  const hostEnvironment = input.hostEnvironment ? { ...input.hostEnvironment } : undefined;
+  if (hostEnvironment) {
+    const { agentId, generation } = hostEnvironment;
+    if (!agentId || agentId.length > 128 || !Number.isSafeInteger(generation) || generation < 1 || input.initializeGit) {
+      throw new Error("Invalid computer task environment or Git initialization request");
+    }
+    const agentRoot = path.win32.dirname(sourceRoot);
+    const expectedHash = createHash("sha256").update(agentId).digest("hex").slice(0, 12);
+    if (path.win32.basename(sourceRoot) !== `env-${generation}` || path.win32.basename(agentRoot) !== expectedHash ||
+      path.win32.basename(path.win32.dirname(agentRoot)).toLowerCase() !== "host-work") {
+      throw new Error("Windows computer task requires the matching managed host-work directory");
+    }
+  }
   if (!["read_only", "ask", "workspace_write"].includes(input.preset)) throw new Error("Windows sandbox does not support full-access workspace mode");
   if (input.denyRead.length > 1024 || input.denyWrite.length > 1024) throw new Error("Windows workspace protection list exceeds budget");
   const denyRead = input.denyRead.map(checkedWindowsWorkspacePath), denyWrite = input.denyWrite.map(checkedWindowsWorkspacePath);
   const limits = limitsFor(input.limits);
-  const common = { sourceRoot, privateBase, privateBaseIdentity, cleanupPrivateBase, preset: input.preset, denyRead, denyWrite, limits };
+  const common = { sourceRoot, privateBase, privateBaseIdentity, cleanupPrivateBase, preset: input.preset, denyRead, denyWrite, limits,
+    ...(hostEnvironment ? { hostAgentId: hostEnvironment.agentId, hostGeneration: hostEnvironment.generation } : {}),
+  };
   let prepared: Prepared;
   try { prepared = await helper<Prepared>({ ...common, operation: "prepare" }, input.signal); }
   catch (error) {
@@ -237,6 +257,9 @@ export async function prepareWindowsWorkspace(input: PrepareWindowsWorkspaceInpu
     throw error;
   }
   prepared.baseline = checkedBaseline(prepared.baseline, limits);
+  if (hostEnvironment && ![prepared.workspaceIdentity, prepared.tmpIdentity, prepared.outputIdentity].every((id) => typeof id === "string" && identityPattern.test(id))) {
+    throw new Error("Windows workspace helper did not identify the private computer task directories");
+  }
   for (const [name, prefix] of [["sandboxRoot", "wsb-"], ["controlDir", "wsb-control-"]] as const) {
     const file = checkedWindowsWorkspacePath(prepared[name]);
     const basename = path.win32.basename(file);
@@ -249,11 +272,14 @@ export async function prepareWindowsWorkspace(input: PrepareWindowsWorkspaceInpu
   const request = (operation: string) => ({ ...common, ...prepared, operation });
   const workspace: WindowsWorkspace = Object.freeze({
     originalRoot: sourceRoot, sandboxRoot: prepared.sandboxRoot, root, tmpDir, runtimeDir, controlDir: prepared.controlDir, policyDigest,
-    async reconcile(signal?: AbortSignal): Promise<WindowsWorkspaceReconcileResult> {
+    async reconcile(signal?: AbortSignal, expectedOutput?: string): Promise<WindowsWorkspaceReconcileResult> {
       if (closed || busy || failed) throw new Error("Windows workspace is closed, busy or retained after a failed writeback");
+      if (expectedOutput !== undefined && (!hostEnvironment || input.preset === "read_only" || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\.log$/.test(expectedOutput))) {
+        throw new Error("Invalid expected computer task output filename");
+      }
       busy = true;
       try {
-        const output = await helper<Reconciled>(request("reconcile"), signal);
+        const output = await helper<Reconciled>({ ...request("reconcile"), expectedOutput }, signal);
         const baseline = checkedBaseline(output.baseline, limits);
         if (!Array.isArray(output.written) || output.written.some(x => !relativeName(x)) || !Number.isInteger(output.unchanged) || output.unchanged < 0
           || (output.journal !== null && (typeof output.journal !== "string" || !inside(prepared.controlDir, checkedWindowsWorkspacePath(output.journal))))) throw new Error("Invalid Windows workspace writeback result");

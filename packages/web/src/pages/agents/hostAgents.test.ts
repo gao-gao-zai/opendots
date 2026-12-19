@@ -95,7 +95,10 @@ describe("电脑任务新建表单", () => {
     expect(usableRuntimes([linux], "host")).toHaveLength(1);
     expect(hostLevelChoices(linux, false).map((c) => c.actual)).toEqual(["read_only", "ask", "workspace_write", "full_access"]);
     const windows: AgentRuntime = { ...linux, status: { ...linux.status, sandbox: { mode: "windows_mxc", available: true, reason: null } } };
-    expect(usableRuntimes([windows], "host")).toEqual([]);
+    expect(usableRuntimes([windows], "host")).toHaveLength(1);
+    expect(hostLevelChoices(windows, false).map((c) => c.actual)).toEqual(["read_only", "ask", "workspace_write", null]);
+    expect(hostLevelChoices(windows, true).every((c) => c.actual === null)).toBe(true);
+    expect(usableRuntimes([{ ...windows, status: { ...windows.status, capabilities: null } }], "host")).toEqual([]);
   });
 
   it("真实表单隐藏项目、worktree和改动范围，权限写清实际限制并默认只读", () => {

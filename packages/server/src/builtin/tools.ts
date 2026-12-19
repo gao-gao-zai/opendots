@@ -135,12 +135,13 @@ function formatToolHostOutput(tool: ToolName, result: unknown, redact: (s: strin
       reason?: string;
       output?: string;
       outputFile?: string;
+      persistedOutputFile?: string;
       outputBytes?: number;
       truncated?: boolean;
     };
     const out = redact(r.output ?? "");
     const statusLine = `exitCode=${r.exitCode ?? "null"}${r.signal ? ` signal=${r.signal}` : ""} reason=${r.reason ?? "completed"}${r.truncated ? ` truncated=true outputBytes=${r.outputBytes ?? 0}` : ""}`;
-    const note = r.outputFile ? `\n完整输出文件：${r.outputFile}` : "";
+    const note = r.outputFile ? `\n完整输出文件：${r.outputFile}${r.persistedOutputFile ? `\n已写入受管结果目录：${r.persistedOutputFile}` : ""}` : "";
     return {
       text: `${statusLine}${note}${out ? `\n\n${out}` : ""}`,
       itemOutput: out,

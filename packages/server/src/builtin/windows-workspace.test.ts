@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import path from "node:path";
+import { prepareHostEnvironment } from "../agents/host-environment.ts";
 import { checkedWindowsWorkspacePath, createWindowsTemporaryBase, prepareWindowsWorkspace, secureWindowsWorkspaceBase, type WindowsTemporaryBase, type WindowsWorkspace } from "./windows-workspace.ts";
 
 describe("Windows workspace path validation", () => {
@@ -40,6 +41,62 @@ describe.skipIf(process.platform !== "win32")("Windows private workspace real ha
     await rm(fixture, { recursive: true, force: true });
   });
   const prepare = (preset: "read_only" | "ask" | "workspace_write" = "workspace_write", extra: Partial<Parameters<typeof prepareWindowsWorkspace>[0]> = {}) => prepareWindowsWorkspace({ sourceRoot: source, privateBase, preset, denyRead: [], denyWrite: [], ...extra });
+
+  async function prepareComputerTask(preset: "read_only" | "ask" | "workspace_write") {
+    const agentId = "ag_mxc_host_test";
+    const dirs = await prepareHostEnvironment(fixture, agentId, 2);
+    await writeFile(path.join(dirs.cwd, "work.txt"), "work before");
+    await writeFile(path.join(dirs.outputDir, "saved.txt"), "saved before");
+    workspace = await prepare(preset, { sourceRoot: dirs.root, hostEnvironment: { agentId, generation: 2 } });
+    return { dirs, staged: workspace, stagedOutput: path.join(workspace.tmpDir, "output") };
+  }
+
+  it("publishes non-Git work and output together but never stages or publishes tmp or the owner marker", async () => {
+    const { dirs, staged, stagedOutput } = await prepareComputerTask("workspace_write");
+    const marker = await readFile(dirs.ownerFile);
+    await expect(access(path.join(staged.root, ".git"))).rejects.toThrow();
+    await expect(access(path.join(staged.root, "owner.json"))).rejects.toThrow();
+    expect(await readFile(path.join(stagedOutput, "saved.txt"), "utf8")).toBe("saved before");
+    const output = "00000000-0000-4000-8000-000000000000.log";
+    await writeFile(path.join(staged.root, "work.txt"), "work after");
+    await writeFile(path.join(stagedOutput, output), "result");
+    await writeFile(path.join(staged.tmpDir, "private.txt"), "scratch");
+    expect((await staged.reconcile(undefined, output)).written.sort()).toEqual([`output/${output}`, "work/work.txt"]);
+    expect(await readFile(path.join(dirs.cwd, "work.txt"), "utf8")).toBe("work after");
+    expect(await readFile(path.join(dirs.outputDir, output), "utf8")).toBe("result");
+    expect(await readdir(dirs.tmpDir)).toEqual([]);
+    expect(await readFile(dirs.ownerFile)).toEqual(marker);
+  }, 120_000);
+
+  it("leaves both managed destinations intact on output conflict or missing command result", async () => {
+    const { dirs, staged, stagedOutput } = await prepareComputerTask("ask");
+    await writeFile(path.join(staged.root, "work.txt"), "work after");
+    await writeFile(path.join(stagedOutput, "saved.txt"), "sandbox result");
+    await writeFile(path.join(dirs.outputDir, "saved.txt"), "user result");
+    await expect(staged.reconcile()).rejects.toThrow(/concurrently/);
+    expect(await readFile(path.join(dirs.cwd, "work.txt"), "utf8")).toBe("work before");
+    expect(await readFile(path.join(dirs.outputDir, "saved.txt"), "utf8")).toBe("user result");
+    expect(await readFile(path.join(stagedOutput, "saved.txt"), "utf8")).toBe("sandbox result");
+    await staged.cleanup({ discardFailed: true });
+    const missing = await prepareComputerTask("ask");
+    await writeFile(path.join(missing.staged.root, "work.txt"), "work after");
+    await expect(missing.staged.reconcile(undefined, "00000000-0000-4000-8000-000000000000.log")).rejects.toThrow(/nothing was published/);
+    expect(await readFile(path.join(missing.dirs.cwd, "work.txt"), "utf8")).toBe("work before");
+  }, 120_000);
+
+  it("rejects swapped private output anchors and changed host ownership", async () => {
+    const { dirs, staged, stagedOutput } = await prepareComputerTask("workspace_write");
+    await rename(stagedOutput, `${stagedOutput}-old`);
+    await mkdir(stagedOutput);
+    await writeFile(path.join(stagedOutput, "replacement.txt"), "discard");
+    await expect(staged.reconcile()).rejects.toThrow(/directory identity changed/);
+    expect(await readdir(dirs.outputDir)).toEqual(["saved.txt"]);
+    await staged.cleanup({ discardFailed: true });
+    const changed = await prepareComputerTask("read_only");
+    await writeFile(changed.dirs.ownerFile, JSON.stringify({ version: 1, agentId: "different-agent", environmentGeneration: 2 }));
+    await expect(changed.staged.reconcile()).rejects.toThrow(/owner or generation changed/);
+    expect(await readFile(path.join(changed.dirs.cwd, "work.txt"), "utf8")).toBe("work before");
+  }, 120_000);
 
   it("creates a short private base without changing the shared temporary parent ACL", async () => {
     const execute = promisify(execFile), icacls = path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "icacls.exe");
