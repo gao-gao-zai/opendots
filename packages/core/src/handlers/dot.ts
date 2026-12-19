@@ -775,7 +775,13 @@ export const dotHandlers: H = {
     const p = cmd.body.payload;
     const dot = must(d, "dots", p.dotId, "Dot");
     const managed = p.managedDeliveryId ? d.get("deliveries", p.managedDeliveryId)?.managed : undefined;
-    if (managed) {
+    if (p.purpose === "goal_preview") {
+      if (cmd.actor !== "runtime" || dot.role !== "chief" || managed || p.sessionId !== "managed:preview:" + p.dotTurnId)
+        reject("forbidden", "无效的提案轮次");
+      if (p.phase === "start" && (dot.archivedAt || dot.status !== "idle" || dot.rotating || dot.compacting ||
+          dot.brain.kind !== "api" || !dot.model || d.platformState("paused") || d.count("dotTurns", { dotId: dot.id, endedAt: null }) ||
+          capStatus(d, dot.id, Date.parse(d.now)))) reject("invalid_state", "请检查总 Dot 的可用性和预算");
+    } else if (managed) {
       if (cmd.actor !== "runtime" || managed.dotId !== dot.id || managed.sessionId !== p.sessionId ||
           p.dotTurnId !== "managed:" + p.managedDeliveryId) reject("forbidden", "无效的受管轮次");
       if (p.phase === "start") {
@@ -819,7 +825,7 @@ export const dotHandlers: H = {
       return;
     }
     const t = must(d, "dotTurns", p.dotTurnId, "Dot 轮次");
-    if (managed && (t.dotId !== dot.id || t.sessionId !== p.sessionId || t.endedAt)) reject("conflict", "轮次已结束或所属会话不匹配");
+    if ((managed || p.purpose === "goal_preview") && (t.dotId !== dot.id || t.sessionId !== p.sessionId || t.endedAt)) reject("conflict", "轮次已结束或所属会话不匹配");
     d.put("dotTurns", {
       ...t,
       endedAt: d.now,

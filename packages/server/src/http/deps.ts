@@ -66,6 +66,7 @@ export interface InfoProbeUsage {
 
 export interface HttpAppDeps {
   messaging?: import("../messaging/service.ts").Messaging;
+  goalPlanner?: import("./goal-preview.ts").GoalPlanner;
   sink: CommandSink;
   feed: EventFeed;
   output: OutputFeed;

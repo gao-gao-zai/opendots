@@ -329,7 +329,7 @@ export type CompactionMethod = z.infer<typeof CompactionMethod>;
 export const MemoryFlushResult = z.enum(["pending", "done", "cut_short", "skipped"]);
 export type MemoryFlushResult = z.infer<typeof MemoryFlushResult>;
 /** Dot 一轮的用途（m3-spec 2.2、7.11）：正常处理投递、压缩前存记忆、生成摘要。 */
-export const DotTurnPurpose = z.enum(["batch", "memory_flush", "compaction_summary"]);
+export const DotTurnPurpose = z.enum(["batch", "memory_flush", "compaction_summary", "goal_preview"]);
 export type DotTurnPurpose = z.infer<typeof DotTurnPurpose>;
 
 export const CommandConfigKind = z.enum(["check", "init"]);
