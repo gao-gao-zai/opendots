@@ -2426,7 +2426,7 @@ export class ExternalDotRuntime {
     const nonce = session.nonce;
     const rows = this.sessionRows(session.id);
     const users = selectUserMessages(
-      collectUserMessages({ messages: rows, seedCount: session.seedCount, nonce, deliveries: store.find("deliveries", { dotId: this.dotId, source: "user" }) }),
+      collectUserMessages({ messages: rows, seedCount: session.seedCount, nonce, deliveries: store.find("deliveries", { dotId: this.dotId, source: "user" }).filter(delivery => !delivery.managed) }),
       new Set(),
       settings.compaction.userMessagesMaxChars,
     );

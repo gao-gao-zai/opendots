@@ -184,6 +184,10 @@ function tellDots(d: Draft, agents: readonly Agent[], text: (group: readonly Age
       notify(d, "agent_update", `Agent「${oneLine(a.title, 120)}」有新情况`, clip(text([a]), 500), { agentId: a.id });
       continue;
     }
+    if (a.workOrderId && d.get("workOrders", a.workOrderId)?.managed) {
+      deliver(d, { dotId: a.dotId, kind: "platform_notice", source: "platform", text: text([a]), attrs, agentId: a.id });
+      continue;
+    }
     const l = byDot.get(a.dotId) ?? [];
     l.push(a);
     byDot.set(a.dotId, l);

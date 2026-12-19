@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+import { ManagedContexts } from "./managed-context/store.ts";
+import { ManagedRuntime } from "./managed-context/runtime.ts";
 // 把各模块接成一个完整的 OpenDots 服务。main.ts 和 testkit 的场景测试都用它：
 // 测试只替换最外层的边界（Codex 适配器、Dot 的模型、时钟），中间全用真代码（9.4）。
 import { randomBytes as nodeRandomBytes } from "node:crypto";
@@ -998,6 +1000,14 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
   const readTextFile = createDataFileReader([paths.outputsDir, paths.reportsDir, infoRootDir(paths.dataDir)]);
   // Dot 读工作区（m7-spec 7.1）：按工作区所在的机器分派；machines 在后面才建，读的时候才用到
   const workspaceIo = { git, store, remote: (machineId: string) => machines.workspaceIo(machineId) };
+  const managedContexts = new ManagedContexts(db, store, redactText);
+  const resolveBrain = opts.dot?.resolveModel ?? ((ref: ModelRef) => resolveDotModel(ref, { vault, settings }));
+  const managedRuntime = new ManagedRuntime({
+    sink: bus, feed: bus, store, clock, contexts: managedContexts, resolveModel: resolveBrain, redactText,
+    ...(opts.dot?.streamSimple ? { streamSimple: opts.dot.streamSimple } : {}),
+    enabled: () => !gate.isHeld(),
+    onError: () => logger.warn("受管会话调用失败，未自动重试"),
+  });
   const dots = new DotRuntimeManager({
     sink: bus,
     feed: bus,
@@ -1005,7 +1015,7 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
     clock,
     ids: idGen,
     randomBytes,
-    resolveModel: opts.dot?.resolveModel ?? ((ref) => resolveDotModel(ref, { vault, settings })),
+    resolveModel: resolveBrain,
     workspaceRead: workspaceReadFor(workspaceIo),
     docDiff: docDiffFor(workspaceIo),
     readTextFile,
@@ -1448,6 +1458,7 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
     const port = requestedPort === 0 ? await freePort() : requestedPort;
     const pairing = new PairingManager({ port, clock });
     const httpApp = createHttpApp({
+      managedContexts,
       messaging,
       goalPlanner: {
         resolveModel: opts.dot?.resolveModel ?? ((ref) => resolveDotModel(ref, { vault, settings })),
@@ -1512,6 +1523,7 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
       // 先让各 Dot 停下、排着队的命令提交完，再改写；改写后各 Dot 按数据库重建，内存里不留旧值（D-134 第 5 点）。
       purgeLeak: (commandId, input) =>
         dots.purgeLeak(commandId, async () => {
+          await managedRuntime.cancel();
           await bus.idle();
           return purgeLeakEverywhere(db, vault, paths, input, memoryRepos, logger);
         }),
@@ -1661,6 +1673,7 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
     if (catalog.status === "rejected") logger.warn(`补齐内置技能和模型资料被拒绝：${catalog.message}`);
     stillStarting();
     await dots.start();
+    managedRuntime.start();
     // 外部大脑的 Dot（A 块，m5-spec 2.14）：和 pi 的 Dot 一样，在执行器跑 dot.wake 之前恢复。
     stillStarting();
     await externalDots.start();
@@ -1718,6 +1731,7 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
     await Promise.race([probing, new Promise<void>((r) => setTimeout(r, CODEX_PROBE_SETTLE_MS).unref())]);
     // 不再认领动作，结束所有子进程（不然 Codex 会在没人管的情况下接着跑）。
     await executor.stop({ abort: true });
+    await managedRuntime.stop();
     await dots.stop().catch(() => {});
     await externalDots.stop().catch((e: unknown) => logger.warn("关闭外部大脑的 Dot 失败", { error: String(e) }));
     for (const p of store.find("processes", { status: "running" })) {
@@ -1747,6 +1761,7 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
     app.http = null;
     machines.kill();
     await executor.stop({ abort: true });
+    await managedRuntime.stop();
     await dots.stop().catch(() => {});
     await externalDots.stop({ crash: true }).catch(() => {});
     await apiTokens.stop({ crash: true }).catch(() => {});
