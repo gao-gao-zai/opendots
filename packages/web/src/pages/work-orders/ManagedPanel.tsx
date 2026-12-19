@@ -12,6 +12,7 @@ import { FormRows, SelectRow, TextAreaRow } from "../../components/fields.tsx";
 import { ErrorBox } from "../../components/ui.tsx";
 import { links } from "../../lib/router.ts";
 import { WORK_ORDER_DONE } from "../../lib/status.ts";
+import { AttemptEvidence, ProofReferences, useAttemptEvidence } from "./AcceptanceChecks.tsx";
 import { GoalControls } from "./GoalControls.tsx";
 import { ManagedConversation } from "./ManagedConversation.tsx";
 import { useDirectory } from "./GoalButton.tsx";
@@ -42,12 +43,12 @@ function Evidence({ c }: { c: Criterion }) {
     <strong>{verdict[c.status]} · {c.title}</strong>
     {c.evidence && <details className="fold">
       <summary>查看证据 · {c.source === "check" ? "平台检查" : "用户核对"}</summary>
-      <div className="fold-body msg-text">{c.evidence}{c.reviewedAt && <p><DayTime iso={c.reviewedAt} /></p>}</div>
+      <div className="fold-body msg-text">{c.evidence}{c.reviewedAt && <p><DayTime iso={c.reviewedAt} /></p>}<ProofReferences proof={c} /></div>
     </details>}
   </>;
 }
 
-function Review({ wo, m, c }: Props & { c: Criterion }) {
+function Review({ wo, m, c, blocked }: Props & { c: Criterion; blocked: string | null }) {
   const [evidence, setEvidence] = useState("");
   const [status, setStatus] = useState<"passed" | "failed" | null>(null);
   const action = useManagedAction(wo, "review", () => setStatus(null));
@@ -58,15 +59,16 @@ function Review({ wo, m, c }: Props & { c: Criterion }) {
       <FormRows><TextAreaRow label="核对依据" hint="填写结果、版本和来源，最多 4000 字。不要写入密钥。" value={evidence} onChange={setEvidence} /></FormRows>
       <div className="goal-actions">
         <Button disabled={!valid} onClick={() => setStatus("failed")}>未通过</Button>
-        <Button disabled={!valid} onClick={() => setStatus("passed")}>通过</Button>
+        <Button disabled={!valid || !!blocked} title={blocked ?? undefined} onClick={() => setStatus("passed")}>通过</Button>
       </div>
       <ConfirmDialog open={!!status} title={c.title} confirmVariant="primary" confirmLabel={status === "passed" ? "记录通过" : "记录未通过"}
-        pending={action.isPending} error={action.error} onCancel={() => setStatus(null)}
+        confirmDisabled={status === "passed" && !!blocked} pending={action.isPending} error={action.error} onCancel={() => setStatus(null)}
         onConfirm={() => {
           const { workOrderId: _id, ...body } = OrderReview.parse({ workOrderId: wo.id, revision: m.revision, criterionId: c.id, status, evidence });
           action.send(body);
         }}>
         <p className="msg-text">{evidence}</p>
+        {status === "passed" && blocked && <p role="alert">{blocked}</p>}
         <p>记录后需修订才能重新验收或派发。全部通过将结束任务单。人工核对无法覆盖失败的平台检查。</p>
       </ConfirmDialog>
     </div>
@@ -154,6 +156,7 @@ function Revise({ wo, m }: Props) {
 export function ManagedPanel({ wo, m, compact = false }: Props & { compact?: boolean }) {
   const d = useDirectory();
   const orders = useWorkOrders({});
+  const attempt = useAttemptEvidence(m, wo.id);
   const control = useManagedAction(wo, "control");
   const owner = d.dots.find((x) => x.id === wo.dotId);
   const active = !WORK_ORDER_DONE.includes(wo.status);
@@ -174,7 +177,7 @@ export function ManagedPanel({ wo, m, compact = false }: Props & { compact?: boo
     {m.paused && <p>已阻止新执行。请在 Agent 时间线确认停止结果，恢复不会自动重派。</p>}
     <ErrorBox error={control.error ?? d.error ?? orders.error} />
     <p>{scopeLabel(d, m.scope)}</p>
-    {m.agentId && <a className="link" href={links.agent(m.agentId)}>查看本版执行与检查记录</a>}
+    {m.agentId && <AttemptEvidence agentId={m.agentId} attempt={attempt} />}
     {siblings.length > 1 && <details className="fold" open={!!waiting.length}>
       <summary>同一目标与依赖 · {siblings.length} 项</summary>
       <ul>{siblings.filter((x) => x.id !== wo.id).map((x) => <li key={x.id}>
@@ -185,7 +188,7 @@ export function ManagedPanel({ wo, m, compact = false }: Props & { compact?: boo
     <h3>验收清单 · {settled} / {m.criteria.length} 已通过</h3>
     {m.criteria.map((c) => <div className="card goal-summary" key={c.id}>
       <Evidence c={c} />
-      {!compact && ready && c.status === "pending" && <Review wo={wo} m={m} c={c} />}
+      {!compact && ready && c.status === "pending" && <Review wo={wo} m={m} c={c} blocked={attempt.blocked} />}
     </div>)}
     {compact ? <a className="link" href={links.workOrder(wo.id)}>打开详情核对与办理</a> : <>
       {ready && !d.error && !d.pending && <Dispatch wo={wo} m={m} d={d} />}

@@ -212,6 +212,7 @@ export function useAgentTurns(agentId: string) {
   const { api } = useServices();
   return useQuery({
     queryKey: qk.agentTurns(agentId),
+    enabled: !!agentId,
     queryFn: () => api.get<ListPage<AgentTurn>>(`/agents/${enc(agentId)}/turns`),
   });
 }

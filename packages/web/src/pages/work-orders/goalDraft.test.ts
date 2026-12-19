@@ -3,7 +3,7 @@ import { createElement } from "react";
 import { describe, expect, it } from "vitest";
 import { Project, codexCapabilities, type GoalScope, type ManagedOrder } from "@opendots/contracts";
 import { qk } from "../../api/keys.ts";
-import { dot, runtime, workspace } from "../../test/fixtures.ts";
+import { agentTurn, dot, runtime, workspace } from "../../test/fixtures.ts";
 import { workOrder } from "../../test/m2-f-fixtures.ts";
 import { emptyPage, ssr } from "../../test/ssr.ts";
 import { EMPTY_DOT_FORM, dotCreateBody, dotUpdateBody, formFromDot } from "../dots/dotForm.ts";
@@ -74,6 +74,36 @@ describe("职责建档与范围推荐", () => {
     expect(goalPreview(d, "目标", [{ ...a, scope: { kind: "project", projectId: "prj_1", workspaceId: "ws_2" } }])).toBeNull();
     expect(goalPreview(d, "目标", [b])).toBeNull();
     expect(goalPreview(d, "目标", [a, b])?.items.map((x) => x.dependsOn)).toEqual([[], [0]]);
+  });
+
+  it("本轮报告完成但平台子项失败时禁止记录通过，隐藏错轮证据，已验收保留核对人和指纹", () => {
+    const m: ManagedOrder = {
+      goalId: "goal", goalTitle: "项目", scope: project, dependsOn: [], revision: 1, agentId: "ag_1", paused: false, history: [],
+      criteria: [{ id: "c", title: "回归", status: "pending" }],
+    };
+    const turn = agentTurn({ checkRunId: "check-now", checkpointCommit: "commit-now",
+      report: { status: "done", summary: "执行成功", changes: "", openIssues: "", decisionsNeeded: "" } });
+    const render = (turnId: string, order: ManagedOrder) => {
+      const wo = { ...workOrder({ managed: order }), agents: [], infoTasks: [], dotMails: [] };
+      return ssr((qc) => {
+        qc.setQueryData(qk.agentTurns("ag_1"), { items: [turn] });
+        qc.setQueryData(qk.workOrders(), { items: [wo] });
+        qc.setQueryData(qk.checkRun("check-now"), {
+          id: "check-now", turnId, agentId: "ag_1", workspaceId: "ws_1", status: "passed", completedAt: first.createdAt,
+          tree: "tree-now", results: [{ name: "集成测试", status: "failed", exitCode: 17, outputTail: "断言失败" }],
+        });
+      })(createElement(ManagedPanel, { wo, m: order }));
+    };
+    const failure = render(turn.id, m);
+    expect(failure).toContain("平台检查不完整或有子项未通过");
+    expect(failure).toContain("断言失败");
+    expect(failure).toContain("退出码 17");
+    expect(failure).toContain("tree-now");
+    expect(failure).toContain("commit-now");
+    expect(render("another-turn", m)).not.toContain("断言失败");
+    const accepted = render("another-turn", { ...m, criteria: [{ id: "c", title: "回归", status: "passed", source: "owner",
+      evidence: "人工已确认", turnId: "accepted-turn", checkpointCommit: "accepted-commit", checkRunId: "accepted-run", checkTree: "accepted-tree" }] });
+    for (const ref of ["用户核对", "accepted-turn", "accepted-commit", "accepted-run", "accepted-tree"]) expect(accepted).toContain(ref);
   });
 
   it("详情展示本次失败和历史通过，暂停时没有人工通过或派发入口", () => {
