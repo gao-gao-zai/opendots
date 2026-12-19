@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+import { legacyView } from "@opendots/core";
 // 查询类工具（m1-spec 3.5、m2-spec 3.2）：capabilities、agent_list、agent_read、work_order_read、workspace_read，
 // 里程碑 2 加上总 Dot 的 work_order_list、dot_list、dot_status，和两种 Dot 都有的 info_read；
 // 里程碑 3 加上两种 Dot 都有的 memory_view、memory_search（只看自己的），和总 Dot 的 dot_memory_index（m3-spec 5.2、5.4）。
@@ -586,6 +587,7 @@ function platformText(text: string): string {
 }
 
 export function capabilities(ctx: ReadToolContext, p: { query?: string | undefined }): string {
+  ctx = { ...ctx, store: legacyView(ctx.store) };
   return platformText(ctx.role === "chief" ? chiefCapabilities(ctx) : specialistCapabilities(ctx, p));
 }
 
@@ -608,6 +610,7 @@ function listCapped(rows: string[], what: string): string {
  * 用户直接建、还没交给 Dot 的，归属写"用户"（m2-spec 3.2）。默认都不列归档的。
  */
 export function agentList(ctx: ReadToolContext, p: AgentListParams): string {
+  ctx = { ...ctx, store: legacyView(ctx.store) };
   const chief = ctx.role === "chief";
   const where: Where<Agent> = chief ? {} : { dotId: ctx.dot.id };
   if (chief && p.dotId !== undefined) where.dotId = p.dotId;
@@ -768,6 +771,7 @@ async function renderReport(ctx: ReadToolContext, agentId: string, turnId: strin
 }
 
 export async function agentRead(ctx: ReadToolContext, p: DotToolParams<"specialist", "agent_read">): Promise<string> {
+  ctx = { ...ctx, store: legacyView(ctx.store) };
   const a = ownAgent(ctx, p.agentId);
   if (a.executionKind === "host" && (p.what === "changes" || p.what === "doc_diff")) {
     throw new Error("电脑任务不适用项目变更统计和文档 diff；请查看执行过程或汇报");
@@ -1018,6 +1022,7 @@ async function forwardedRead(ctx: ReadToolContext, workOrderId: string | undefin
  * 读报告要读文件，那时返回 Promise；其余同步返回。
  */
 export function workOrderRead(ctx: ReadToolContext, p: WorkOrderReadParams): string | Promise<string> {
+  ctx = { ...ctx, store: legacyView(ctx.store) };
   if (p.forwardedReport) return forwardedRead(ctx, p.workOrderId || undefined, p.forwardedReport, p.page);
   if (ctx.role === "chief") {
     if (!p.workOrderId) throw new Error("work_order_read 必须带 workOrderId；要列出任务单请用 work_order_list");
@@ -1045,6 +1050,7 @@ export function workOrderRead(ctx: ReadToolContext, p: WorkOrderReadParams): str
 
 /** 总 Dot 列出全部任务单的摘要（m2-spec 3.2，D-146）。不按状态筛时只列没结束的，另写已结束的有几张。 */
 export function workOrderList(ctx: ReadToolContext, p: DotToolParams<"chief", "work_order_list">): string {
+  ctx = { ...ctx, store: legacyView(ctx.store) };
   requireChief(ctx, "work_order_list");
   const where: Where<WorkOrder> = {};
   if (p.dotId !== undefined) where.dotId = p.dotId;
@@ -1071,6 +1077,7 @@ export function workOrderList(ctx: ReadToolContext, p: DotToolParams<"chief", "w
 
 /** 每个专业 Dot 的概况（m2-spec 3.2）。 */
 export function dotList(ctx: ReadToolContext, _p: DotToolParams<"chief", "dot_list">): string {
+  ctx = { ...ctx, store: legacyView(ctx.store) };
   requireChief(ctx, "dot_list");
   const dots = specialistDots(ctx);
   if (dots.length === 0) return "还没有专业 Dot。需要时用 dot_propose 建议用户新建。";
@@ -1097,6 +1104,7 @@ export function dotList(ctx: ReadToolContext, _p: DotToolParams<"chief", "dot_li
 
 /** 一个专业 Dot 的状态（m2-spec 3.2）：暂停原因、上下文用量、在办任务单和计划进度、Agent 摘要、待处理请求数、最近一轮。 */
 export function dotStatus(ctx: ReadToolContext, p: DotToolParams<"chief", "dot_status">): string {
+  ctx = { ...ctx, store: legacyView(ctx.store) };
   requireChief(ctx, "dot_status");
   const { store } = ctx;
   const d = store.get("dots", p.dotId);
@@ -1221,6 +1229,7 @@ async function infoFullText(ctx: ReadToolContext, t: InfoTask): Promise<InfoFull
  * 任务的说明和失败原因只放在第 1 页。
  */
 export async function infoRead(ctx: ReadToolContext, p: DotToolParams<"specialist", "info_read">): Promise<string> {
+  ctx = { ...ctx, store: legacyView(ctx.store) };
   const t = ctx.store.get("infoTasks", p.infoTaskId);
   if (!t || t.dotId !== ctx.dot.id) throw new Error(`找不到你的信息搜集任务 ${p.infoTaskId}（只能看你发起的）`);
   if (!INFO_TASK_TERMINAL.includes(t.status)) throw new Error(`信息搜集任务 ${t.id} 还没结束（${t.status}），结束后结果会作为投递送回`);

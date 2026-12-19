@@ -713,7 +713,8 @@ export class DotRuntime {
 
   private isBlocked(): boolean {
     const dot = this.dot();
-    return !dot || dot.rotating || BLOCKED_STATUSES.includes(dot.status) || dot.currentSessionId !== this.session?.id;
+    return !dot || dot.rotating || BLOCKED_STATUSES.includes(dot.status) || dot.currentSessionId !== this.session?.id ||
+      (dot.status === "running" && this.deps.store.find("dotTurns", { dotId: dot.id, endedAt: null }).some(t => t.sessionId.startsWith("managed:")));
   }
 
   private undelivered(): Delivery[] {

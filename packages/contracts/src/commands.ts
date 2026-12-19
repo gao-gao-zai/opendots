@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+import { ManagedAddress } from "./managed-context.ts";
 import { SkillPackage, ModelProfile, WorkflowPolicy, REPLY_STYLE_VERSION } from "./skills.ts";
 import { WorkflowProposeInput, WorkflowAdvanceInput, WorkflowCancelInput } from "./workflow.ts";
 import { GoalCreate, OrderControl, OrderDispatch, OrderReview } from "./goals.ts";
@@ -280,7 +281,7 @@ export const CommandBody = z.discriminatedUnion("type", [
       newSession: NewSessionContent,
     }),
   ),
-  cmd("dot.message.send", z.object({ dotId: S, text: S.min(1) })),
+  cmd("dot.message.send", z.strictObject({ dotId: S, text: S.min(1), managed: ManagedAddress.optional() })),
   cmd(
     "dot.message.append",
     z.object({
@@ -346,6 +347,8 @@ export const CommandBody = z.discriminatedUnion("type", [
   cmd(
     "dot.turn.record",
     z.object({
+      managedDeliveryId: S.optional(),
+      managedReply: S.optional(),
       dotId: S,
       sessionId: S,
       dotTurnId: S,

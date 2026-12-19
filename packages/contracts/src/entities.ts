@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+import { ManagedBinding } from "./managed-context.ts";
 import { SkillPackage, WorkflowPolicy, DEFAULT_SKILL_IDS } from "./skills.ts";
 import { WorkOrderExecutionPolicy } from "./workflow.ts";
 import { ManagedOrder } from "./goals.ts";
@@ -175,6 +176,7 @@ export const DotBudget = z.object({
 export type DotBudget = z.infer<typeof DotBudget>;
 
 export const Dot = z.object({
+  contextGeneration: z.number().int().positive().optional(),
   skillIds: z.array(z.string()).default(DEFAULT_SKILL_IDS),
   workflowPolicy: WorkflowPolicy.default("off"),
   id: z.string(),
@@ -397,6 +399,7 @@ export const DotTurn = z.object({
 export type DotTurn = z.infer<typeof DotTurn>;
 
 export const Delivery = z.object({
+  managed: ManagedBinding.optional(),
   id: z.string(),
   dotId: z.string(),
   sessionId: z.string().nullable(),
