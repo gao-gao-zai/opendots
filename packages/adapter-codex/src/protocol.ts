@@ -58,7 +58,7 @@ export type {
   FileChangeApprovalDecision,
 };
 
-/** 测试过的 Codex 版本（D-142）。 */
+/** App Server 协议类型和回放样本的基线（D-142）。电脑任务的写入能力另见 config.ts 的验证矩阵。 */
 export const TESTED_CODEX_VERSION = "0.169.0";
 
 export type ClientMethod = ClientRequest["method"];

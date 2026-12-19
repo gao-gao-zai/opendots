@@ -2,6 +2,8 @@
 
 English | [简体中文](README.zh-CN.md) | [Contributing](CONTRIBUTING.md) | [Security](SECURITY.md)
 
+**[Download v0.1.0-rc.1](https://github.com/gao-gao-zai/opendots/releases/tag/v0.1.0-rc.1)** · Windows x64 installer or portable ZIP, Linux x64 archive, source and checksums. This pre-release is unsigned. Windows device testing for this build is pending.
+
 OpenDots is an open-source, local-first multi-agent orchestration tool. Long-lived **Dots**, each with its own memory, manage **Agents** that use your accounts and API keys. Agents can run on Codex, Claude Code, DeepSeek Harness and other ACP drivers, or use the built-in lightweight runtime.
 
 Inspired by OpenAI's dots, OpenDots keeps orchestration, memory and secrets on your computer. Dots use a configured model API, Codex or Claude, and store their memory in versioned Markdown files you can open and edit. The SSH preview can run Agents on your own Linux server.
@@ -91,22 +93,23 @@ Recent checks used different candidates and environments:
 
 | Platform | Download | Notes |
 | --- | --- | --- |
-| Windows x64 | `OpenDots-<version>-setup-win-x64.exe` (installer) or `OpenDots-<version>-win-x64.zip` | Per-user installer, tray and optional start at login. The installer requires Windows 10 or newer |
-| Linux x64 | `opendots-<version>-linux-x64.tar.gz` | Run it in a terminal. An example systemd user unit for start at login is below |
+| Windows x64 | [Installer](https://github.com/gao-gao-zai/opendots/releases/download/v0.1.0-rc.1/OpenDots-0.1.0-rc.1-setup-win-x64.exe) or [portable ZIP](https://github.com/gao-gao-zai/opendots/releases/download/v0.1.0-rc.1/OpenDots-0.1.0-rc.1-win-x64.zip) | Per-user installer, tray and optional start at login. The installer requires Windows 10 or newer and the tray uses .NET Framework 4.8 |
+| Linux x64 | [opendots-0.1.0-rc.1-linux-x64.tar.gz](https://github.com/gao-gao-zai/opendots/releases/download/v0.1.0-rc.1/opendots-0.1.0-rc.1-linux-x64.tar.gz) | Run it in a terminal. An example systemd user unit for start at login is below |
 
-The Windows and Linux packages bundle Node.js 26.13.1. Release assets include `opendots-<version>-source.tar.gz` with the corresponding source and `SHA256SUMS.txt` with asset checksums. Before running a downloaded package, compare its SHA-256 to the matching entry. Use `Get-FileHash -Algorithm SHA256 <file>` in PowerShell or `sha256sum <file>` on Linux.
+The Windows and Linux packages bundle Node.js 26.13.1. The release also includes the [source archive](https://github.com/gao-gao-zai/opendots/releases/download/v0.1.0-rc.1/opendots-0.1.0-rc.1-source.tar.gz) and [SHA256SUMS.txt](https://github.com/gao-gao-zai/opendots/releases/download/v0.1.0-rc.1/SHA256SUMS.txt). Before installing or extracting, compare the SHA-256 of your download with the entry for that filename. For example, run `Get-FileHash -Algorithm SHA256 .\OpenDots-0.1.0-rc.1-setup-win-x64.exe` in PowerShell or `sha256sum opendots-0.1.0-rc.1-linux-x64.tar.gz` on Linux.
 
 ### Requirements
 
 - **git** 2.38 or newer.
-- **Codex CLI**, installed and signed in. OpenDots is tested with Codex 0.169.0 and shows a warning for other versions. It is used for Codex Agents and for Dots that run on Codex, and project checks run inside its sandbox.
+- **Codex CLI**, installed and signed in for Codex Agents and Dots. Project checks also use its sandbox. The App Server protocol types and replay fixtures use **0.169.0**. A version warning indicates a difference from that baseline. Check the runtime detection results and the permissions on the approval card.
+  - For **Codex computer tasks**, workspace write access requires a [verified combination](packages/adapter-codex/src/config.ts). Linux supports `0.171.0-alpha.13` and `0.172.0-alpha.2` for this permission. Windows requires `0.171.0-alpha.13` and MXC as a standard user. The baseline `0.169.0` does not enable this permission. These checks used a synthetic model.
 - **A model API key** for Dots that call a model API directly. Keys are kept in OpenDots's secret store.
 - **Claude (optional).** Using Claude always requires the Claude Agent SDK. The first time you enable Claude, the settings page asks you to install it; when you confirm, OpenDots downloads it with its bundled npm into your data directory (pinned to the tested version, 0.3.326). By default the entry uses the `claude` program supplied with the SDK. If you already installed `claude` 2.1.261 or newer, you can set its executable path in the entry and use it with the SDK. Authentication is mainly an Anthropic API key; a subscription login is optional and you do it yourself in your own terminal.
 - **DeepSeek Harness (optional).** A built-in entry, off by default. When you enable it, OpenDots installs it from npm into the data directory, or you can use a `dsh` already on your `PATH`. It needs a DeepSeek API key.
 
 ### Windows
 
-1. Run `OpenDots-<version>-setup-win-x64.exe` as your current user. It installs into `%LOCALAPPDATA%\Programs\OpenDots`.
+1. Run `OpenDots-0.1.0-rc.1-setup-win-x64.exe` as your current user. It installs into `%LOCALAPPDATA%\Programs\OpenDots`.
    - The packages are unsigned. Windows SmartScreen may show a warning, and Smart App Control may block the installer under your system policy.
 2. The tray icon starts and opens the pairing page in your browser. The tray then shows a 6-digit number; if it matches the one in the browser, click **是我** ("It's me").
 3. Before upgrading, back up your [data and configuration directories](#data-and-settings). Run the new installer over the old version. Uninstalling keeps your data and configuration. The last page of the uninstaller shows their locations.
@@ -118,7 +121,7 @@ If you installed Codex through npm, what `PATH` has is `codex.cmd`, which OpenDo
 ### Linux
 
 ```bash
-version=0.1.0  # use the version on your downloaded archive
+version=0.1.0-rc.1  # match the downloaded archive
 tar -xzf "opendots-$version-linux-x64.tar.gz"
 cd "opendots-$version-linux-x64"
 ./opendots
@@ -136,8 +139,8 @@ Description=OpenDots
 
 [Service]
 Type=simple
-WorkingDirectory=%h/apps/opendots-0.1.0-linux-x64
-ExecStart="%h/apps/opendots-0.1.0-linux-x64/opendots"
+WorkingDirectory=%h/apps/opendots-0.1.0-rc.1-linux-x64
+ExecStart="%h/apps/opendots-0.1.0-rc.1-linux-x64/opendots"
 Environment="PATH=/opt/codex/bin:/usr/local/bin:/usr/bin:/bin"
 Restart=on-failure
 RestartSec=5
@@ -170,7 +173,7 @@ When no browser has been paired, the service prints a pairing link to standard o
 4. Add a project (a local git repository) and create a specialist Dot for it: a name, what it is responsible for, and its model.
 5. Tell the Dot what you want done. It plans the work, dispatches Codex Agents into worktrees, follows up and reports back. Approvals and questions show up in the inbox.
 
-For a computer task, choose **New Agent → Computer task** (`新建 Agent` → `电脑任务`); no project is needed. To delegate through a Dot, create one from the **Computer Assistant** (`电脑助手`) specialist template, which prefers an available, tool-checked Codex brain and its existing default model, so an API key is not required. For an existing specialist Dot, enable **Allow computer tasks** (`允许电脑任务`, `allowHostAgents`) in its settings and replace any older session with a new one to use the current tools (computer tasks require at least V6; Skills use V7).
+For a computer task, choose **New Agent → Computer task** (`新建 Agent` → `电脑任务`). No project is needed. To delegate through a Dot, create one from the **Computer Assistant** (`电脑助手`) specialist template, which prefers an available, tool-checked Codex brain and its existing default model, so an API key is not required. For an existing specialist Dot, enable **Allow computer tasks** (`允许电脑任务`, `allowHostAgents`) in its settings and start a new session to use the current tools. Local computer tasks require toolset V6 or later, Skills require V7 or later, and remote computer tasks require V8.
 
 ## Projects on an SSH server (preview)
 
@@ -222,7 +225,8 @@ After you confirm the fingerprints, OpenDots connects once and runs checks. Each
 | System | Linux, x64 or arm64 | Cannot connect |
 | Node | 22 or later | Cannot connect. If Node is installed but not found (for example via nvm), put the absolute path of node in the machine settings |
 | git | 2.38 or later | Install or upgrade notes are shown; projects cannot be registered with an older git |
-| codex | Same version rules as on your computer | Without it, Codex@this-machine cannot be used; untested versions get a notice |
+| codex | App Server protocol baseline 0.169.0 | Codex@this-machine needs the CLI. A different version triggers a warning |
+| Codex and Claude login | Manage credentials on the server | The read-only check can report an unknown status. Login warnings do not block SSH |
 | claude | 2.1.261 or later, or the one bundled with the SDK | Optional; the SDK's bundled one works. Not installed with the tested SDK version installed counts as met; with no SDK either it is a yellow warning |
 | Claude Agent SDK | 0.3.326, installed by the server itself from npm | Click "let the server install the SDK" (让服务器装 SDK) |
 | bubblewrap | Present (the Codex sandbox needs it) | Yellow notice; the sandbox row usually fails too |
@@ -231,8 +235,6 @@ After you confirm the fingerprints, OpenDots connects once and runs checks. Each
 | Proxy | From the machine settings, or from the server's environment | Informational only. Proxy values from the server's environment do not come back to your computer |
 
 Each missing item comes with a command to run on the server, with a copy button. Commands that have not been checked on a real server are not shown, only a documentation link. After changing something on the server, click "check again" (重新检测).
-
-Codex and Claude login status is not in the table yet.
 
 ### What to install on the server
 

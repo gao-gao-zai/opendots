@@ -1,5 +1,7 @@
 # OpenDots 公开仓库与 0.1.0 发布计划
 
+> **历史计划**　公开仓库已发布预发布版 [v0.1.0-rc.1](https://github.com/gao-gao-zai/opendots/releases/tag/v0.1.0-rc.1)（`3b9187a`）。下文记录当时对正式版 `v0.1.0` 的设想。Windows 实机验收仍待完成，实际验证范围见 [README](../README.zh-CN.md#现状)。
+
 2026-11-22 制定。事实基线为电脑任务提交 `59264d13f699`、Markdown 修复提交 `65e7d47fce5e`、当前中英文 README 和 `docs/handoff.md`；Markdown 完整安装包与增量包已构建校验，Windows 用户侧增量更新、备份、数据库完整性和新前端加载已核对。本文件只规划，不表示已经公开、完成历史清理或通过发布验收。
 
 ## 1. 已定边界

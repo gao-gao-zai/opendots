@@ -444,6 +444,22 @@ describe("scan-script.ts（和 helpers.iss 同一算法）", () => {
 });
 
 describe("lib/inno.ts 的 ISCC 参数（和 .iss 的约定）", () => {
+  it("产品文本版本和托盘用相同的 12 位短 SHA，超过 50 个字符拒绝编译", () => {
+    const o = {
+      iss: "/setup.iss", outDir: "/out", baseName: "OpenDots", stage: "/stage", manifest: "/manifest",
+      version: "0.1.0-rc.1", commit: "3b9187a6372c123fd2d409c7511ce6276c39e144",
+    };
+    expect(setup).toContain("VersionInfoProductTextVersion={#OdVersion}+{#OdCommit}");
+    for (const toWin of [wineWinPath, (p: string) => p]) {
+      const args = isccArgs(o, toWin);
+      expect(args).toContain("/DOdVersion=0.1.0-rc.1");
+      expect(args).toContain("/DOdCommit=3b9187a6372c");
+      const version = o.version.padEnd(37, "1");
+      expect(isccArgs({ ...o, version }, toWin)).toContain(`/DOdVersion=${version}`);
+      expect(() => isccArgs({ ...o, version: version + "1" }, toWin)).toThrow("VersionInfoProductTextVersion");
+    }
+  });
+
   it("OdVersion、OdCommit、OdStage、OdArch、可选的 OdIcon、OdManifest，/O、/F，最后是 .iss", () => {
     const o = { iss: "/r/scripts/package/windows/opendots.iss", outDir: "/r/release/0.1.0", baseName: "OpenDots-0.1.0-setup-win-x64", stage: "/r/s", version: "0.1.0", commit: "abc", manifest: "/r/m.txt" };
     expect(isccArgs({ ...o, icon: "/r/i.ico" }, wineWinPath)).toEqual([

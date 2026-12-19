@@ -8,12 +8,14 @@
 // 别的（NodeSource 的安装脚本、git-core PPA、dnf 系的写法、claude 的 install.sh）还没核对，只给文档链接和说明，
 // 核对过以后再把命令补进来。`verified` 恒等于 command 不为 null。
 import { CLAUDE_MIN_CLI_VERSION, CLAUDE_TESTED_SDK_VERSION } from "@opendots/adapter-claude";
-import { compareVersions, versionMessage } from "@opendots/adapter-codex";
+import { compareVersions, TESTED_CODEX_VERSION, versionMessage } from "@opendots/adapter-codex";
 import { REMOTE_GIT_MIN_VERSION, type Machine, type MachineCheckRow, type MachineFacts, type RemoteIsolation, type RemoteLogin, type RemoteProgram } from "@opendots/contracts";
 import { archName, unsupportedReason, type ProbeFacts, type ProgramFact } from "./facts.ts";
 
 export type HintItem = "node" | "npm" | "git" | "bwrap" | "codex" | "claude";
 export type DistroFamily = "apt" | "dnf" | "other";
+
+const CODEX_REQUIREMENT = `App Server 协议基线 ${TESTED_CODEX_VERSION}`;
 
 export interface InstallHint {
   item: HintItem;
@@ -155,7 +157,7 @@ export function detectionTable(f: ProbeFacts, opts: { machineProxy?: boolean } =
 
   rows.push(programRow("git", f.programs.git, os, `≥ ${REMOTE_REQUIREMENTS.git}`, REMOTE_REQUIREMENTS.git));
 
-  const codex = programRow("codex", f.programs.codex, os, "照本机的版本要求", null);
+  const codex = programRow("codex", f.programs.codex, os, CODEX_REQUIREMENT, null);
   if (codex.status === "ok") {
     const msg = versionMessage(f.programs.codex.version);
     if (msg) {
@@ -277,7 +279,7 @@ export function machineDetectionTable(m: Pick<Machine, "facts" | "settings">, op
   }
 
   rows.push(machineProgramRow("git", f.programs.git, os, `≥ ${REMOTE_REQUIREMENTS.git}`, REMOTE_REQUIREMENTS.git, paths.git));
-  const codex = machineProgramRow("codex", f.programs.codex, os, "照本机的版本要求", null, paths.codex);
+  const codex = machineProgramRow("codex", f.programs.codex, os, CODEX_REQUIREMENT, null, paths.codex);
   if (codex.status === "ok") {
     const msg = versionMessage(f.programs.codex?.version ?? null);
     if (msg) {

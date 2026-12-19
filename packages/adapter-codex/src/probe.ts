@@ -107,10 +107,11 @@ export function compareVersions(a: string, b: string): number {
 
 export function versionMessage(version: string | null): string | null {
   if (version === null) return "找不到 codex，或者读不到它的版本";
+  if (version === TESTED_CODEX_VERSION) return null;
+  // 同一数字版本的预发布版也可能改变协议。版本提示不决定沙箱能力。
   const c = compareVersions(version, TESTED_CODEX_VERSION);
-  if (c < 0) return `Codex ${version} 低于测试过的 ${TESTED_CODEX_VERSION}，建议升级`;
-  if (c > 0) return `Codex ${version} 高于测试过的 ${TESTED_CODEX_VERSION}，建议先跑一遍回放测试（D-142）`;
-  return null;
+  const relation = c < 0 ? "低于" : c > 0 ? "高于" : "不同于";
+  return `Codex ${version} ${relation} OpenDots 的 App Server 协议基线 ${TESTED_CODEX_VERSION}，部分功能可能不兼容。请核对检测结果和审批卡上的权限`;
 }
 
 /** 起一个短命的 app-server：model/list，Windows 上加 windowsSandbox/readiness。 */

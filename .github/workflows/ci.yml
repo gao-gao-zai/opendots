@@ -52,5 +52,5 @@ jobs:
       - name: Test web app
         run: pnpm --filter @opendots/web test
 
-      - name: Test contracts and packaging scripts
-        run: pnpm test packages/contracts/test scripts/package
+      - name: Test contracts, packaging, backend and offline scenarios
+        run: pnpm test:ci
