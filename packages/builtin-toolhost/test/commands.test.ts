@@ -4,6 +4,7 @@ import { mkdtemp, mkdir, readFile, rm, stat, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { commandArgv, createCommandRunner, type CommandRunner } from "../src/commands.ts";
+import * as proctable from "../../server/src/process/proctable.ts";
 import type { ToolHostConfig } from "../src/protocol.ts";
 
 const roots: string[] = [];
@@ -140,6 +141,30 @@ describe.skipIf(process.platform === "win32")("command runner POSIX", () => {
     abort.abort();
     expect((await pending).reason).toBe("cancelled");
     if (process.platform === "linux") expect(await isAlive(pid)).toBe(false);
+  });
+
+  it.skipIf(process.platform !== "linux")("does not drain stale polling ticks before the final process check", async () => {
+    const { runner } = await setup({ commandTimeoutMs: 10000 });
+    const table = proctable.linuxProcTable();
+    const list = vi.spyOn(table, "list");
+    const make = vi.spyOn(proctable, "linuxProcTable").mockReturnValue(table);
+    const intervals = vi.spyOn(globalThis, "setInterval");
+    try {
+      const task = runner.run({ command: "sleep 0.35" });
+      await until(() => Promise.resolve(intervals.mock.calls.some(([, ms]) => ms === 25)));
+      const timer = intervals.mock.calls.find(([, ms]) => ms === 25)!;
+      const tick = timer[0] as () => void;
+      const before = list.mock.calls.length;
+      for (let i = 0; i < 100; i++) tick();
+      expect((await task).reason).toBe("completed");
+      const scans = list.mock.calls.length - before;
+      expect(scans).toBeGreaterThanOrEqual(2);
+      expect(scans).toBeLessThan(100);
+    } finally {
+      intervals.mockRestore();
+      make.mockRestore();
+      list.mockRestore();
+    }
   });
 
   it("ends background children even when the root shell exits normally", async () => {

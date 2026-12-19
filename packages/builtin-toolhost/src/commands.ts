@@ -155,13 +155,20 @@ class PosixTree {
   readonly #marker: string;
   readonly #known = new Map<number, string>();
   #queue: Promise<void> = Promise.resolve();
+  #sampling = false;
   readonly #interval: NodeJS.Timeout;
 
   constructor(pid: number, marker: string) {
     this.#pgid = pid;
     this.#marker = marker;
     this.#table = process.platform === "linux" ? linuxProcTable() : darwinProcTable();
-    this.#interval = setInterval(() => void this.#scan(false).catch(() => {}), 25);
+    // A busy host can take longer than the timer period to enumerate /proc.
+    // Never queue stale polling ticks ahead of the mandatory final marker scan.
+    this.#interval = setInterval(() => {
+      if (this.#sampling) return;
+      this.#sampling = true;
+      void this.#scan(false).catch(() => {}).finally(() => { this.#sampling = false; });
+    }, 25);
     this.#interval.unref();
   }
 
