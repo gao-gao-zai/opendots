@@ -2,9 +2,11 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fauxAssistantMessage } from "@earendil-works/pi-ai";
 import { expect, it, vi } from "vitest";
 import type { BotCard, BotEvent, BotView } from "@opendots/contracts";
 import { createOpenDots } from "../app.ts";
+import { createFaux } from "../dot/testing/faux.ts";
 import { createProcessManager } from "../process/index.ts";
 import { TEST_KDF, TEST_KDF_LIMITS } from "../secrets/testing.ts";
 import type { Hooks } from "./transport.ts";
@@ -31,11 +33,21 @@ it.each(["telegram", "qq"])("private %s through real authenticated HTTP, vault, 
   mock.received.length = 0;
   mock.ack.mockClear();
   const root = mkdtempSync(join(tmpdir(), "od-private-bot-"));
+  const { faux, streamSimple } = createFaux();
+  const inputs: string[] = [];
+  const reply = "请补充离线运行记录";
+  faux.setResponses([fauxAssistantMessage(reply)]);
   const app = createOpenDots({
     dataDir: join(root, "data"), masterKeyFile: join(root, "keys", "master.key"), port: 0,
     hostEnv: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: join(root, "home") },
     watchdog: false, createDriver: () => ({}) as never,
-    dot: { resolveModel: async () => { throw new Error("offline"); } },
+    dot: {
+      resolveModel: async () => ({ model: faux.getModel() }),
+      streamSimple: (model, context, options) => {
+        inputs.push(JSON.stringify(context));
+        return streamSimple(model, context, options);
+      },
+    },
     processManager: deps => createProcessManager({ ...deps, linux: { force: "pgroup" } }),
     vault: { kdf: { params: TEST_KDF, limits: TEST_KDF_LIMITS } },
   });
@@ -118,11 +130,23 @@ it.each(["telegram", "qq"])("private %s through real authenticated HTTP, vault, 
     expect((await send("/ask " + id + " 需要哪些信息")).card.title).toContain("确认向");
     const ask = button("确认提问");
     expect(app.store.find("deliveries", { dotId: original }).some(d => d.managed?.audience)).toBe(false);
+    expect(inputs).toEqual([]);
     expect((await send(ask)).card.title).toContain("已提交私聊提问");
     const question = app.store.find("deliveries", { dotId: original }).find(d => d.managed?.audience);
     expect(question?.managed?.audience).toMatch(/^bot:[a-f0-9]{64}$/);
     expect(question?.text).toBe("需要哪些信息");
+    await vi.waitFor(() => expect(app.store.find("deliveries", { dotId: original }).some(
+      d => d.attrs.reply_to === question!.id && d.text === reply,
+    )).toBe(true), { timeout: 5000 });
+    expect(inputs).toHaveLength(1);
+    expect(inputs[0]).toContain("需要哪些信息");
+    expect(inputs[0]).not.toMatch(/只做离线检查|说明未验证项|fake-private-key|fake-qq-secret/);
+    expect(JSON.stringify(mock.sent)).not.toContain(reply);
+    expect((await send("/reply " + id)).card.lines.join(" ")).toContain(reply);
+    expect((await send(button("刷新私聊回复"))).card.lines.join(" ")).toContain(reply);
+    expect(inputs).toHaveLength(1);
     const foreign = await send({ ...event("/reply " + id), thread: "another-thread" });
+    expect(JSON.stringify(foreign)).not.toContain(reply);
     expect(foreign.card.lines.join(" ")).toContain("尚未提问");
     await send("/ask " + id + " 不应重放");
     const staleQuestion = button("确认提问");
