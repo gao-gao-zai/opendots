@@ -8,6 +8,7 @@ import type { Draft } from "../draft.ts";
 import type { StateView } from "../state.ts";
 import { checkTitle, must, reject, requireRole } from "./helpers.ts";
 import { agentHandlers } from "./agent.ts";
+import { builtinRuntime } from "./runtime-records.ts";
 import { newWorkOrderRecord } from "./workorder.ts";
 import { archiveWorkOrderAgents } from "./lifecycle.ts";
 import { newExecutionPolicy, runtimeConfigurationHash, workflowRuntime } from "./workflow-state.ts";
@@ -35,7 +36,7 @@ function dependenciesReady(d: StateView, m: ManagedOrder): boolean {
 }
 
 // Recheck the current grant at dequeue as well as on explicit dispatch.
-export function managedAgentProblem(d: StateView, a: Agent, _now: string): string | null {
+export function managedAgentProblem(d: StateView, a: Agent, now: string): string | null {
   const wo = a.workOrderId ? d.get("workOrders", a.workOrderId) : null;
   const m = wo?.managed;
   if (!wo || !m) return null;
@@ -48,7 +49,7 @@ export function managedAgentProblem(d: StateView, a: Agent, _now: string): strin
   const sameTarget = m.scope.kind === "project" ? a.executionKind === "workspace" && a.workspaceId === m.scope.workspaceId :
     m.scope.kind === "host" && a.executionKind === "host" && (a.machineId ?? null) === m.scope.machineId;
   if (!sameTarget || a.network || a.effectiveNetwork || a.preset === "full_access") return "执行器的实际权限或目标超出任务范围";
-  const rt = d.get("agentRuntimes", a.runtimeId);
+  const rt = d.get("agentRuntimes", a.runtimeId) ?? builtinRuntime(a.runtimeId, now);
   if (m.runtimeHash && (!rt || runtimeConfigurationHash(rt, d) !== m.runtimeHash)) return "执行器配置已经变更";
   return null;
 }
@@ -66,7 +67,7 @@ export function guardManagedCommand(d: Draft, cmd: Command): void {
   }
   if (typeof p.basedOnWorkOrderId === "string" && d.get("workOrders", p.basedOnWorkOrderId)?.managed)
     reject("forbidden", "不能把受管单转为普通任务");
-  if (cmd.actor === "runtime") return;
+  if (cmd.actor !== "user" && cmd.actor !== "dot") return;
   const agentId = typeof p.agentId === "string" ? p.agentId :
     typeof p.requestId === "string" ? d.get("requests", p.requestId)?.agentId : null;
   const workOrderId = agentId && d.get("agents", agentId)?.workOrderId;
@@ -226,7 +227,7 @@ export const goalHandlers: H = {
     if (!a || a.runtimeId !== p.runtimeId || a.preset !== p.preset || a.effectiveNetwork || a.network)
       reject("forbidden", "执行器实际权限、网络或身份与本次授权不符");
     const rt = workflowRuntime(d, a.runtimeId, d.now);
-    const runtimeHash = d.get("agentRuntimes", a.runtimeId) ? runtimeConfigurationHash(rt, d) : undefined;
+    const runtimeHash = runtimeConfigurationHash(rt, d);
     d.update("workOrders", wo.id, { managed: { ...m, agentId: a.id, runtimeHash }, updatedAt: d.now });
   },
 };
