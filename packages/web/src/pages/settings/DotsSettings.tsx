@@ -74,7 +74,7 @@ export function DotsSettings({ itemId }: { itemId: string | null }) {
 function ArchiveDot({ id, name }: { id: string; name: string }) {
   const [open, setOpen] = useState(false);
   const archive = useCommand(() => commands.dotArchive(id), {
-    invalidate: () => [qk.dot(id), qk.dots(), qk.archivedDots(), qk.hierarchy(), qk.dotSessions(id), qk.schedules(), qk.requests()],
+    invalidate: () => [qk.dot(id), qk.dots(), qk.archivedDots(), qk.hierarchy(), qk.dotSessions(id), qk.schedules(), qk.requests(), qk.merges()],
     onSuccess: () => setOpen(false),
   });
   return (
@@ -90,6 +90,7 @@ function ArchiveDot({ id, name }: { id: string; name: string }) {
         onConfirm={() => archive.mutate()}
       >
         <p>这会结束当前会话，删除它的全部定时任务，撤销待批的定时任务申请，并停止投递剩余通知。</p>
+        <p>如果还有待你确认的“不跑检查直接合并”申请，也会一并撤销。不会合并或删除分支。</p>
         <p>历史对话、记忆和费用记录会保留。归档后不能恢复，也不能重新打开它名下的 Agent。</p>
       </ConfirmDialog>
     </Section>

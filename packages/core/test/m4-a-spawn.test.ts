@@ -563,6 +563,25 @@ describe("没有沙箱时的合并（第 10 节）", () => {
   }
   const prep = { conflicted: false, conflictFiles: [], mergeCommit: "m1", tree: "t1", oldTarget: "o1", skipCheck: false, checkedOutAt: null };
 
+  it("归档只撤销待批的跳过检查申请，不合并分支，过期的批准不能重新入队", () => {
+    const { s, dotId, projectId } = setup();
+    approveCheck(s, projectId);
+    const archive = { type: "dot.archive", payload: { dotId, confirm: true } } as const;
+    const { mergeId } = s.run("dot", { type: "branch.merge", payload: { dotId, projectId, sourceBranch: "a" } }).result as { mergeId: string };
+    expect(s.try("user", archive)).toMatchObject({ ok: false, code: "conflict" });
+    s.succeed(s.one("merge.prepare"), prep);
+    expect(s.try("user", archive)).toMatchObject({ ok: false, code: "conflict" });
+    s.succeed(s.one("merge.check"), { status: "passed", results: [], phase: "check", noSandbox: true });
+    expect(s.get("merges", mergeId)).toMatchObject({ status: "blocked", checkSkip: "awaiting_user" });
+    s.run("user", archive);
+    expect(s.get("merges", mergeId)).toMatchObject({
+      status: "blocked", checkSkip: null, sourceBranch: "a", targetBranch: "main", message: expect.stringContaining("申请已撤销"),
+    });
+    expect(s.try("user", { type: "branch.merge.skip_checks", payload: { mergeId } })).toMatchObject({ ok: false, code: "invalid_state" });
+    expect(s.pending("merge.prepare")).toHaveLength(0);
+    expect(s.pending("merge.apply")).toHaveLength(0);
+  });
+
   it("检查因为没有沙箱没跑：合并停在 blocked 等你确认；Dot 不能代点；你点了之后从准备重来、不跑检查直接合并", () => {
     const { s, dotId, projectId } = setup();
     approveCheck(s, projectId);
@@ -577,8 +596,10 @@ describe("没有沙箱时的合并（第 10 节）", () => {
     expect(s.try("dot", { type: "branch.merge.skip_checks", payload: { mergeId } })).toMatchObject({ ok: false, code: "forbidden" });
     s.run("user", { type: "branch.merge.skip_checks", payload: { mergeId } });
     expect(s.get("merges", mergeId).checkSkip).toBe("user_approved");
+    expect(s.try("user", { type: "dot.archive", payload: { dotId, confirm: true } })).toMatchObject({ ok: false, code: "conflict" });
     s.succeed(s.one("merge.prepare"), prep);
     expect(s.pending("merge.check")).toHaveLength(0);
+    expect(s.try("user", { type: "dot.archive", payload: { dotId, confirm: true } })).toMatchObject({ ok: false, code: "conflict" });
     s.succeed(s.one("merge.apply"), { outcome: "merged", mergeCommit: "m1", message: null });
     expect(s.get("merges", mergeId).status).toBe("merged");
     expect(deliveries(s, dotId, "merge_result").at(-1)!.text).toContain("用户确认了不跑检查直接合并");
