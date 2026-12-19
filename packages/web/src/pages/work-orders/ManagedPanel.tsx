@@ -12,6 +12,7 @@ import { FormRows, SelectRow, TextAreaRow } from "../../components/fields.tsx";
 import { ErrorBox } from "../../components/ui.tsx";
 import { links } from "../../lib/router.ts";
 import { WORK_ORDER_DONE } from "../../lib/status.ts";
+import { ManagedConversation } from "./ManagedConversation.tsx";
 import { useDirectory } from "./GoalButton.tsx";
 import { candidateProblem, executors, lines, scopeLabel, type Directory } from "./goalDraft.ts";
 import { DayTime, DotChip } from "./WorkOrderBits.tsx";
@@ -153,6 +154,7 @@ export function ManagedPanel({ wo, m, compact = false }: Props & { compact?: boo
   const d = useDirectory();
   const orders = useWorkOrders({});
   const control = useManagedAction(wo, "control");
+  const owner = d.dots.find((x) => x.id === wo.dotId);
   const active = !WORK_ORDER_DONE.includes(wo.status);
   const siblings = orders.data?.items.filter((x) => x.managed?.goalId === m.goalId) ?? [];
   const waiting = m.dependsOn.filter((id) => !siblings.some((x) => x.id === id && x.status === "completed" && x.managed?.criteria.every((c) => c.status === "passed")));
@@ -186,6 +188,7 @@ export function ManagedPanel({ wo, m, compact = false }: Props & { compact?: boo
     {compact ? <a className="link" href={links.workOrder(wo.id)}>打开详情核对与办理</a> : <>
       {ready && !d.error && !d.pending && <Dispatch wo={wo} m={m} d={d} />}
       {active && <Revise wo={wo} m={m} />}
+      {owner && !d.error && <ManagedConversation key={owner.contextGeneration ?? 1} dot={owner} workOrderId={wo.id} m={m} ready={ready} />}
       {m.history.map((h) => <details className="fold" key={h.revision}>
         <summary>历史 · 第 {h.revision} 版 · <DayTime iso={h.changedAt} /></summary>
         <div className="fold-body goal-summary">
