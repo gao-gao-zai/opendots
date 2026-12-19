@@ -150,6 +150,10 @@ export function registerCommandRoutes(app: Hono, deps: HttpAppDeps): void {
 
 async function payloadFor(route: CommandRoute, body: Json, commandId: string, c: Context, deps: HttpAppDeps, purge: { rewrote: boolean }): Promise<Json> {
   const param = (name: string) => c.req.param(name) as string | undefined;
+  if ((route.command === "secret.put" || route.command === "secret.delete") &&
+      /^od-private-bot\.(telegram|qq)\.[a-f0-9]{32}$/.test(param("name") ?? "")) {
+    throw new HttpError("web_only", "请在私用机器人设置中轮换或移除凭据");
+  }
   switch (route.command) {
     case "skill.install": {
       let normalized;

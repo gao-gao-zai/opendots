@@ -1,0 +1,62 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+import { z } from "zod";
+
+export const BotPlatform = z.enum(["telegram", "qq"]);
+export type BotPlatform = z.infer<typeof BotPlatform>;
+export const BotFeatures = z.strictObject({
+  markdown: z.boolean(), stream: z.boolean(), buttons: z.boolean(),
+  template: z.string().regex(/^[\w-]{0,80}$/),
+});
+export type BotFeatures = z.infer<typeof BotFeatures>;
+export const BotChange = z.discriminatedUnion("action", [
+  z.strictObject({ action: z.literal("configure"), botId: z.string().regex(/^[1-9]\d{2,19}$/),
+    credential: z.string().min(8).max(256).optional(), allow: z.array(z.string().min(1)).min(1).max(100),
+    defaultDot: z.string().min(1), features: BotFeatures, disclose: z.literal(true) }),
+  z.strictObject({ action: z.literal("verify"), challenge: z.string().min(1), passphrase: z.string().min(1).max(1024) }),
+  z.strictObject({ action: z.literal("confirm"), account: z.string().min(1), challenge: z.string().min(1) }),
+  z.strictObject({ action: z.enum(["invite", "unbind", "disable", "check", "forget"]) }),
+]);
+export type BotChange = z.infer<typeof BotChange>;
+export interface BotView {
+  platform: BotPlatform;
+  enabled: boolean;
+  botId: string;
+  configured: boolean;
+  allow: string[];
+  defaultDot: string;
+  features: BotFeatures;
+  connected: boolean;
+  status: string;
+  account: string | null;
+  candidate: { account: string; challenge: string; expires: number } | null;
+  invitation?: string;
+  verification?: { challenge: string; summary: string; expires: number };
+  dots: { id: string; name: string }[];
+  delivery?: "sent" | "rejected" | "unknown" | "expired";
+}
+export const BOT_MENU = {
+  help: "查看私聊帮助", dots: "查看获准的 Dot", use: "切换当前 Dot", default: "设为新会话默认",
+  new: "新建目标", tasks: "列出任务", status: "查看进度", evidence: "查看验收证据",
+  pause: "暂停任务", resume: "恢复任务", cancel: "取消任务", inbox: "查看待办", open: "在主控定位",
+} as const;
+export type BotEvent = {
+  account: string; thread: string; eventId: string; at: number; replyTo?: string;
+} & ({ kind: "message"; text: string } | { kind: "callback"; ref: string } | { kind: "menu"; command: keyof typeof BOT_MENU });
+
+/** 身份来自主控持有的连接，事件本身不能申明来源、角色或可信度。 */
+export interface BotCard {
+  title: string;
+  lines: string[];
+  buttons: { ref: string; label: string }[];
+}
+export interface BotCapabilities {
+  format: "text" | "entities" | "markdown" | "template";
+  stream: "draft" | "replace" | null;
+  edit: boolean;
+  menu: "commands" | "manual" | null;
+  buttons: boolean;
+  activePush: boolean;
+  maxLength: number;
+  replyMs: number | null;
+  minFrameMs: number;
+}

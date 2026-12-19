@@ -1,0 +1,77 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+import type { BotCapabilities, BotCard, BotEvent, BotFeatures, BotPlatform } from "@opendots/contracts";
+import { setTimeout as delay } from "node:timers/promises";
+
+export type Endpoint = { platform: BotPlatform; botId: string; features: BotFeatures };
+export type Receipt = { state: "sent"; id: string; index?: string } | { state: "expired" | "rejected" | "unknown" };
+export interface Hooks {
+  signal: AbortSignal;
+  ready(connected: boolean, status: string): void;
+  accept(event: BotEvent): Promise<void>;
+}
+export interface Transport {
+  capabilities: BotCapabilities;
+  listen(hooks: Hooks): Promise<void>;
+  ack(event: BotEvent, signal: AbortSignal): Promise<void>;
+  send(event: BotEvent, card: BotCard, signal: AbortSignal, edit?: string): Promise<Receipt>;
+}
+
+/** 只记录类别。平台错误、URL、认证头、响应体都不进入日志。 */
+export class Refused extends Error {
+  retry: number;
+  status: number;
+  constructor(status: number, retry = 0) {
+    super("平台拒绝请求");
+    this.status = status;
+    this.retry = retry;
+  }
+}
+export async function json(url: string, body: unknown, signal: AbortSignal, auth?: string, method = "POST") {
+  signal.throwIfAborted();
+  const r = await fetch(url, {
+    method, redirect: "error", signal: AbortSignal.any([signal, AbortSignal.timeout(40_000)]),
+    headers: { "Content-Type": "application/json", ...(auth && { Authorization: "QQBot " + auth }) },
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+  });
+  const data = await r.json().catch(() => null) as Record<string, unknown> | null;
+  const code = Number(data?.code ?? data?.err_code ?? 0);
+  if (r.status === 429 || code === 50002 || data?.error_code === 429) {
+    const s = Number((data?.parameters as { retry_after?: number })?.retry_after ?? r.headers.get("retry-after")) || 2;
+    throw new Refused(429, Math.max(1, s) * 1000);
+  }
+  if (r.status >= 500 || r.status === 408) throw new Error("送达待确认");
+  if (!r.ok || code || data?.ok === false) throw new Refused(r.status);
+  if (!data && r.status !== 204) throw new Error("缺少回执");
+  return data ?? {};
+}
+export async function deliver(run: () => Promise<Receipt>, signal: AbortSignal, expires = Infinity): Promise<Receipt> {
+  for (let attempt = 0; ; attempt++) {
+    if (signal.aborted || Date.now() >= expires) return { state: "expired" };
+    try {
+      return await run();
+    } catch (e) {
+      if (!(e instanceof Refused)) return { state: "unknown" };
+      if (!e.retry || attempt || e.retry > 10_000) return { state: "rejected" };
+      await delay(e.retry, undefined, { signal }).catch(() => {});
+    }
+  }
+}
+export function cardText(card: BotCard, max: number) {
+  // 始终保留文本操作路径，客户端不支持按钮也能继续。
+  const actions = card.buttons.map(b => b.label + " /do " + b.ref).join("\n");
+  const text = [card.title, ...card.lines].join("\n");
+  const budget = max - actions.length - 2;
+  const clipped = text.length <= budget ? text :
+    text.slice(0, budget - 24).replace(/[\uD800-\uDBFF]$/, "") + "…（完整内容请在主控查看）";
+  return actions ? clipped + "\n" + actions : clipped;
+}
+export function plainSimulator(record: (text: string) => void): Transport {
+  return {
+    capabilities: { format: "text", stream: null, edit: false, menu: null, buttons: false, activePush: false, maxLength: 2000, replyMs: null, minFrameMs: 0 },
+    async listen() {}, async ack() {},
+    async send(_, card) {
+      record(cardText(card, 2000));
+      return { state: "sent", id: "simulated" };
+    },
+  };
+}

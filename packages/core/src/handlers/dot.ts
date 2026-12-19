@@ -254,6 +254,14 @@ function pendingProposal(d: Draft, requestId: string): Request {
   return r;
 }
 
+function updatedResponsibility(d: Draft, profile: NonNullable<Dot["responsibility"]>, dot: Pick<Dot, "role" | "projectIds" | "hostMachineIds" | "allowHostAgents" | "responsibility" | "archivedAt">) {
+  if (d.viaClient || dot.role !== "specialist" || dot.archivedAt) reject("forbidden", "只能在网页上为在用的专业 Dot 设置推荐偏好");
+  if (profile.version !== (dot.responsibility?.version ?? 0)) reject("conflict", "职责已在其他窗口修改，请刷新后核对");
+  if (profile.defaultProjects.some((p) => !dot.projectIds.includes(p))) reject("bad_request", "只能设为已绑定项目的默认负责人");
+  if (profile.defaultMachines.some((m) => !dot.allowHostAgents || (m !== null && !dot.hostMachineIds.includes(m)))) reject("bad_request", "只能设为已允许电脑的默认负责人");
+  return { ...profile, version: profile.version + 1 };
+}
+
 export const dotHandlers: H = {
   "dot.create"(d, cmd) {
     const p = cmd.body.payload;
@@ -284,6 +292,7 @@ export const dotHandlers: H = {
       id,
       name,
       charter: p.charter,
+      ...(p.responsibility && { responsibility: updatedResponsibility(d, p.responsibility, { ...p, hostMachineIds: [] }) }),
       skillIds: validateDotSkills(d, p.skillIds ?? (d.viaClient ? [] : DEFAULT_SKILL_IDS)),
       workflowPolicy: p.workflowPolicy ?? (d.viaClient ? "off" : "ask_before_design_build"),
       model: p.model,
@@ -453,6 +462,18 @@ export const dotHandlers: H = {
     if (p.patrolIntervalMin !== undefined) patch.patrolIntervalMin = p.patrolIntervalMin;
     // 花费上限（m5-spec 6.4）：C 块核对。
     if (p.budget !== undefined) patch.budget = validateBudgetPatch(d, dot.budget, p.budget);
+    if (p.responsibility) {
+      patch.responsibility = updatedResponsibility(d, p.responsibility, { ...dot, ...patch });
+    } else if (dot.responsibility && (patch.projectIds || patch.hostMachineIds || patch.allowHostAgents !== undefined || patch.charter !== undefined)) {
+      // 旧客户端解绑后清掉偏好，重新绑定时也不能复活。
+      const next = { ...dot, ...patch };
+      const r = dot.responsibility;
+      patch.responsibility = {
+        ...r, version: r.version + 1,
+        defaultProjects: r.defaultProjects.filter((id) => next.projectIds.includes(id)),
+        defaultMachines: r.defaultMachines.filter((id) => next.allowHostAgents && (id === null || next.hostMachineIds.includes(id))),
+      };
+    }
     if (brainChanged || JSON.stringify(model) !== JSON.stringify(dot.model) ||
         (patch.projectIds && !sameSet(patch.projectIds, dot.projectIds)) || patch.hostMachineIds ||
         (patch.allowHostAgents !== undefined && patch.allowHostAgents !== dot.allowHostAgents) ||

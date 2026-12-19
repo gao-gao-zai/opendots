@@ -1,0 +1,230 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { BotPlatform, type BotChange, type BotEvent, type BotView } from "@opendots/contracts";
+import type { Clock, ReadStore } from "../types.ts";
+import type { Db } from "../db/database.ts";
+import type { VaultManager } from "../secrets/manager.ts";
+import type { CommandBus } from "../bus/command-bus.ts";
+import { HttpError } from "../http/errors.ts";
+import { Conversation } from "./conversation.ts";
+import { qq } from "./qq.ts";
+import { telegram } from "./telegram.ts";
+import type { Endpoint, Transport } from "./transport.ts";
+
+export interface BotDeps {
+  db: Db;
+  store: ReadStore;
+  clock: Clock;
+  vault: VaultManager;
+  bus: CommandBus;
+  redact: (s: string) => string;
+  open: () => boolean;
+}
+export interface Binding extends Endpoint {
+  enabled: boolean;
+  secretName: string;
+  allow: string[];
+  defaultDot: string;
+  account: string | null;
+  epoch: string;
+  since: number;
+}
+function blank(platform: BotPlatform): Binding {
+  return { platform, botId: "", enabled: false, secretName: "", allow: [], defaultDot: "",
+    features: { markdown: false, buttons: platform === "telegram", stream: false, template: "" },
+    account: null, epoch: randomUUID(), since: Date.now() };
+}
+function conflict(message: string): never { throw new HttpError("conflict", message); }
+const random = () => randomBytes(16).toString("hex");
+const hash = (fields: string[]) => createHash("sha256").update(JSON.stringify(fields)).digest("hex");
+export function createMessaging(deps: BotDeps) {
+  const { db } = deps;
+  const bots = new Map<BotPlatform, Bot>();
+  return {
+    start() {
+      // 本地配对数据和收发回执不进公共事件流，投影重建不回放外发动作。
+      db.exec(`CREATE TABLE IF NOT EXISTS private_bots(platform TEXT PRIMARY KEY, config TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS bot_receipts(
+          key TEXT PRIMARY KEY, epoch TEXT NOT NULL, thread TEXT NOT NULL, at INTEGER NOT NULL, state TEXT NOT NULL,
+          message TEXT, ref TEXT, target TEXT, revision INTEGER
+        );
+        CREATE INDEX IF NOT EXISTS bot_card ON bot_receipts(epoch,message);
+        CREATE INDEX IF NOT EXISTS bot_expiry ON bot_receipts(at);`);
+      for (const platform of BotPlatform.options) {
+        const row = db.get<{ config: string }>("SELECT config FROM private_bots WHERE platform=?", platform);
+        const cfg: Binding = row ? JSON.parse(row.config) : blank(platform);
+        const bot = new Bot(deps, cfg);
+        bots.set(platform, bot);
+        if (cfg.enabled) bot.connect();
+      }
+    },
+    stop() {
+      for (const bot of bots.values()) bot.stop();
+      bots.clear();
+    },
+    get(platform: BotPlatform) {
+      return bots.get(platform) ?? conflict("服务尚未就绪");
+    },
+  };
+}
+export type Messaging = ReturnType<typeof createMessaging>;
+
+class Bot {
+  private deps: BotDeps;
+  private cfg: Binding;
+  private controller = new AbortController();
+  private connected = false;
+  private status = "未启用";
+  private candidate: BotView["candidate"] = null;
+  private invite?: { token: string; expires: number };
+  private conversation?: Conversation;
+  private changing = false;
+  private delivery?: BotView["delivery"];
+
+  constructor(deps: BotDeps, cfg: Binding) {
+    this.deps = deps;
+    this.cfg = cfg;
+  }
+  view(): BotView {
+    const { platform, enabled, botId, secretName, account, allow, defaultDot, features } = this.cfg;
+    return {
+      platform, enabled, botId, configured: !!secretName, allow, defaultDot, features, account,
+      connected: this.connected, status: this.status, delivery: this.delivery,
+      candidate: this.candidate && this.candidate.expires > Date.now() ? this.candidate : null,
+      verification: this.conversation?.pending(),
+      dots: this.deps.store.find("dots", {}).filter(d => !d.archivedAt).map(({ id, name }) => ({ id, name })),
+    };
+  }
+  private persist() {
+    this.deps.db.run("INSERT OR REPLACE INTO private_bots(platform,config) VALUES (?,?)", this.cfg.platform, JSON.stringify(this.cfg));
+  }
+  stop() {
+    this.controller.abort();
+    this.conversation = undefined;
+    this.invite = undefined;
+    this.candidate = null;
+    this.connected = false;
+    this.delivery = undefined;
+    this.status = "已停用";
+  }
+  private reset(next: Binding) {
+    this.stop();
+    this.cfg = { ...next, epoch: randomUUID(), since: Date.now() };
+    this.persist();
+    if (this.cfg.enabled) this.connect();
+  }
+  async change(input: BotChange, session: () => boolean): Promise<BotView> {
+    const { clock, bus, vault, open } = this.deps;
+    const c = this.cfg;
+    if (!open() || !session()) conflict("配对会话已失效");
+    if (input.action === "verify") {
+      const chat = this.conversation ?? conflict("请重新发起审批");
+      await chat.verify(input.challenge, input.passphrase, session);
+      if (!open() || !session()) conflict("配对会话已失效");
+      return this.view();
+    }
+    if (this.changing || vault.isBusy()) conflict("正在保存或切换密钥库，请稍后重试");
+    this.changing = true;
+    try {
+      if (input.action === "configure") {
+        const { botId, credential, allow, defaultDot, features } = input;
+        if (!allow.includes(defaultDot) || allow.some(id => {
+          const dot = this.deps.store.get("dots", id);
+          return !dot || dot.archivedAt;
+        })) conflict("请选择可用的 Dot 和其中一个默认值");
+        if (credential && !(c.platform === "telegram" ?
+            credential.startsWith(botId + ":") && /^\d+:[\w-]{12,}$/.test(credential) : /^[\w-]{8,256}$/.test(credential)))
+          conflict("凭据格式或机器人编号不匹配");
+        if (!credential && (!c.secretName || c.botId !== botId)) conflict("请先填写对应机器人的凭据");
+        const secretName = c.secretName || "od-private-bot." + c.platform + "." + random();
+        if (credential) {
+          // 先撤销再换密钥。中途关机、写失败也不能让旧授权沿用新令牌。
+          this.reset({ ...c, account: null, enabled: false, secretName, botId });
+          const out = await bus.submitGuarded({ actor: "user", issuedAt: clock.now(), commandId: "cmd:bot:" + random(),
+            body: { type: "secret.put", payload: { name: secretName, ...vault.encrypt(credential) } } },
+            () => open() && session() && !vault.isBusy());
+          if (out.status !== "accepted" || !open() || !session()) conflict("凭据保存未完成，连接已停用");
+        }
+        this.reset({ ...c, botId, secretName, features, allow: [...new Set(allow)], defaultDot,
+          enabled: true, account: credential ? null : c.account });
+      } else if (input.action === "forget") {
+        this.reset({ ...c, enabled: false, account: null });
+        if (c.secretName && this.deps.store.secretNames().includes(c.secretName)) {
+          const out = await bus.submitGuarded({ actor: "user", issuedAt: clock.now(), commandId: "cmd:bot:" + random(),
+            body: { type: "secret.delete", payload: { name: c.secretName } } }, () => open() && session() && !vault.isBusy());
+          if (out.status !== "accepted" || !open()) conflict("已停用，请重试移除凭据");
+        }
+        this.reset(blank(c.platform));
+      } else if (input.action === "disable" || input.action === "unbind") {
+        this.reset({ ...c, account: null, enabled: input.action === "unbind" && c.enabled });
+      } else if (!c.enabled) conflict("请先启用机器人");
+      else if (input.action === "check") this.reset(c);
+      else if (input.action === "invite") {
+        if (c.account || !this.connected) conflict("请先连接机器人并解除旧绑定");
+        this.candidate = null;
+        this.invite = { token: random(), expires: Date.now() + 180_000 };
+        return { ...this.view(), invitation: "/bind " + this.invite.token };
+      } else if (input.action === "confirm") {
+        const candidate = this.candidate;
+        if (!candidate || c.account || candidate.expires <= Date.now() || candidate.account !== input.account ||
+            candidate.challenge !== input.challenge) conflict("核对信息已失效，请重新邀请");
+        this.reset({ ...c, account: candidate.account });
+      }
+      return this.view();
+    } finally {
+      this.changing = false;
+    }
+  }
+
+  connect() {
+    const c = this.cfg;
+    const { vault, db, open } = this.deps;
+    if (!c.enabled || !open() || !/^od-private-bot\.(telegram|qq)\.[a-f0-9]{32}$/.test(c.secretName)) return;
+    const token = vault.values().find(v => v.name === c.secretName)?.value;
+    if (!token) { this.status = "凭据不可用，请重新录入"; return; }
+    this.controller = new AbortController();
+    const signal = this.controller.signal;
+    const current = () => !signal.aborted && open() && this.cfg === c;
+    const transport: Transport = c.platform === "telegram" ? telegram(c, token, c.account) : qq(c, token);
+    this.status = "正在连接";
+    let queue = Promise.resolve();
+    const chat = this.conversation = new Conversation(this.deps, c, current, () => this.persist());
+    chat.onSend = (event, key, output) => {
+      queue = queue.then(async () => {
+        if (!current() || !output.visible()) return;
+        const result = await transport.send(event, output.card, signal, output.edit);
+        if (!current()) return;
+        this.delivery = result.state;
+        const mid = result.state === "sent" ? result.id : null;
+        const idx = result.state === "sent" ? result.index : null;
+        db.run("UPDATE bot_receipts SET state=?,message=?,ref=?,target=?,revision=? WHERE key=?",
+          result.state, mid, idx ?? null, output.target ?? null, output.revision ?? null, key);
+        if (result.state === "sent") output.register([result.id, ...(result.index ? [result.index] : [])]);
+      }).catch(() => { if (current()) this.delivery = "unknown"; });
+    };
+    const accept = async (event: BotEvent) => {
+      if (!current() || !Number.isFinite(event.at) || Date.now() - event.at > 300_000 ||
+          event.at > Date.now() + 30_000 || event.at + 999 < c.since) return;
+      if (!c.account) {
+        if (event.kind !== "message" || event.replyTo || event.thread || !this.invite ||
+            this.invite.expires <= Date.now() || event.text !== "/bind " + this.invite.token) return;
+        this.invite = undefined;
+        const challenge = random().slice(0, 10);
+        this.candidate = { account: event.account, challenge, expires: Date.now() + 180_000 };
+        await transport.send(event, { title: "请在主控核对", lines: [event.account, challenge, "核对一致后在主控确认，请勿向聊天发送口令。"], buttons: [] }, signal);
+        return;
+      }
+      if (c.account !== event.account) return;
+      const key = hash([c.platform, c.botId, c.account, event.kind, event.eventId]);
+      db.run("DELETE FROM bot_receipts WHERE at < ?", Date.now() - 30 * 86400_000);
+      if (!db.run("INSERT OR IGNORE INTO bot_receipts(key,epoch,thread,at,state) VALUES(?,?,?,?,'unknown')", key, c.epoch, event.thread, Date.now()).changes) return;
+      if (event.kind !== "message") void transport.ack(event, signal).catch(() => {});
+      await chat.run(event, key);
+    };
+    void transport.listen({ signal, accept,
+      ready: (connected, status) => { if (current()) { this.connected = connected; this.status = status; } },
+    }).catch(() => {
+      if (current()) { this.connected = false; this.status = "连接失败，检查网络和凭据后重试"; }
+    });
+  }
+}

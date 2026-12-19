@@ -66,6 +66,7 @@ export interface InfoProbeUsage {
 
 export interface HttpAppDeps {
   managedContexts?: import("../managed-context/store.ts").ManagedContexts;
+  messaging?: import("../messaging/service.ts").Messaging;
   sink: CommandSink;
   feed: EventFeed;
   output: OutputFeed;

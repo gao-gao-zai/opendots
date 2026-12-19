@@ -1,0 +1,21 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+dialog.dialog.goal-editor {
+  width: min(720px, 100vw - 24px);
+  max-height: 90dvh;
+  overflow-y: auto;
+  white-space: normal;
+  text-align: start;
+  font-weight: 400;
+}
+.goal-editor > * + *, .goal-summary > * + * { margin-block-start: var(--sp-3); }
+.goal-actions { display: flex; align-items: center; gap: var(--sp-2); flex-wrap: wrap; }
+.goal-summary { overflow-wrap: anywhere; }
+.goal-summary ul { padding-inline-start: 1.2em; }
+.goal-editor select { min-width: 0; max-width: 100%; }
+.goal-editor .set-control { min-width: 0; max-width: 100%; }
+.goal-editor section { min-width: 0; }
+.goal-editor .dialog-actions { flex-wrap: wrap; }
+@media (max-width: 600px) {
+  dialog.dialog.goal-editor { padding: var(--sp-4); }
+  .goal-editor .set-row { grid-template-columns: minmax(0, 1fr); }
+}
