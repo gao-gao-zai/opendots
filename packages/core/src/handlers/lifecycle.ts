@@ -2,7 +2,7 @@
 // Agent 的生命周期：开新一轮、收尾流程（4.8）、停止（4.5）、进程退出、归档（2.3）。
 import { workflowTurnStarted, workflowTurnFinished } from "./workflow-state.ts";
 import type { Agent, AgentTurn, OutboxMessage, Report, TurnEndKind } from "@opendots/contracts";
-import { AGENT_MCP_SERVER_NAME, selectChecks } from "@opendots/contracts";
+import { AGENT_MCP_SERVER_NAME, selectChecks, WORK_ORDER_OPEN } from "@opendots/contracts";
 import type { Draft } from "../draft.ts";
 import { relocationNote } from "./data-dir.ts";
 import { noteTurnOutcome, settleReportStreak } from "../patrol.ts";
@@ -930,4 +930,11 @@ export function archiveWorkOrderAgents(d: Draft, workOrderId: string, opt: Archi
     out.push({ agent: cur, outcome: cur.status === "archived" ? "archived" : "stopping", before: a.status, dropped });
   }
   return out;
+}
+
+/** 授权代次作废时，启动中的执行也必须遵循同样的停止、归档流程。 */
+export function stopRevokedExecutions(d: Draft, dotId: string): void {
+  for (const order of d.find("workOrders", { dotId, status: WORK_ORDER_OPEN })) {
+    if (order.managed?.agentId) archiveWorkOrderAgents(d, order.id, { reason: "原执行授权已失效", silentImmediateStop: true });
+  }
 }
