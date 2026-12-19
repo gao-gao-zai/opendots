@@ -42,6 +42,7 @@ export const ManagedOrder = z.object({
   goalId: id, goalTitle: title, revision, scope: GoalScope,
   dependsOn: z.array(id), paused: z.boolean(), criteria: z.array(Criterion),
   agentId: id.optional(),
+  runtimeHash: z.string().optional(),
   history: z.array(z.object({
     revision, description, criteria: z.array(Criterion), agentId: id.optional(), changedAt: z.string(),
   })),
