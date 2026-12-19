@@ -12,10 +12,11 @@ dialog.dialog.goal-editor {
 .goal-summary { overflow-wrap: anywhere; }
 .goal-summary ul { padding-inline-start: 1.2em; }
 .goal-editor select { min-width: 0; max-width: 100%; }
-.goal-editor .set-control { min-width: 0; max-width: 100%; }
+.goal-editor .set-row > select.select, .goal-summary .set-row > select.select { min-width: 0; max-width: min(400px, 100%); }
 .goal-editor section { min-width: 0; }
 .goal-editor .dialog-actions { flex-wrap: wrap; }
 @media (max-width: 600px) {
   dialog.dialog.goal-editor { padding: var(--sp-4); }
-  .goal-editor .set-row { grid-template-columns: minmax(0, 1fr); }
+  .goal-editor .set-row > select.select, .goal-summary .set-row > select.select { width: 100%; }
+  .goal-summary .set-row { padding-inline: var(--sp-2); }
 }

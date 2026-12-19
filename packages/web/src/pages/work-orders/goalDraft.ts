@@ -111,6 +111,16 @@ export function proposalItems(suggestion: SuggestedGoal, owner: string, scope: G
   }));
 }
 
+export function replacementPreview(d: Directory, currentId: string, draft: ItemDraft, budget: string) {
+  if (!draft.dotId || draft.dotId === currentId || !draft.title.trim() || draft.dependsOn.length) return null;
+  const item = goalPreview(d, draft.title, [draft])?.items[0];
+  if (!item || item.dotId !== draft.dotId) return null;
+  const amount = budget.trim() ? Number(budget) : undefined;
+  if (amount !== undefined && (!Number.isFinite(amount) || amount <= 0)) return null;
+  const { dotId, title, description, scope, criteria } = item;
+  return { dotId, title, description, scope, criteria, ...(amount !== undefined && { budgetUsd: amount }) };
+}
+
 export function selectionFor(item: ItemDraft) {
   return { explicit: item.dotId, duty: item.duty, proposed: item.proposed ? [item.proposed] : [] };
 }

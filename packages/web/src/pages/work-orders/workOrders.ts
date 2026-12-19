@@ -104,6 +104,7 @@ export function workOrderQuery(f: WorkOrderFilter): { dotId?: string; issuerDotI
 export function filterWorkOrders(list: readonly WorkOrder[], f: WorkOrderFilter): WorkOrder[] {
   return list.filter(
     (w) =>
+      !w.managed?.supersededBy &&
       (!f.dotId || w.dotId === f.dotId) &&
       (!f.issuerDotId || w.issuerDotId === f.issuerDotId) &&
       (!f.origin || (w.origin ?? "user") === f.origin),
