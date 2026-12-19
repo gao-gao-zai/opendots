@@ -1,0 +1,118 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+import { randomUUID } from "node:crypto";
+import { Script } from "node:vm";
+import { describe, expect, it } from "vitest";
+import { CommandBody, type ConsolePermission } from "@opendots/contracts";
+import { decide } from "@opendots/core";
+import { openDatabase } from "../db/database.ts";
+import { SqliteStore } from "../store/sqlite-store.ts";
+import { CommandBus } from "../bus/command-bus.ts";
+import type { VaultManager } from "../secrets/manager.ts";
+import { Access } from "./access.ts";
+import { privateIp, restrictedApp } from "./gateway.ts";
+import { JS } from "./page.ts";
+
+const origin = "https://desk.test:9443";
+async function setup() {
+  const db = openDatabase(":memory:");
+  const store = new SqliteStore(db);
+  const clock = { now: () => new Date().toISOString(), nowMs: Date.now };
+  const bus = new CommandBus({ store, db, clock, decide, ids: { newId: kind => kind + "_" + randomUUID() } });
+  const access = new Access({ db, store, bus, clock, open: () => true, redact: s => s.replaceAll("SECRET", "隐藏"),
+    vault: { mode: () => "passphrase", verifyBotOwner: async (v: string) => { if (v !== "test") throw new Error("rejected"); } } as VaultManager }, "测试主控");
+  const app = restrictedApp(origin, access);
+  const post = (path: string, body: unknown, cookie = "", headers = {}) => app.request(origin + path, {
+    method: "POST", headers: { host: new URL(origin).host, origin, "x-od-console": "1", "content-type": "application/json", cookie, ...headers },
+    body: JSON.stringify(body),
+  });
+  for (const name of ["项目助手", "不在许可中"]) {
+    const result = await bus.submit({ commandId: randomUUID(), actor: "user", issuedAt: clock.now(),
+      body: CommandBody.parse({ type: "dot.create", payload: { name, allowHostAgents: true, model: { provider: "fake", modelId: "fake" } } }) });
+    expect(result.status).toBe("accepted");
+  }
+  const target = access.info(origin).targets[0]!.id;
+  const action = { op: "create", target, title: "检查", description: "列出结果", budget: 1, criteria: ["说明依据"] };
+  async function pair(permissions: ConsolePermission[] = [], t = target) {
+    const label = "手机";
+    const token = access.issue();
+    const res = await post("/join", { label, token });
+    const cookie = res.headers.get("set-cookie")!.split(";")[0]!;
+    const pending = access.info(origin).candidates[0]!;
+    expect(await res.json()).toEqual({ check: pending.check });
+    expect((await post("/join", { label, token })).status).toBe(403);
+    expect((await post("/snapshot", {}, cookie)).status).toBe(401);
+    expect(await (await post("/claim", {}, cookie)).json()).toEqual({ pending: true });
+    access.approve({ action: "approve", check: pending.check, id: pending.id, hours: 1, maxUsd: 2, targets: [t], permissions });
+    const claim = await post("/claim", {}, cookie);
+    const auth = claim.headers.get("set-cookie")!;
+    expect(auth).toContain("Secure; HttpOnly; SameSite=Strict; Path=/");
+    expect((await post("/claim", {}, cookie)).status).toBe(403);
+    return { cookie: auth.split(";")[0]!, id: pending.id };
+  }
+  return { db, store, bus, access, post, action, pair, close: () => { access.close(); db.close(); } };
+}
+
+describe("独立的私网控制台", () => {
+  it("拒绝公网、回环、通配、链路本地与非地址，移动端脚本可解析", () => {
+    for (const ip of ["192.168.1.1", "172.31.1.2", "10.2.0.3", "100.64.0.1"]) expect(privateIp(ip)).toBe(true);
+    for (const ip of ["0.0.0.0", "127.0.0.1", "169.254.1.1", "172.32.0.1", "100.128.0.1", "8.8.8.8", "localhost"]) expect(privateIp(ip)).toBe(false);
+    expect(() => new Script(JS)).not.toThrow();
+  });
+  it("只读、未获准的目标和跨站请求不能调用控制或管理接口", async () => {
+    const { access, post, action, pair, close } = await setup();
+    try {
+      const { cookie, id } = await pair();
+      const snapshot = await post("/snapshot", {}, cookie);
+      expect(snapshot.status).toBe(200);
+      expect(snapshot.headers.get("cache-control")).toBe("no-store");
+      expect(JSON.stringify(await snapshot.json())).not.toContain("不在许可中");
+      for (const headers of [{ origin: "https://other.test" }, { "x-od-console": "" }, { host: "localhost" }, { authorization: "Bearer fake" }])
+        expect((await post("/snapshot", {}, cookie, headers)).status).toBe(403);
+      for (const path of ["/api/v1/private-bots/qq", "/api/v1/vault", "/mcp", "/pair", "/api/v1/events", "/api/v1/private-console"])
+        expect((await post(path, {}, cookie)).status).toBe(404);
+      expect((await post("/act", { id: randomUUID(), action }, cookie)).status).toBe(403);
+      expect((await post("/act", { id: randomUUID(), action: { ...action, allowHostAgents: true } }, cookie)).status).toBe(400);
+      access.revoke(id);
+      expect((await post("/snapshot", {}, cookie)).status).toBe(401);
+    } finally { close(); }
+  });
+  it("并发重试只建一单，跨端操作拒绝过期版本，撤销后其他设备独立", async () => {
+    const { access, store, post, action, pair, close } = await setup();
+    try {
+      const d = await pair(["create", "control"]);
+      const other = await pair(["control"]);
+      const id = randomUUID();
+      const submit = (body: object, token = d.cookie) => post("/act", body, token);
+      for (const target of ["other", access.info(origin).targets[1]!.id])
+        expect((await submit({ id: randomUUID(), action: { ...action, target } })).status).toBe(403);
+      expect((await submit({ id: randomUUID(), action: { ...action, budget: 5 } })).status).toBe(403);
+      await Promise.all([submit({ id, action }), submit({ id, action })]);
+      const orders = store.find("workOrders", {});
+      expect(orders).toHaveLength(1);
+      const work = orders[0]!.id;
+      expect(await (await post("/receipt", { id }, d.cookie)).json()).toEqual({ state: "accepted", order: work });
+      expect(await (await post("/receipt", { id }, other.cookie)).json()).toEqual({ state: "unknown" });
+      expect((await submit({ id, action: { ...action, title: "changed" } })).status).toBe(403);
+      const pause = { op: "pause", id: work, revision: 1 };
+      expect(await (await submit({ id: randomUUID(), action: pause })).json()).toMatchObject({ state: "accepted" });
+      expect((await submit({ id: randomUUID(), action: { ...pause, op: "cancel" } }, other.cookie)).status).toBe(403);
+      access.revoke(d.id);
+      expect((await post("/snapshot", {}, d.cookie)).status).toBe(401);
+      expect((await post("/snapshot", {}, other.cookie)).status).toBe(200);
+      expect(access.recent().some(a => a.operation === "pause" && a.revision === 1)).toBe(true);
+      access.close();
+      expect((await post("/snapshot", {}, other.cookie)).status).toBe(401);
+    } finally { close(); }
+  });
+  it("授权在提交事务出队时撤销，不创建任务", async () => {
+    const { access, store, action, pair, close } = await setup();
+    try {
+      const d = await pair(["create"]);
+      const device = access.authenticate(d.cookie.split("=")[1]!);
+      const run = access.submit(device, randomUUID(), { ...action, op: "create" });
+      access.revoke(d.id);
+      await expect(run).rejects.toThrow();
+      expect(store.find("workOrders", {})).toHaveLength(0);
+    } finally { close(); }
+  });
+});

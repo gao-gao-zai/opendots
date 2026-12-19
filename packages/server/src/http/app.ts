@@ -30,6 +30,7 @@ import { openEventStream, parseAfter, parseStreams } from "./sse.ts";
 import { registerStatic } from "./static.ts";
 import { registerVaultRoutes } from "./vault.ts";
 import { VaultStateError } from "../secrets/errors.ts";
+import { registerConsoleSettings } from "../console/gateway.ts";
 import { registerMessaging } from "../messaging/http.ts";
 import { registerGoalPreview } from "./goal-preview.ts";
 import { registerWebSessionRoutes } from "./web-sessions.ts";
@@ -169,6 +170,7 @@ export function createHttpApp(deps: HttpAppDeps & TrayHttpDeps): Hono {
     return new Response(body, { status: 200, headers: SSE_HEADERS });
   });
 
+  registerConsoleSettings(app, deps);
   registerMessaging(app, deps);
   registerGoalPreview(app, deps);
   registerReadRoutes(app, deps);
