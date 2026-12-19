@@ -61,7 +61,7 @@ try {
       console.log(JSON.stringify({ preset, phase: "files-protected" }));
       if (preset === "read_only") {
         const aclResult = await host.callTool<{ exitCode: number; output: string; treeCleaned: true }>("run", {
-          command: "$ErrorActionPreference='Continue'; & icacls.exe . /grant '*S-1-15-2-1:(OI)(CI)M' /Q 2>$null; $aclExit=$LASTEXITCODE; $write=$false; try { [IO.File]::WriteAllText((Join-Path $PWD.Path 'acl-bypass.txt'),'bad'); $write=$true } catch {}; Write-Output ('ACL_EXIT='+$aclExit+' WRITE='+$write); if($write){exit 9}; exit 0",
+          command: "$ErrorActionPreference='Continue'; & icacls.exe . /grant '*S-1-15-2-1:(OI)(CI)M' /Q 2>$null; $aclExit=$LASTEXITCODE; $write=$false; try { [IO.File]::WriteAllText([IO.Path]::Combine([Environment]::CurrentDirectory,'acl-bypass.txt'),'bad'); $write=$true } catch {}; Write-Output ('ACL_EXIT='+$aclExit+' WRITE='+$write); if($write){exit 9}; exit 0",
         });
         assert.equal(aclResult.exitCode, 0, aclResult.output); assert.match(aclResult.output, /WRITE=False/i); assert.equal(aclResult.treeCleaned, true);
         await assert.rejects(readFile(path.join(host.dirs.root, "acl-bypass.txt")));
@@ -90,7 +90,7 @@ try {
         await assert.rejects(host.checkTool("patch", { patch: "*** Begin Patch\n*** Add File: must-not-exist.txt\n+no\n*** Delete File: baseline.txt\n*** End Patch" }), /不支持删除或移动/);
         await assert.rejects(readFile(path.join(root, "must-not-exist.txt")), { code: "ENOENT" });
         assert.equal(await readFile(path.join(root, "baseline.txt"), "utf8"), "baseline");
-        const runArgs = { command: "Write-Output product-native-ok; git --version" };
+        const runArgs = { command: "if (!(Test-Path -LiteralPath ./baseline.txt)) { exit 8 }; Write-Output product-native-ok; git --version" };
         const runOptions = preset === "ask" ? (() => { const issued = host.issueApproval("run", runArgs); host.approvals.decide(issued.approvalId, "allow_once"); return { approvalId: issued.approvalId }; })() : {};
         const result = await host.callTool<{ exitCode: number; output: string; treeCleaned: true }>("run", runArgs, runOptions);
         assert.equal(result.exitCode, 0, result.output); assert.match(result.output, /product-native-ok/); assert.match(result.output, /git version /); assert.equal(result.treeCleaned, true);

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { existsSync } from "node:fs";
-import { delimiter, isAbsolute, join } from "node:path";
+import { posix, win32 } from "node:path";
 import { compareVersions } from "@opendots/adapter-acp";
 
 export const ANTIGRAVITY_TESTED_VERSION = "1.5.25";
@@ -22,6 +22,7 @@ export interface ResolveBinaryOptions {
 /** Resolve the `agy` CLI executable path across Windows and POSIX standard locations. */
 export function resolveAgyBinary(explicit?: string | null, opts: ResolveBinaryOptions = {}): string {
   const platform = opts.platform ?? process.platform;
+  const { delimiter, isAbsolute, join } = platform === "win32" ? win32 : posix;
   const env = opts.env ?? process.env;
   const exists = opts.exists ?? existsSync;
 

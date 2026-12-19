@@ -292,6 +292,9 @@ describe.skipIf(process.platform === "win32")("command runner POSIX", () => {
 describe("Windows command plan", () => {
   it("requires odjob and builds a noninteractive PowerShell command with the configured system root", async () => {
     const { config } = await setup();
+    const isolated = commandArgv({ ...config, privateWindowsPaths: true, odjobPath: "C:\\OpenDots\\odjob.exe" }, "git --version", "win32");
+    expect(isolated.at(-1)).toContain("-Root ([Environment]::CurrentDirectory)");
+    expect(isolated.at(-1)).toMatch(/Set-Location -LiteralPath 'OD:\\' -ErrorAction Stop; git --version$/);
     expect(() => commandArgv(config, "Get-Date", "win32")).toThrow(/odjob/);
     expect(commandArgv({ ...config, odjobPath: "C:\\OpenDots\\odjob.exe", env: { SystemRoot: "C:\\Windows" } }, "Get-Date", "win32")).toEqual([
       "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe", "-NoProfile", "-NonInteractive", "-Command", "Get-Date",

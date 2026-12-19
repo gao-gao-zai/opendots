@@ -91,7 +91,14 @@ export function commandArgv(config: ToolHostConfig, command: string, platform: N
     }
     const sys = Object.entries(config.env).find(([key]) => key.toLowerCase() === "systemroot")?.[1];
     const powershell = sys ? path.win32.join(sys, "System32", "WindowsPowerShell", "v1.0", "powershell.exe") : "powershell.exe";
-    return [powershell, "-NoProfile", "-NonInteractive", "-Command", command];
+    // PSEC can block PowerShell's drive discovery above the staged cwd.
+    // Keep the process cwd and expose just that directory as a provider drive.
+    const setup = config.privateWindowsPaths
+      ? "[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); " +
+        "New-PSDrive -Name OD -PSProvider FileSystem -Root ([Environment]::CurrentDirectory) -Scope Global -ErrorAction Stop | Out-Null; " +
+        "Set-Location -LiteralPath 'OD:\\' -ErrorAction Stop; "
+      : "";
+    return [powershell, "-NoProfile", "-NonInteractive", "-Command", setup + command];
   }
   if (platform !== "linux" && platform !== "darwin") throw new ToolError("unsupported_platform", "此系统尚不支持轻量助手命令");
   return ["/bin/sh", "-c", command];

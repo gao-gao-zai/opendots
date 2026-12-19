@@ -88,9 +88,10 @@ function offlinePathResolver(ctx: PermissionContext, access: NativeAutoPathAcces
       existing = next;
     }
     const resolved = (ctx.realpath ?? fs.realpathSync.native)(existing);
+    if (networkPath(resolved)) throw new Error(NETWORK_PATH_DENIAL);
     if (!path.isAbsolute(resolved)) throw new Error(OFFLINE_PATH_DENIAL);
     const result = path.join(resolved, ...parts.slice(missingAt));
-    if (networkPath(resolved) || networkPath(result)) throw new Error(NETWORK_PATH_DENIAL);
+    if (networkPath(result)) throw new Error(NETWORK_PATH_DENIAL);
     checked.set(absolute, result);
     return result;
   };

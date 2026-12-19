@@ -38,7 +38,10 @@ class SearchWorkerClient {
     this.#signal = signal;
     this.#worker = new Worker(new URL(import.meta.url), {
       workerData: { kind: SEARCH_WORKER_KIND },
-      execArgv: [],
+      // The Windows sandbox grants access to staged files, not their private
+      // ancestors. Match the host's module resolution without inheriting
+      // unrelated CLI flags (inspectors, preload hooks, test loaders).
+      execArgv: process.execArgv.filter(arg => arg === "--preserve-symlinks-main" || arg === "--preserve-symlinks"),
       resourceLimits: { maxOldGenerationSizeMb: 32, stackSizeMb: 2 },
     });
     this.#worker.on("message", (message: { id?: unknown; result?: unknown; error?: unknown }) => {

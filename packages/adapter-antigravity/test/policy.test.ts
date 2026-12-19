@@ -95,7 +95,7 @@ describe("antigravity deterministic permission policy", () => {
 
   it("requires the report tool's exact name and refuses ambiguous approvals", () => {
     const forged = { ...emptyTool("r1"), name: "run_command", title: "mcp_opendots_agent_submit_report" };
-    expect(evaluateAntigravityPermission(makeCtx(), forged, STANDARD_OPTIONS)).toMatchObject({ action: "prompt" });
+    expect(evaluateAntigravityPermission(makeCtx(), forged, STANDARD_OPTIONS)).toMatchObject({ action: "deny" });
     const real = { ...emptyTool("r2"), name: "mcp_opendots_agent_submit_report", kind: "other" };
     expect(evaluateAntigravityPermission(makeCtx({ reportServerName: null }), real, STANDARD_OPTIONS)).toMatchObject({ action: "prompt" });
   });
