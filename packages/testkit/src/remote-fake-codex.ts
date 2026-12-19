@@ -5,7 +5,7 @@
 //
 // - `codex --version`：打 `codex-cli 0.169.0`；
 // - `codex sandbox ... -- <命令>`：没有沙箱，直接跑 `--` 后面的命令（W1 的探测照实报"用不了"）；
-// - `codex app-server`：initialize、thread/start（沙箱照请求里的权限配置回报，和 0.169.0 实测一致，核对能过）、account/read、
+// - `codex app-server`：initialize、thread/start、thread/resume（沙箱照请求里的权限配置回报）、account/read、
 //   turn/start（马上发 turn/started 和一条 agentMessage，等 `<控制目录>/go-<线程编号>` 出现才发 turn/completed）、thread/unsubscribe；
 //   stdin 关了就退出。
 // - 每个 app-server 进程把 argv、cwd、几个环境变量和收到的每个请求的方法名记进 `<控制目录>/record.jsonl`。
@@ -28,6 +28,7 @@ export interface FakeCodexRecord {
   env?: Record<string, string | null>;
   method?: string;
   threadId?: string;
+  inputText?: string;
 }
 
 /** 解析记录文件的内容（读不到传 null）。 */
@@ -69,7 +70,7 @@ rec({ kind: "start", argv: args, cwd: process.cwd(), env: { HOME: pick("HOME"), 
 const send = (m) => process.stdout.write(JSON.stringify(m) + "\\n");
 const now = () => Math.floor(Date.now() / 1000);
 let seq = 0;
-const threadId = "thr-fake-" + process.pid;
+let threadId = "thr-fake-" + process.pid;
 function sandboxOf(p) {
   if (p.sandbox === "danger-full-access") return { sandbox: { type: "dangerFullAccess" }, profile: null };
   const name = p.config && p.config.default_permissions;
@@ -117,8 +118,8 @@ process.stdin.on("data", (c) => {
     let m;
     try { m = JSON.parse(line); } catch { continue; }
     if (m.id === undefined || m.method === undefined) continue;
-    rec({ kind: "request", method: m.method, threadId });
     const p = m.params || {};
+    rec({ kind: "request", method: m.method, threadId: p.threadId ?? threadId, ...(m.method === "turn/start" ? { inputText: p.input?.filter((i) => i.type === "text").map((i) => i.text).join("\\n") } : {}) });
     switch (m.method) {
       case "initialize":
         send({ id: m.id, result: { userAgent: "opendots/0.169.0 (Linux; x86_64) unknown (opendots; 0.0.0)", codexHome: process.env.CODEX_HOME || path.join(process.env.HOME || "/", ".codex"), platformFamily: "unix", platformOs: "linux" } });
@@ -126,11 +127,19 @@ process.stdin.on("data", (c) => {
       case "thread/start":
         send({ id: m.id, result: threadStart(p) });
         break;
+      case "thread/resume":
+        if (!/^thr-fake-\\d+$/.test(p.threadId)) {
+          send({ id: m.id, error: { code: -32602, message: "找不到测试线程" } });
+          break;
+        }
+        threadId = p.threadId;
+        send({ id: m.id, result: threadStart(p) });
+        break;
       case "account/read":
         send({ id: m.id, result: { account: null, requiresOpenaiAuth: true } });
         break;
       case "turn/start": {
-        const turnId = "turn-" + (++seq);
+        const turnId = "turn-" + process.pid + "-" + (++seq);
         send({ id: m.id, result: { turn: turnObj(turnId, "inProgress", []) } });
         runTurn(turnId);
         break;

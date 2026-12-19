@@ -186,10 +186,26 @@ export class LocalSshd implements RemoteTestHost {
   exec(command: string): { status: number | null; stdout: string; stderr: string } {
     const r = realChildProcess().spawnSync(
       this.sshPath,
-      ["-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=accept-new", "-o", `UserKnownHostsFile=${join(this.dir, "known_hosts.selfcheck")}`, "--", this.alias, command],
+      this.execArgs(command),
       { env: { PATH: "/usr/bin:/bin", LANG: "C" }, encoding: "utf8", timeout: 30_000 },
     );
     return { status: r.status, stdout: r.stdout ?? "", stderr: r.stderr ?? "" };
+  }
+
+  /** 远端命令回连同进程的 MCP 时，让出事件循环以便本机处理请求。 */
+  execAsync(command: string): Promise<{ status: number | null; stdout: string; stderr: string }> {
+    return new Promise((resolve) => {
+      realChildProcess().execFile(this.sshPath, this.execArgs(command), {
+        env: { PATH: "/usr/bin:/bin", LANG: "C" }, encoding: "utf8", timeout: 30_000,
+      }, (err, stdout, stderr) => {
+        const status = err === null ? 0 : typeof err.code === "number" ? err.code : null;
+        resolve({ status, stdout, stderr: stderr || err?.message || "" });
+      });
+    });
+  }
+
+  private execArgs(command: string): string[] {
+    return ["-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=accept-new", "-o", `UserKnownHostsFile=${join(this.dir, "known_hosts.selfcheck")}`, "--", this.alias, command];
   }
 
   /** sshd 的 stderr（-e）。 */

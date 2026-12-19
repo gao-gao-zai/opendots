@@ -21,8 +21,10 @@ import { randomInt } from "node:crypto";
 import { CoreSim } from "@opendots/core/testing";
 import { createProcessManager } from "../../server/src/process/manager.ts";
 import type { Backend } from "../../server/src/process/backend.ts";
+import type { IngressHandler } from "../../server/src/remote/ingress.ts";
 import { MachineRegistry } from "../../server/src/remote/registry.ts";
 import { RemoteProcessManager } from "../../server/src/remote/backend.ts";
+import { probeRemoteProjectDir } from "../../server/src/runtime/workspace-io.ts";
 import { ensureHelperBundle, FAKE_REMOTE_MARKER, type FakeRemote, type HelperBundle, realFs, type RemoteTestHost, startFakeRemote } from "../src/index.ts";
 
 export const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
@@ -67,7 +69,7 @@ export interface P1World<R extends RemoteTestHost = FakeRemote> {
   /** 测试台的总线（命令照 CoreSim 跑，记进 submitted）：监工、执行器的 sink 用它。 */
   bus: { submit(cmd: Command): Promise<CommandOutcome> };
   /** 拿指纹 → 确认 → 连上（走 core 的 machine.probe、machine.confirm_host_key、machine.connect 动作）。 */
-  connect(): Promise<void>;
+  connect(opts?: { probeExistingProject?: boolean }): Promise<void>;
   /** 派一个服务器上的 Agent（默认只读），返回 agentId；agent.start 动作留着。 */
   spawnAgent(preset?: AgentPreset): string;
   /** 照驱动的做法起这个 Agent 的进程（经进程管理器）。 */
@@ -123,6 +125,8 @@ export async function p1World<R extends RemoteTestHost = FakeRemote>(
     /** G2：重连清理之后、这条连接算清理完之前（6.4 的陈旧锁在这里处理）。 */
     afterCleanup?: (machineId: string, info: { gone: string[] }) => Promise<void>;
     onSettled?: (machineId: string) => void;
+    /** R1：处理由真实助手转回的 /mcp 请求。 */
+    ingress?: IngressHandler;
     /**
      * N1：连上后照实用沙箱探测的结果（W1 的用例）。默认等探测跑完（假远端默认没有 codex，探测报"用不了"），
      * 再当它能用：没探测完、或者没有沙箱的服务器上 core 不派不是完全访问的 Codex（m7-spec 8.3）。
@@ -210,6 +214,7 @@ export async function p1World<R extends RemoteTestHost = FakeRemote>(
       remoteProcesses: () => rpmRef,
       ...(opts.afterCleanup ? { afterCleanup: opts.afterCleanup } : {}),
       ...(opts.onSettled ? { onSettled: opts.onSettled } : {}),
+      ...(opts.ingress ? { ingress: opts.ingress } : {}),
     });
     const rpm = new RemoteProcessManager({
       sink: bus,
@@ -260,7 +265,7 @@ export async function p1World<R extends RemoteTestHost = FakeRemote>(
     repo,
     submitted,
     bus,
-    async connect() {
+    async connect({ probeExistingProject = false } = {}) {
       const reg = parts.reg;
       const probe = s.one("machine.probe");
       await reg.handlers()["machine.probe"](probe as never, ctx);
@@ -279,7 +284,15 @@ export async function p1World<R extends RemoteTestHost = FakeRemote>(
         const facts = s.get("machines", m).facts!;
         s.state.applyEvent({ type: "machine.updated", payload: { ...s.get("machines", m), facts: { ...facts, sandbox: { state: "ok" } } } });
       }
-      const prj = s.run("user", { type: "project.create", payload: { name: "远端", rootPath: repo, isGitRepo: true, machineId: m } }).result as { projectId: string; workspaceId: string };
+      let rootPath = repo;
+      let defaultBranch = "main";
+      if (probeExistingProject) {
+        const probed = await probeRemoteProjectDir(reg.workspaceIo(m), s.get("machines", m).facts?.distro ?? null, repo);
+        if (probed.problem || !probed.isGitRepo || !probed.rootPath) throw new Error(probed.problem ?? "临时 SSH 项目探测未找到 Git 仓库");
+        rootPath = probed.rootPath;
+        defaultBranch = probed.defaultBranch;
+      }
+      const prj = s.run("user", { type: "project.create", payload: { name: "远端", rootPath, defaultBranch, isGitRepo: true, machineId: m } }).result as { projectId: string; workspaceId: string };
       s.run("user", { type: "dot.update", payload: { dotId, projectIds: [local.projectId, prj.projectId] } });
       remoteWs = prj.workspaceId;
     },
