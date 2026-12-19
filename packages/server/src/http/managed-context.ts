@@ -23,6 +23,7 @@ export function registerManagedContext(app: Hono, deps: HttpAppDeps): void {
   app.post(path, async c => {
     const body = await readJsonObject(c);
     const contexts = owner(c);
+    if ("audience" in body) throw badRequest("网页不能指定其他受众");
     const commandId = commandIdOf(body, c.req.header("idempotency-key"));
     checkGivenCommandId(commandId, false);
     const address = ManagedAddress.safeParse({ workOrderId: body.workOrderId, revision: body.revision, sessionId: body.sessionId });

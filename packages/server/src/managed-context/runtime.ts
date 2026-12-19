@@ -9,6 +9,7 @@ import type { ManagedContexts } from "./store.ts";
 type Deps = Pick<DotRuntimeDeps, "store" | "feed" | "sink" | "clock" | "resolveModel" | "streamSimple" | "redactText"> & {
   contexts: ManagedContexts;
   enabled: () => boolean;
+  isBotAudienceCurrent?: (dotId: string, audience: string) => boolean;
   onError: () => void;
 };
 
@@ -41,6 +42,7 @@ export class ManagedRuntime {
 
   private current(dl: Delivery) {
     const { store } = this.deps;
+    if (dl.managed?.audience && !this.deps.isBotAudienceCurrent?.(dl.dotId, dl.managed.audience)) return null;
     const dot = store.get("dots", dl.dotId);
     const order = dl.managed && store.get("workOrders", dl.managed.workOrderId);
     if (!this.deps.enabled() || !dot || dot.brain.kind !== "api" || !dot.model || !dl.managed ||
@@ -119,7 +121,9 @@ export class ManagedRuntime {
       // 重新从投影读原文，避免清除泄露后使用队列里旧的字符串。只取本会话的有限后缀。
       const history = view.messages.slice(0, view.messages.indexOf(input)).slice(-16).map(m => ({ role: m.kind, text: m.text.slice(0, 1500) }));
       const memories = view.memories.slice(0, 12).map(m => ({ title: m.title, body: m.body.slice(0, 1000) }));
-      const text = JSON.stringify({ title: order.title, description: order.description, status: order.status,
+      const text = JSON.stringify(b.audience ? {
+        status: order.status, checks: order.managed!.criteria.map(c => c.status), history, input: input.text,
+      } : { title: order.title, description: order.description, status: order.status,
         criteria: order.managed!.criteria.map(c => ({ title: c.title, status: c.status })), history, memories, input: input.text });
       const context = normalizeContext({ systemPrompt: SYSTEM, messages: [{ role: "user", content: [{ type: "text", text }], timestamp: clock.nowMs() }] });
       requested = true;
@@ -136,6 +140,7 @@ export class ManagedRuntime {
       if (!signal.aborted) this.deps.onError();
     } finally {
       clearTimeout(timeout);
+      if (!this.current(dl)) controller.abort();
       if ((await record("end")).status !== "accepted") this.deps.onError();
     }
   }

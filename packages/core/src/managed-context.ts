@@ -25,7 +25,25 @@ export function managedBinding(view: Pick<StateView, "get">, dot: Dot, address: 
   const scopeId = sha256Hex(JSON.stringify([scope.kind, resource, machineId, machine?.identity, machine?.hostKeys]));
   const generation = dot.contextGeneration ?? 1;
   const key = [dot.id, generation, goalId, order.id, managed.revision, scopeId, scope.kind === "project" ? scope.workspaceId : null];
+  if (address.audience !== undefined) {
+    if (!/^bot:[a-f0-9]{64}$/.test(address.audience)) return null;
+    key.push(address.audience);
+  }
   const sessionId = "managed:" + sha256Hex(JSON.stringify(key));
   if (address.sessionId !== undefined && address.sessionId !== sessionId) return null;
-  return { dotId: dot.id, goalId, workOrderId: order.id, revision: managed.revision, scopeId, generation, sessionId };
+  return { dotId: dot.id, goalId, workOrderId: order.id, revision: managed.revision, scopeId, generation, sessionId,
+    ...(address.audience ? { audience: address.audience } : {}) };
+}
+
+/** 调用方须用当前已验证的账号、私聊和绑定代次生成 audience，不能接收消息文本中指定的受众。 */
+export function readBotReply(store: Pick<StateView, "get" | "find">, dotId: string, address: ManagedAddress & { audience: string }) {
+  const dot = store.get("dots", dotId);
+  const b = dot && managedBinding(store, dot, address);
+  if (!b?.audience) return null;
+  const key = { dotId, sessionId: b.sessionId, "managed.audience": b.audience, status: "delivered" } as const;
+  const latest = store.find("deliveries", { ...key, kind: "user_message", source: "user" }, { orderBy: "createdAt", desc: true, limit: 1 })[0];
+  if (!latest) return null;
+  const answer = store.find("deliveries", { ...key, kind: "platform_notice", source: "platform" },
+    { orderBy: "createdAt", desc: true }).find(row => row.attrs.reply_to === latest.id);
+  return { deliveryId: latest.id, reply: answer?.text ?? null };
 }

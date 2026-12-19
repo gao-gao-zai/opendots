@@ -37,7 +37,7 @@ export class ManagedContexts {
   read(dotId: string, address: ManagedAddress, q = "", beforeId?: string): ManagedContextView {
     const b = this.binding(dotId, address);
     const terms = searchTerms(q);
-    const memories = this.visible(b).filter(m => matchesAll({ ...m, description: "" }, terms)).slice(0, 100);
+    const memories = b.audience ? [] : this.visible(b).filter(m => matchesAll({ ...m, description: "" }, terms)).slice(0, 100);
     const rows = this.store.find("deliveries", { dotId, sessionId: b.sessionId }, { orderBy: "createdAt" });
     const end = beforeId ? rows.findIndex(row => row.id === beforeId) + 1 : rows.length;
     const messages: ManagedContextView["messages"] = rows.slice(Math.max(0, end - 100), end)
@@ -52,6 +52,7 @@ export class ManagedContexts {
   change(dotId: string, address: ManagedAddress, commandId: string, action: ManagedMemoryAction): { id: string } {
     return this.db.tx(() => {
       const b = this.binding(dotId, address);
+      if (b.audience) throw new HttpError("forbidden", "私聊不能操作受管记忆");
       const fingerprint = sha256Hex(JSON.stringify([b.sessionId, action]));
       const receipt = this.db.get<{ fingerprint: string; id: string }>(
         "SELECT fingerprint, memory_id AS id FROM managed_memory_receipts WHERE command_id=?", commandId);

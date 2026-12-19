@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { fauxAssistantMessage } from "@earendil-works/pi-ai";
 import { ManagedMemoryAction } from "@opendots/contracts";
-import { buildBoard, decide, legacyView } from "@opendots/core";
+import { buildBoard, decide, legacyView, readBotReply } from "@opendots/core";
 import { afterEach, describe, expect, it } from "vitest";
 import { CommandBus } from "../bus/command-bus.ts";
 import { openDatabase, type Db } from "../db/database.ts";
@@ -24,7 +24,7 @@ const dotId = "dot_1";
 const needle = "only-A-which-must-not-appear-in-B";
 const save = { kind: "save", layer: "resource", title: needle, body: "构建步骤" } as const;
 
-function setup() {
+function setup(isBotAudienceCurrent = (_dotId: string, _audience: string) => false) {
   db = openDatabase(":memory:");
   const store = new SqliteStore(db);
   const projector = new Projector(db);
@@ -54,7 +54,7 @@ function setup() {
       inputs.push(JSON.stringify(context));
       return streamSimple(model, context, opts);
     },
-    enabled: () => true,
+    enabled: () => true, isBotAudienceCurrent,
     onError: () => { errors.push(1); },
   });
   runtime.start();
@@ -198,5 +198,36 @@ it("an admin API token cannot recover managed data via known IDs, list, hierarch
   } finally {
     await reader.cancel();
   }
+  await runtime.stop();
+});
+
+it("private bot sessions require trusted issuance and never inherit web content or another epoch", async () => {
+  const previous = { ...a, audience: "bot:" + "1".repeat(64) };
+  const next = { ...a, audience: "bot:" + "2".repeat(64) };
+  let current = previous.audience;
+  const { contexts, runtime, send, faux, inputs, store } = setup((id, audience) => id === dotId && current === audience);
+  contexts.change(dotId, a, "memory", save);
+  expect((await send(previous, "forged", "web")).status).toBe("rejected");
+  expect((await send(a, "missing audience", "cmd:bot:fake")).status).toBe("rejected");
+  faux.setResponses([fauxAssistantMessage("local-answer"), fauxAssistantMessage("private-answer"), fauxAssistantMessage("new-answer")]);
+  await send(a, "local-message");
+  await runtime.drain();
+  const first = await send(previous, "private-question", "cmd:bot:one");
+  await runtime.drain();
+  expect(first.status).toBe("accepted");
+  expect(inputs[1]).toContain("private-question");
+  expect(inputs[1]).not.toMatch(/only-A|private-A|local-message|local-answer/);
+  expect(readBotReply(store, dotId, previous)).toMatchObject({ reply: "private-answer" });
+  expect(JSON.stringify(contexts.read(dotId, a))).not.toContain("private-answer");
+  expect(() => contexts.change(dotId, previous, "unauthorized", save)).toThrow();
+  current = next.audience;
+  expect(readBotReply(store, dotId, next)).toBeNull();
+  await send(previous, "old audience", "cmd:bot:stale");
+  await runtime.drain();
+  expect(inputs).toHaveLength(2);
+  await send(next, "new-question", "cmd:bot:two");
+  await runtime.drain();
+  expect(inputs[2]).not.toMatch(/private-question|private-answer|local-message|only-A/);
+  expect(readBotReply(store, dotId, next)).toMatchObject({ reply: "new-answer" });
   await runtime.stop();
 });
