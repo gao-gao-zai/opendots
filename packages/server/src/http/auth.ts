@@ -400,7 +400,7 @@ export function clientOf(c: Context): ClientAuth | null {
  */
 function attachClientStream(c: Context, svc: ApiTokenService, client: ClientAuth): () => void {
   const conn = svc.connect(client.tokenId);
-  setStreamPolicy(c.req.raw.signal, { hide: (type) => type.startsWith("api_token."), close: conn.signal, onClose: () => conn.release() });
+  setStreamPolicy(c.req.raw.signal, { legacyOnly: true, hide: (type) => type.startsWith("api_token."), close: conn.signal, onClose: () => conn.release() });
   return () => conn.release();
 }
 
