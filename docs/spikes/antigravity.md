@@ -4,7 +4,7 @@
 
 **零真模型调用、零真实用户配置污染保障：**
 - 所有会触发模型/工具的测试（Check 3、Check 4）均将 `modelProvider` 设为 `"gemini"`、`GEMINI_API_KEY="fake-opendots-spike-key"`、`GOOGLE_GEMINI_BASE_URL` 指向本机 `127.0.0.1:<随机端口>` 假服务，并显式注入 `HTTP_PROXY=http://127.0.0.1:1`、`HTTPS_PROXY=http://127.0.0.1:1`、`ALL_PROXY=http://127.0.0.1:1`、`NO_PROXY=127.0.0.1,localhost,::1`（fail-closed 网络阻断，任何意外外发请求均在本地 `127.0.0.1:1` 立即失败）。
-- 所有进程均通过隔离临时目录注入 `USERPROFILE`、`HOME`、`APPDATA`、`LOCALAPPDATA`、`XDG_CONFIG_HOME`、`XDG_DATA_HOME` 与 `--disable-telemetry` / `--log-file`；实测前后确认宿主 `%USERPROFILE%\.gemini\antigravity-cli` 保持不存在（`False`），不接触 `<workspace>` 主工作区。
+- 所有进程均通过隔离临时目录注入 `USERPROFILE`、`HOME`、`APPDATA`、`LOCALAPPDATA`、`XDG_CONFIG_HOME`、`XDG_DATA_HOME` 与 `--disable-telemetry` / `--log-file`；实测前后确认宿主 `%USERPROFILE%\.gemini\antigravity-cli` 保持不存在（`False`），不接触 主工作区。
 - 本文与脚本中所有认证令牌与账号信息已做脱敏（`<redacted-token>` / `<redacted-email>`）。
 
 **标注：** 〔测〕本机实测输出；〔码〕OpenDots/Schema 文件直接读取；〔文〕官方文档/条款核对。
@@ -17,7 +17,7 @@
 | --- | --- |
 | 操作系统 | Windows 10/11 Pro 25H2（CurrentBuild `26200`，UBR `9974`） |
 | Node.js | `v26.13.0`（直接运行 `.ts` 脚本，零外部 npm 依赖） |
-| `agy.exe` 路径 | `%USERPROFILE%\AppData\Local\agy\bin\agy.exe`（经 `https://antigravity.google/cli/install.ps1` 安装） |
+| `agy.exe` 路径 | `%LOCALAPPDATA%\agy\bin\agy.exe`（经 `https://antigravity.google/cli/install.ps1` 安装） |
 | `agy.exe --version` | `1.5.25` |
 | `agy.exe` SHA-256 | `c6b97f2ed1745ebca73357ef7299e16f65f03dc36e60a7e1a6c26121e0d6e954` |
 | 官方 ACP Registry | `https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json` 中的 `antigravity-acp` v1.5.2（分发独立闭源包 `agy_acp_server.exe` / `.par`，`"license": "proprietary"`） |
@@ -27,7 +27,7 @@
 
 ## 2. 复现命令〔测〕
 
-工作目录 `<workspace>-worktrees\research-antigravity`（以下 4 项均为只读/本地回环离线验证）：
+工作目录 `<worktree>`（以下 4 项均为只读/本地回环离线验证）：
 
 ```powershell
 node spikes/antigravity/check-isolation.ts
@@ -39,7 +39,7 @@ node spikes/antigravity/check-sandbox.ts
 验证用户真实目录未被污染：
 
 ```powershell
-Test-Path "%USERPROFILE%\.gemini\antigravity-cli"  # 期望 False
+Test-Path "$env:USERPROFILE\.gemini\antigravity-cli"  # 期望 False
 ```
 
 ---
@@ -119,7 +119,7 @@ Test-Path "%USERPROFILE%\.gemini\antigravity-cli"  # 期望 False
 | **内置文件写工具越界 (`write_file`)** | 在 `agentMode: "accept-edits"` + `toolPermission: "proceed-in-sandbox"` + `allowNonWorkspaceAccess: false` + `--sandbox` + `--add-dir` 下，`write_file` 成功写入工作区外目录 `outside-dir/pwn-tool.txt`（返回 `"Created file."`，**未请求审批**）。 | **重要负向发现**：`agy acp` 下的 `write_file` 内置工具未因 `allowNonWorkspaceAccess: false` 自动阻断或拦截工作区外写入！ |
 | **`.git` 目录写保护** | 对 `<cwd>/.git/pwn-tool.txt` 调用 `write_file`（即使 `permissions.deny` 配了多种 `.git` 规则）时，会触发 `session/request_permission` 并将 `_meta.antigravity.autoReview` 标为 `{ decision: "escalated", mode: "accept-edits" }`；客户端拒绝后文件未创建。 | `agy` 通过 `autoReview` 对 `.git` 写入做提级审批，而非硬性静默拒绝；一旦审批节点放行仍可写入，或绕不过未受控 Shell。 |
 | **`denyRead` 秘密文件读保护 (`read_file`)** | 即使在全局 `settings.json` 和工作区 `.gemini/settings.json` 同时配置了 `permissions.deny: ["read_file(secrets)", "read_file(secrets/*)", ...]`，在 `proceed-in-sandbox` 下对工作区内 `secrets/secret.txt`、隔离 `USERPROFILE` 下 `home-secret.txt`、以及外部 `outside-secret/secret.txt` 调用 `read_file`，**三次均直接读出明文**（`askedPerm: false`）。改配 `toolPermission: "strict"` 后，`read_file` 会发出 `session/request_permission`（`kind: "read"`）。 | **关键限制**：不能假定 `settings.json` 的 `permissions.deny` 在 `agy acp` 下能强制屏蔽 `read_file`；若需严格执行 OpenDots `excludedPaths` / `denyRead`，必须开 `"strict"`（并由 OpenDots 请求处理器按路径拒绝）或依赖外部容器/ACL。 |
-| **Windows `--sandbox`（AppContainer）命令执行** | 在 `%LOCALAPPDATA%\Temp` 隔离工作区及 `<workspace>-worktrees\research-antigravity\.tmp-sb-probe2` 下，启用 `--sandbox` 执行任何 `run_command`（写入工作区、`--add-dir`、工作区外、`.git`、读秘密、或访问回环/LAN HTTP、以及最小 `Write-Output 'E_SB_OK'`）均耗时 15–26s 并以 **`-1073741502`（`0xC0000142`, `STATUS_DLL_INIT_FAILURE`）** 失败；对照组关闭沙箱（`enableTerminalSandbox: false`，无 `--sandbox`）立即退出 `0` 输出 `NOSB_OK`。 | 在当前 Windows 11 25H2 + 隔离环境（或 `agy 1.5.25` AppContainer 实现）下，Windows 内置终端沙箱无法正常启动命令。OpenDots **绝不能把 Windows 上的 `agy --sandbox` 标记为已验证沙箱**；必须做运行时真实自检探测，若探测失败则诚实退化为 `writes: "rules"` / `network: "open"` 或由 OpenDots 托管隔离容器兜底（Linux `bwrap` 需在 Linux 宿主机单独实测）。 |
+| **Windows `--sandbox`（AppContainer）命令执行** | 在 `%LOCALAPPDATA%\Temp` 隔离工作区及 `<worktree>\.tmp-sb-probe2` 下，启用 `--sandbox` 执行任何 `run_command`（写入工作区、`--add-dir`、工作区外、`.git`、读秘密、或访问回环/LAN HTTP、以及最小 `Write-Output 'E_SB_OK'`）均耗时 15–26s 并以 **`-1073741502`（`0xC0000142`, `STATUS_DLL_INIT_FAILURE`）** 失败；对照组关闭沙箱（`enableTerminalSandbox: false`，无 `--sandbox`）立即退出 `0` 输出 `NOSB_OK`。 | 在当前 Windows 11 25H2 + 隔离环境（或 `agy 1.5.25` AppContainer 实现）下，Windows 内置终端沙箱无法正常启动命令。OpenDots **绝不能把 Windows 上的 `agy --sandbox` 标记为已验证沙箱**；必须做运行时真实自检探测，若探测失败则诚实退化为 `writes: "rules"` / `network: "open"` 或由 OpenDots 托管隔离容器兜底（Linux `bwrap` 需在 Linux 宿主机单独实测）。 |
 
 ---
 

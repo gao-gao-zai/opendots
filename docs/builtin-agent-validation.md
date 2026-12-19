@@ -1,6 +1,6 @@
 # 轻量助手续开发与离线验收
 
-2026-12-06。分支 `codex/builtin-toolhost`，工作区 `<workspace>-worktrees\builtin-toolhost-opendots`。修改仍在本分支工作区，未合并、推送或发布。下文更新旧交接中“只有工具宿主”的状态。
+2026-12-06。分支 `codex/builtin-toolhost`，工作区 `<worktree>`。修改仍在本分支工作区，未合并、推送或发布。下文更新旧交接中“只有工具宿主”的状态。
 
 ## 当前实现
 
@@ -22,7 +22,7 @@
 
 ## 整仓回归收尾（2026-12-06）
 
-所有重测试、类型检查和 lint 均在 `windows-build-host` 执行，直接调用已安装的 Node CLI，测试主目录保持隔离，**没有调用真实模型**。
+所有重测试、类型检查和 lint 均在远端构建机执行，直接调用已安装的 Node CLI，测试主目录保持隔离，**没有调用真实模型**。
 
 本轮按实际失败区分产品问题和测试夹具问题，修复了三处产品逻辑：
 
@@ -63,7 +63,7 @@
 
 ## 前一轮功能验证（同日 17 时）
 
-所有重测试、类型检查、lint、构建均在 SSH Windows 构建机 `windows-build-host`。槽位为 `<build-root>\{bt,builtin-final,bt-package}\src`，日志目录为 `<build-root>\logs`。测试 HOME 隔离，模型均注入模拟流，**没有调用真实模型**。
+所有重测试、类型检查、lint、构建均在 SSH Windows 构建机。槽位为 `<build-root>\{bt,builtin-final,bt-package}\src`，日志目录为 `<build-root>\logs`。测试 HOME 隔离，模型均注入模拟流，**没有调用真实模型**。
 
 | 检查 | 结果 | 日志 run-id |
 | --- | --- | --- |

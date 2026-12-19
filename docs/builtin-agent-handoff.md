@@ -21,7 +21,7 @@
 | 项目 | 本次核对状态 |
 | --- | --- |
 | 当前分支 | `codex/builtin-toolhost` |
-| 当前工作区 | `/root/.codex/worktrees/builtin-toolhost/opendots`，本会话已关联这个路径 |
+| 当前工作区 | `<worktree>`，本会话已关联这个路径 |
 | 本交接前 HEAD | `283111f`，工作区干净；交接文档由后续单独提交保存 |
 | 主线基点 | main `f2bae9a`；本地 main 比本地 `origin/main` 领先 119 笔，未拉取远端，不能据此判断远端最新状态 |
 | 设计提交 | `7682532`、`443b558`，已在当前分支，不要再次 cherry-pick |

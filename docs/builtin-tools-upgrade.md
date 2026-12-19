@@ -19,12 +19,12 @@
 
 已经编写纯编辑、编辑集成、patch/预检/部分失败、搜索过滤/恶意规则/取消、平台接线/审核证据测试，扩展独立产物冒烟和原生 Windows 验收。独立只读复审发现的 `.gitignore` 主线程回溯风险已修复，再次静态复审没有新的确定问题。`git diff --check` 通过。这些静态结论不替代运行验证。
 
-windows-build-host 标准包装器最近尝试：`wsb-pkg-20261212-224208-3970d1`，槽位 `<build-root>\wsb-pkg\src`，计划命令 `powershell -NoProfile -File .tmp/final-focused.ps1`。连接 `<build-host>:<ssh-port>` 超时，SSH 255、包装器退出 1；连接检查失败，依赖恢复、测试、类型检查、lint 和构建均未启动。此前批次的通过结果不能代表本批。
+远端构建机标准包装器最近尝试：`wsb-pkg-20261212-224208-3970d1`，槽位 `<build-root>\wsb-pkg\src`，计划命令 `powershell -NoProfile -File .tmp/final-focused.ps1`。连接 `<build-host>:22` 超时，SSH 255、包装器退出 1；连接检查失败，依赖恢复、测试、类型检查、lint 和构建均未启动。此前批次的通过结果不能代表本批。
 
 连接恢复后按原项目技能执行：
 
 1. 标准包装器同步当前工作副本并按新锁恢复依赖，执行 `.tmp/final-focused.ps1`：工具宿主、内置会话、自动审核、进程/沙箱定向测试，整仓类型检查、lint，构建并审计新工具宿主、MXC broker、原生 helper 和验收 bundle。
-2. 修复运行失败，再经 `.tmp/full-regression.ps1` 在 windows-build-host 执行整仓回归；只操作一次性远端验证 checkout 的索引。
+2. 修复运行失败，再经 `.tmp/full-regression.ps1` 在远端构建机执行整仓回归；只操作一次性远端验证 checkout 的索引。
 3. 回传并核对新构建产物哈希，在获准的本机执行完整 Windows MXC 原生验收。脚本包含批量编辑的 BOM/CRLF、patch 回写、find/grep Worker、ask 审批和 Delete/Move 预检拒绝，也保留先前的隔离、命令、超时/取消/输出上限与清理验收。
 
 没有在本机静默回退执行编译、依赖恢复、类型检查或测试。没有发布、安装、提交、推送或合并。

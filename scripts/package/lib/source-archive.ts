@@ -30,6 +30,9 @@ const credentials = /\b(?:sk-[A-Za-z0-9_-]{28,}|gh[pousr]_[A-Za-z0-9]{30,}|githu
 
 export function sourceContentProblems(file: string, text: string): string[] {
   const problems: string[] = [];
+  if (/\b[A-Z]:[\\/]+Users[\\/]+\d{4,}(?:[\\/]|$)/im.test(text)) {
+    problems.push("源码包包含本机数字账户目录：" + JSON.stringify(file));
+  }
   for (const match of text.matchAll(credentials)) {
     const digest = createHash("sha256").update(match[0]).digest("hex");
     if (!fixtures.has(file + ":" + digest)) {

@@ -1,6 +1,6 @@
 # OpenDots 接入 Google Antigravity 可行性与 Codex 级专用适配方案
 
-日期：2026-12-06。工作区：`<workspace>-worktrees/research-antigravity`（分支 `research-antigravity`，基点 `main` `f2bae9a`）。
+日期：2026-12-06。工作区：`<worktree>`（分支 `research-antigravity`，基点 `main` `f2bae9a`）。
 
 > **事实依据**：本文已结合本机 `agy.exe` `1.5.25`（SHA-256 `c6b97f2ed1745ebca73357ef7299e16f65f03dc36e60a7e1a6c26121e0d6e954`）在 Windows 10/11 Pro 25H2（Build `26200.9974`）上的离线、零真模型调用 Check 1–4 实测结果更新；原始测试数据与命令见 [docs/spikes/antigravity.md](../spikes/antigravity.md) 与 `spikes/antigravity/`。
 

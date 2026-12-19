@@ -20,6 +20,11 @@ describe("源码分发", () => {
     const issues = sourceContentProblems("packages/server/src/remote/clone.test.ts", sample);
     expect(issues).toHaveLength(1);
     expect(issues[0]).not.toContain(sample);
+    for (const separator of ["\\", "\\\\", "/"]) {
+      const local = ["C:", "Users", "12345", "AppData"].join(separator);
+      expect(sourceContentProblems("a.md", local)).toHaveLength(1);
+    }
+    expect(sourceContentProblems("a.md", "%USERPROFILE%\\AppData")).toEqual([]);
     expect(sourceContentProblems("a.md", "-----BEGIN PRIVATE KEY-----\n" + "A".repeat(80) + "\n-----END PRIVATE KEY-----")).toHaveLength(1);
   });
 

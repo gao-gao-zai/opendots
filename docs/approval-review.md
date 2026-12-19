@@ -87,7 +87,7 @@ Codex 将 MCP 工具审批通过 `item/tool/requestUserInput` 发送时，平台
 
 2026-12-09 完成安全本地递归搜索及独立复审。保留此前的离线路径预检、Codex MCP 审批取消与拒绝理由、受限运行器派活批准修复；新增受控搜索、一次性权限核对、取消和预算上限。复审修正了活跃数据库写共享、不能确认下层本地性的 overlay/aufs、早期 Node 无 `path.matchesGlob`、Grep 文件过滤遗漏子目录，以及私有目录覆盖内部显式禁读的问题。最终独立静态复审未发现本次范围内剩余可核查的高、中优先级问题。
 
-在远端 Windows 构建机 `windows-build-host` 的隔离目录 `<build-root>\builtin-final\src` 完成最终验证：
+在远端 Windows 构建机 的隔离目录 `<build-root>\builtin-final\src` 完成最终验证：
 
 - 整仓 `pnpm test --maxWorkers=4`：664 个文件通过，6306 项测试通过；31 个文件完全跳过，共 367 项按环境或显式开关跳过，退出码 0。
 - 搜索及原生权限定向测试：4 个文件、36 项通过，16 项 Linux 专用搜索运行测试跳过，退出码 0。Windows 实际文件测试覆盖中文路径、junction、硬链接、禁读子树、活跃数据库、私有目录例外、文件根、深度、读取预算及提前取消。挂载策略的纯数据测试在 Windows 上执行通过。
@@ -101,7 +101,7 @@ Codex 将 MCP 工具审批通过 `item/tool/requestUserInput` 发送时，平台
 
 ### Linux 补充验证（2026-12-10）
 
-在 `windows-build-host` 的独立目录 `<build-root>\linux-search-20261210` 启动临时 QEMU Linux 环境，补跑此前跳过的 16 项运行测试。环境为 Alpine Linux 3.25、Linux 7.3.7-1-virt、Node 26.13.1；真实根挂载为本地 tmpfs，实际使用内核的 `/proc`、`O_PATH`、`O_NOFOLLOW` 和文件描述符校验，没有伪造运行平台或用挂载元数据替代成功用例的真实 I/O。
+在远端构建机的独立目录 `<build-root>\linux-search-20261210` 启动临时 QEMU Linux 环境，补跑此前跳过的 16 项运行测试。环境为 Alpine Linux 3.25、Linux 7.3.7-1-virt、Node 26.13.1；真实根挂载为本地 tmpfs，实际使用内核的 `/proc`、`O_PATH`、`O_NOFOLLOW` 和文件描述符校验，没有伪造运行平台或用挂载元数据替代成功用例的真实 I/O。
 
 - 运行原文件 `packages/claude-runner/test/local-search-posix.test.ts`，仅使用独立 Vitest 配置跳过无关的整仓 global setup。Vitest 为 5.1.0，最终复跑的测试依赖版本对齐仓库锁文件；源码及测试的 SHA-256 与本地工作区一致。
 - 首轮及最终复跑均为 **18 项通过、0 失败、1 项跳过，退出码 0**。其中 16 项为 Linux 实际运行测试，2 项为挂载策略纯数据校验；唯一跳过项专门检查非 Linux 平台的拒绝行为。本次没有需要修复的失败，源码及测试未改动。
@@ -118,7 +118,7 @@ Codex 将 MCP 工具审批通过 `item/tool/requestUserInput` 发送时，平台
 
 真实 SDK 测试固定 SDK 0.3.326 / CLI 2.1.326，经仅回环假 Messages API 驱动原生 auto、PreToolUse、SDK MCP 和一次性 permit；同时检查越界拒绝、分类器不可用时拒绝及中断取消。首轮实测发现只读 MCP 仍要求分类器，已为三个平台自有工具配置精确原生许可，保留每次 hook 与 permit 校验；另根据固定 SDK 的公开类型补齐两个权限 hook 的失败阻止策略。该测试不伪造原生分类器的允许结果，也不调用真实模型。Windows 外层复用现有 odjob，以挂起启动后绑定 Job 的方式管理整个子进程树；两条纯 Node 用例检查根先退出和 watchdog 终止时的后代清理。显式配置 SDK 目录但找不到入口时测试失败，不以整组跳过冒充兼容成功。
 
-本轮用户授权后，在 `windows-build-host` 的原独立构建槽位运行回归，固定 SDK 安装在项目外的 `<build-root>\_tmp\review-sdk-auto-0.3.326-20261210`，未修改项目依赖。验证进程从空环境白名单启动，使用临时 HOME、配置及缓存；只有 SDK 兼容测试得到假 API 密钥和回环地址。安装所用临时代理隧道已关闭。
+本轮用户授权后，在远端构建机的原独立构建槽位运行回归，固定 SDK 安装在项目外的 `<build-root>\_tmp\review-sdk-auto-0.3.326-20261210`，未修改项目依赖。验证进程从空环境白名单启动，使用临时 HOME、配置及缓存；只有 SDK 兼容测试得到假 API 密钥和回环地址。安装所用临时代理隧道已关闭。
 
 SDK 兼容验证实际执行 **9 项通过、0 失败，退出码 0**：三个搜索别名贯通真实 CLI/SDK MCP、hook 抛错和无效输出阻止执行、越界拒绝、原生分类器不可用时 Write 拒绝，以及 MCP 执行前和执行中取消。外层隔离宿主单测单独计为 1 项通过，9 项在隔离子进程实际运行，日志包含两层结果。唯一内层跳过项是防止隔离宿主再次递归启动自身。日志为 `<build-root>\logs\builtin-final-20261210-221413-9d5f49.log`。该结果验证原生固定许可与控制协议兼容，不代表验证了分类器的允许能力、审核质量或真实账单。
 
@@ -144,7 +144,7 @@ SDK 兼容验证实际执行 **9 项通过、0 失败，退出码 0**：三个�
 
 补齐每次恢复重新协商、协商超时、协商期间拒绝开工/压缩及原生模式静默核对；独立复审发现并修复关闭后的异步续体错误发布 ready，另将启动失败的清理限制为 5 秒，坏 SDK 不结束消息流时仍回复原始理由并结束 runner。三个生命周期负例分别覆盖能力回执刚到时关闭、静默探针刚完成时关闭，以及超时后消息流卡住。最终静态复审未发现本轮范围内剩余可核查的高、中优先级问题。
 
-在原 `windows-build-host` 独立构建槽位及项目外的 SDK 安装目录验证，继续采用空环境白名单、临时 HOME/配置/缓存和仅回环假 API，不调用真实模型：
+在原远端构建机独立构建槽位及项目外的 SDK 安装目录验证，继续采用空环境白名单、临时 HOME/配置/缓存和仅回环假 API，不调用真实模型：
 
 - 最终冻结源码后的根配置回归（等同 `pnpm test --maxWorkers=4`）：**667 个文件、6482 项通过，0 失败；32 个文件完全跳过，共 384 项按平台、环境或显式开关跳过，退出码 0**，耗时 639.48 秒，无未处理异常。日志为 `<build-root>\logs\builtin-final-20261210-231252-25d0cf.log`。
 - Claude Runner 定向回归：**15 个文件、303 项通过，47 项按平台或显式 SDK 开关跳过，退出码 0**。包括 101 项版本与能力检查、45 项原生 auto 用例及 9 项实际 Windows 搜索用例。日志为 `<build-root>\logs\builtin-final-20261210-231210-a64ab4.log`。
@@ -159,9 +159,9 @@ SDK 兼容验证实际执行 **9 项通过、0 失败，退出码 0**：三个�
 
 ### 更新版本实际兼容验证（2026-12-10）
 
-新增实测范围内的 **SDK `0.3.341` / 自带 CLI `2.1.341`**，安装在 `windows-build-host` 项目外的独立目录 `<build-root>\_tmp\review-sdk-auto-0.3.341-20261210`，使用独立 `node_modules` 和安装锁文件。本轮未修改项目依赖或项目锁文件，旧基线安装也保留。生产安装定位函数实际找到该目录的原生 CLI、执行 `--version` 并确认组合通过生产范围检查；版本定位不创建 query。
+新增实测范围内的 **SDK `0.3.341` / 自带 CLI `2.1.341`**，安装在远端构建机项目外的独立目录 `<build-root>\_tmp\review-sdk-auto-0.3.341-20261210`，使用独立 `node_modules` 和安装锁文件。本轮未修改项目依赖或项目锁文件，旧基线安装也保留。生产安装定位函数实际找到该目录的原生 CLI、执行 `--version` 并确认组合通过生产范围检查；版本定位不创建 query。
 
-远端直连 npm 超时后，通过本机代理下载公开 SDK、Windows 原生包及 Zod，依据 npm 元数据校验 SHA-512，再传到 `windows-build-host` 核对 SHA-256/SHA-512。远端使用本地 tarball 及已有包缓存，通过 `npm install --offline --ignore-scripts --omit=optional --no-audit --no-fund` 安装；另显式安装 Windows 原生包，固定 SDK peer 为 `@anthropic-ai/sdk` `1.19.0`、`@modelcontextprotocol/sdk` `1.32.2`、Zod `4.6.7`。安装及测试使用空环境白名单、临时 HOME、配置和缓存，未继承真实模型凭据或代理；业务请求仅由回环假 API 驱动。这是配置与凭据隔离，不宣称增加了系统级外网阻断。
+远端直连 npm 超时后，通过本机代理下载公开 SDK、Windows 原生包及 Zod，依据 npm 元数据校验 SHA-512，再传到远端构建机核对 SHA-256/SHA-512。远端使用本地 tarball 及已有包缓存，通过 `npm install --offline --ignore-scripts --omit=optional --no-audit --no-fund` 安装；另显式安装 Windows 原生包，固定 SDK peer 为 `@anthropic-ai/sdk` `1.19.0`、`@modelcontextprotocol/sdk` `1.32.2`、Zod `4.6.7`。安装及测试使用空环境白名单、临时 HOME、配置和缓存，未继承真实模型凭据或代理；业务请求仅由回环假 API 驱动。这是配置与凭据隔离，不宣称增加了系统级外网阻断。
 
 将真实协议夹具扩展为显式版本组合：默认仍检查旧基线；覆盖时必须同时传入 `OPENDOTS_CLAUDE_EXPECTED_SDK_VERSION`、`OPENDOTS_CLAUDE_EXPECTED_CLI_VERSION`。实际 SDK 元数据和实际 CLI 初始化版本分别精确匹配预期，并再次调用生产范围检查。预期版本不会从实际安装自动反填，原有严格能力回执、16 项实际执行及权限断言均保留。
 
