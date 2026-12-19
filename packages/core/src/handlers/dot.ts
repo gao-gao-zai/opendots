@@ -710,8 +710,9 @@ export const dotHandlers: H = {
   "dot.message.send"(d, cmd) {
     const p = cmd.body.payload;
     const dot = must(d, "dots", p.dotId, "Dot");
+    if (cmd.commandId.startsWith("cmd:bot:") !== !!p.managed?.audience) reject("forbidden", "私聊必须绑定已验证的受众");
     if (p.managed) {
-      if (d.viaClient || cmd.actor !== "user") reject("forbidden", "受管会话仅限本机网页");
+      if (d.viaClient || cmd.actor !== "user") reject("forbidden", "受管会话仅限已验证的本人入口");
       const managed = managedBinding(d, dot, p.managed);
       if (!managed) reject("forbidden", "受管会话无效或授权已变更");
       const order = d.get("workOrders", managed.workOrderId)!;
