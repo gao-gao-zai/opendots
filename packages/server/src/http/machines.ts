@@ -4,6 +4,8 @@
 // 实例编号（3.4，删机器后网页写出服务器上要手动删的目录）、这台机器排着的动作（拿指纹、连接、装 SDK 的进度）。
 // 写操作都是命令（contracts/routes.ts 的 COMMAND_ROUTES，只认网页会话，D-352）。
 import type { AgentStatus, Machine, MachineActivity, MachineUnconfirmedProcess, MachineView } from "@opendots/contracts";
+import { legacyView, managedRecord } from "@opendots/core";
+import { clientOf } from "./auth.ts";
 import type { Context, Hono } from "hono";
 import { machineDetectionTable, type SandboxProbeFailureInfo } from "../remote/install-hints.ts";
 import type { ReadStore } from "../types.ts";
@@ -75,13 +77,26 @@ export function machineView(store: MachineStore, m: Machine, probeFailure?: Sand
 /** prefix 是 API_PREFIX（reads.ts 传进来）。按登记先后排。 */
 export function registerMachineReadRoutes(app: Hono, deps: Pick<HttpAppDeps, "store" | "sandboxProbeFailure">, prefix: string): void {
   const { store, sandboxProbeFailure } = deps;
+  const legacy = legacyView(store);
+  const visible = (c: Context, m: Machine) => {
+    if (!clientOf(c)) return machineView(store, m, sandboxProbeFailure);
+    const view = machineView(legacy, m, sandboxProbeFailure);
+    const pending = m.pendingCleanup;
+    if (pending) {
+      const allowed = (id: string) => !managedRecord(store, store.get("processes", id));
+      view.pendingCleanup = {
+        stuck: pending.stuck.filter(allowed), unknown: pending.unknown.filter(allowed), unmentioned: pending.unmentioned.filter(allowed),
+      };
+    }
+    return view;
+  };
   app.get(`${prefix}/machines`, (c: Context) => {
-    const items = store.find("machines", {}, { orderBy: "createdAt" }).map((m) => machineView(store, m, sandboxProbeFailure));
+    const items = store.find("machines", {}, { orderBy: "createdAt" }).map((m) => visible(c, m));
     return c.json({ items, nextCursor: null });
   });
   app.get(`${prefix}/machines/:id`, (c: Context) => {
     const m = store.get("machines", c.req.param("id") ?? "");
     if (!m) throw notFound("没有这台服务器");
-    return c.json(machineView(store, m, sandboxProbeFailure));
+    return c.json(visible(c, m));
   });
 }
