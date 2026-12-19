@@ -7,7 +7,7 @@ import { CommandBus } from "../bus/command-bus.ts";
 import { openDatabase, type Db } from "../db/database.ts";
 import { Gate, createFaux, gated } from "../dot/testing/faux.ts";
 import { API, tokenHarness } from "../http/m5-d-harness.ts";
-import { makeHarness } from "../http/test-helpers.ts";
+import { makeHarness, SseReader } from "../http/test-helpers.ts";
 import { purgeLeak } from "../secrets/purge.ts";
 import { fx } from "../store/fixtures.ts";
 import { Projector } from "../store/projector.ts";
@@ -100,6 +100,7 @@ describe("受管会话", () => {
     const gate = new Gate();
     faux.setResponses([gated(gate, fauxAssistantMessage("invalidated"))]);
     contexts.change(dotId, a, "one", save);
+    const stale = contexts.read(dotId, a).sessionId;
     await send(a, "secret");
     await gate.entered;
     const update = (projectIds: string[]) => bus.submit({
@@ -112,6 +113,9 @@ describe("受管会话", () => {
     expect(() => contexts.read(dotId, a)).toThrow();
     expect((await update(["A", "B"])).status).toBe("accepted");
     expect(contexts.read(dotId, a)).toMatchObject({ memories: [], messages: [], generation: 3 });
+    expect(() => contexts.change(dotId, { ...a, sessionId: stale }, "old-tab", save)).toThrow();
+    const oldWindow = { ...a, sessionId: stale };
+    expect((await send(oldWindow, "旧窗口")).status).toBe("rejected");
     projector.upsert("dots", { ...dot, model: null });
     expect((await send(a, "不给旧驱动")).status).toBe("rejected");
     expect((await send({ ...b, revision: 8 }, "stale")).status).toBe("rejected");
@@ -179,7 +183,20 @@ it("an admin API token cannot recover managed data via known IDs, list, hierarch
     expect(await response.text()).not.toMatch(/only-A|private-A/);
   }
   const response = await h.mcp(token, { jsonrpc: "2.0", id: 1, method: "tools/call",
-    params: { name: "work_orders", arguments: { action: "list" } } });
-  expect(await response.text()).not.toContain("private-A");
+    params: { name: "opendots_work_orders", arguments: { action: "list" } } });
+  expect(await response.text()).toContain("没有任务单");
+  const cursor = h.store.lastSequence();
+  const agent = fx.agent({ title: needle, workOrderId: a.workOrderId });
+  h.store.append({ type: "agent.updated", payload: agent });
+  const stream = await h.bearer("GET", API + "/events?after=" + cursor, token);
+  const reader = new SseReader(stream.body!);
+  try {
+    expect((await reader.frames(1))[0]?.event).toBe("synchronized");
+    h.feed.publish(h.store.append({ type: "agent.updated", payload: agent }));
+    h.feed.publish(h.store.append({ type: "dot.created", payload: fx.dot({ id: "sentinel" }) }));
+    expect((await reader.frames(1))[0]?.data).toContain("sentinel");
+  } finally {
+    await reader.cancel();
+  }
   await runtime.stop();
 });

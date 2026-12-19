@@ -105,7 +105,12 @@ function rewriteAll(db: Db, redactor: Redactor, needles: string, report: PurgeLe
       extraWhere: "event_type <> 'secret.updated'",
     });
     rewriteReadModels(db, redactor, needles, touched);
-    for (const column of ["title", "body"]) rewriteTextColumn(db, redactor, needles, { table: "managed_memories", key: "id", column });
+    // 这里存的是裸文本，不能用 JSON 转义后的 needles 粗筛，否则引号、换行会漏掉。
+    for (const row of db.all<{ id: string; title: string; body: string }>("SELECT id,title,body FROM managed_memories")) {
+      const title = redactor.text(row.title);
+      const body = redactor.text(row.body);
+      if (title !== row.title || body !== row.body) db.run("UPDATE managed_memories SET title=?, body=? WHERE id=?", title, body, row.id);
+    }
     rewriteJsonColumn(db, redactor, needles, { table: "settings", key: "key", column: "value_json" });
     rewriteJsonColumn(db, redactor, needles, { table: "effects", key: "effect_id", column: "payload_json" });
     rewriteJsonColumn(db, redactor, needles, { table: "command_receipts", key: "command_id", column: "result_json" });
