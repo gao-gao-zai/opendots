@@ -90,12 +90,13 @@ function TableRow({ wo, num, selected, onOpen }: { wo: WorkOrder; num: number | 
         <span className="num">{num !== undefined ? `#${num}` : ""}</span>
         <span className="aw-td-main">
           <span className="aw-t-row">
-            <span className="t">{wo.title}</span>
+            <span className="t">{wo.managed && <span className="muted">{wo.managed.goalTitle} · </span>}{wo.title}</span>
+            {wo.managed?.paused && <span className="tag">已暂停</span>}
             <DeadlineTag wo={wo} />
             <StallTag wo={wo} />
           </span>
           <span className="aw-td-sub">
-            <DotChipName dotId={wo.dotId} /> · {p.total ? `计划 ${p.done} / ${p.total}` : "还没有计划"} · <DayTime iso={wo.updatedAt} />
+            <DotChipName dotId={wo.dotId} /> · {wo.managed ? `验收 ${wo.managed.criteria.filter((c) => c.status === "passed").length} / ${wo.managed.criteria.length}` : p.total ? `计划 ${p.done} / ${p.total}` : "还没有计划"} · <DayTime iso={wo.updatedAt} />
           </span>
         </span>
       </span>
@@ -157,7 +158,7 @@ function Board({ filter }: { filter: WorkOrderFilter }) {
         <span className="push" />
         <GoalButton />
         <Filters filter={filter} />
-        <SearchBox className="wo-search" value={search} onChange={setSearch} placeholder="搜索任务单" />
+        <SearchBox className="wo-search" value={search} onChange={setSearch} placeholder="搜索任务单或目标" />
       </div>
       {wos.isPending ? (
         <Loading />

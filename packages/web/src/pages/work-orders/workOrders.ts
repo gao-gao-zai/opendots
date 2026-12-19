@@ -123,10 +123,10 @@ export function workOrderNumbers(list: readonly Pick<WorkOrder, "id" | "createdA
 export type BoardTab = "all" | BoardColumn["key"];
 
 /** 搜索框：按标题或编号（"#12"、"12"）在本地找，不分大小写。 */
-export function matchesWorkOrderSearch(w: Pick<WorkOrder, "title">, num: number | undefined, query: string): boolean {
+export function matchesWorkOrderSearch(w: Pick<WorkOrder, "title" | "managed">, num: number | undefined, query: string): boolean {
   const q = query.trim().toLowerCase();
   if (!q) return true;
-  if (w.title.toLowerCase().includes(q)) return true;
+  if (w.title.toLowerCase().includes(q) || w.managed?.goalTitle.toLowerCase().includes(q)) return true;
   const n = q.replace(/^#/, "");
   return num !== undefined && /^\d+$/.test(n) && String(num) === n;
 }

@@ -64,7 +64,7 @@ function ItemFields({ item, earlier, d, change, owner }: {
         <SelectRow label="固定工作区" ariaLabel="固定工作区" value={s.workspaceId ?? ""}
           hint="派发前必须有固定工作区。切换工作区会清空本项草稿。"
           onChange={(id) => change(blankItem(owner, { kind: "project", projectId: s.projectId, ...(id && { workspaceId: id }) }))}
-          options={[{ value: "", label: "先建单，不派发" }, ...d.workspaces.filter((w) => w.projectId === s.projectId && w.status === "ready")
+          options={[{ value: "", label: "先建单，不派发" }, ...d.workspaces.filter((w) => w.projectId === s.projectId && w.status === "ready" && w.kind !== "merge_temp")
             .map((w) => ({ value: w.id, label: [w.branch, w.path, w.id].filter(Boolean).join(" · ") }))]} />
       )}
       {!s && item.description && <p className="goal-summary msg-text">{item.title} · {item.description}</p>}
@@ -93,25 +93,25 @@ function ItemFields({ item, earlier, d, change, owner }: {
 
 function Proposal({ scope, onApply }: { scope: GoalScope | null; onApply: (p: SuggestedGoal) => void }) {
   const [prompt, setPrompt] = useState("");
-  const [confirm, setConfirm] = useState(false);
+  const [confirm, setConfirm] = useState<string | null>(null);
   const { api } = useServices();
   const readOnly = useReadOnly();
   const preview = useMutation({
-    mutationFn: () => api.post<SuggestedGoal>("/goals/preview", { prompt, ...(scope && { scope }) }),
+    mutationFn: (commandId: string) => api.post<SuggestedGoal>("/goals/preview", { commandId, prompt, ...(scope && { scope }) }),
     retry: false, gcTime: 0,
   });
   return <details className="fold">
     <summary>请总 Dot 建议分工</summary>
     <div className="fold-body goal-summary">
-      <FormRows><TextAreaRow label="交给总 Dot 的要求" hint="只写允许共享的内容。可先在下方选择范围，未选时需逐项指定。"
+      <FormRows><TextAreaRow label="交给总 Dot 的要求" hint="只写允许共享的内容（最多 6000 字）。可先在下方选择范围，未选时需逐项指定。"
         value={prompt} onChange={(s) => { preview.reset(); setPrompt(s); }} /></FormRows>
-      <Button disabled={preview.isPending || !prompt.trim()} onClick={() => setConfirm(true)}>生成建议</Button>
-      <ConfirmDialog open={confirm} title="调用总 Dot 的模型？" confirmLabel="调用一次" confirmVariant="primary"
-        pending={preview.isPending} error={preview.error} onCancel={() => setConfirm(false)}
+      <Button disabled={preview.isPending || !prompt.trim() || prompt.length > 6000} onClick={() => { preview.reset(); setConfirm(crypto.randomUUID()); }}>生成建议</Button>
+      <ConfirmDialog open={!!confirm} title="调用总 Dot 的模型？" confirmLabel="调用一次" confirmVariant="primary"
+        pending={preview.isPending} error={preview.error} onCancel={() => { if (!preview.isPending) setConfirm(null); }}
         onConfirm={() => {
-          if (!readOnly && !preview.isPending) preview.mutate(undefined, { onSuccess: () => setConfirm(false) });
+          if (confirm && !readOnly && !preview.isPending) preview.mutate(confirm, { onSuccess: () => setConfirm(null) });
         }}>
-        <p>会向已配置的 API 模型发送上面的要求和可见候选摘要，可能产生费用。不会创建任务单或启动执行器。</p>
+        <p>会向总 Dot 的 API 模型发送需求、范围类型和至多 50 位候选的名字、职责、示例与排除事项摘要，可能产生费用。不会创建任务单或启动执行器。</p>
       </ConfirmDialog>
       {preview.data && <>
         <strong>{preview.data.title}</strong>
@@ -132,7 +132,13 @@ function GoalEditor({ owner, close }: { owner: string; close: () => void }) {
   const [questions, setQuestions] = useState<string[]>([]);
   const proposalScope = items.length === 1 ? items[0]?.scope ?? null : null;
   const [confirmation, setConfirmation] = useState<typeof preview>(null);
+  const [versions, setVersions] = useState("");
+  const version = JSON.stringify(preview?.items.map((x) => {
+    const o = d.dots.find((dot) => dot.id === x.dotId);
+    return [o?.name, o?.charter, o?.responsibility?.version, o?.contextGeneration, o?.permissionCeiling, scopeLabel(d, x.scope)];
+  }));
   const create = useCommand((body: NonNullable<typeof preview>) => ({ method: "POST", path: "/goals", body }), {
+    reuseUnknownReceipt: true,
     invalidate: () => [qk.workOrders()],
     onSuccess: (res) => {
       const first = (res.result as { workOrderIds?: string[] } | null)?.workOrderIds?.[0];
@@ -145,7 +151,7 @@ function GoalEditor({ owner, close }: { owner: string; close: () => void }) {
     el.showModal();
     return () => el.close();
   }, []);
-  const changed = JSON.stringify(preview) !== JSON.stringify(confirmation) || !!d.error;
+  const changed = JSON.stringify(preview) !== JSON.stringify(confirmation) || !!d.error || version !== versions;
   return (
     <dialog className="dialog goal-editor" ref={dialog} aria-label="新建目标" onCancel={(e) => { e.preventDefault(); if (!create.isPending) close(); }}>
       <h2>新建目标</h2>
@@ -172,13 +178,14 @@ function GoalEditor({ owner, close }: { owner: string; close: () => void }) {
       </>}
       <div className="dialog-actions">
         <Button viewOnly onClick={close}>取消</Button>
-        <Button viewOnly variant="primary" disabled={!preview || !!d.error} onClick={() => { create.reset(); setConfirmation(preview); }}>核对目标</Button>
+        <Button viewOnly variant="primary" disabled={!preview || !!d.error} onClick={() => { create.reset(); setVersions(version); setConfirmation(preview); }}>核对目标</Button>
       </div>
       <ConfirmDialog open={!!confirmation} title={confirmation?.title} confirmLabel="确认创建任务单" confirmVariant="primary"
         confirmDisabled={changed} pending={create.isPending} error={create.error}
         onCancel={() => { if (!create.isPending) setConfirmation(null); }}
         onConfirm={() => { if (!changed && confirmation && !create.isPending) create.mutate(confirmation); }}>
         <p>只登记任务单。派发前需单独确认执行器和权限，费用暂未知，沿用 Dot 与平台预算。</p>
+        {questions.map((q, i) => <p className="notice" key={i}>请确认已澄清 · {q}</p>)}
         {confirmation?.items.map((x, i) => <section key={i} className="goal-summary">
           <strong>{i + 1}. {x.title} · {d.dots.find((o) => o.id === x.dotId)?.name} · {x.dotId}</strong>
           <p>{scopeLabel(d, x.scope)}</p>

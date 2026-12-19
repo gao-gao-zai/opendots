@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 写操作（routes.ts 的 COMMAND_ROUTES）。请求体就是命令的 payload，路径参数和服务端补上的字段不用传。
 // 请求体的类型取自 contracts 里命令 schema 的输入类型，和服务端校验的是同一份。
+import { useRef } from "react";
+import { ApiRequestError } from "./client.ts";
 import { useMutation } from "@tanstack/react-query";
 import type { QueryKey } from "@tanstack/react-query";
 import type { CommandBody, CommandResponse, CommandType, ModelProfile, SendMode } from "@opendots/contracts";
@@ -151,6 +153,8 @@ export const commands = {
 };
 
 export interface UseCommandOptions<V> {
+  /** 手动重试上一次未收到明确回执的请求时，沿用原命令编号。 */
+  reuseUnknownReceipt?: boolean;
   /** 事件流断开时，命令成功后要手动刷新的查询。 */
   invalidate?: (v: V) => QueryKey[];
   onSuccess?: (res: CommandResponse, v: V) => void;
@@ -160,11 +164,22 @@ export function useCommand<V = void>(toSpec: (v: V) => CommandSpec, opts: UseCom
   const { api, live, queryClient } = useServices();
   // 只读模式（lib/readOnly.ts）：会提交命令的控件已经置灰，这里兜底，不发请求
   const readOnly = useReadOnly();
+  const last = useRef<{ spec: string; id: string } | null>(null);
   return useMutation<CommandResponse, Error, V>({
     mutationFn: (v) => {
       if (readOnly) return Promise.reject(new ReadOnlyError());
       const s = toSpec(v);
-      return api.command(s.method, s.path, s.body);
+      if (!opts.reuseUnknownReceipt) return api.command(s.method, s.path, s.body);
+      const spec = JSON.stringify(s);
+      const request = last.current?.spec === spec ? last.current : { spec, id: crypto.randomUUID() };
+      last.current = request;
+      return api.command(s.method, s.path, s.body, request.id).then((response) => {
+        if (last.current === request) last.current = null;
+        return response;
+      }, (error) => {
+        if (last.current === request && error instanceof ApiRequestError && error.status >= 400 && error.status < 500) last.current = null;
+        throw error;
+      });
     },
     onSuccess: (res, v) => {
       // 事件流实时的时候，命令产生的事件会自己更新缓存。

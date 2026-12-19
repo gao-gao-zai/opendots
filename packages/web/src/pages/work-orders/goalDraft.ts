@@ -121,7 +121,7 @@ export function goalPreview(d: Directory, title: string, items: readonly ItemDra
     const s = item.scope;
     if (!s || item.dependsOn.some((n) => n < 0 || n >= i)) return null;
     if (s.kind === "project" && (!d.projects.some((p) => p.id === s.projectId) ||
-      (s.workspaceId && !d.workspaces.some((w) => w.id === s.workspaceId && w.projectId === s.projectId && w.status === "ready")))) return null;
+      (s.workspaceId && !d.workspaces.some((w) => w.id === s.workspaceId && w.projectId === s.projectId && w.status === "ready" && w.kind !== "merge_temp")))) return null;
     if (s.kind === "host" && s.machineId !== null && !d.machines.some((m) => m.id === s.machineId)) return null;
     const { dot } = recommend(d, s, selectionFor(item));
     if (new Set(lines(item.criteria)).size !== lines(item.criteria).length) return null;

@@ -29,7 +29,7 @@ export function handoverDotProblem(a: Agent, dot: DotListItem, projectId: string
 
 /** 能挂的任务单（第 5 条）：这个 Dot 办理的、进行中或需要补充信息的。 */
 export function handoverWorkOrders(dotId: string, list: readonly WorkOrder[]): WorkOrder[] {
-  return list.filter((w) => w.dotId === dotId && (w.status === "working" || w.status === "input_required"));
+  return list.filter((w) => !w.managed && w.dotId === dotId && (w.status === "working" || w.status === "input_required"));
 }
 
 /** 下拉框的一项：能选的排前面，不能选的灰掉并写原因。 */

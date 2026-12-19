@@ -41,7 +41,7 @@ function MemoryEditor({ source, change, pending }: {
       <Button disabled={!parsed.success || pending} onClick={() => source ? setOpen(true) : save()}>{source ? "预览共享内容" : "保存记忆"}</Button>
       <ConfirmDialog open={open} title={"共享到此 Dot 的" + layers[layer]} confirmLabel="确认另存" pending={pending}
         confirmVariant="primary" onCancel={() => setOpen(false)} onConfirm={save}>
-        <p>其他项目中的此 Dot 将能读取下面的副本。删除来源不会自动删掉副本。</p>
+        <p>其他项目中的此 Dot 将能读取下面的副本。删除来源也会撤销共享副本。</p>
         <strong>{title}</strong><p className="msg-text">{body}</p>
       </ConfirmDialog>
     </div>
@@ -52,7 +52,7 @@ export function ManagedConversation({ dot, workOrderId, m, ready }: {
   dot: Dot; workOrderId: string; m: ManagedOrder; ready: boolean;
 }) {
   const [open, setOpen] = useState(false);
-  const [remove, setRemove] = useState<ManagedMemory | null>(null);
+  const [removeId, setRemoveId] = useState<string | null>(null);
   const { api } = useServices();
   const readOnly = useReadOnly();
   const address = { workOrderId, revision: m.revision };
@@ -69,19 +69,22 @@ export function ManagedConversation({ dot, workOrderId, m, ready }: {
     enabled: open && !readOnly, gcTime: 0, retry: false, refetchInterval: open && ready ? 5000 : false,
   });
   const reload = () => { void context.refetch(); };
-  const send = useCommand((text: string) => ({ method: "POST", path: path + "/messages", body: { text, managed: address } }), { onSuccess: reload });
-  const memory = useCommand((action: ManagedMemoryAction) => ({ method: "POST", path: path + "/managed-context", body: { ...address, action } }), {
-    onSuccess: () => { setRemove(null); reload(); },
+  const target = { ...address, sessionId: context.data?.sessionId };
+  const send = useCommand((text: string) => ({ method: "POST", path: path + "/messages", body: { text, managed: target } }), { reuseUnknownReceipt: true, onSuccess: reload });
+  const memory = useCommand((action: ManagedMemoryAction) => ({ method: "POST", path: path + "/managed-context", body: { ...target, action } }), {
+    reuseUnknownReceipt: true,
+    onSuccess: () => { setRemoveId(null); reload(); },
   });
   if (readOnly) return <p>解锁后才能查看本次会话。</p>;
   const v = context.error ? undefined : context.data;
+  const remove = v?.memories.find((entry) => entry.id === removeId);
   return <details className="fold" onToggle={(e) => setOpen(e.currentTarget.open)}>
     <summary>本版隔离会话与记忆</summary>
     {open && <div className="fold-body goal-summary">
       <p>仅展示当前授权范围内最近 100 条已送达消息和 100 条记忆。修订或变更授权后会切换会话。</p>
       <ErrorBox error={context.error ?? memory.error} />
       {context.isPending && <Loading />}
-      {v && <>
+      {v && <div className="goal-summary" key={v.sessionId}>
         {v.messages.map((msg) => <div key={msg.id} className="msg-text"><strong>{kinds[msg.kind]} · </strong>{msg.text}</div>)}
         {ready && dot.brain.kind === "api" ? <Composer key={v.sessionId} placeholder="仅发给本项负责人" pending={send.isPending}
           disabledReason={dot.status === "paused" ? "负责人已暂停" : null} error={send.error}
@@ -95,15 +98,15 @@ export function ManagedConversation({ dot, workOrderId, m, ready }: {
             <p className="msg-text">{entry.body}</p>
             {entry.sourceId && <p>已确认的共享副本 · 来源 {entry.sourceId}</p>}
             {ready && !entry.sourceId && <MemoryEditor source={entry} change={memory.mutateAsync} pending={memory.isPending} />}
-            <Button size="sm" disabled={memory.isPending} onClick={() => setRemove(entry)}>删除这条记忆</Button>
+            <Button size="sm" disabled={memory.isPending} onClick={() => setRemoveId(entry.id)}>删除这条记忆</Button>
           </div>
         </details>)}
         {ready && <MemoryEditor change={memory.mutateAsync} pending={memory.isPending} />}
         <ConfirmDialog open={!!remove} title="删除这条记忆？" confirmLabel="删除" pending={memory.isPending} error={memory.error}
-          onCancel={() => setRemove(null)} onConfirm={() => { if (remove) memory.mutate({ kind: "delete", id: remove.id }); }}>
-          <p>{remove?.title}</p><p>其他副本和历史对话不会随之删除。</p>
+          onCancel={() => setRemoveId(null)} onConfirm={() => { if (remove) memory.mutate({ kind: "delete", id: remove.id }); }}>
+          <p>{remove?.title}</p><p>删除来源也会撤销共享副本，历史对话仍会保留。</p>
         </ConfirmDialog>
-      </>}
+      </div>}
     </div>}
   </details>;
 }

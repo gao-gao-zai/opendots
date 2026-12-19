@@ -30,7 +30,7 @@ export interface ApiClient {
   post<T>(path: string, body?: Record<string, unknown>): Promise<T>;
   /** 不是命令的 PUT（m5-spec 11.1 的 PUT /vault/passphrase），同样不带 commandId。 */
   put<T>(path: string, body?: Record<string, unknown>): Promise<T>;
-  command(method: CommandMethod, path: string, body?: Record<string, unknown>): Promise<CommandResponse>;
+  command(method: CommandMethod, path: string, body?: Record<string, unknown>, retryId?: string): Promise<CommandResponse>;
 }
 
 export interface ApiClientOptions {
@@ -107,8 +107,8 @@ export function createApiClient(opts: ApiClientOptions = {}): ApiClient {
       });
       return (await res.json()) as T;
     },
-    async command(method, path, body) {
-      const commandId = newId();
+    async command(method, path, body, retryId) {
+      const commandId = retryId ?? newId();
       const init: RequestInit =
         method === "DELETE"
           ? { method, headers: { "idempotency-key": commandId, accept: "application/json" } }

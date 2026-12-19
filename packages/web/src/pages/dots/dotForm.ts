@@ -351,7 +351,6 @@ export function dotUpdateBody(dot: Dot, f: DotFormState): Omit<InputOf<"dot.upda
   if (brainChanged(dot, f)) body.brain = brainOf(f);
   // 总 Dot 改不了身份、项目和权限上限（m2-spec 3.2），这几项不带。
   const chief = dot.role === "chief";
-  if (!chief && JSON.stringify(profileFor(f)) !== JSON.stringify(dot.responsibility ?? blankProfile)) body.responsibility = profileFor(f);
   if (!chief && !sameList(f.projectIds, dot.projectIds)) body.projectIds = f.projectIds;
   if (!chief && f.allowHostAgents !== (dot.allowHostAgents ?? false)) body.allowHostAgents = f.allowHostAgents;
   if (!chief && !sameList(f.hostMachineIds, dot.hostMachineIds ?? [])) body.hostMachineIds = f.hostMachineIds;
@@ -361,6 +360,8 @@ export function dotUpdateBody(dot: Dot, f: DotFormState): Omit<InputOf<"dot.upda
   const guide = orNull(f.orchestrationGuide);
   if (guide !== dot.orchestrationGuide) body.orchestrationGuide = guide;
   if (!chief && f.patrolIntervalMin !== (dot.patrolIntervalMin ?? null)) body.patrolIntervalMin = f.patrolIntervalMin;
+  if (!chief && (JSON.stringify(profileFor(f)) !== JSON.stringify(dot.responsibility ?? blankProfile) ||
+    (dot.responsibility && (body.projectIds || body.hostMachineIds || body.charter !== undefined || body.allowHostAgents !== undefined)))) body.responsibility = profileFor(f);
   const budget = budgetPatch(dotBudgetOf(dot), f);
   if (budget) body.budget = budget;
   return Object.keys(body).length ? body : null;

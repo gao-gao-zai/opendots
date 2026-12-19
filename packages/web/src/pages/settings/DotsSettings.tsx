@@ -45,7 +45,7 @@ export function DotsSettings({ itemId }: { itemId: string | null }) {
                 selected={d.id === selected?.id}
                 lead={<Avatar name={d.name} />}
                 title={d.name}
-                sub={`${d.role === "chief" ? `${label(dotRole, d.role)} · ` : ""}${d.model ? `${d.model.provider}/${d.model.modelId}` : brainSummary(d.brain, null)}`}
+                sub={`${d.role === "chief" ? label(dotRole, d.role) : [d.charter.split("\n")[0] || "未填职责", d.projectIds.length + " 个项目", d.allowHostAgents ? "电脑已启用" : "电脑未启用"].join(" · ")} · ${d.model ? `${d.model.provider}/${d.model.modelId}` : brainSummary(d.brain, null)}`}
                 status={<DotStateBadge dot={d} />}
                 chevron
               />
