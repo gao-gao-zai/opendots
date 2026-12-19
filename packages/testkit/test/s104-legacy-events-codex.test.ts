@@ -96,7 +96,14 @@ function downgradeToM3(dataDir: string): void {
           db.run("UPDATE events SET payload_json = ? WHERE sequence = ?", JSON.stringify(p), r.sequence);
         }
       }
-      // 里程碑 7 的迁移 015 最先撤：machines 表、各表的 machine_id 列和索引，projects 改回 root_path 全局唯一。
+      // 这个场景在原库上撤销新结构，重跑迁移 020 时应与真正的旧库一样。
+      db.exec("DROP INDEX deliveries_by_session_time");
+      db.exec("DROP TABLE managed_memory_receipts");
+      db.exec("DROP TABLE managed_memories");
+      db.exec("ALTER TABLE command_receipts DROP COLUMN managed_request_hash");
+      db.exec("DROP TABLE IF EXISTS private_bots");
+      db.exec("DROP TABLE IF EXISTS bot_receipts");
+      // 里程碑 7 的迁移 015：machines 表、各表的 machine_id 列和索引，projects 改回 root_path 全局唯一。
       db.exec("DROP TABLE machines");
       for (const t of ["workspaces", "agents", "processes"]) {
         db.exec(`DROP INDEX ${t}_by_machine`);
@@ -141,6 +148,8 @@ function downgradeToM3(dataDir: string): void {
     // 确实是里程碑 3 的形状。
     expect(db.all<{ version: number }>("SELECT version FROM schema_migrations ORDER BY version").map((r) => Number(r.version))).toEqual([1, 2, 3, 4, 5, 6]);
     expect(db.all("SELECT name FROM sqlite_master WHERE name = 'agent_runtimes'")).toEqual([]);
+    expect(columns(db, "command_receipts")).not.toContain("managed_request_hash");
+    expect(db.all("SELECT name FROM sqlite_master WHERE name IN ('managed_memories', 'managed_memory_receipts', 'deliveries_by_session_time')")).toEqual([]);
     expect(columns(db, "agents")).not.toContain("runtime_id");
     expect(columns(db, "accounts")).not.toContain("runtime_id");
     expect(db.get<{ sql: string }>("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'processes'")!.sql).not.toContain("'runtime'");
@@ -235,6 +244,8 @@ test("场景 104：里程碑 3 的老事件重放成 rt:codex、Codex 的能力�
 
   // 迁移 007～018 跑过、读模型按事件重建了（投影版本是现在的）。
   const raw = sc.app.db;
+  expect(columns(raw, "command_receipts")).toContain("managed_request_hash");
+  expect(raw.all("SELECT name FROM sqlite_master WHERE name IN ('managed_memories', 'managed_memory_receipts', 'deliveries_by_session_time')")).toHaveLength(3);
   expect(raw.all<{ version: number }>("SELECT version FROM schema_migrations ORDER BY version").map((r) => Number(r.version))).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]);
   expect(projectionMeta(raw)?.schemaVersion).toBe(PROJECTION_SCHEMA_VERSION);
 
