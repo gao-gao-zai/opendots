@@ -46,7 +46,7 @@ test("chief suggests only eligible specialists without tools, old messages or wo
     expect((await client.post("/goals/preview", input)).status).toBe(409);
     expect(sc.app.store.find("workOrders", {})).toHaveLength(0);
     expect(sc.app.store.find("dotTurns", { dotId: sc.chiefDotId }).filter(t => t.purpose === "goal_preview" && t.endedAt)).toHaveLength(2);
-    expect(sc.model.requests.at(-1)?.messages).toHaveLength(1);
-    expect(sc.model.requests.at(-1)?.tools ?? []).toHaveLength(0);
+    expect(sc.model.requests.at(-1)?.messages.map(m => m.role)).toEqual(["system", "user"]);
+    expect(sc.model.requests.at(-1)).not.toHaveProperty("tools.0");
   } finally { await sc.close(); }
 });

@@ -85,6 +85,34 @@ it("does not accept an unreported execution", () => {
   expect(s.try("user", review(id))).toMatchObject({ ok: false });
 });
 
+it.each(["failed", "passed"] as const)("binds the verdict to the latest platform run (%s)", status => {
+  const { s, project, projectId, open } = fixture();
+  const { requestId } = s.run("user", { type: "command_config.propose", payload: {
+    projectId, kind: "check", name: "audit", commandLine: "run audit", runOn: { readOnlyAgents: true },
+  } }).result as { requestId: string };
+  s.run("user", { type: "request.respond", payload: { requestId, by: "user", optionId: "approve" } });
+  const id = open(project)[0]!;
+  s.run("user", dispatch(id));
+  const agentId = s.get("workOrders", id).managed!.agentId!;
+  const turnId = boot(s, agentId).currentTurnId!;
+  report(s, agentId);
+  endTurn(s, agentId);
+  expect(s.try("user", review(id))).toMatchObject({ ok: false });
+  s.succeed(s.one("check_run.execute"), {
+    status, results: [{ commandConfigId: null, name: "audit", commandLine: "run audit", status,
+      exitCode: status === "passed" ? 0 : 1, durationMs: 10, outputTail: "", outputFile: null }], artifacts: [], tree: "abc123",
+  });
+  if (status === "failed") {
+    expect(s.try("user", review(id))).toMatchObject({ ok: false, code: "invalid_state" });
+    expect(s.get("workOrders", id).status).toBe("working");
+  } else {
+    s.run("user", review(id));
+    expect(s.get("workOrders", id).managed!.criteria[0]).toMatchObject({
+      source: "owner", turnId, checkRunId: s.get("agentTurns", turnId).checkRunId, checkTree: "abc123",
+    });
+  }
+});
+
 it("rebinding the same project never revives an old Agent or its permission", () => {
   const { s, dotId, project, projectId, open } = fixture();
   const id = open(project)[0]!;
