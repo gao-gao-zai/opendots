@@ -214,7 +214,7 @@ function writeMemory(
     },
     writeId,
   );
-  if (w.by === "user") {
+  if (w.by === "user" && !d.get("dots", x.dotId)?.archivedAt) {
     deliver(d, {
       dotId: x.dotId,
       kind: "memory_changed",
@@ -317,6 +317,7 @@ function revertReason(target: Pick<MemoryWrite, "id" | "at">, raw: string | unde
 
 function revertMemory(d: Draft, cmd: Command, user: Writer, target: MemoryWrite, baseRev: number, reason: string): void {
   const m = must(d, "memories", target.memoryId!, "记忆");
+  must(d, "dots", m.dotId, "Dot");
   if (baseRev !== m.rev) reject("conflict", baseRevConflict("memory", m.rev));
   const dupHint = "先改那一条的标题";
   const base = { prev: m, dotId: m.dotId, reason, revertOf: target.id };
@@ -399,6 +400,7 @@ export const memoryHandlers: H = {
     const p = cmd.body.payload;
     const w = writerOf(d, cmd);
     const m = ownedMemory(d, w, p.memoryId);
+    must(d, "dots", m.dotId, "Dot");
     checkBaseRev(w, p.baseRev, m.rev, "memory");
     if (m.status === "deleted") reject("invalid_state", w.by === "dot" ? "这条记忆已经删除了，要用就新建一条" : "这条记忆已经删除了，先撤销那次删除");
     const cur = contentOf(m);
@@ -419,6 +421,7 @@ export const memoryHandlers: H = {
   },
 
   "memory.delete"(d, cmd) {
+    // 归档后仍允许用户清理记忆。删除保留写入历史，彻底脱敏另走 secret.purge_leak。
     const p = cmd.body.payload;
     const w = writerOf(d, cmd);
     const m = ownedMemory(d, w, p.memoryId);

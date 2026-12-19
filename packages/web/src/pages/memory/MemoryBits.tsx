@@ -117,6 +117,7 @@ export function reloadAfterRevertConflict(queryClient: QueryClient, resetRevert:
 }
 
 export interface HistoryProps {
+  archived?: boolean;
   /** 按仓库（Dot 编号或 profile）或者按一条记忆。 */
   filter: { scope?: string; memoryId?: string };
   chiefId: string | null;
@@ -133,7 +134,7 @@ export interface HistoryProps {
  * 撤销前读这条记忆现在的版本作为 baseRev，确认框按 3.6 写清后果（之后还改过几次）。
  * 确认框是 components/Dialog.tsx 的 ConfirmDialog（焦点先在“取消”上）。
  */
-export function WriteHistory({ filter, chiefId, profile, onReverted, onReload }: HistoryProps) {
+export function WriteHistory({ filter, chiefId, profile, onReverted, onReload, archived }: HistoryProps) {
   const { api, queryClient } = useServices();
   const writes = useMemoryWrites(filter);
   const all = flattenPages(writes.data);
@@ -182,7 +183,7 @@ export function WriteHistory({ filter, chiefId, profile, onReverted, onReload }:
       ) : (
         <div className="lists-table">
           {all.map((w) => (
-            <WriteRow key={w.id} write={w} chiefId={chiefId} busy={busyId === w.id || revert.isPending} onRevert={() => void onRevert(w)} showMemory={!filter.memoryId} />
+            <WriteRow key={w.id} write={w} chiefId={chiefId} busy={busyId === w.id || revert.isPending} onRevert={archived ? null : () => void onRevert(w)} showMemory={!filter.memoryId} />
           ))}
         </div>
       )}
@@ -194,7 +195,7 @@ export function WriteHistory({ filter, chiefId, profile, onReverted, onReload }:
         </div>
       )}
       {/* 要问的时候才挂上（一页里可能有好几段历史，不留一堆关着的框） */}
-      {asking && (
+      {!archived && asking && (
         <ConfirmDialog
           open
           title="撤销这次写入？"
@@ -214,7 +215,7 @@ export function WriteHistory({ filter, chiefId, profile, onReverted, onReload }:
   );
 }
 
-function WriteRow({ write: w, chiefId, busy, onRevert, showMemory }: { write: MemoryWrite; chiefId: string | null; busy: boolean; onRevert: () => void; showMemory: boolean }) {
+function WriteRow({ write: w, chiefId, busy, onRevert, showMemory }: { write: MemoryWrite; chiefId: string | null; busy: boolean; onRevert: (() => void) | null; showMemory: boolean }) {
   const author = authorText(w, chiefId);
   const title = writeTitle(w);
   return (
@@ -235,9 +236,11 @@ function WriteRow({ write: w, chiefId, busy, onRevert, showMemory }: { write: Me
         <span className="mem-write-time">
           <When iso={w.at} />
         </span>
-        <Button size="sm" disabled={busy} onClick={onRevert} title="写一次新的写入，把它恢复成这次之前的样子（m3-spec 3.6）">
-          撤销
-        </Button>
+        {onRevert && (
+          <Button size="sm" disabled={busy} onClick={onRevert} title="写一次新的写入，把它恢复成这次之前的样子（m3-spec 3.6）">
+            撤销
+          </Button>
+        )}
       </div>
       <div className="mem-write-body">
         {w.reason ? <div className="msg-text">理由：{w.reason}</div> : <div className="muted">没有写理由</div>}

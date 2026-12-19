@@ -173,7 +173,7 @@ function MemoryEditForm({ memory, onDone }: { memory: Memory; onDone: (result: u
  * 删除一条记忆的确认框（列表行的“…”菜单、抽屉顶上的“…”菜单都用它）。memory 为 null 时关着。
  * 带打开时看到的版本；别人先改过（409）时框里提示“已经被改过”，“重新加载”拉最新的并关上框，再删一次就按新版本。
  */
-export function DeleteMemoryDialog({ memory, onClose }: { memory: Pick<Memory, "id" | "dotId" | "rev" | "title"> | null; onClose: () => void }) {
+export function DeleteMemoryDialog({ memory, archived, onClose }: { memory: Pick<Memory, "id" | "dotId" | "rev" | "title"> | null; archived: boolean; onClose: () => void }) {
   const { queryClient } = useServices();
   const remove = useCommand((m: Pick<Memory, "id" | "dotId" | "rev">) => commands.memoryDelete(m.id, { baseRev: m.rev, reason: "" }), {
     invalidate: (m) => [qk.memory(m.id), qk.memoriesOf(m.dotId)],
@@ -203,7 +203,7 @@ export function DeleteMemoryDialog({ memory, onClose }: { memory: Pick<Memory, "
       onCancel={close}
       onConfirm={() => remove.mutate(memory)}
     >
-      <p>「{memory.title}」删除后 Dot 就看不到它了。要恢复，在“历史”里撤销那次删除。</p>
+      <p>「{memory.title}」{archived ? "删除后仍保留写入历史。Dot 已归档，无法撤销此次删除。要清理历史中的敏感内容，请使用设置中的“清除泄露”。" : "删除后 Dot 就看不到它了。要恢复，在“历史”里撤销那次删除。"}</p>
       {conflict && <SaveError error={remove.error} onReload={reload} historyHref={links.memoryOf(memory.dotId, memory.id, true)} />}
     </ConfirmDialog>
   );
@@ -219,6 +219,7 @@ export function MemoryDetailView({
   history,
   chiefId,
   dotName,
+  archived,
   editing,
   onEditingChange,
 }: {
@@ -228,6 +229,7 @@ export function MemoryDetailView({
   chiefId: string | null;
   /** 抽屉标题：这条记忆属于哪个 Dot。 */
   dotName: string;
+  archived: boolean;
   editing: boolean;
   onEditingChange: (editing: boolean) => void;
 }) {
@@ -244,6 +246,9 @@ export function MemoryDetailView({
     );
   }
   const { memory: m, usage } = detail.data;
+  if (m.dotId !== dotId) {
+    return <DrawerPanel kicker="记忆" title={dotName}>这条记忆不属于当前 Dot，请检查链接。</DrawerPanel>;
+  }
   const deleted = m.status === "deleted";
   return (
     <DrawerPanel
@@ -254,13 +259,14 @@ export function MemoryDetailView({
           <Menu
             label="更多操作"
             items={[
-              !editing && !history && { label: t.common.edit, icon: "edit", onSelect: () => onEditingChange(true) },
+              !archived && !editing && !history && { label: t.common.edit, icon: "edit", onSelect: () => onEditingChange(true) },
               { label: t.common.remove, icon: "trash", danger: true, onSelect: () => setDeleting(true) },
             ]}
           />
         )
       }
       footer={
+        !archived &&
         !deleted &&
         !history &&
         !editing && (
@@ -288,8 +294,8 @@ export function MemoryDetailView({
       </section>
       <section>
         {history ? (
-          <WriteHistory filter={{ memoryId }} chiefId={chiefId} onReload={reload} />
-        ) : editing && !deleted ? (
+          <WriteHistory filter={{ memoryId }} chiefId={chiefId} onReload={reload} archived={archived} />
+        ) : editing && !deleted && !archived ? (
           <MemoryEditForm
             memory={m}
             onDone={(result) => {
@@ -299,7 +305,7 @@ export function MemoryDetailView({
           />
         ) : (
           <div className="stack">
-            {deleted && <div className="notice info">这条记忆已经删除，Dot 看不到它了。要恢复，在“历史”里撤销那次删除。</div>}
+            {deleted && <div className="notice info">{archived ? "这条记忆已删除，归档后无法恢复。" : "这条记忆已经删除，Dot 看不到它了。要恢复，在“历史”里撤销那次删除。"}</div>}
             <SecretsHiddenNotice result={saved} />
             <dl className="kv">
               <dt>描述</dt>
@@ -330,7 +336,7 @@ export function MemoryDetailView({
           </div>
         )}
       </section>
-      <DeleteMemoryDialog memory={deleting ? m : null} onClose={() => setDeleting(false)} />
+      <DeleteMemoryDialog memory={deleting ? m : null} archived={archived} onClose={() => setDeleting(false)} />
     </DrawerPanel>
   );
 }

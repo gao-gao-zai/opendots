@@ -1,10 +1,34 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // A 块：记忆的新建、修改、删除（m3-spec 2.4 的状态机、3.4 写入的先后、5.2 的拒绝、6.3 你改了 Dot 的记忆）。
 import { describe, expect, it } from "vitest";
-import { deliveriesOf } from "./m2-a-helpers.ts";
+import { createDot, deliveriesOf, tryCreate } from "./m2-a-helpers.ts";
 import { asDot, content, dotCreate, ok, pendingCommits, setupA, userCreate, writeCount, writesOf, type MemResult } from "./m3-a-helpers.ts";
 
 const UUID = "0193a3b4-0000-7000-8000-000000000001";
+
+it("已归档 Dot 的记忆只允许显式删除，旧会话和同名新 Dot 不得再修改或恢复", () => {
+  const { s, spec, chief } = setupA();
+  const oldSession = s.get("dots", spec).currentSessionId!;
+  const { memoryId, writeId } = userCreate(s, spec, "约定");
+  s.run("user", { type: "dot.archive", payload: { dotId: spec, confirm: true } });
+  const next = createDot(s, { name: s.get("dots", spec).name });
+  expect(next).not.toBe(spec);
+  const fresh = userCreate(s, next, "约定");
+  expect(tryCreate(s, chief, spec)).toMatchObject({ ok: false, code: "invalid_state" });
+  expect(tryCreate(s, chief, next).ok).toBe(true);
+  const change = { type: "memory.update", payload: { memoryId, baseRev: 1, by: "user", body: "修改前代记忆" } } as const;
+  const stale = { type: "memory.delete", payload: { memoryId, by: "dot", reason: "越界" } } as const;
+  expect(s.try("user", change)).toMatchObject({ ok: false, code: "invalid_state" });
+  expect(s.try("user", { type: "memory.revert", payload: { writeId, baseRev: 1 } })).toMatchObject({ ok: false, code: "invalid_state" });
+  expect(s.try("dot", stale, `cmd:dot:${oldSession}:9999:0`)).toMatchObject({ ok: false, code: "invalid_state" });
+  expect(asDot(s, next, stale)).toMatchObject({ ok: false, code: "forbidden" });
+  expect(writesOf(s, spec)).toHaveLength(1);
+  const removed = ok<MemResult>(s.try("user", { type: "memory.delete", payload: { memoryId, baseRev: 1, by: "user" } }));
+  expect(removed.status).toBe("deleted");
+  expect(s.try("user", { type: "memory.revert", payload: { writeId: removed.writeId, baseRev: 2 } })).toMatchObject({ ok: false, code: "invalid_state" });
+  expect(s.get("memories", fresh.memoryId)).toMatchObject({ dotId: next, status: "live", rev: 1 });
+  expect(s.state.find("deliveries", { dotId: spec, status: ["pending", "held"] })).toHaveLength(0);
+});
 
 describe("Dot 写自己的记忆：新建 → 修改 → 删除（2.4、3.4）", () => {
   it("每次写入 Memory 的 rev 加一、记一条 MemoryWrite、仓库 headRev 加一；Dot 自己写的不投递", () => {
