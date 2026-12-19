@@ -1,5 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { randomUUID } from "node:crypto";
+import { createServer, request } from "node:https";
+import type { AddressInfo } from "node:net";
+import { getRequestListener } from "@hono/node-server";
+import { TEST_CERT, TEST_KEY } from "../info/testing/tls-fixture.ts";
 import { Script } from "node:vm";
 import { describe, expect, it, vi } from "vitest";
 import { CommandBody, type ConsolePermission } from "@opendots/contracts";
@@ -103,6 +107,44 @@ describe("独立的私网控制台", () => {
       access.close();
       expect((await post("/snapshot", {}, other.cookie)).status).toBe(401);
     } finally { close(); }
+  });
+  it("用仓内测试证书在回环地址验证 HTTPS 隔离页面、认证和拒绝管理路由", async () => {
+    const { access, pair, close } = await setup();
+    const restricted = restrictedApp("https://fetch.test:9443", access);
+    // 测试只在回环随机端口启动同一受限路由。真实私网网卡/IP 筛选由独立用例检查。
+    const server = createServer({ cert: TEST_CERT, key: TEST_KEY }, getRequestListener(restricted.fetch));
+    try {
+      await new Promise<void>((resolve, reject) => {
+        server.once("error", reject);
+        server.listen(0, "127.0.0.1", () => resolve());
+      });
+      const port = (server.address() as AddressInfo).port;
+      const call = (path: string, cookie = "", host = "fetch.test:9443") => new Promise<{ status?: number; body: string }>((resolve, reject) => {
+        const req = request({ host: "127.0.0.1", port, servername: "fetch.test", ca: TEST_CERT, agent: false,
+          path, method: path === "/" ? "GET" : "POST",
+          headers: { Host: host, Origin: "https://fetch.test:9443", cookie, "x-od-console": "1", "content-type": "application/json" },
+        }, res => {
+          let body = "";
+          res.setEncoding("utf8");
+          res.on("data", chunk => { body += chunk; });
+          res.on("end", () => resolve({ status: res.statusCode, body }));
+        });
+        req.on("error", reject);
+        req.end();
+      });
+      expect((await call("/")).body).toContain("配对此设备");
+      expect((await call("/snapshot")).status).toBe(401);
+      const d = await pair();
+      expect((await call("/snapshot", d.cookie)).status).toBe(200);
+      expect((await call("/snapshot", d.cookie, "other.test:9443")).status).toBe(403);
+      expect((await call("/api/v1/vault", d.cookie)).status).toBe(404);
+      access.revoke(d.id);
+      expect((await call("/snapshot", d.cookie)).status).toBe(401);
+    } finally {
+      server.closeAllConnections();
+      await new Promise<void>(resolve => server.close(() => resolve()));
+      close();
+    }
   });
   it("短效邀请和设备过期后均需重新配对", async () => {
     const { access, post, pair, close } = await setup();
