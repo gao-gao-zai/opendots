@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { BOT_MENU, CommandBody, WORK_ORDER_TERMINAL, type BotCard, type BotEvent, type BotView,
+import { managedBinding } from "@opendots/core";
+import { listRuntimes } from "../http/runtimes.ts";
+import { BOT_MENU, type CommandBody, WORK_ORDER_TERMINAL, type BotCard, type BotEvent, type BotView,
   type Dot, type GoalScope, type Request, type WorkOrder } from "@opendots/contracts";
 import { createHash, randomBytes } from "node:crypto";
 import { HttpError } from "../http/errors.ts";
@@ -145,12 +147,20 @@ export class Conversation {
       .filter(d => !query || d.name.includes(query) || d.id.includes(query) || code(d.id) === query)
       .map(d => ({ label: code(d.id) + " " + d.name + (d.role === "chief" ? " · 总 Dot" : ""), run: c => change(c, d) })));
   }
-  private begin(ctx: Context, text: string) {
-    const d = this.dot(this.chosen.get(ctx.e.thread) ?? this.binding.defaultDot);
+  private begin(ctx: Context, text: string, specialist?: string) {
+    const d = this.dot(specialist ?? this.chosen.get(ctx.e.thread) ?? this.binding.defaultDot);
     if (!d || d.status === "paused") return this.say(ctx, "当前负责人不可用，请用 /use 重新选择");
-    if (d.role === "chief") return this.say(ctx, "总 Dot 不能直接执行", ["请用 /use 选择获准的专业 Dot 接单。"]);
-    if (!text) return this.say(ctx, "请发送需求", ["用「需求 | 验收条件」描述工作，发送 /use 可更换负责人。"]);
-    const [description, ...rest] = text.split("|").map(x => x.trim());
+    if (d.role === "chief") {
+      const options = this.binding.allow.map(id => this.dot(id)).filter((v): v is Dot => !!v && v.role !== "chief");
+      return this.list(ctx, "总 Dot 无权直接执行 · 请选择获准的专业负责人", options.map(v => ({
+        label: v.name + " · " + code(v.id), run: c => this.begin(c, text, v.id),
+      })));
+    }
+    if (!text) return this.say(ctx, "请发送需求", ["用「需求 | 验收条件」描述工作，开头可加「预算 1 」，单位美元。发送 /use 可更换负责人。"]);
+    const budget = /^预算\s*(\d+(?:\.\d{1,2})?)\s+/.exec(text);
+    const budgetUsd = budget ? Number(budget[1]) : undefined;
+    if (budget && (!budgetUsd || !Number.isFinite(budgetUsd))) return this.say(ctx, "请填写有效的美元预算");
+    const [description, ...rest] = text.slice(budget?.[0].length ?? 0).split("|").map(x => x.trim());
     const criteria = rest.length ? rest : [description ?? ""];
     if (!description || criteria.length > 20 || criteria.some(x => !x || x.length > 1000)) return this.say(ctx, "请补充需求及验收条件，每项不超过 1000 字");
     const title = clip(description, 70);
@@ -171,8 +181,8 @@ export class Conversation {
       label: name, run: c => {
         const valid = () => this.dot(d.id)?.updatedAt === d.updatedAt;
         if (!valid()) return this.say(c, expired);
-        const item = { title, description, criteria, scope, dotId: d.id };
-        this.say(c, "确认登记 · " + d.name, [name, description, "验收 · " + criteria.join("；"), "只登记。派发执行另行批准。"], [
+        const item = { title, description, criteria, scope, dotId: d.id, budgetUsd };
+        this.say(c, "确认登记 · " + d.name, [name, description, "美元预算 · " + (budgetUsd ?? "未设置"), "验收 · " + criteria.join("；"), "只登记。派发执行另行批准。"], [
           { label: "确认建单", run: next => this.execute(next, { type: "goal.create", payload: { title, items: [item] } }, valid) },
         ], valid);
       },
@@ -181,7 +191,7 @@ export class Conversation {
   private status(ctx: Context, w: WorkOrder, prefix = "任务", evidence = false, edit?: string) {
     const m = w.managed;
     const dot = this.dot(w.dotId);
-    if (!dot || !m) return this.say(ctx, expired);
+    if (!dot || !m || !this.readable(w)) return this.say(ctx, expired);
     const key = code(w.id);
     const actions: Action[] = [];
     const lines = [dot.name + " · " + w.title, "版本 " + m.revision + " · " + (m.paused ? "暂停" : w.status),
@@ -196,9 +206,13 @@ export class Conversation {
     }
     this.say(ctx, prefix + " " + key, lines, actions, this.guard(w), w, edit);
   }
+  private readable(w: WorkOrder) {
+    const d = this.dot(w.dotId);
+    return !!(d && w.managed && managedBinding(this.deps.store, d, { workOrderId: w.id, revision: w.managed.revision }));
+  }
   private guard(w: WorkOrder) {
     const stamp = hash(w);
-    return () => !!this.dot(w.dotId) && hash(this.deps.store.get("workOrders", w.id)) === stamp;
+    return () => this.readable(w) && hash(this.deps.store.get("workOrders", w.id)) === stamp;
   }
   private dispatch(ctx: Context, w: WorkOrder) {
     const m = w.managed!;
@@ -207,7 +221,7 @@ export class Conversation {
       this.deps.store.get("projects", scope.projectId)?.machineId : undefined;
     if (machine === undefined || m.paused || m.agentId) return this.say(ctx, "当前任务不可派发");
     const actions: Action[] = [];
-    for (const rt of this.deps.store.find("agentRuntimes", { enabled: true })) {
+    for (const rt of listRuntimes(this.deps.store, this.deps.clock.now()).filter(r => r.enabled)) {
       if (rt.machineId !== machine) continue;
       for (const preset of ["read_only", "workspace_write"] as const) {
         if (preset === "workspace_write" && (scope.kind !== "project" ||
@@ -235,7 +249,7 @@ export class Conversation {
     }
     this.list(ctx, "选择本次执行器 · " + code(w.id), actions);
   }
-  private async control(ctx: Context, w: WorkOrder, op: string, text: string) {
+  private async control(ctx: Context, w: WorkOrder, op: string, text: string): Promise<void> {
     const valid = this.guard(w);
     const m = w.managed!;
     const address = { workOrderId: w.id, revision: m.revision };
@@ -248,11 +262,16 @@ export class Conversation {
     const [description, ...rest] = text.split("|").map(x => x.trim());
     if (!description) return this.say(ctx, "请填写新的任务要求");
     if (!m.paused) {
-      await this.execute(ctx, { type: "work_order.control", payload: { ...address, action: "pause" } }, valid);
-      return;
+      const result = await this.deps.bus.submitGuarded({ actor: "user", commandId: "cmd:bot:" + ctx.key,
+        issuedAt: this.deps.clock.now(), body: { type: "work_order.control", payload: { ...address, action: "pause" } } }, valid);
+      if (!this.current()) return;
+      const paused = this.deps.store.get("workOrders", w.id);
+      if (result.status !== "accepted" || !paused?.managed?.paused || paused.managed.revision !== m.revision + 1)
+        return this.say(ctx, "未能确认已暂停，请重新查看进度");
+      return this.control(ctx, paused, "revise", text);
     }
     const criteria = rest.length ? rest : m.criteria.map(x => x.title);
-    this.say(ctx, "确认修订 " + code(w.id), ["原要求 · " + w.description, "新要求 · " + description,
+    this.say(ctx, "已暂停，确认修订 " + code(w.id), ["原要求 · " + w.description, "新要求 · " + description,
       "验收 · " + criteria.join("；"), "修订会清空本版验收结论。完成后请单独恢复。"], [{
       label: "保存修订", run: c => this.execute(c, { type: "work_order.control", payload: { ...address, action: "revise", description, criteria } }, valid),
     }], valid, w);
@@ -261,8 +280,10 @@ export class Conversation {
     if (!r.dotId || !this.dot(r.dotId)) return this.say(ctx, expired);
     const agent = r.agentId ? this.deps.store.get("agents", r.agentId) : null;
     const w = agent?.workOrderId ? this.deps.store.get("workOrders", agent.workOrderId) : null;
-    const valid = () => !!this.dot(r.dotId!) && hash(this.deps.store.get("requests", r.id)) === hash(r) &&
-      (!agent || hash(this.deps.store.get("agents", agent.id)) === hash(agent)) && (!w || this.guard(w)());
+    const owner = this.dot(r.dotId);
+    if (agent && (agent.dotId !== r.dotId || (w && (w.dotId !== r.dotId || (w.managed && !this.readable(w)))))) return this.say(ctx, expired);
+    const valid = () => hash(this.dot(r.dotId!)) === hash(owner) && hash(this.deps.store.get("requests", r.id)) === hash(r) &&
+      (!agent || hash(this.deps.store.get("agents", agent.id)) === hash(agent)) && (!w || (w.managed ? this.guard(w)() : hash(w) === hash(this.deps.store.get("workOrders", w.id))));
     if (!valid()) return this.say(ctx, expired);
     const lines = [r.kind, code(r.id), r.title];
     const actions: Action[] = [];
@@ -312,8 +333,7 @@ export class Conversation {
       this.binding.epoch, e.thread, e.replyTo, e.replyTo);
     if (e.replyTo && (!quoted || !quoted.target)) return this.say(ctx, "无法确认引用，请用 /tasks 选择任务");
     if (cmd === "new") {
-      const d = this.binding.defaultDot;
-      this.chosen.set(e.thread, d);
+      if (!arg) this.chosen.set(e.thread, this.binding.defaultDot);
       return this.begin(ctx, arg);
     }
     if (text.startsWith("/") && !["tasks", "status", "evidence", "open", "pause", "resume", "cancel", "revise", "dispatch"].includes(cmd)) {
@@ -323,7 +343,7 @@ export class Conversation {
     const pause = /^(暂停|停一下|暂停一下)[。！! ]*$/.test(text);
     if (!cmd && !quoted && !pause) return this.begin(ctx, text);
     const orders = this.deps.store.find("workOrders", {}, { orderBy: "updatedAt", desc: true })
-      .filter(w => w.managed && this.dot(w.dotId));
+      .filter(w => this.readable(w));
     const matches = orders.filter(w => id ? w.id === id || code(w.id) === id.toUpperCase() : quoted && w.id === quoted.target);
     if (matches.length !== 1 || cmd === "tasks") return this.list(ctx, "选择任务，查看后再操作", orders
       .filter(w => cmd !== "tasks" || !arg || w.title.includes(arg) || code(w.id).includes(arg))
@@ -331,7 +351,7 @@ export class Conversation {
     const w = matches[0]!;
     if (quoted && (quoted.target !== w.id || quoted.revision !== w.managed!.revision))
       return this.say(ctx, "引用或版本不一致，请重新查询 /status " + code(w.id));
-    if (cmd === "open") return this.say(ctx, "主控 → 任务单", [w.id, w.title]);
+    if (cmd === "open") return this.say(ctx, "主控 → 任务单", [w.id, w.title], [], this.guard(w));
     if (cmd === "dispatch") return this.dispatch(ctx, w);
     if (cmd === "status" || cmd === "evidence") return this.status(ctx, w, "任务", cmd === "evidence");
     if (cmd && cmd !== "revise" && args.length) return this.say(ctx, "参数不明确，请使用 /help");
