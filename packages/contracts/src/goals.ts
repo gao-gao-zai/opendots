@@ -79,3 +79,32 @@ export function goalSummary(orders: readonly WorkOrder[]) {
     completed && (failed || canceled) ? "partial" : failed || canceled ? "blocked" : paused === pending ? "paused" : "working";
   return { status, total, completed, failed, pending, canceled } as const;
 }
+
+/** Summarize exactly one complete, authorized group. No model text or raw records. */
+export function goalReport(orders: readonly WorkOrder[]) {
+  const active = orders.filter(o => o.managed && !o.managed.supersededBy);
+  const root = active[0]?.managed;
+  if (!root?.members?.length || active.length !== root.members.length) return null;
+  const indexed = new Map(active.map(o => [o.id, o]));
+  if (root.members.some(key => {
+    const m = indexed.get(key)?.managed;
+    return !m || m.goalId !== root.goalId || m.members?.length !== root.members?.length ||
+      m.members?.some((value, i) => value !== root.members?.[i]);
+  })) return null;
+  const state = goalSummary(active);
+  const rows = root.members.map(id => {
+    const order = indexed.get(id)!;
+    const m = order.managed!;
+    const passed = m.criteria.filter(c => c.status === "passed");
+    const failed = m.criteria.filter(c => c.status === "failed");
+    const unchecked = m.criteria.filter(c => c.status === "pending");
+    const checks = new Set(passed.map(c => c.checkRunId).filter(Boolean)).size;
+    const waiting = m.dependsOn.some(key => indexed.get(key)?.status !== "completed");
+    const status = order.status === "canceled" ? "已取消" : order.status === "completed" && passed.length === m.criteria.length
+      ? "已验收" : failed.length ? "验收未通过" : m.paused ? "暂停中" : waiting ? "等待前置项" :
+      m.agentId ? "已派发，待核对结果" : "待办理";
+    return { id, title: order.title, revision: m.revision, status, passed: passed.length,
+      total: m.criteria.length, checks, failed: failed.map(c => c.title), unchecked: unchecked.map(c => c.title) };
+  });
+  return { state, rows };
+}

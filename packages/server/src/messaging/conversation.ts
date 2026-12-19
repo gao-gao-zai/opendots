@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { managedBinding, readBotReply } from "@opendots/core";
 import { listRuntimes } from "../http/runtimes.ts";
-import { BOT_MENU, type CommandBody, WORK_ORDER_TERMINAL, type BotCard, type BotEvent, type BotView,
+import { BOT_MENU, type CommandBody, goalReport, WORK_ORDER_TERMINAL, type BotCard, type BotEvent, type BotView,
   type Dot, type GoalScope, type Request, type WorkOrder } from "@opendots/contracts";
 import { createHash, randomBytes } from "node:crypto";
 import { HttpError } from "../http/errors.ts";
@@ -212,6 +212,7 @@ export class Conversation {
       "验收通过 " + m.criteria.filter(c => c.status === "passed").length + "/" + m.criteria.length];
     if (evidence) for (const c of m.criteria) lines.push([c.id, c.status, c.title, c.evidence].filter(Boolean).join(" · "));
     else actions.push({ label: "查看验收证据", run: c => this.status(c, w, prefix, true) });
+    if ((m.members?.length ?? 0) > 1) actions.push({ label: "交付汇总", run: c => this.goal(c, w) });
     if (!WORK_ORDER_TERMINAL.includes(w.status)) {
       const op = m.paused ? "resume" : "pause";
       actions.push({ label: m.paused ? "恢复" : "暂停", run: c => this.control(c, w, op, "") });
@@ -224,6 +225,16 @@ export class Conversation {
       if (evidence) lines.push("核对 /review " + key + " 验收项编号 通过或失败 核对依据");
     }
     this.say(ctx, prefix + " " + key, lines, actions, this.guard(w), w, edit);
+  }
+  private goal(ctx: Context, w: WorkOrder) {
+    const ids = w.managed?.members;
+    if (!ids || w.managed?.supersededBy) return this.say(ctx, expired);
+    const orders = ids.map(id => this.deps.store.get("workOrders", id)).filter((o): o is WorkOrder => !!o && this.readable(o));
+    const report = orders.length === ids.length && goalReport(orders);
+    if (!report) return this.say(ctx, "请在主控查看完整目标");
+    const guards = orders.map(o => this.guard(o));
+    const lines = report.rows.map(row => [code(row.id), clip(row.title, 40), row.status, "验收 " + row.passed + "/" + row.total].join(" · "));
+    this.say(ctx, "已验收 " + report.state.completed + "/" + report.state.total, lines, [], () => guards.every(g => g()), w);
   }
   private readable(w: WorkOrder) {
     const d = this.dot(w.dotId);
@@ -398,7 +409,7 @@ export class Conversation {
       if (!arg) this.chosen.set(e.thread, this.binding.defaultDot);
       return this.begin(ctx, arg);
     }
-    if (text.startsWith("/") && !["tasks", "status", "evidence", "open", "pause", "resume", "cancel", "revise", "dispatch", "ask", "reply", "review"].includes(cmd)) {
+    if (text.startsWith("/") && !["tasks", "status", "evidence", "open", "pause", "resume", "cancel", "revise", "dispatch", "ask", "reply", "review", "goal"].includes(cmd)) {
       const options = Object.keys(BOT_MENU).filter(k => k.startsWith(cmd));
       return this.say(ctx, "未执行，请选择完整命令", options.length ? options.map(k => "/" + k) : ["/help"]);
     }
@@ -415,6 +426,7 @@ export class Conversation {
       return this.say(ctx, "引用或版本不一致，请重新查询 /status " + code(w.id));
     if (cmd === "open") return this.say(ctx, "主控 → 任务单", [w.id, w.title], [], this.guard(w));
     if (cmd === "dispatch") return this.dispatch(ctx, w);
+    if (cmd === "goal") return this.goal(ctx, w);
     if (cmd === "review") return this.review(ctx, w, args);
     if (cmd === "ask" && !args.length) return this.say(ctx, "请在编号后输入问题");
     if (cmd === "ask" || cmd === "reply") return this.ask(ctx, w, cmd === "ask" ? args.join(" ") : "");

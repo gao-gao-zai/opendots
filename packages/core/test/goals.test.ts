@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { expect, it } from "vitest";
-import { CommandBody, goalSummary } from "@opendots/contracts";
+import { CommandBody, goalReport, goalSummary } from "@opendots/contracts";
 import { boot, endTurn, report, setup, MODEL } from "./regress/helpers.ts";
 import { setupA } from "./m2-a-helpers.ts";
 import { managedAgentProblem } from "../src/index.ts";
@@ -38,6 +38,10 @@ it("waits for all upstream evidence, rejects legacy completion and new execution
   expect(s.try("user", dispatch(a))).toMatchObject({ ok: false });
   expect(s.try("dot", { type: "work_order.update", payload: { dotId: item.dotId, workOrderId: a, status:"completed", result: "x" } })).toMatchObject({ ok: false });
   s.run("user", review(a));
+  expect(goalReport([s.get("workOrders", a)])).toBeNull();
+  expect(goalReport([s.get("workOrders", a), s.get("workOrders", b)])?.rows).toMatchObject([
+    { passed: 1, unchecked: ["评估影响"], checks: 0 }, { status: "等待前置项" },
+  ]);
   expect(s.try("user", review(a))).toMatchObject({ ok: false });
   expect(s.try("user", dispatch(b))).toMatchObject({ ok: false });
   expect(s.try("user", review(b))).toMatchObject({ ok: false });

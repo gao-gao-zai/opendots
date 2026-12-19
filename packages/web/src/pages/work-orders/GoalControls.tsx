@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { useEffect, useRef, useState } from "react";
-import { goalSummary, type ManagedOrder, type WorkOrder } from "@opendots/contracts";
+import { goalReport, goalSummary, type ManagedOrder, type WorkOrder } from "@opendots/contracts";
+import { links } from "../../lib/router.ts";
 import { useCommand } from "../../api/commands.ts";
 import { qk } from "../../api/keys.ts";
 import { useServices } from "../../api/services.ts";
@@ -38,11 +39,21 @@ export function GoalControls({ m, items, compact }: { m: ManagedOrder; items: Wo
   }), { onSuccess: () => { setConfirm(null); refresh(); } });
   const active = items.filter((x) => !WORK_ORDER_DONE.includes(x.status));
   const state = goalSummary(items);
+  const report = !compact && items.length > 1 ? goalReport(items) : null;
   const complete = items.length > 0 && ids.length === items.length && ids.every((id) => items.some((o) => o.id === id));
   const changed = !complete || confirm?.versions !== versions;
   return <>
     {stale && <p className="notice" role="status">实时更新中断，当前状态可能已过期。<Button viewOnly size="sm" onClick={refresh}>刷新</Button></p>}
     {items.length > 0 && <p>目标{labels[state.status]} · 已完成 {state.completed}/{state.total} · 失败 {state.failed} · 取消 {state.canceled}</p>}
+    {report && <details className="fold">
+      <summary>交付汇总与未完成项</summary>
+      <ol className="fold-body">{report.rows.map(row => <li key={row.id}>
+        <a className="link" href={links.workOrder(row.id)}>{row.title}</a> · 第 {row.revision} 版 · {row.status}
+        <p>人工核对通过 {row.passed}/{row.total} · {row.checks ? "关联平台检查 " + row.checks + " 次" : "无关联的通过检查"}</p>
+        {!!row.failed.length && <p>未通过　{row.failed.join("、")}</p>}
+        {!!row.unchecked.length && <p>未验收　{row.unchecked.join("、")}</p>}
+      </li>)}</ol>
+    </details>}
     {complete && active.length > 0 && !compact && items.length > 1 && <div className="goal-actions">
       {(["pause", "resume", "cancel"] as const).map((action) => {
         if (action === "pause" && !active.some((x) => !x.managed!.paused)) return null;
