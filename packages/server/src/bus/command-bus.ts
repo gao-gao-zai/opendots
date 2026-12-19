@@ -49,6 +49,7 @@ export interface CommandBusDeps {
 
 interface Job {
   cmd: unknown;
+  guard?: () => boolean;
   resolve: (o: CommandOutcome) => void;
 }
 
@@ -93,8 +94,13 @@ export class CommandBus implements CommandSink, EventFeed {
   }
 
   submit(cmd: Command): Promise<CommandOutcome> {
+    return this.submitGuarded(cmd);
+  }
+
+  /** 私聊等短效授权在出队后、读取旧回执前同事务复核。闭包只来自主控，不能由命令字段注入。 */
+  submitGuarded(cmd: Command, guard?: () => boolean): Promise<CommandOutcome> {
     return new Promise<CommandOutcome>((resolve) => {
-      this.queue.push({ cmd, resolve });
+      this.queue.push({ cmd, resolve, guard });
       this.schedule();
     });
   }
@@ -148,7 +154,7 @@ export class CommandBus implements CommandSink, EventFeed {
         }
         const job = this.queue.shift()!;
         n++;
-        job.resolve(this.process(job.cmd));
+        job.resolve(this.process(job.cmd, job.guard));
       }
     } finally {
       this.draining = false;
@@ -159,7 +165,7 @@ export class CommandBus implements CommandSink, EventFeed {
   }
 
   /** 处理一条命令。同步完成：提交、发布、通知都在这里。不抛错。 */
-  private process(input: unknown): CommandOutcome {
+  private process(input: unknown, guard?: () => boolean): CommandOutcome {
     const parsed = Command.safeParse(input);
     if (!parsed.success) {
       const id = (input as { commandId?: unknown } | null)?.commandId;
@@ -174,7 +180,12 @@ export class CommandBus implements CommandSink, EventFeed {
     const cmd = parsed.data;
     let res: TxResult;
     try {
-      res = this.deps.db.tx(() => this.decideAndWrite(cmd));
+      res = this.deps.db.tx<TxResult>(() => {
+        if (guard && !guard()) return { kind: "rejected", outcome: {
+          status: "rejected", commandId: cmd.commandId, code: "forbidden", message: "授权或操作版本已经失效", duplicate: false,
+        } };
+        return this.decideAndWrite(cmd);
+      });
     } catch (err) {
       // decide 出错（不是拒绝）、事件不合法、写库失败：整体回滚，不写回执，重试可以成功。
       this.log.error(`命令 ${cmd.body.type} (${cmd.commandId}) 处理失败，已回滚`, err);
