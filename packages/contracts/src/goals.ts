@@ -27,6 +27,9 @@ export const GoalControl = z.strictObject({
   goalId: id, action: z.enum(["pause", "resume", "cancel"]),
   revisions: z.array(z.strictObject(address)).min(1).max(16),
 });
+export const OrderReassign = z.strictObject({
+  ...address, item: GoalCreate.shape.items.element.omit({ dependsOn: true }),
+});
 export const OrderReview = z.strictObject({
   ...address, criterionId: id, status: z.enum(["passed", "failed"]),
   evidence: z.string().trim().min(1).max(4000),
@@ -46,6 +49,7 @@ const Criterion = z.object({
 });
 export const ManagedOrder = z.object({
   goalId: id, goalTitle: title, revision, scope: GoalScope, members: z.array(id).optional(),
+  replaces: id.optional(), supersededBy: id.optional(),
   dependsOn: z.array(id), paused: z.boolean(), criteria: z.array(Criterion),
   agentId: id.optional(),
   runtimeHash: z.string().optional(),
@@ -57,8 +61,8 @@ export const ManagedOrder = z.object({
 export type ManagedOrder = z.infer<typeof ManagedOrder>;
 
 export function goalSummary(orders: readonly WorkOrder[]) {
-  const group = orders[0]?.managed;
-  const byId = new Map(orders.filter(o => group && o.managed?.goalId === group.goalId).map(o => [o.id, o]));
+  const group = orders.find(o => o.managed && !o.managed.supersededBy)?.managed;
+  const byId = new Map(orders.filter(o => group && o.managed?.goalId === group.goalId && !o.managed.supersededBy).map(o => [o.id, o]));
   const ids = group?.members ?? [...byId.keys()];
   const total = ids.length;
   let completed = 0, failed = 0, canceled = 0, paused = 0, missing = 0;
