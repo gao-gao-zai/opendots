@@ -17,6 +17,7 @@ export const SETTINGS_SECTIONS = [
   "notify",
   "providers",
   "machines",
+  "private-console",
   "projects",
   "workspaces",
   "runtimes",

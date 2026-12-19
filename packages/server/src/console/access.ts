@@ -7,14 +7,14 @@ import type { Clock, ReadStore } from "../types.ts";
 import type { Db } from "../db/database.ts";
 import type { VaultManager } from "../secrets/manager.ts";
 import type { CommandBus } from "../bus/command-bus.ts";
+import { HttpError } from "../http/errors.ts";
+import { fingerprint, inScope, resources, type Target } from "./resources.ts";
 
 export interface ConsoleDeps {
   db: Db; store: ReadStore; clock: Clock; vault: VaultManager; bus: CommandBus;
   redact(text: string): string;
   open(): boolean;
 }
-import { HttpError } from "../http/errors.ts";
-import { fingerprint, inScope, resources, type Target } from "./resources.ts";
 
 const uid = z.string().min(1).max(256);
 const body = z.string().trim().min(1).max(4000);
@@ -86,7 +86,7 @@ export class Access {
     return {
       origin, candidates: [...this.waiting.values()].filter(p => !p.device)
         .map(({ id, label, check, expires }) => ({ id, label, check, expires })),
-      devices: [...this.devices.values()].map(({ id, label, permissions, targets, expires, last }) =>
+      devices: [...this.devices.values(), ...[...this.waiting.values()].flatMap(p => p.device ? [p.device] : [])].map(({ id, label, permissions, targets, expires, last }) =>
         ({ id, label, permissions, targets, expires, last })),
       targets: origin ? this.targets().map(({ id, label }) => ({ id, label })) : [],
       approvals: [...this.approvals.values()].map(({ id, summary, expires }) => ({ id, summary, expires })),
@@ -96,6 +96,7 @@ export class Access {
   close() {
     this.active = false;
     this.invite = undefined;
+    for (const d of this.devices.values()) this.audit(d, "stop", "入口已关闭");
     this.waiting.clear();
     this.devices.clear();
     this.approvals.clear();
@@ -272,9 +273,12 @@ export class Access {
     const a = this.approvals.get(id);
     if (!a || !a.valid() || !session()) deny();
     this.approvals.delete(id);
+    this.audit(a.device, "verify", "本机开始核验", a.command);
     try {
       await this.deps.vault.verifyBotOwner(passphrase);
-      return await this.commit(a.device, a.command, a.body, a.action, a.target, () => a.valid() && session());
+      const result = await this.commit(a.device, a.command, a.body, a.action, a.target, () => a.valid() && session());
+      if (result.state !== "accepted") throw new HttpError("conflict", "派发未生效，请重新核对当前状态");
+      return result;
     } catch (e) {
       this.finish(a.command, { state: "rejected" });
       this.audit(a.device, "verify", "主控验证失败", a.command);
