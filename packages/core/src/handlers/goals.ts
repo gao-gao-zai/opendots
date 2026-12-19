@@ -14,7 +14,7 @@ import { newWorkOrderRecord, workOrderHandlers } from "./workorder.ts";
 import { archiveWorkOrderAgents } from "./lifecycle.ts";
 import { newExecutionPolicy, runtimeConfigurationHash, workflowRuntime } from "./workflow-state.ts";
 
-type H = Pick<HandlerMap, "goal.create" | "goal.control" | "work_order.review" | "work_order.control" | "work_order.dispatch">;
+type H = Pick<HandlerMap, "goal.create" | "goal.control" | "work_order.review" | "work_order.control" | "work_order.dispatch" | "work_order.reassign">;
 
 function accessProblem(d: StateView, dotId: string, scope: GoalScope): string | null {
   const dot = d.get("dots", dotId);
@@ -65,7 +65,7 @@ export function managedAgentProblem(d: StateView, a: Agent, now: string): string
 // tool, even one owned by the same Dot, to attach work or certify completion.
 export function guardManagedCommand(d: Draft, cmd: Command): void {
   const { type, payload } = cmd.body;
-  if (["goal.create", "work_order.review", "work_order.control", "work_order.dispatch"].includes(type)) return;
+  if (["goal.create", "goal.control", "work_order.review", "work_order.control", "work_order.dispatch", "work_order.reassign"].includes(type)) return;
   const p = payload as Record<string, unknown>;
   if (typeof p.workOrderId === "string" && d.get("workOrders", p.workOrderId)?.managed &&
     !(cmd.actor === "user" && !d.viaClient && ["work_order.cancel", "work_order.set_budget"].includes(type))) {
@@ -176,7 +176,7 @@ export const goalHandlers: H = {
     const revisionById = new Map(revisions.map(r => [r.workOrderId, r.revision]));
     const root = d.get("workOrders", revisions[0]!.workOrderId)?.managed;
     const ids = root?.members;
-    if (!root || root.goalId !== goalId || !ids || ids.length !== revisions.length || revisionById.size !== ids.length)
+    if (!root || root.supersededBy || root.goalId !== goalId || !ids || ids.length !== revisions.length || revisionById.size !== ids.length)
       reject("conflict", "必须确认目标的全部任务版本，请刷新");
     const changed = [];
     for (const workOrderId of ids) {
@@ -196,6 +196,43 @@ export const goalHandlers: H = {
     }
     if (!changed.length) reject("conflict", "没有可执行该操作的任务");
     d.result = { goalId, changed };
+  },
+
+  "work_order.reassign"(d, cmd) {
+    const { workOrderId, revision, item } = cmd.body.payload;
+    const { wo, m } = active(d, workOrderId, revision, true);
+    if (!m.paused || !m.members?.includes(wo.id) || m.supersededBy) reject("conflict", "请先暂停当前任务并等待停止");
+    requireSettled(d, wo);
+    if (wo.dotId === item.dotId) reject("bad_request", "同一负责人请使用修订");
+    const dot = must(d, "dots", item.dotId, "Dot");
+    requireRole(d, dot, "specialist");
+    const problem = accessProblem(d, dot.id, item.scope);
+    if (problem || dot.status === "paused") reject("forbidden", problem ?? "新负责人已暂停");
+    const id = d.newId("workOrder");
+    const replace = (prior: string) => prior === wo.id ? id : prior;
+    const members = m.members.map(replace);
+    for (const sibling of m.members) {
+      if (sibling === wo.id) continue;
+      const other = must(d, "workOrders", sibling, "关联任务单");
+      const prev = other.managed;
+      if (!prev || prev.goalId !== m.goalId || prev.supersededBy) reject("conflict", "目标的交付项已变化");
+      const affected = prev.dependsOn.includes(wo.id);
+      if (affected && prev.agentId) reject("conflict", "依赖方已经开始执行，请先核对范围");
+      d.update("workOrders", sibling, { updatedAt: d.now, managed: { ...prev, members,
+        revision: affected ? prev.revision + 1 : prev.revision, dependsOn: prev.dependsOn.map(replace) } });
+    }
+    d.update("workOrders", wo.id, { status: "canceled", canceledBy: "user", closedAt: d.now, updatedAt: d.now,
+      managed: { ...m, supersededBy: id }, result: "用户改派，原单已停止" });
+    // Never copy old messages, role memory, reports, budget, evidence or drafts across owners.
+    d.put("workOrders", newWorkOrderRecord({
+      id, dotId: dot.id, title: checkTitle(item.title, "任务单"), description: item.description,
+      status: "working", plan: [], origin: "user", createdAt: d.now, updatedAt: d.now,
+      managed: { goalId: m.goalId, goalTitle: m.goalTitle, members, replaces: wo.id, revision: 1,
+        paused: false, history: [], scope: item.scope, criteria: criteriaFor(item.criteria, 1), dependsOn: m.dependsOn },
+      acceptanceCriteria: item.criteria.join("\n"), executionPolicy: newExecutionPolicy(d, dot.id),
+      budget: { costUsd: item.budgetUsd ?? null, warned: false, reached: false },
+    }));
+    d.result = { goalId: m.goalId, workOrderId: id };
   },
 
   "work_order.review"(d, cmd) {
