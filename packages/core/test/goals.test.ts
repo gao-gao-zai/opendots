@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { expect, it } from "vitest";
 import { CommandBody, goalSummary } from "@opendots/contracts";
-import { boot, endTurn, report, setup } from "./regress/helpers.ts";
+import { boot, endTurn, report, setup, MODEL } from "./regress/helpers.ts";
 import { managedAgentProblem } from "../src/index.ts";
 
 function fixture() {
@@ -82,7 +82,40 @@ it("does not accept an unreported execution", () => {
   const agentId = s.get("workOrders", id).managed!.agentId!;
   boot(s, agentId);
   endTurn(s, agentId);
+  expect(s.pending("agent.followup_report")).toHaveLength(0);
   expect(s.try("user", review(id))).toMatchObject({ ok: false });
+});
+
+it("never opens a new paid turn after the account resets", () => {
+  const { s, project, open } = fixture();
+  const id = open(project)[0]!;
+  s.run("user", dispatch(id));
+  const agentId = s.get("workOrders", id).managed!.agentId!;
+  boot(s, agentId);
+  s.ingest(agentId, { type: "limit.reached", resetsAt: "2026-01-01T05:00:00.000Z", message: "limit" });
+  endTurn(s, agentId, "failed", { kind: "usage_limit", message: "usage limit" });
+  expect(s.get("agents", agentId)).toMatchObject({ status: "idle", limited: null, pendingIntent: null });
+  expect(s.try("user", review(id))).toMatchObject({ ok: false });
+});
+
+it("replaces only paused work with a fresh order and moves dependency edges without handing off private records", () => {
+  const { s, item, open } = fixture();
+  const [id, downstream] = open({ ...item, description: "旧单私密材料", budgetUsd: 2 }, { ...item, dependsOn: [0] }) as [string,string];
+  const { dotId } = s.run("user", { type: "dot.create", payload: { name: "新负责人", model: MODEL } }).result as { dotId: string };
+  const replace = (revision: number) => CommandBody.parse({ type: "work_order.reassign",
+    payload: { revision, workOrderId: id, item: { ...item, dotId } } });
+  expect(s.try("user", replace(1))).toMatchObject({ ok: false });
+  s.run("user", control(id, 1, "pause"));
+  const { workOrderId } = s.run("user", replace(2)).result as { workOrderId: string };
+  const next = s.get("workOrders", workOrderId);
+  expect(next).toMatchObject({ dotId, budget: { costUsd: null }, managed: { replaces: id, history: [] } });
+  expect(JSON.stringify(next)).not.toContain("旧单私密材料");
+  expect(s.get("workOrders", id)).toMatchObject({ status: "canceled", managed: { supersededBy: workOrderId } });
+  expect(s.get("workOrders", downstream).managed).toMatchObject({ revision: 2, dependsOn: [workOrderId] });
+  expect(s.try("user", review(downstream, 2))).toMatchObject({ ok: false });
+  s.run("user", review(workOrderId));
+  s.run("user", review(downstream, 2));
+  expect(goalSummary(s.state.find("workOrders", {}))).toMatchObject({ status: "completed", total: 2, completed: 2 });
 });
 
 it.each(["failed", "passed"] as const)("binds the verdict to the latest platform run (%s)", status => {

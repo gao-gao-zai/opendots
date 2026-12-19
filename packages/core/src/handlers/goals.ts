@@ -20,8 +20,13 @@ function accessProblem(d: StateView, dotId: string, scope: GoalScope): string | 
   const dot = d.get("dots", dotId);
   if (!dot || dot.archivedAt || dot.role === "chief") return "需要可用的专业 Dot";
   if (scope.kind === "project") {
-    if (!dot.projectIds.includes(scope.projectId) || !d.get("projects", scope.projectId)) return "这个项目没有授权给负责人";
-    if (scope.workspaceId && d.get("workspaces", scope.workspaceId)?.projectId !== scope.projectId) return "工作区与项目不一致";
+    const project = d.get("projects", scope.projectId);
+    if (!dot.projectIds.includes(scope.projectId) || !project) return "这个项目没有授权给负责人";
+    if (scope.workspaceId) {
+      const ws = d.get("workspaces", scope.workspaceId);
+      if (ws?.projectId !== scope.projectId || ws.machineId !== project.machineId || ws.kind === "merge_temp" ||
+          ws.workOrderId || ws.status !== "ready") return "需要本项目和执行机下未绑定其他任务的可用工作区";
+    }
   }
   if (scope.kind === "host" && (!dot.allowHostAgents || (scope.machineId !== null &&
     (!dot.hostMachineIds.includes(scope.machineId) || !d.get("machines", scope.machineId))))) return "负责人无权操作这台机器";
@@ -67,6 +72,18 @@ export function guardManagedCommand(d: Draft, cmd: Command): void {
   const { type, payload } = cmd.body;
   if (["goal.create", "goal.control", "work_order.review", "work_order.control", "work_order.dispatch", "work_order.reassign"].includes(type)) return;
   const p = payload as Record<string, unknown>;
+  if (cmd.body.type === "branch.merge") {
+    const source = cmd.body.payload;
+    for (const ws of d.find("workspaces", { projectId: source.projectId })) {
+      if (ws.branch !== source.sourceBranch || ws.status === "removed") continue;
+      for (const agent of d.find("agents", { workspaceId: ws.id })) {
+        if (agent.preset === "read_only" || !agent.workOrderId) continue;
+        const owner = d.get("workOrders", agent.workOrderId);
+        if (owner?.managed && owner.status !== "completed")
+          reject("forbidden", "分支包含未通过验收的受管任务，不能从普通任务合并");
+      }
+    }
+  }
   if (typeof p.workOrderId === "string" && d.get("workOrders", p.workOrderId)?.managed &&
     !(cmd.actor === "user" && !d.viaClient && ["work_order.cancel", "work_order.set_budget"].includes(type))) {
     if (cmd.actor !== "runtime" || ["agent.spawn", "branch.merge", "workflow.propose"].includes(type))
@@ -291,6 +308,7 @@ export const goalHandlers: H = {
     ready(d, wo, m);
     requireSettled(d, wo);
     if (m.agentId || m.criteria.some(c => c.status !== "pending")) reject("conflict", "本版已派发或验收，请先修订");
+    if (wo.budget.reached) reject("limit_exceeded", "本单预算已用完，请先核对费用");
     if (m.scope.kind === "materials") reject("forbidden", "资料任务不能启动设备执行器");
     if (m.scope.kind === "host" && p.preset !== "read_only") reject("forbidden", "受管电脑任务只允许只读");
     if (m.scope.kind === "project" && !m.scope.workspaceId) reject("bad_request", "请在创建任务时固定工作区");

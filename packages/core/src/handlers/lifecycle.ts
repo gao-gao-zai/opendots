@@ -396,6 +396,10 @@ export function advanceFinishing(d: Draft, agentId: string): void {
           save({ step: 5, followupSkippedReason: PLATFORM_PAUSE_FOLLOWUP_SKIPPED });
           break;
         }
+        if (a.workOrderId && d.get("workOrders", a.workOrderId)?.managed) {
+          save({ step: 5, followupSkippedReason: "本版只批准一次派发，未收到报告，请核对后手动修订" });
+          break;
+        }
         if (a.workflowId && !report) {
           save({ step: 5, followupSkippedReason: "工作流未获额外报告追问的付费操作授权，已受阻，请先核实结果" });
           break;
@@ -580,6 +584,11 @@ function enterLimited(d: Draft, agentId: string): void {
   const resumeAt = cands.length > 0 ? cands[cands.length - 1]! : null;
   if (resumeAt && (!acc.limitedUntil || acc.limitedUntil < resumeAt)) {
     d.put("accounts", { ...acc, limitedUntil: resumeAt, updatedAt: d.now });
+  }
+  if (a.workOrderId && d.get("workOrders", a.workOrderId)?.managed) {
+    setAgent(d, a.id, { status: "idle", finishing: null, limited: null, pendingIntent: null });
+    deliverToAgentDot(d, a, "agent_limited", "platform", "执行额度不足，未自动续跑。请先核对已有结果与费用，再修订并重新确认。");
+    return;
   }
   setAgent(d, a.id, { status: "limited", finishing: null, limited: { sinceSequence: d.lastSequence() + 1, resumeAt } });
   const when = resumeAt ? `平台会在 ${resumeAt} 自动续跑。` : "取不到恢复时间，不会自动续跑，需要时用 agent_send 手动续跑。";
