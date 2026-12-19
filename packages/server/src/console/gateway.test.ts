@@ -30,7 +30,7 @@ async function setup() {
       body: CommandBody.parse({ type: "dot.create", payload: { name, allowHostAgents: true, model: { provider: "fake", modelId: "fake" } } }) });
     expect(result.status).toBe("accepted");
   }
-  const target = access.info(origin).targets[0]!.id;
+  const target = access.info(origin).targets.find(t => t.label.startsWith("项目助手") && t.label.includes("资料整理"))!.id;
   const action = { op: "create", target, title: "检查", description: "列出结果", budget: 1, criteria: ["说明依据"] };
   async function pair(permissions: ConsolePermission[] = [], t = target) {
     const label = "手机";
@@ -83,7 +83,7 @@ describe("独立的私网控制台", () => {
       const other = await pair(["control"]);
       const id = randomUUID();
       const submit = (body: object, token = d.cookie) => post("/act", body, token);
-      for (const target of ["other", access.info(origin).targets[1]!.id])
+      for (const target of ["other", access.info(origin).targets.find(t => t.id !== action.target)!.id])
         expect((await submit({ id: randomUUID(), action: { ...action, target } })).status).toBe(403);
       expect((await submit({ id: randomUUID(), action: { ...action, budget: 5 } })).status).toBe(403);
       await Promise.all([submit({ id, action }), submit({ id, action })]);
@@ -118,7 +118,7 @@ describe("独立的私网控制台", () => {
     } finally { time.mockRestore(); close(); }
   });
   it("只读申请须由主控独立核验，验证后只能派发一次，撤销作废旧验证", async () => {
-    const { access, bus, post, pair, action, close } = await setup();
+    const { access, store, bus, post, pair, action, close } = await setup();
     try {
       const target = access.info(origin).targets.find(t => t.label.includes("电脑只读"))!.id;
       const d = await pair(["create", "request"], target);
@@ -132,8 +132,11 @@ describe("独立的私网控制台", () => {
       await expect(access.verify(id, "test", () => true)).rejects.toThrow();
       await send(req);
       const pass = approval();
+      const dotId = store.get("workOrders", first.order)!.dotId;
+      let issued = "";
       const guard = vi.spyOn(bus, "submitGuarded").mockImplementationOnce(async (cmd, valid) => {
         expect(valid?.()).toBe(true);
+        issued = cmd.commandId;
         expect(cmd.body).toMatchObject({ type: "work_order.dispatch", payload: { workOrderId: first.order, preset: "read_only" } });
         return { status: "accepted", sequence: 1, commandId: cmd.commandId, duplicate: false, result: null };
       });
@@ -141,9 +144,12 @@ describe("独立的私网控制台", () => {
       await expect(access.verify(pass, "test", () => true)).rejects.toThrow();
       expect(guard).toHaveBeenCalledTimes(1);
       guard.mockRestore();
+      expect(access.permitCurrent(issued, dotId)).toBe(true);
+      expect(access.permitCurrent(issued, "another")).toBe(false);
       await send(req);
       const revoked = approval();
       access.revoke(d.id);
+      expect(access.permitCurrent(issued, dotId)).toBe(false);
       await expect(access.verify(revoked, "test", () => true)).rejects.toThrow();
     } finally { close(); }
   });

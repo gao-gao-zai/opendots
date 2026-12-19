@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+import { workOrderCost } from "@opendots/core";
 import { randomBytes, randomUUID } from "node:crypto";
 import { z } from "zod";
 import { WORK_ORDER_TERMINAL, type CommandBody, type ConsoleAdmin, type ConsoleAudit, type ConsoleInfo,
@@ -76,6 +77,14 @@ export class Access {
       this.finish(a.command, { state: "rejected" });
       this.audit(a.device, "request", "验证过期或权限变更", a.command);
     }
+  }
+  /** 未启动的派发必须再次确认原设备和可操作的 Dot。关闭或重启即作废。 */
+  permitCurrent(commandId: string, dotId: string): boolean {
+    const match = /^cmd:console:([a-f0-9-]{36}):([a-f0-9-]{36})$/.exec(commandId);
+    if (!match || !this.live()) return false;
+    const device = [...this.devices.values()].find(d => d.id === match[1]);
+    return !!device && this.live(device) && device.permissions.includes("request") &&
+      this.targets(device).some(t => t.dotId === dotId && t.scope.kind !== "materials");
   }
   private targets(d?: Device) {
     const list = resources(this.deps.store, this.deps.clock.now());
@@ -173,7 +182,7 @@ export class Access {
         "SELECT label FROM console_audit WHERE operation='create' AND target=? AND outcome='accepted' ORDER BY seq DESC LIMIT 1", w.id);
       return [{
         id: w.id, title: redact(w.title), target: t.id, revision: m.revision, status: w.status, paused: m.paused,
-        closed: WORK_ORDER_TERMINAL.includes(w.status), budget: w.budget.costUsd, source: source?.label ?? "主控或其他入口",
+        closed: WORK_ORDER_TERMINAL.includes(w.status), spent: workOrderCost(store, w.id), budget: w.budget.costUsd, source: source?.label ?? "主控或其他入口",
         agent: agent && agent.workOrderId === w.id && agent.dotId === w.dotId ? agent.status : null,
         criteria: m.criteria.map(c => ({ title: redact(c.title), status: c.status, evidence: c.evidence && redact(c.evidence).slice(0, 500) })),
       }];
@@ -208,7 +217,7 @@ export class Access {
       const permission = action.op === "request" || action.op === "revise" ? action.op : "control";
       if (!d.permissions.includes(permission)) deny();
       if (action.op !== "pause" && action.op !== "cancel" &&
-        (!target.ready || !order.budget.costUsd || order.budget.reached || order.budget.costUsd > d.maxUsd)) deny("机器未就绪或预算不符");
+        (!target.ready || !order.budget.costUsd || order.budget.reached || workOrderCost(this.deps.store, order.id) >= order.budget.costUsd || order.budget.costUsd > d.maxUsd)) deny("机器未就绪或预算不符");
       if (action.op === "request") {
         if (!t.runtimes.some(r => r.id === action.runtime) || order.managed.paused || order.managed.agentId) deny();
         body = { type: "work_order.dispatch", payload: { ...address, runtimeId: action.runtime, preset: "read_only" } };
@@ -219,8 +228,13 @@ export class Access {
         body = { type: "work_order.control", payload: { ...address, action: "revise", description: action.description, criteria: action.criteria } };
       } else body = { type: "work_order.control", payload: { ...address, action: action.op } };
     }
-    const stamp = fingerprint([target.id, order, body.type === "work_order.dispatch" && this.deps.store.get("agentRuntimes", body.payload.runtimeId),
-      this.deps.store.get("dots", target.dotId)?.contextGeneration]);
+    // 内置执行器可能没有独立记录。仍绑定模型设置和密钥变化，不沿用旧批准。
+    const execution = body.type === "work_order.dispatch" && [
+      this.deps.store.get("agentRuntimes", body.payload.runtimeId),
+      this.deps.store.settings().codex,
+      this.deps.db.get("SELECT MAX(sequence) AS generation FROM events WHERE event_type IN ('secret.updated','vault.updated')"),
+    ];
+    const stamp = fingerprint([target.id, order, execution, this.deps.store.get("dots", target.dotId)?.contextGeneration]);
     return { target, body, stamp, order };
   }
   private finish(command: string, result: Result) {
@@ -240,7 +254,10 @@ export class Access {
     const digest = fingerprint(action);
     const previous = this.receipts.get(command);
     if (previous) {
-      if (previous.digest !== digest) deny("命令编号已用于其他操作");
+      if (previous.digest !== digest) {
+        this.audit(d, action.op, "同编号参数不一致", command);
+        deny("命令编号已用于其他操作");
+      }
       return previous.result;
     }
     if (this.receipts.size >= 5000) deny("请在主控重启入口");
