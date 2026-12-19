@@ -51,6 +51,7 @@ import { ODJOB_SOURCE } from "../../packages/server/src/process/odjob-source.ts"
 import { ODSANDBOX_SOURCE, ODSANDBOX_VERSION } from "../../packages/server/src/builtin/windows-native-source.ts";
 import { VERSION } from "../../packages/server/src/version.ts";
 import { extractStripTop, makeTarGz, makeZip } from "./lib/archive.ts";
+import { checkedSourceArchive } from "./lib/source-archive.ts";
 import { assemblyRefs, buildTrayWithScript, compileCs, trayCommit, writeOdjobSource, writeWindowsSandboxSource } from "./lib/csharp.ts";
 import { requireToolchainEnv, run, toolchainEnvFromEnv, toolchainEnvProblem } from "./lib/exec.ts";
 import { innoSetupPlan, runIsccNative, runIsccWine, writeInstallManifest } from "./lib/inno.ts";
@@ -249,6 +250,12 @@ async function main(argv: string[]): Promise<number> {
   const commit = await git(["rev-parse", "HEAD"]);
   const commitTime = Number(await git(["log", "-1", "--format=%ct", "HEAD"]));
   log(`版本 ${VERSION}，commit ${commit}${dirty ? "（工作区有改动）" : ""}`);
+  const sourceArchive = `opendots-${VERSION}-source.tar.gz`;
+  const sourceDir = join(STAGE, "source");
+  await cleanStage(sourceDir);
+  await mkdir(sourceDir, { recursive: true });
+  const entries = await checkedSourceArchive(REPO, commit, VERSION, sourceDir);
+  log(`  源码包 ${sourceArchive} 检查通过，${entries} 个条目`);
   if (!opts.skipInstall) {
     // Windows 上 pnpm 是 .cmd，node 不让不带 shell 起：build-windows.ps1 自己先装好，再带 --skip-install 调这里
     if (process.platform === "win32") throw new UsageError("Windows 上先跑 pnpm install --frozen-lockfile，再带 --skip-install");
@@ -333,13 +340,6 @@ async function main(argv: string[]): Promise<number> {
     problem(opts, `缺许可证原文的网页依赖：${webMissing.map((w) => `${w.name}@${w.version}`).join("、")}（vite 没给出原文；放进 scripts/package/licenses/<包名>@<版本>.txt）`);
   }
 
-  // 对应源码包（9.3）：git archive HEAD
-  const sourceArchive = `opendots-${VERSION}-source.tar.gz`;
-  const sourceDir = join(STAGE, "source");
-  await cleanStage(sourceDir);
-  await mkdir(sourceDir, { recursive: true });
-  await run("git", ["-C", REPO, "archive", "--format=tar.gz", `--prefix=opendots-${VERSION}-source/`, "-o", join(sourceDir, sourceArchive), "HEAD"]);
-  log(`  源码包 ${sourceArchive}：${(await stat(join(sourceDir, sourceArchive))).size} 字节`);
 
   const ctx: BuildContext = {
     opts,

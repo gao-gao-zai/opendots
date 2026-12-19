@@ -9,3 +9,7 @@
 # cmd.exe 要 CRLF：只有 LF 的批处理里 goto、call :标签会找错位置。仓库里现在没有这类文件，先标上。
 *.cmd text eol=crlf
 *.bat text eol=crlf
+
+# 仅保留在开发库。git archive 供独立源码包、便携包和安装器共同使用。
+/docs/交接-2026-11-22.md export-ignore
+/spikes/**/logs export-ignore

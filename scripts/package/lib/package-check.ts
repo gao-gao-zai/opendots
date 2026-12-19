@@ -186,11 +186,30 @@ export function runnerForeignSources(manifest: BundleManifest, repoSlash: string
   return manifest.sources.filter((s): s is string => s !== null && !s.startsWith(`${repoSlash}/packages/claude-runner/src/`));
 }
 
+/** 只检查源码包，测试所用的已脱敏 JSONL/NDJSON 夹具与原始探针日志分开处理。 */
+export function sourcePathProblem(path: string): string | null {
+  if (path === "") return null;
+  const parts = path.normalize("NFC").toLowerCase().replace(/\/$/, "").split("/");
+  if (parts.some((p) => !p || /[. ]$/.test(p) || /[\\:\p{Cc}]/u.test(p))) return "不安全的路径";
+  if (parts.some((p) => /^(?:\.git|\.ssh|\.aws|\.gnupg|\.opendots|\.codex|\.claude|node_modules|logs|release|coverage)$/.test(p))) return "本地目录或原始日志";
+  const file = parts.at(-1)!;
+  if (/^交接-\d{4}-\d{2}-\d{2}.*\.md$/.test(file)) return "私有交接文档";
+  if (/^(?:\.env(?:\..*)?|\.build-test\.json|\.npmrc|\.netrc|_netrc|\.git-credentials|id_(?:rsa|ed25519|ecdsa|dsa)(?:\..*)?|credentials\.json|auth\.json)$/.test(file)) return "本地配置或凭据";
+  if (/\.(?:pem|p12|pfx|key|jks|kdbx|bundle|db|sqlite3?|log|strace|thread|bak|dump)(?:-(?:wal|shm|journal))?$/.test(file)) return "密钥、数据库、日志或备份";
+  return null;
+}
+
 /** 源码包（tar -tzf 的列表）：都在 opendots-<版本>-source/ 下，带构建要的文件（9.3：源码、锁文件、构建脚本、托盘源码）。 */
 export function checkSourceArchiveList(names: readonly string[], version: string): string[] {
   const top = `opendots-${version}-source/`;
   const out: string[] = [];
-  for (const n of names) if (!n.startsWith(top)) out.push(`源码包里有不在 ${top} 下的条目：${n}`);
+  for (const n of names) {
+    if (!n.startsWith(top)) out.push(`源码包里有不在 ${top} 下的条目：${JSON.stringify(n)}`);
+    else {
+      const problem = sourcePathProblem(n.slice(top.length));
+      if (problem) out.push(`源码包包含${problem}：${JSON.stringify(n)}`);
+    }
+  }
   for (const f of ["LICENSE", "package.json", "pnpm-lock.yaml", "scripts/package/build.ts", "scripts/package/node.json", "native/windows/tray/build.sh", "packages/server/src/version.ts", "packages/server/src/builtin/windows-native-source.ts"]) {
     if (!names.includes(`${top}${f}`)) out.push(`源码包里没有 ${f}`);
   }
