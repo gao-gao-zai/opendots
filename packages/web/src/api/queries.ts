@@ -176,7 +176,7 @@ export function useWorkOrders(filter: WorkOrderListFilter, enabled = true) {
   const { api } = useServices();
   return useQuery({
     queryKey: qk.workOrders(filter),
-    queryFn: () => api.get<ListPage<WorkOrder>>("/work-orders", filter),
+    queryFn: () => api.get<ListPage<WorkOrder>>("/work-orders", { ...filter, managed: 1 }),
     enabled,
   });
 }
@@ -187,7 +187,7 @@ export function useWorkOrder(workOrderId: string | null) {
   return useQuery({
     queryKey: qk.workOrder(workOrderId ?? ""),
     queryFn: async () => {
-      const w = await api.get<Partial<WorkOrderDetail> & WorkOrder>(`/work-orders/${enc(workOrderId ?? "")}`);
+      const w = await api.get<Partial<WorkOrderDetail> & WorkOrder>(`/work-orders/${enc(workOrderId ?? "")}`, { managed: 1 });
       return { ...w, agents: w.agents ?? [], infoTasks: w.infoTasks ?? [], dotMails: w.dotMails ?? [] } satisfies WorkOrderDetail;
     },
     enabled: !!workOrderId,

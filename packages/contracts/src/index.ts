@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 export * from "./enums.ts";
+export * from "./responsibility.ts";
 export * from "./goals.ts";
 export * from "./builtin-suggestion.ts";
 export * from "./ids.ts";

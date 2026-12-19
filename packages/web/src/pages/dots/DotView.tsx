@@ -30,6 +30,7 @@ import { SpendCard } from "./SpendCard.tsx";
 import { pauseBanner } from "./pauseBanner.ts";
 import { isCostPause, overCapForPause } from "./spend.ts";
 import { AgentPanel } from "../agents/AgentPanel.tsx";
+import { GoalButton } from "../work-orders/GoalButton.tsx";
 import { WorkOrderPanel } from "../work-orders/WorkOrderPanel.tsx";
 import { entityClickHandler } from "./drawer/entityLinks.ts";
 import { friendlyTime } from "./time.ts";
@@ -227,6 +228,7 @@ function DotScreen({ dot: d, sessions, sessionId }: { dot: Dot; sessions: DotSes
       }
       actions={
         <>
+          {(!viewingId || isCurrent) && <GoalButton owner={chief ? "" : d.id} />}
           <Button
             viewOnly
             icon="panelRight"

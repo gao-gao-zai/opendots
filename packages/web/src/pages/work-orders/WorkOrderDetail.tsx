@@ -4,6 +4,7 @@
 // 内容：概况（办理、来源、截止、时间、原单、停滞）、描述、验收标准、计划（每步的依赖和负责的 Agent）、结果、待决策问题、引用、
 // 原样转交的报告（展开看全文）、名下的 Agent、花费和预算（m5-spec 6.7，可以设预算）、信息搜集任务、相关的 Dot 消息。
 import { useState } from "react";
+import { ManagedPanel } from "./ManagedPanel.tsx";
 import { WorkOrderWorkflows } from "./WorkflowPanel.tsx";
 import type { ForwardedReportRef, WorkOrderDetail as Detail } from "@opendots/contracts";
 import { useTurnReport, useWorkOrder } from "../../api/queries.ts";
@@ -132,8 +133,9 @@ function DetailBody({ wo }: { wo: Detail }) {
   ].filter((x): x is string => !!x);
   return (
     <div className="wo-detail">
+      {wo.managed ? <ManagedPanel key={wo.managed.revision} wo={wo} m={wo.managed} /> : <p className="muted">受管范围与逐项验收 · 旧版未记录</p>}
       <Summary wo={wo} />
-      <WorkOrderWorkflows workOrder={wo} />
+      {!wo.managed && <WorkOrderWorkflows workOrder={wo} />}
       {wo.status === "input_required" && wo.inputRequired && <div className="notice">需要补充：{wo.inputRequired}</div>}
       {wo.blockedReason && wo.status === "working" && <div className="notice">受阻：{wo.blockedReason}</div>}
       {wo.rejectReason && <div className="notice danger">拒绝的理由：{wo.rejectReason}</div>}
@@ -141,7 +143,7 @@ function DetailBody({ wo }: { wo: Detail }) {
       <Section title="描述">
         <div className="wo-prose msg-text">{wo.description || <span className="muted">（没写）</span>}</div>
       </Section>
-      {wo.acceptanceCriteria && (
+      {!wo.managed && wo.acceptanceCriteria && (
         <Section title="验收标准">
           <div className="wo-prose msg-text">{wo.acceptanceCriteria}</div>
         </Section>

@@ -1,0 +1,152 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+import { useEffect, useRef, useState } from "react";
+import { GoalScope } from "@opendots/contracts";
+import { useCommand } from "../../api/commands.ts";
+import { qk } from "../../api/keys.ts";
+import { useMachines } from "../../api/machines.ts";
+import { useDots, useProjects, useWorkspaces } from "../../api/queries.ts";
+import { useRuntimes } from "../../api/runtimes.ts";
+import { Button } from "../../components/Button.tsx";
+import { ConfirmDialog } from "../../components/Dialog.tsx";
+import { FormRows, PickRow, SelectRow, TextAreaRow, TextRow } from "../../components/fields.tsx";
+import { ErrorBox, Loading } from "../../components/ui.tsx";
+import { links, navigate } from "../../lib/router.ts";
+import { blankItem, candidateProblem, executors, goalPreview, machineLabel, recommend, scopeLabel, type Directory, type ItemDraft } from "./goalDraft.ts";
+import "./goals.css";
+
+export function useDirectory() {
+  const dots = useDots();
+  const projects = useProjects();
+  const machines = useMachines();
+  const runtimes = useRuntimes();
+  const workspaces = useWorkspaces();
+  const queries = [dots, projects, machines, runtimes, workspaces];
+  return {
+    pending: queries.some((q) => q.isPending),
+    error: queries.find((q) => q.error)?.error,
+    dots: dots.data?.items ?? [],
+    projects: projects.data?.items ?? [],
+    machines: machines.data?.items ?? [],
+    runtimes: runtimes.data?.items ?? [],
+    workspaces: workspaces.data?.items ?? [],
+  };
+}
+
+function ItemFields({ item, earlier, d, change, owner }: {
+  item: ItemDraft; earlier: ItemDraft[]; d: Directory; change: (item: ItemDraft) => void; owner: string;
+}) {
+  const set = (patch: Partial<ItemDraft>) => change({ ...item, ...patch });
+  const s = item.scope;
+  const choice = s && recommend(d, s, { explicit: item.dotId, duty: item.duty });
+  const dot = choice?.dot;
+  const ready = s && (s.kind === "materials" || executors(d, s, "read_only").length > 0 ||
+    (dot?.permissionCeiling !== "read_only" && executors(d, s, "workspace_write").length > 0));
+  const duties = [...new Set(d.dots.flatMap((x) => x.responsibility?.defaultDuty || []))];
+  return (
+    <FormRows>
+      <SelectRow label="本次范围" hint="切换资源会清空本项草稿，避免夹带其他范围的资料。" ariaLabel="本次范围"
+        value={s ? JSON.stringify(s.kind === "project" ? { kind: s.kind, projectId: s.projectId } : s) : ""}
+        onChange={(v) => change(blankItem(owner, v ? GoalScope.parse(JSON.parse(v)) : null))}
+        options={[
+          { value: "", label: "选择项目、电脑或资料" },
+          ...d.projects.map((p) => ({ value: JSON.stringify({ kind: "project", projectId: p.id }), label: "项目 · " + p.name + " · " + machineLabel(d, p.machineId) + " · " + p.rootPath + " · " + p.id })),
+          { value: JSON.stringify({ kind: "host", machineId: null }), label: "电脑 · 本机" },
+          ...d.machines.map((m) => ({ value: JSON.stringify({ kind: "host", machineId: m.id }), label: "电脑 · " + machineLabel(d, m.id) })),
+          { value: JSON.stringify({ kind: "materials" }), label: "资料 · 仅本次提供的内容" },
+        ]} />
+      {s?.kind === "project" && (
+        <SelectRow label="固定工作区" ariaLabel="固定工作区" value={s.workspaceId ?? ""}
+          hint="派发前必须有固定工作区。切换工作区会清空本项草稿。"
+          onChange={(id) => change(blankItem(owner, { kind: "project", projectId: s.projectId, ...(id && { workspaceId: id }) }))}
+          options={[{ value: "", label: "先建单，不派发" }, ...d.workspaces.filter((w) => w.projectId === s.projectId && w.status === "ready")
+            .map((w) => ({ value: w.id, label: [w.branch, w.path, w.id].filter(Boolean).join(" · ") }))]} />
+      )}
+      {s && <>
+        {!!duties.length && <SelectRow label="默认职责" value={item.duty} onChange={(duty) => set({ duty })}
+          options={[{ value: "", label: "不指定" }, ...duties.map((v) => ({ value: v, label: v }))]} />}
+        <SelectRow label="调整负责人" ariaLabel="调整负责人" value={item.dotId} onChange={(dotId) => set({ dotId })}
+          options={[{ value: "", label: "按范围和职责推荐" }, ...d.dots.filter((x) => x.role === "specialist" && !x.archivedAt).map((x) => ({
+            value: x.id, label: [x.name, x.charter.split("\n")[0], x.id, candidateProblem(x, s, d)].filter(Boolean).join(" · "),
+          }))]} />
+        <div className="notice info goal-summary" aria-live="polite">
+          <strong>{dot?.name ?? "待选择"} · {choice?.reason}</strong>
+          <p>{scopeLabel(d, s)}</p>
+          {dot && <p>不接事项 · {dot.responsibility?.exclusions || "未注明"}。未授权合并、发布、删除或外发。</p>}
+          {dot && !ready && <p>目标机器暂不可用或缺少符合权限的执行器，只能先建单。</p>}
+        </div>
+        <TextRow label="交付项" hint="留空沿用目标标题" maxLength={160} value={item.title} onChange={(title) => set({ title })} />
+        <TextAreaRow label="具体要求与禁止事项" value={item.description} onChange={(description) => set({ description })} />
+        <TextAreaRow label="验收清单" hint="每行一条，最多 20 条，每条最多 1000 字。" value={item.criteria} onChange={(criteria) => set({ criteria })} />
+        {earlier.map((other, i) => <PickRow key={i} label={"等待第 " + (i + 1) + " 项验收 · " + other.title}
+          checked={item.dependsOn.includes(i)} onChange={(on) => set({ dependsOn: on ? [...item.dependsOn, i] : item.dependsOn.filter((n) => n !== i) })} />)}
+      </>}
+    </FormRows>
+  );
+}
+
+function GoalEditor({ owner, close }: { owner: string; close: () => void }) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const d = useDirectory();
+  const [title, setTitle] = useState("");
+  const [items, setItems] = useState([blankItem(owner)]);
+  const preview = goalPreview(d, title, items);
+  const [confirmation, setConfirmation] = useState<typeof preview>(null);
+  const create = useCommand((body: NonNullable<typeof preview>) => ({ method: "POST", path: "/goals", body }), {
+    invalidate: () => [qk.workOrders()],
+    onSuccess: (res) => {
+      const first = (res.result as { workOrderIds?: string[] } | null)?.workOrderIds?.[0];
+      close();
+      navigate(first ? links.workOrder(first) : links.workOrders());
+    },
+  });
+  useEffect(() => {
+    const el = dialog.current!;
+    el.showModal();
+    return () => el.close();
+  }, []);
+  const changed = JSON.stringify(preview) !== JSON.stringify(confirmation) || !!d.error;
+  return (
+    <dialog className="dialog goal-editor" ref={dialog} aria-label="新建目标" onCancel={(e) => { e.preventDefault(); if (!create.isPending) close(); }}>
+      <h2>新建目标</h2>
+      <p className="muted">预览不派发任务。标题由各项共用，私有内容只填在对应的交付项。</p>
+      {d.pending ? <Loading /> : d.error ? <ErrorBox error={d.error} /> : <>
+        <FormRows><TextRow label="目标标题" maxLength={160} value={title} onChange={setTitle} /></FormRows>
+        {items.map((item, i) => <section key={i}>
+          <h2>交付项 {i + 1}</h2>
+          <ItemFields item={item} earlier={items.slice(0, i)} d={d} owner={owner} change={(v) => setItems(items.map((x, j) => j === i ? v : x))} />
+        </section>)}
+        <div className="goal-actions">
+          <Button viewOnly disabled={items.length >= 16} onClick={() => setItems([...items, blankItem(owner)])}>添加交付项</Button>
+          {items.length > 1 && <Button viewOnly onClick={() => setItems(items.slice(0, -1))}>移除最后一项</Button>}
+        </div>
+        {!preview && <p className="muted">请填写目标标题、范围、负责人、具体要求（最多 12000 字）和验收清单。</p>}
+      </>}
+      <div className="dialog-actions">
+        <Button viewOnly onClick={close}>取消</Button>
+        <Button viewOnly variant="primary" disabled={!preview || !!d.error} onClick={() => { create.reset(); setConfirmation(preview); }}>核对目标</Button>
+      </div>
+      <ConfirmDialog open={!!confirmation} title={confirmation?.title} confirmLabel="确认创建任务单" confirmVariant="primary"
+        confirmDisabled={changed} pending={create.isPending} error={create.error}
+        onCancel={() => { if (!create.isPending) setConfirmation(null); }}
+        onConfirm={() => { if (!changed && confirmation && !create.isPending) create.mutate(confirmation); }}>
+        <p>只登记任务单。派发前需单独确认执行器和权限，费用暂未知，沿用 Dot 与平台预算。</p>
+        {confirmation?.items.map((x, i) => <section key={i} className="goal-summary">
+          <strong>{i + 1}. {x.title} · {d.dots.find((o) => o.id === x.dotId)?.name} · {x.dotId}</strong>
+          <p>{scopeLabel(d, x.scope)}</p>
+          <p className="msg-text">{x.description}</p>
+          <ul>{x.criteria.map((c, j) => <li key={j}>{c}</li>)}</ul>
+          {!!x.dependsOn?.length && <p>等待第 {x.dependsOn.map((n) => n + 1).join("、")} 项</p>}
+        </section>)}
+        {changed && <p role="alert">候选或范围已变化，请返回重新核对。</p>}
+      </ConfirmDialog>
+    </dialog>
+  );
+}
+
+export function GoalButton({ owner = "" }: { owner?: string }) {
+  const [open, setOpen] = useState(false);
+  return <>
+    <Button viewOnly onClick={() => setOpen(true)}>新建目标</Button>
+    {open && <GoalEditor owner={owner} close={() => setOpen(false)} />}
+  </>;
+}
