@@ -4,4 +4,4 @@
 // 这个文件不引用任何别的模块：控制通道的 control/early.ts 是 main.ts 第一个 import 的，它只引用这里（第 4.5 节）。
 // app.ts 照旧导出 VERSION（从这里再导出）。
 
-export const VERSION = "0.1.0";
+export const VERSION = "0.1.0-rc.1";
