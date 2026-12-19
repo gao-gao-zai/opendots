@@ -63,7 +63,7 @@ export async function createPolicy(config: ToolHostConfig): Promise<FilePolicy> 
   const aliases = async (paths: string[]) => [...new Set((await Promise.all(paths.map(async (path) => [resolve(path), await canonicalPath(path)]))).flat())];
   return {
     config,
-    roots: await Promise.all([canonicalPath(config.root), canonicalPath(config.tmpDir)]),
+    roots: await Promise.all([canonicalPath(config.root), canonicalPath(config.tmpDir), ...(config.hostWorkRoot ? [canonicalPath(config.outputDir)] : [])]),
     denyRead: await aliases(config.denyRead),
     denyWrite: await aliases(config.denyWrite),
   };
@@ -81,6 +81,9 @@ export async function checkPath(input: string, policy: FilePolicy, writing = fal
     if (policy.config.preset === "read_only") throw new ToolError("permission_denied", "只读档位不能写文件");
     if (candidates.some((candidate) => policy.denyWrite.some((deny) => contains(deny, candidate)))) {
       throw new ToolError("permission_denied", "此路径不允许写入");
+    }
+    if (policy.config.hostWorkRoot && contains(policy.config.hostWorkRoot, path) && !policy.roots.some((root) => contains(root, path))) {
+      throw new ToolError("permission_denied", "此路径不属于本次电脑任务工作环境");
     }
     if (policy.config.preset !== "full_access" && !policy.roots.some((root) => contains(root, path))) {
       throw new ToolError("permission_denied", "写入路径不在工作区或私有临时目录内");

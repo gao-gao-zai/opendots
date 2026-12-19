@@ -15,6 +15,7 @@ import {
   RUNTIME_SELECT_MIN_TOOLSET,
   WORK_ORDER_TERMINAL,
   accountIdFor,
+  builtinHostTaskProblem,
   downgradeLevel,
   effectiveNetwork,
   enforcement,
@@ -307,7 +308,7 @@ export function runtimeForMachine(d: Draft, rt: AgentRuntime, machineId: string 
     if (rt.machineId) reject("bad_request", `「${rt.name}」在服务器 ${machineLabel(d, rt.machineId)} 上，只能派到那台服务器上的项目`);
     return rt;
   }
-  if (rt.machineId === machineId && rt.kind !== "antigravity") return rt;
+  if (rt.machineId === machineId && rt.kind !== "antigravity" && rt.kind !== "builtin") return rt;
   const label = machineLabel(d, machineId);
   let kind: RemoteRuntimeKind | null = null;
   if (!explicit) kind = rt.kind === "claude" ? "claude" : "codex";
@@ -400,7 +401,13 @@ export function staleSpawnReason(d: Draft, a: Agent): string | null {
   if (noSandbox) return noSandbox;
   const dot = a.dotId ? d.get("dots", a.dotId) : null;
   if (a.executionKind === "host") {
-    if (!hostLevelSupported(rt.status.capabilities ?? fallbackCapabilities(rt.kind), a.preset)) return `「${rt.name}」尚不支持这个档位的电脑任务`;
+    if (rt.kind === "builtin") {
+      if (a.machineId !== null) return "内置轻量助手的电脑任务只支持本机";
+      const problem = builtinHostTaskProblem(rt, a.preset, a.network);
+      if (problem) return problem;
+    } else if (!hostLevelSupported(rt.status.capabilities ?? fallbackCapabilities(rt.kind), a.preset)) {
+      return `「${rt.name}」尚不支持这个档位的电脑任务`;
+    }
     if (dot && !dot.allowHostAgents) return `「${oneLine(dot.name, 60)}」已经关闭电脑任务权限`;
     if (a.machineId && !d.get("machines", a.machineId)) return `服务器 ${a.machineId} 已经删了`;
     if (dot && a.machineId && !(dot.hostMachineIds ?? []).includes(a.machineId)) return `「${oneLine(dot.name, 60)}」已经不能在服务器 ${machineLabel(d, a.machineId)} 上派电脑任务`;
@@ -644,8 +651,13 @@ export function holdNoSandboxSpawns(d: Draft): void {
   }
 }
 
-function requireHostPlan(plan: SpawnPlan): void {
+function requireHostPlan(plan: SpawnPlan, requested: AgentPreset, network: boolean): void {
   if (plan.rt.kind === "antigravity") reject("invalid_state", "Antigravity 只支持本机项目任务");
+  if (plan.rt.kind === "builtin") {
+    const problem = builtinHostTaskProblem(plan.rt, requested, network);
+    if (problem) reject("invalid_state", problem);
+    return;
+  }
   if (!hostLevelSupported(plan.capabilities, plan.level)) reject("invalid_state", `「${plan.rt.name}」尚不支持这个档位的电脑任务`);
 }
 
@@ -695,7 +707,7 @@ export const agentHandlers: H = {
     }
     const rt = runtimeForMachine(d, chooseRuntime(d, p, fromLegacySession(d, cmd)), machineId, p.runtimeId !== undefined || p.runtimeName !== undefined);
     const plan = planSpawn(rt, p.preset, p.network, p.model);
-    if (!ws) requireHostPlan(plan);
+    if (!ws) requireHostPlan(plan, p.preset, p.network);
     const noSandboxRisk = noSandboxSpawnRisk(d, machineId, rt, plan.level);
     const managed = managedSpawn(d, { ...p, preset: plan.level }, ws?.id ?? null, rt, cmd.actor === "runtime" && cmd.commandId.startsWith("cmd:workflow:"));
     if (managed.existingAgentId) {
@@ -921,7 +933,7 @@ export const agentHandlers: H = {
     // 选条目、降档、模型校验和 Dot 派的一样（m4-spec 8.1、11.2）；提交表单就是批准，不另要批准。
     const machineId = ws ? workspaceMachineId(d, ws) : target.kind === "host" ? target.machineId : null;
     const plan = planSpawn(runtimeForMachine(d, chooseRuntime(d, p, false), machineId, p.runtimeId !== undefined), p.preset, p.network, p.model);
-    if (!ws) requireHostPlan(plan);
+    if (!ws) requireHostPlan(plan, p.preset, p.network);
     // 服务器上没有沙箱的 Codex（m7-spec 8.3）：只给完全访问；你在网页上提交就是批准，外部程序建的照样要你批
     const noSandboxRisk = noSandboxSpawnRisk(d, machineId, plan.rt, plan.level);
     const resolvedModel =

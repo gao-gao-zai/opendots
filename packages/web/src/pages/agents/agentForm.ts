@@ -5,6 +5,7 @@
 // 纯函数，便于测试。
 import {
   CODEX_RUNTIME_ID,
+  builtinHostTaskProblem,
   LEVELS_STRICT_TO_WIDE,
   downgradeLevel,
   enforcement,
@@ -189,6 +190,10 @@ export const hostPresetMeaning: Record<AgentPreset, string> = {
 
 /** 只信检测快照中已验证的电脑任务档位；旧能力快照默认不开放。 */
 export function hostLevelChoices(rt: AgentRuntime | null, network: boolean): LevelChoice[] {
+  if (rt?.kind === "builtin") return LEVELS_STRICT_TO_WIDE.map((level) => {
+    const allowed = builtinHostTaskProblem(rt, level, network) === null;
+    return { level, supported: allowed, actual: allowed ? level : null, enforcement: allowed ? enforcementText(rt, enforcement(rt, level, network)) : null };
+  });
   const caps = rt?.status.capabilities?.execution;
   const supported = rt ? supportedLevels(rt) : [];
   return LEVELS_STRICT_TO_WIDE.map((level) => {

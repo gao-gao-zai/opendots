@@ -718,6 +718,7 @@ describe("P0-B RuntimeDriverRegistry 与条目探测", () => {
     const ready = await probeBuiltinRuntime({
       runtime: withModel,
       paths,
+      hostEnv: {},
       hasSecret: () => true,
       probeSandbox: async () => ({ mode: "bwrap", available: true, reason: null }),
     });
@@ -725,5 +726,17 @@ describe("P0-B RuntimeDriverRegistry 与条目探测", () => {
     expect(ready.models).toEqual(["gpt-4o-mini"]);
     expect(ready.sandbox).toEqual({ mode: "bwrap", available: true, reason: null });
     expect(ready.capabilities?.execution).toEqual({ hostReadOnly: false, hostWorkspaceWrite: false, hostFullAccess: false });
+
+    const previewDeps = { runtime: withModel, paths, platform: "linux" as const, hostEnv: { OPENDOTS_BUILTIN_HOST_PREVIEW: "1" } };
+    const verified = { mode: "bwrap" as const, available: true, reason: null };
+    const preview = await probeBuiltinRuntime({ ...previewDeps, probeSandbox: async () => verified });
+    expect(preview.capabilities?.execution).toEqual({ hostReadOnly: true, hostWorkspaceWrite: true, hostFullAccess: true });
+    const hostProbeFailed = await probeBuiltinRuntime({
+      ...previewDeps,
+      probeSandbox: async (purpose) => purpose === "host_preview" ? { ...verified, available: false, reason: "结果目录探测失败" } : verified,
+    });
+    expect(hostProbeFailed.state).toBe("ready");
+    expect(hostProbeFailed.capabilities?.execution.hostReadOnly).toBe(false);
+    expect(hostProbeFailed.message).toContain("结果目录探测失败");
   });
 });

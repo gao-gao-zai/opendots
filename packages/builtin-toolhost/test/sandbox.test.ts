@@ -6,6 +6,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { requiresApproval, type ToolHostConfig } from "../src/protocol.ts";
 import { buildSandboxLaunch, probeSandboxLaunch, revalidateSandboxLaunch, spawnSandboxLaunch, type SandboxLaunch } from "../src/sandbox.ts";
+import { parseToolHostConfig } from "../src/config.ts";
 
 const roots: string[] = [];
 afterEach(async () => { await Promise.all(roots.splice(0).map((dir) => rm(dir, { recursive: true, force: true }))); });
@@ -30,6 +31,25 @@ function hasMount(launch: SandboxLaunch, flag: string, source: string, destinati
 }
 
 describe("bwrap 启动计划", () => {
+  it("电脑任务用受管 work/output/tmp，保护整个 host-work，并拒绝无沙箱降级", async () => {
+    const f = await fixture();
+    const hostWorkRoot = path.join(f.base, "host-work");
+    const env = path.join(hostWorkRoot, "123456abcdef", "env-1");
+    const root = path.join(env, "work"), tmpDir = path.join(env, "tmp"), outputDir = path.join(env, "output");
+    await Promise.all([root, tmpDir, outputDir].map((dir) => mkdir(dir, { recursive: true })));
+    const cfg = { ...f.config, root, tmpDir, outputDir, hostWorkRoot, preset: "full_access" as const };
+    const plan = await buildSandboxLaunch(cfg, f.input);
+    expect(hasMount(plan, "--ro-bind", hostWorkRoot)).toBe(true);
+    expect(plan.args.indexOf(hostWorkRoot)).toBeLessThan(plan.args.lastIndexOf(outputDir));
+    for (const dir of [root, tmpDir, outputDir]) expect(hasMount(plan, "--bind", dir)).toBe(true);
+    expect(plan.args).toContain("--unshare-net");
+    await expect(buildSandboxLaunch({ ...cfg, outputDir: f.outputDir }, f.input)).rejects.toThrow("不属于当前");
+    await expect(buildSandboxLaunch(cfg, { ...f.input, bwrapPath: undefined })).rejects.toThrow("不能降级");
+    if (process.platform === "linux") {
+      await expect(parseToolHostConfig({ protocolVersion: 1, config: cfg })).resolves.toMatchObject({ hostWorkRoot, outputDir });
+      await expect(parseToolHostConfig({ protocolVersion: 1, config: { ...cfg, sandboxed: false } })).rejects.toThrow("需要已验证");
+    }
+  });
   it("已有 sandboxed 字段不能替代实际探测，候选和环境不可被调用方改写", async () => {
     const f = await fixture(); const plan = await buildSandboxLaunch(f.config, f.input);
     expect(plan).toMatchObject({ mode: "bwrap", sandboxed: false, effectiveNetwork: true, requiresProbe: true });

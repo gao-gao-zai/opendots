@@ -12,6 +12,8 @@ export interface ToolHostConfig {
   root: string;
   tmpDir: string;
   outputDir: string;
+  /** Verified Linux host-work root. Work, output and tmp are siblings in one managed environment. */
+  hostWorkRoot?: string;
   preset: Preset;
   sandboxed: boolean;
   network: boolean;

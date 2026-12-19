@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { realpath, stat, mkdir } from "node:fs/promises";
+import { lstat, realpath, stat, mkdir } from "node:fs/promises";
 import * as path from "node:path";
 import { isRecord, integerArg, stringArg, ToolError, TOOLHOST_PROTOCOL_VERSION, type Preset, type ToolHostConfig } from "./protocol.ts";
 import { assertPrivateWindowsMode, privateWindowsAbsolutePath, resolvePrivateWindowsPath } from "./private-windows-paths.ts";
+import { managedHostLayout } from "./host-layout.ts";
 
 const ENV_NAMES = new Set([
   "PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "LC_ALL", "LC_CTYPE", "TZ",
@@ -58,6 +59,15 @@ export async function parseToolHostConfig(params: unknown): Promise<ToolHostConf
   const root = await resolvePath(rootPath);
   const tmpDir = await resolvePath(tmpPath);
   if (!(await stat(root)).isDirectory() || !(await stat(tmpDir)).isDirectory()) throw new ToolError("invalid_params", "root、tmpDir 必须是已存在的目录");
+  if (input.hostWorkRoot !== undefined) {
+    if (privateMode || process.platform !== "linux" || input.sandboxed !== true) throw new ToolError("invalid_params", "电脑任务目录需要已验证的 Linux bwrap 沙箱");
+    const hostWorkRoot = await realpath(absolutePath(input.hostWorkRoot, "hostWorkRoot"));
+    const outputDir = await realpath(requestedOutput);
+    if (outputDir !== requestedOutput || !(await lstat(outputDir)).isDirectory() || !managedHostLayout({ root, tmpDir, outputDir, hostWorkRoot })) {
+      throw new ToolError("invalid_params", "结果目录不属于当前受管电脑任务工作环境");
+    }
+    return { root, tmpDir, outputDir, hostWorkRoot, preset: preset as Preset, sandboxed: true, network: input.network, denyRead, denyWrite, env, commandTimeoutMs, maxOutputBytes };
+  }
   const outputParent = await resolvePath(path.dirname(requestedOutput));
   if (!within(tmpDir, requestedOutput) || !within(tmpDir, outputParent)) throw new ToolError("invalid_params", "outputDir 必须位于私有 tmpDir 内");
   await mkdir(requestedOutput, { mode: 0o700 }).catch((e: NodeJS.ErrnoException) => { if (e.code !== "EEXIST") throw e; });

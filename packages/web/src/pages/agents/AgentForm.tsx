@@ -55,8 +55,9 @@ import type { AgentFormState, LevelChoice } from "./agentForm.ts";
  * 档位一列里的一行（照 PickRow 的样子，多了"不支持"时灰掉）：名字后面标"降为只读""不支持"，下面一行这一档的意思。
  * 约束强度不在每一行里重复，写在整列下面一次（levelNote）。
  */
-function LevelRow({ c, checked, onPick, host = false }: { c: LevelChoice; checked: boolean; onPick: (level: AgentPreset) => void; host?: boolean }) {
+function LevelRow({ c, checked, onPick, host = false, builtin = false }: { c: LevelChoice; checked: boolean; onPick: (level: AgentPreset) => void; host?: boolean; builtin?: boolean }) {
   const off = c.actual === null;
+  const builtinAsk = host && builtin && c.level === "ask";
   const down = !c.supported && c.actual !== null ? c.actual : null;
   const cls = ["set-row set-pick ag-level", checked ? "is-on" : "", off ? "is-off" : "", c.level === "full_access" && checked ? "set-pick-danger" : ""];
   return (
@@ -64,11 +65,11 @@ function LevelRow({ c, checked, onPick, host = false }: { c: LevelChoice; checke
       <input type="radio" name="preset" checked={checked} disabled={off} onChange={() => onPick(c.level)} />
       <span className="lab">
         <span className="h">
-          {host ? hostPresetLabel[c.level] : presetLabel[c.level]}
+          {builtinAsk ? presetLabel.ask : host ? hostPresetLabel[c.level] : presetLabel[c.level]}
           {down && <span className="tag">{tf.downTo(presetLabel[down])}</span>}
           {off && <span className="tag">{tf.unsupported}</span>}
         </span>
-        <span className="d">{host ? hostPresetMeaning[c.level] : levelMeaning[c.level]}</span>
+        <span className="d">{builtinAsk ? "在本任务的受管目录内写入或运行命令前，须逐步批准。" : host ? hostPresetMeaning[c.level] : levelMeaning[c.level]}</span>
       </span>
     </label>
   );
@@ -337,7 +338,7 @@ export function AgentForm({ initialKind = "workspace" }: { initialKind?: AgentFo
           <FormRows>
             <div role="radiogroup" aria-label="档位" className="set-radios">
               {levels.map((c) => (
-                <LevelRow key={c.level} c={c} checked={f.preset === c.level} onPick={(l) => set("preset", l)} host={host} />
+                <LevelRow key={c.level} c={c} checked={f.preset === c.level} onPick={(l) => set("preset", l)} host={host} builtin={rt?.kind === "builtin"} />
               ))}
             </div>
             {enfNote && (

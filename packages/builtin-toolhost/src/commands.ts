@@ -11,6 +11,7 @@ import { collectTree, darwinProcTable, linuxProcTable, type ProcInfo, type ProcT
 import { createWindowsBackend } from "../../server/src/process/windows.ts";
 import { RUN_MODEL_OUTPUT_BYTES, ToolError, integerArg, stringArg, type ToolHostConfig } from "./protocol.ts";
 import { resolveConfigPath } from "./files-policy.ts";
+import { managedHostLayout } from "./host-layout.ts";
 import { requestedPrivateWindowsPath } from "./private-windows-paths.ts";
 
 const RUN_MARKER = "OPENDOTS_BUILTIN_RUN";
@@ -59,7 +60,8 @@ async function commandCwd(config: ToolHostConfig, args: Record<string, unknown>)
   const cwd = await resolveConfigPath(config, requested);
   if (!(await lstat(cwd)).isDirectory()) throw new ToolError("invalid_params", "cwd 不是目录");
   const [root, tmp] = await Promise.all([resolveConfigPath(config, config.root), resolveConfigPath(config, config.tmpDir)]);
-  if (config.preset !== "full_access" && !inside(root, cwd) && !inside(tmp, cwd)) {
+  const output = config.hostWorkRoot ? await resolveConfigPath(config, config.outputDir) : null;
+  if (config.preset !== "full_access" && !inside(root, cwd) && !inside(tmp, cwd) && !(output && inside(output, cwd))) {
     throw new ToolError("path_denied", "命令目录必须在工作区或私有临时目录内");
   }
   for (const entry of [...config.denyRead, ...config.denyWrite]) {
@@ -74,8 +76,9 @@ async function commandCwd(config: ToolHostConfig, args: Record<string, unknown>)
 async function outputDirectory(config: ToolHostConfig): Promise<string> {
   const [tmp, out, stat] = await Promise.all([resolveConfigPath(config, config.tmpDir), resolveConfigPath(config, config.outputDir), lstat(config.outputDir)]);
   // 宿主初始化负责创建私有目录；这里不递归创建，避免先跟随恶意父目录写入后才发现越界。
-  if (!stat.isDirectory() || stat.isSymbolicLink() || !inside(tmp, out) || out === tmp) {
-    throw new ToolError("path_denied", "outputDir 必须是私有临时目录里的真实子目录");
+  const valid = config.hostWorkRoot ? managedHostLayout({ ...config, tmpDir: tmp, outputDir: out }) : inside(tmp, out) && out !== tmp;
+  if (!stat.isDirectory() || stat.isSymbolicLink() || !valid) {
+    throw new ToolError("path_denied", "结果目录没有通过当前工作环境验证");
   }
   return out;
 }

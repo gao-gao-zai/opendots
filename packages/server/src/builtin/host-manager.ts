@@ -85,6 +85,8 @@ export interface LaunchManagedToolHostInput {
   root: string;
   /** 可选覆盖私有 tmpDir；不给时自动落到 `<paths.tmpDir>/agents/<tmpName(agentId)>`。 */
   tmpDir?: string | null;
+  outputDir?: string;
+  hostWorkRoot?: string;
   preset: Preset;
   network: boolean;
   /** 若调用方未获得无沙箱批准，必须传 false，禁止静默降级为无沙箱运行。 */
@@ -373,6 +375,9 @@ export async function launchManagedToolHost(
   input: LaunchManagedToolHostInput,
 ): Promise<ManagedToolHost> {
   const platform = deps.platform ?? process.platform;
+  if (!!input.hostWorkRoot !== !!input.outputDir || (input.hostWorkRoot && (platform !== "linux" || input.allowUnconfinedFallback))) {
+    throw new BuiltinHostLaunchError("unprobed_sandbox", "电脑任务需要已验证的 Linux bwrap 沙箱和受管结果目录");
+  }
   if (platform === "win32" && !deps.buildLaunch && !deps.probeLaunch) return launchWindowsManagedToolHost(deps, input);
   const hostEnv = deps.hostEnv ?? process.env;
   const nodePath = deps.nodePath ?? deps.layout?.nodeExe ?? process.execPath;
@@ -382,6 +387,7 @@ export async function launchManagedToolHost(
   const dirs = await ensureBuiltinAgentDirs({
     root: input.root,
     tmpDir: input.tmpDir,
+    outputDir: input.outputDir,
     paths: deps.paths,
     agentId: input.agentId,
   });
@@ -405,6 +411,7 @@ export async function launchManagedToolHost(
     platform,
     root: dirs.root,
     tmpDir: dirs.tmpDir,
+    hostWorkRoot: input.hostWorkRoot,
     nodePath,
     entryPath,
     installDir: deps.layout?.installDir ?? null,
@@ -418,6 +425,7 @@ export async function launchManagedToolHost(
     root: dirs.root,
     tmpDir: dirs.tmpDir,
     outputDir: dirs.outputDir,
+    ...(input.hostWorkRoot ? { hostWorkRoot: input.hostWorkRoot } : {}),
     preset: input.preset,
     network: input.network,
     sandboxed: false,
@@ -503,6 +511,7 @@ export async function launchManagedToolHost(
     root: dirs.root,
     tmpDir: dirs.tmpDir,
     outputDir: dirs.outputDir,
+    ...(input.hostWorkRoot ? { hostWorkRoot: input.hostWorkRoot } : {}),
     preset: input.preset,
     network: input.network,
     sandboxed: prepared.sandboxed,

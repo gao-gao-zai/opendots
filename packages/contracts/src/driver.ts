@@ -167,6 +167,8 @@ export interface OpenSessionInput {
   agentId: string;
   generation: number;
   cwd: string;
+  /** 电脑任务工作环境内的平台托管结果目录。 */
+  hostOutputDir?: string;
   /** 旧调用缺省为项目任务；电脑任务用平台准备的稳定目录。 */
   executionKind?: "workspace" | "host";
   writeRoots?: string[];

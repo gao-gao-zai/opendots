@@ -57,7 +57,7 @@ export function codexCapabilities(): AgentCapabilities {
 
 /**
  * 内置轻量助手（D-356～D-363，builtin-agent-spec 6.1）的能力声明。
- * 电脑任务在本机验收通过前保持关闭（D-363）。
+ * 电脑任务能力默认关闭，由本机预览开关和运行时实测结果单独启用（D-363）。
  */
 export const BUILTIN_CAPABILITIES: AgentCapabilities = deepFreeze({
   execution: { hostReadOnly: false, hostWorkspaceWrite: false, hostFullAccess: false },

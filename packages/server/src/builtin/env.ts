@@ -102,14 +102,19 @@ export interface BuiltinAgentDirs {
 export async function ensureBuiltinAgentDirs(input: {
   root: string;
   tmpDir?: string | null;
+  outputDir?: string;
   paths: Pick<Paths, "tmpDir">;
   agentId: string;
 }): Promise<BuiltinAgentDirs> {
   const root = path.resolve(input.root);
   const tmpDir = path.resolve(input.tmpDir ?? path.join(input.paths.tmpDir, "agents", tmpName(input.agentId)));
-  const outputDir = path.join(tmpDir, "output");
-  await ensureDir(tmpDir);
-  await ensureDir(outputDir);
+  const outputDir = input.outputDir ?? path.join(tmpDir, "output");
+  // The supervisor has already prepared and validated a host environment.
+  // Its directories must still exist when the sandbox binds them.
+  if (!input.outputDir) {
+    await ensureDir(tmpDir);
+    await ensureDir(outputDir);
+  }
   return { root, tmpDir, outputDir };
 }
 
@@ -131,6 +136,7 @@ export interface CollectProtectedPathsInput {
   platform?: NodeJS.Platform;
   root: string;
   tmpDir: string;
+  hostWorkRoot?: string;
   nodePath: string;
   entryPath: string;
   installDir?: string | null;
@@ -254,6 +260,20 @@ export async function collectProtectedPaths(input: CollectProtectedPathsInput): 
     }
   } catch {
     // tmp/agents 尚未创建时忽略
+  }
+
+  if (input.hostWorkRoot) {
+    const hostWork = await realpath(input.hostWorkRoot);
+    const currentEnv = path.dirname(rootCanonical);
+    const currentAgent = path.dirname(currentEnv);
+    for (const parent of [hostWork, currentAgent]) {
+      const current = parent === hostWork ? currentAgent : currentEnv;
+      for (const name of await readdir(parent)) {
+        const sibling = path.join(parent, name);
+        if (sibling !== current) rawDenyRead.push(sibling);
+      }
+    }
+    rawDenyRead.push(path.join(currentEnv, "owner.json"));
   }
 
   // 安全防线：绝不允许工作目录本身落在 OpenDots 受保护的核心目录里。

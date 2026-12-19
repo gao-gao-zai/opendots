@@ -17,6 +17,38 @@ import { ensureBuiltin, probeResult, putSecret, setupToolset } from "./m4-a-help
 import { boot, setup } from "./regress/helpers.ts";
 
 describe("内置轻量助手 P0-B 契约与核心规则", () => {
+  it("电脑任务预览仅接受已探测的本机 bwrap 及明确支持的档位", () => {
+    const { s } = setup();
+    ensureBuiltin(s);
+    s.run("user", { type: "runtime.update", payload: {
+      runtimeId: BUILTIN_RUNTIME_ID, enabled: true,
+      builtin: { model: { provider: "faux", modelId: "faux-1" } },
+    } });
+    const caps = builtinCapabilities();
+    const sandbox = { mode: "bwrap", available: true, reason: null };
+    const create = (preset: "ask" | "full_access", network = false) => s.try("user", {
+      type: "agent.create", payload: { target: { kind: "host" }, title: "整理电脑任务说明", brief: "只写受管目录", preset, network, runtimeId: BUILTIN_RUNTIME_ID },
+    });
+    probeResult(s, BUILTIN_RUNTIME_ID, { capabilities: caps, sandbox });
+    expect(create("ask")).toMatchObject({ ok: false, message: expect.stringContaining("预览尚未开启") });
+    const optIn = { ...caps, execution: { hostReadOnly: true, hostWorkspaceWrite: true, hostFullAccess: true } };
+    probeResult(s, BUILTIN_RUNTIME_ID, { capabilities: optIn, sandbox: { ...sandbox, available: false } });
+    expect(create("ask")).toMatchObject({ ok: false, message: expect.stringContaining("通过探测") });
+    probeResult(s, BUILTIN_RUNTIME_ID, { capabilities: optIn, sandbox: { ...sandbox, mode: "windows_mxc" } });
+    expect(create("ask")).toMatchObject({ ok: false, message: expect.stringContaining("尚未通过本机验收") });
+    expect(create("full_access")).toMatchObject({ ok: false, message: expect.stringContaining("不支持完全访问") });
+    expect(create("ask", true)).toMatchObject({ ok: false, message: expect.stringContaining("仅支持离线") });
+    probeResult(s, BUILTIN_RUNTIME_ID, { capabilities: optIn, sandbox });
+    const task = create("ask");
+    expect(task).toMatchObject({ ok: true });
+    const { agentId } = (task as { result: { agentId: string } }).result;
+    expect(s.get("agents", agentId)).toMatchObject({ executionKind: "host", workspaceId: null, machineId: null,
+      preset: "ask", effectiveNetwork: false, hostEnvironment: { generation: 1, state: "preparing" },
+    });
+    expect(s.pending("agent.start")).toHaveLength(0);
+    expect(s.one("agent.environment.prepare").body.payload).toMatchObject({ agentId, environmentGeneration: 1 });
+  });
+
   it("Windows MXC 在派活前拒绝联网请求并返回原因", () => {
     const { s, rootWs: workspaceId } = setup();
     ensureBuiltin(s);

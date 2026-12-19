@@ -6,6 +6,7 @@ import type { Model } from "@earendil-works/pi-ai";
 import {
   PRESET_LABEL,
   builtinCapabilities,
+  builtinHostTaskProblem,
   supportedLevels,
   type AgentDriver,
   type AgentRuntime,
@@ -18,6 +19,7 @@ import {
   type SystemInfo,
   type SystemStatus,
 } from "@opendots/contracts";
+import { validateHostEnvironment } from "../agents/host-environment.ts";
 import type { Logger } from "../process/api.ts";
 import type { DenyReadEntry } from "../runtime/env.ts";
 import type { Layout } from "../runtime/layout.ts";
@@ -47,7 +49,7 @@ export interface BuiltinProbeDeps {
   /** 检查密钥是否存在（不读取明文）。 */
   hasSecret?: (name: string) => boolean;
   /** 测试注入点：替换默认沙箱探测。 */
-  probeSandbox?: () => Promise<RuntimeSandboxStatus>;
+  probeSandbox?: (purpose?: "host_preview") => Promise<RuntimeSandboxStatus>;
   signal?: AbortSignal;
 }
 
@@ -87,6 +89,12 @@ function isFullPaths(p: Pick<Paths, "tmpDir"> & Partial<Paths>): p is Paths {
     typeof p.logsDir === "string" &&
     typeof p.memoryDir === "string"
   );
+}
+
+const HOST_PREVIEW_ENV = "OPENDOTS_BUILTIN_HOST_PREVIEW";
+
+function hostPreviewEnabled(deps: BuiltinProbeDeps): boolean {
+  return (deps.platform ?? process.platform) === "linux" && (deps.hostEnv ?? process.env)[HOST_PREVIEW_ENV] === "1";
 }
 
 /** 构造只读平台状态摘要（用于 opendots_status 工具，不含任何密钥、令牌或其他 Dot 的消息）。 */
@@ -137,7 +145,7 @@ export function buildPlatformStatusSummary(input: {
  */
 export async function probeBuiltinRuntime(deps: BuiltinProbeDeps): Promise<RuntimeProbeOutcome> {
   const rt = deps.runtime;
-  if (rt.machineId !== null) {
+  if (rt.machineId !== null || rt.source === "machine") {
     return {
       state: "error",
       version: VERSION,
@@ -207,6 +215,15 @@ export async function probeBuiltinRuntime(deps: BuiltinProbeDeps): Promise<Runti
     ? `系统沙箱（${sandbox.mode === "windows_mxc" ? "Windows MXC，离线私有工作副本" : sandbox.mode}）探测通过；仅建议用于配环境与轻量任务`
     : `${sandbox.reason ?? "当前系统没有可用沙箱，命令按档位逐条审批"}；仅建议用于配环境与轻量任务`;
 
+  const capabilities = builtinCapabilities();
+  const hostProbe = hostPreviewEnabled(deps) && sandbox.mode === "bwrap" && sandbox.available
+    ? await (deps.probeSandbox ? deps.probeSandbox("host_preview") : probeBuiltinSandbox({
+      nodePath, entryPath, hostEnv: deps.hostEnv, bwrapPath: deps.bwrapPath, platform: deps.platform,
+      probeBaseDir: path.join(deps.paths.tmpDir, "runs"), hostPreview: true,
+    }))
+    : null;
+  const hostReady = hostProbe?.mode === "bwrap" && hostProbe.available;
+  if (hostReady) capabilities.execution = { hostReadOnly: true, hostWorkspaceWrite: true, hostFullAccess: true };
   return {
     state: (deps.platform ?? process.platform) === "win32" && !sandbox.available ? "error" : "ready",
     version: VERSION,
@@ -214,9 +231,9 @@ export async function probeBuiltinRuntime(deps: BuiltinProbeDeps): Promise<Runti
     models: [model.modelId],
     efforts: [],
     supportedLevels: supportedLevels({ ...rt, status: { sandbox } }),
-    capabilities: builtinCapabilities(),
+    capabilities,
     sandbox,
-    message: sandboxNote,
+    message: `${sandboxNote}；电脑任务${hostReady ? "预览已开启" : `未开放（${hostProbe?.reason ?? "需要启用预览且通过本机 Linux bwrap 探测"}）`}`,
   };
 }
 
@@ -230,7 +247,12 @@ export function createBuiltinDriver(deps: BuiltinDriverDeps): AgentDriver {
   const caps = builtinCapabilities();
   return {
     kind: "builtin",
-    capabilities: caps,
+    get capabilities() {
+      const runtime = deps.store?.get("agentRuntimes", deps.runtime.id) ?? deps.runtime;
+      return hostPreviewEnabled(deps) && builtinHostTaskProblem(runtime, "read_only", false) === null
+        ? runtime.status.capabilities ?? caps
+        : caps;
+    },
     async probe(): Promise<DriverProbe> {
       const outcome = await probeBuiltinRuntime(deps);
       return {
@@ -249,8 +271,27 @@ export function createBuiltinDriver(deps: BuiltinDriverDeps): AgentDriver {
     },
     async openSession(input: OpenSessionInput): Promise<AgentSession> {
       const currentRt = deps.store?.get("agentRuntimes", deps.runtime.id) ?? deps.runtime;
-      if (currentRt.machineId !== null) {
+      if (currentRt.machineId !== null || currentRt.source === "machine") {
         throw new EffectFatalError("config_mismatch", "内置轻量助手首版只支持本机，不能在服务器上运行");
+      }
+      let hostWorkRoot: string | undefined;
+      if (input.executionKind === "host") {
+        if (!hostPreviewEnabled(deps)) throw new EffectFatalError("config_mismatch", "内置轻量助手的电脑任务预览未开启或系统尚未验收");
+        const problem = builtinHostTaskProblem(currentRt, input.preset, input.network);
+        if (problem) throw new EffectFatalError("config_mismatch", problem);
+        const agent = deps.store?.get("agents", input.agentId);
+        if (!isFullPaths(deps.paths) || !agent || agent.executionKind !== "host" || agent.machineId !== null || agent.workspaceId !== null ||
+          agent.driver !== "builtin" || agent.runtimeId !== currentRt.id || agent.preset !== input.preset || agent.network !== input.network ||
+          agent.generation !== input.generation || agent.hostEnvironment?.state !== "ready") {
+          throw new EffectFatalError("environment_missing", "电脑任务工作环境未就绪或代数已变化");
+        }
+        const dirs = await validateHostEnvironment(deps.paths.dataDir, agent.id, agent.hostEnvironment.generation).catch(() => {
+          throw new EffectFatalError("environment_missing", "电脑任务工作环境不存在或无法验证");
+        });
+        if (input.cwd !== dirs.cwd || input.tmpDir !== dirs.tmpDir || input.hostOutputDir !== dirs.outputDir) {
+          throw new EffectFatalError("config_mismatch", "轻量助手收到的目录不是当前受管电脑任务工作环境");
+        }
+        hostWorkRoot = path.dirname(dirs.agentRoot);
       }
       let builtinCfg;
       try {
@@ -278,7 +319,7 @@ export function createBuiltinDriver(deps: BuiltinDriverDeps): AgentDriver {
 
       // 防止静默放宽：若派发时按“有系统沙箱”免批放行（非 full_access），启动前 bwrap 探测失败时必须拒绝静默降级
       const platform = deps.platform ?? process.platform;
-      const allowUnconfinedFallback = platform !== "win32" && (!currentRt.status.sandbox?.available || input.preset === "full_access");
+      const allowUnconfinedFallback = !hostWorkRoot && platform !== "win32" && (!currentRt.status.sandbox?.available || input.preset === "full_access");
       const launchFn = deps.launchHost ?? launchManagedToolHost;
 
       let host;
@@ -307,6 +348,7 @@ export function createBuiltinDriver(deps: BuiltinDriverDeps): AgentDriver {
             generation: input.generation,
             root: input.cwd,
             tmpDir: input.tmpDir ?? null,
+            ...(hostWorkRoot ? { hostWorkRoot, outputDir: input.hostOutputDir } : {}),
             preset: input.preset,
             network: input.network,
             allowUnconfinedFallback,
@@ -317,6 +359,11 @@ export function createBuiltinDriver(deps: BuiltinDriverDeps): AgentDriver {
           throw new EffectFatalError("config_mismatch", err.message);
         }
         throw err;
+      }
+
+      if (hostWorkRoot && (!host.sandboxed || host.sandboxStatus.mode !== "bwrap")) {
+        await host.stop("stop");
+        throw new EffectFatalError("config_mismatch", "电脑任务未得到已验证的 bwrap 沙箱，已停止工具宿主");
       }
 
       const nativeThreadId = input.resume?.nativeThreadId ?? generateBuiltinThreadId(input.sessionId);
@@ -331,7 +378,9 @@ export function createBuiltinDriver(deps: BuiltinDriverDeps): AgentDriver {
           preset: input.preset,
           root: host.dirs.root,
           executionKind: input.executionKind ?? "workspace",
-          developerInstructions: input.developerInstructions,
+          developerInstructions: hostWorkRoot
+            ? `${input.developerInstructions}\n当前电脑任务的结果目录：${host.dirs.outputDir}`
+            : input.developerInstructions,
           stateDir: input.stateDir ?? null,
           resume: input.resume !== null,
           host,

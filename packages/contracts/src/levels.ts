@@ -33,6 +33,21 @@ export function supportedLevels(rt: LevelRuntime): AgentPreset[] {
   return LEVELS_STRICT_TO_WIDE.filter((l) => l === "full_access" || filled[l] !== undefined);
 }
 
+/** D-363: only a ready, probed local Linux builtin may expose the preview. */
+export function builtinHostTaskProblem(rt: AgentRuntime, level: AgentPreset, network: boolean): string | null {
+  if (rt.machineId !== null || rt.source === "machine") return "内置轻量助手的电脑任务只支持本机";
+  if (rt.status.sandbox?.mode === "windows_mxc") {
+    if (level === "full_access" || network) return "Windows MXC 的电脑任务不支持完全访问或联网";
+    return "Windows MXC 的电脑任务尚未通过本机验收";
+  }
+  if (!rt.enabled || rt.status.state !== "ready" || rt.status.sandbox?.mode !== "bwrap" || !rt.status.sandbox.available) {
+    return "内置轻量助手的电脑任务需要已就绪的本机运行时和通过探测的 Linux bwrap 沙箱";
+  }
+  const caps = rt.status.capabilities?.execution;
+  const allowed = level === "full_access" ? caps?.hostFullAccess : level === "read_only" ? caps?.hostReadOnly : caps?.hostWorkspaceWrite;
+  return allowed && rt.status.supportedLevels.includes(level) ? null : "内置轻量助手的电脑任务预览尚未开启，或所选档位未通过检测";
+}
+
 /**
  * 降档（m4-spec 3.4）：支持请求的档位就用它；不支持就用比它更严的、支持的最宽一档；没有更严的可用，返回 null（拒绝派活）。
  * 从不往宽里降。

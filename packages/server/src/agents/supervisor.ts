@@ -320,7 +320,7 @@ export class AgentSupervisor {
           machineId !== null
             ? await this.remoteHostEnv().validate(machineId, a.id, a.hostEnvironment.generation)
             : await validateHostEnvironment(this.deps.paths.dataDir, a.id, a.hostEnvironment.generation);
-        return { a, cwd: paths.cwd, writeRoots: [paths.cwd, paths.outputDir, paths.tmpDir], hostTmpDir: paths.tmpDir, environmentGeneration: a.hostEnvironment.generation };
+        return { a, cwd: paths.cwd, writeRoots: [paths.cwd, paths.outputDir, paths.tmpDir], hostTmpDir: paths.tmpDir, hostOutputDir: paths.outputDir, environmentGeneration: a.hostEnvironment.generation };
       } catch (error) {
         if (error instanceof HostEnvironmentError) throw new EffectFatalError(error.kind === "missing" ? "environment_missing" : "config_mismatch", error.message);
         throw error;
@@ -329,7 +329,7 @@ export class AgentSupervisor {
     if (!a.workspaceId) throw new EffectFatalError("other", "项目任务缺少工作区");
     const ws = this.deps.store.get("workspaces", a.workspaceId);
     if (!ws || ws.path.startsWith("pending:")) throw new EffectFatalError("other", "工作区还没建好");
-    return { a, cwd: ws.path, writeRoots: undefined, hostTmpDir: undefined, environmentGeneration: undefined };
+    return { a, cwd: ws.path, writeRoots: undefined, hostTmpDir: undefined, hostOutputDir: undefined, environmentGeneration: undefined };
   }
 
   /**
@@ -354,7 +354,7 @@ export class AgentSupervisor {
   }
 
   private async open(agentId: string, generation: number, resume: string | null, sessionId?: string): Promise<Live> {
-    const { a, cwd, writeRoots, hostTmpDir, environmentGeneration } = await this.agentAndCwd(agentId);
+    const { a, cwd, writeRoots, hostTmpDir, hostOutputDir, environmentGeneration } = await this.agentAndCwd(agentId);
     if (a.generation !== generation) throw new EffectFatalError("config_mismatch", "Agent 进程代数已变化，未启动旧效果");
     this.rejectRemoteWorkflow(a);
     if (resume && environmentGeneration !== undefined && a.nativeThreadEnvironmentGeneration !== environmentGeneration) throw new EffectFatalError("no_session", "原生线程属于其他工作环境，请新开会话");
@@ -381,7 +381,8 @@ export class AgentSupervisor {
     if (machineId !== null && driver.kind === "codex") this.requireRemoteCodexSandbox(machineId, a);
     if (a.executionKind === "host") {
       const supports = driver.capabilities.execution;
-      const allowed = a.preset === "workspace_write" ? supports?.hostWorkspaceWrite : a.preset === "full_access" ? supports?.hostFullAccess : supports?.hostReadOnly;
+      const writable = a.preset === "workspace_write" || (driver.kind === "builtin" && a.preset === "ask");
+      const allowed = writable ? supports?.hostWorkspaceWrite : a.preset === "full_access" ? supports?.hostFullAccess : supports?.hostReadOnly;
       if (!allowed) throw new EffectFatalError("config_mismatch", "此驱动尚不支持这个权限档位的电脑任务");
     }
     // 联不联网一律看 effectiveNetwork（第 15 节第 5 条）：核心派活时算好，老数据重放时照 Codex 的规则补（完全访问为 true）。
@@ -425,6 +426,7 @@ export class AgentSupervisor {
         resume: resume ? { nativeThreadId: resume } : null,
         ...extra,
         ...(hostTmpDir ? { tmpDir: hostTmpDir } : {}),
+        ...(driver.kind === "builtin" && hostOutputDir ? { hostOutputDir } : {}),
         ...(driver.kind !== "codex" && !resume && sessionId ? { sessionId } : {}),
       });
       openedSession = session;

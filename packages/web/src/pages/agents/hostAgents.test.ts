@@ -86,6 +86,18 @@ describe("电脑任务新建表单", () => {
     expect(hostLevelChoices(hostRuntime({ hostWorkspaceWrite: true, hostFullAccess: true }), false).every((c) => c.actual !== null)).toBe(true);
   });
 
+  it("轻量助手只显示通过预览探测的电脑任务档位，按原档位提供每步审批", () => {
+    const base = hostRuntime({ hostWorkspaceWrite: true, hostFullAccess: true });
+    const linux: AgentRuntime = { ...base, kind: "builtin", status: { ...base.status, state: "ready",
+      supportedLevels: ["read_only", "ask", "workspace_write", "full_access"],
+      sandbox: { mode: "bwrap", available: true, reason: null },
+    } };
+    expect(usableRuntimes([linux], "host")).toHaveLength(1);
+    expect(hostLevelChoices(linux, false).map((c) => c.actual)).toEqual(["read_only", "ask", "workspace_write", "full_access"]);
+    const windows: AgentRuntime = { ...linux, status: { ...linux.status, sandbox: { mode: "windows_mxc", available: true, reason: null } } };
+    expect(usableRuntimes([windows], "host")).toEqual([]);
+  });
+
   it("真实表单隐藏项目、worktree和改动范围，权限写清实际限制并默认只读", () => {
     const rt = hostRuntime();
     const render = ssr((qc) => {

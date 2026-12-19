@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 带来源的资料与纯候选选择。静态资料不创建 runtime，不检测登录，不调用模型，也不改变用户配置。
-import { enforcement, type AgentPreset, type AgentRuntime, type EvidenceClaim, type ModelPricing, type ModelProfile, type ModelRole } from "@opendots/contracts";
+import { builtinHostTaskProblem, enforcement, type AgentPreset, type AgentRuntime, type EvidenceClaim, type ModelPricing, type ModelProfile, type ModelRole } from "@opendots/contracts";
 
 const CHECKED_AT = "2026-11-22T00:00:00.000Z";
 const RESEARCH = "https://github.com/gao-gao-zai/opendots/blob/main/docs/research/model-routing-notes-2026-11-22.md";
@@ -219,9 +219,14 @@ function runtimeProblem(runtime: AgentRuntime, input: ModelCandidatesInput): str
   if (input.targetKind === "host") {
     if (runtime.kind === "antigravity") return "Antigravity 只支持本机项目任务";
     const preset = constraints.preset ?? "read_only";
-    const supported = preset === "workspace_write" ? capabilities.execution.hostWorkspaceWrite : preset === "full_access" ? capabilities.execution.hostFullAccess : capabilities.execution.hostReadOnly;
-    if (!supported) return "执行器未验证本次电脑任务权限能力";
-    if (!runtime.status.supportedLevels.includes(preset)) return "执行器不支持本次电脑任务权限档位";
+    if (runtime.kind === "builtin") {
+      const problem = builtinHostTaskProblem(runtime, preset, constraints.network ?? false);
+      if (problem) return problem;
+    } else {
+      const supported = preset === "workspace_write" ? capabilities.execution.hostWorkspaceWrite : preset === "full_access" ? capabilities.execution.hostFullAccess : capabilities.execution.hostReadOnly;
+      if (!supported) return "执行器未验证本次电脑任务权限能力";
+      if (!runtime.status.supportedLevels.includes(preset)) return "执行器不支持本次电脑任务权限档位";
+    }
   }
   if (constraints.network === false && enforcement(runtime, constraints.preset ?? "read_only", false).network !== "blocked") return "本次要求关闭外部联网，但该执行器/权限组合无法保证";
   return null;

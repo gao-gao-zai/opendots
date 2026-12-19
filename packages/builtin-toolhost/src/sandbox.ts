@@ -9,6 +9,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import type { Writable } from "node:stream";
 import { ToolError, type ToolHostConfig } from "./protocol.ts";
+import { managedHostLayout } from "./host-layout.ts";
 
 export interface SandboxLaunchInput {
   nodePath: string;
@@ -96,15 +97,20 @@ export async function buildSandboxLaunch(config: ToolHostConfig, input: SandboxL
   const root = await check(config.root, "root", true);
   const tmp = await check(config.tmpDir, "tmpDir", true);
   const output = await check(config.outputDir, "outputDir", true);
+  const hostWork = config.hostWorkRoot ? await check(config.hostWorkRoot, "hostWorkRoot", true) : null;
   const node = await check(input.nodePath, "nodePath", false);
   const entry = await check(input.entryPath, "entryPath", false);
   if (root.path === "/tmp" || tmp.path === "/tmp" || overlaps(root.path, tmp.path)) invalid("root 和私有临时目录不能重叠或使用整个 /tmp");
-  if (!inside(tmp.path, output.path) || output.path === tmp.path) invalid("outputDir 必须位于私有临时目录内");
+  if (hostWork) {
+    if (platform !== "linux" || !managedHostLayout({ root: root.path, tmpDir: tmp.path, outputDir: output.path, hostWorkRoot: hostWork.path })) {
+      invalid("结果目录不属于当前受管电脑任务工作环境");
+    }
+  } else if (!inside(tmp.path, output.path) || output.path === tmp.path) invalid("outputDir 必须位于私有临时目录内");
   if ([node, entry].some((p) => inside(root.path, p.path) || inside(tmp.path, p.path))) invalid("Node 和工具宿主入口不能位于可写工作区或临时目录内");
   const denyRead = await Promise.all(config.denyRead.map((p) => check(p, "denyRead", undefined, true)));
   const denyWrite = await Promise.all(config.denyWrite.map((p) => check(p, "denyWrite", undefined, true)));
   for (const item of [...denyRead, ...denyWrite]) {
-    if (inside(item.path, root.path) || overlaps(item.path, tmp.path)) invalid("保护路径与工作目录或私有临时目录冲突");
+    if (inside(item.path, root.path) || overlaps(item.path, tmp.path) || overlaps(item.path, output.path)) invalid("保护路径与工作、结果或私有临时目录冲突");
     if (["/proc", "/dev"].some((p) => overlaps(p, item.path))) invalid("保护路径与必要的系统挂载冲突");
   }
   if (denyRead.some((p) => inside(p.path, node.path) || inside(p.path, entry.path))) invalid("拒绝读取规则遮住了 Node 或工具宿主入口");
@@ -126,11 +132,12 @@ export async function buildSandboxLaunch(config: ToolHostConfig, input: SandboxL
   }
   const normalized: ToolHostConfig = {
     ...config, root: root.path, tmpDir: tmp.path, outputDir: output.path, sandboxed: false,
+    ...(hostWork ? { hostWorkRoot: hostWork.path } : {}),
     denyRead: denyRead.map((p) => p.path), denyWrite: denyWrite.map((p) => p.path), env: { ...env },
   };
   const normalizedInput = { ...input, nodePath: node.path, entryPath: entry.path, platform, firstExtraFd };
   const details: LaunchDetails = { config: normalized, input: normalizedInput, prefix: [], paths, aliases };
-  const unconfined = (reason: string) => freezeLaunch({
+  const unconfined = (reason: string) => hostWork ? invalid(`电脑任务不能降级为无沙箱执行：${reason}`) : freezeLaunch({
     file: node.path, args: [entry.path], cwd: root.path, env, firstExtraFd, extraStdio: [], mode: "none",
     sandboxed: false, effectiveNetwork: true, requiresProbe: false, reason,
   }, details);
@@ -151,10 +158,11 @@ export async function buildSandboxLaunch(config: ToolHostConfig, input: SandboxL
     "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp", "--clearenv",
   ];
   // 在私有 /tmp 之上恢复明确需要的源；父目录先挂，避免后挂父路径把限制盖回去。
-  const restore = [root, node, entry, ...(home && inside("/tmp", home.path) ? [home] : [])];
+  const restore = [root, node, entry, ...(hostWork ? [hostWork] : []), ...(home && inside("/tmp", home.path) ? [home] : [])];
   for (const item of [...new Map(restore.map((p) => [p.path, p])).values()].sort((a, b) => a.path.length - b.path.length)) prefix.push("--ro-bind", item.path, item.path);
   if (config.preset !== "read_only") prefix.push("--bind", root.path, root.path);
   prefix.push("--bind", tmp.path, tmp.path);
+  if (hostWork) prefix.push("--bind", output.path, output.path);
   for (const item of denyWrite.filter((p) => !p.socket).sort((a, b) => a.path.length - b.path.length)) prefix.push("--ro-bind", item.path, item.path);
   const extraStdio: "pipe"[] = [];
   const masked: string[] = [];
@@ -222,6 +230,7 @@ const write = file => { try { fs.writeFileSync(file,'probe',{flag:'wx'}); return
 const read = file => { try { fs.readFileSync(file); return true; } catch { return false; } };
 const checks = {
  root: write(path.join(p.root,'created')) === p.writable, tmp: write(path.join(p.tmp,'created')),
+ output: write(path.join(p.output,'created')), hostWork: !p.hostWork || !write(path.join(p.hostWork,'created')),
  protected: !write(path.join(p.protected,'created')), deniedFile: !read(p.secret),
  deniedDir: !read(path.join(p.secretDir,'secret')), privateTmp: !read(p.hidden),
  pidNamespace: fs.readlinkSync('/proc/self/ns/pid') !== p.pidNamespace,
@@ -243,6 +252,7 @@ fs.accessSync(p.entry,fs.constants.R_OK);
 const checks = {
  cwd: process.cwd() === p.root, root: mount(p.root).options.includes(p.writable ? 'rw' : 'ro'),
  tmp: mount(p.tmp).options.includes('rw'), privateTmp: mount('/tmp').target === '/tmp' && mount('/tmp').type === 'tmpfs',
+ output: mount(p.output).options.includes('rw'), hostWork: !p.hostWork || mount(p.hostWork).options.includes('ro'),
  protected: p.denyWrite.every(target=>mount(target).options.includes('ro')),
  denied: p.denyRead.filter((target,index,all)=>!all.some((other,j)=>j!==index && other!==target && inside(other,target))).every(target=>mounts.some(m=>m.target===target && m.options.includes('ro'))),
  pidNamespace: fs.readlinkSync('/proc/self/ns/pid') !== p.pidNamespace,
@@ -276,21 +286,25 @@ export async function probeSandboxLaunch(launch: SandboxLaunch, options: { timeo
   const sockets = new Set<Socket>(); let connections = 0;
   const server = createServer((socket) => { connections++; sockets.add(socket); socket.once("close", () => sockets.delete(socket)); socket.end(); });
   try {
-    const root = path.join(dir, "root"), tmp = path.join(dir, "tmp"), output = path.join(tmp, "output");
+    const hostWork = info.config.hostWorkRoot ? path.join(dir, "host-work") : undefined;
+    const env = hostWork ? path.join(hostWork, "000000000000", "env-1") : dir;
+    const root = path.join(env, hostWork ? "work" : "root");
+    const tmp = path.join(env, "tmp");
+    const output = path.join(hostWork ? env : tmp, "output");
     const protectedDir = path.join(dir, "protected"), secretDir = path.join(dir, "secret-dir");
     const secret = path.join(dir, "secret"), hidden = path.join(dir, "hidden");
-    await Promise.all([mkdir(root), mkdir(output, { recursive: true }), mkdir(protectedDir), mkdir(secretDir)]);
+    await Promise.all([mkdir(root, { recursive: true }), mkdir(tmp, { recursive: true }), mkdir(output, { recursive: true }), mkdir(protectedDir), mkdir(secretDir)]);
     await Promise.all([writeFile(secret, "synthetic secret"), writeFile(path.join(secretDir, "secret"), "synthetic secret"), writeFile(hidden, "host tmp")]);
     await new Promise<void>((resolve, reject) => { server.once("error", reject); server.listen(0, "127.0.0.1", resolve); });
-    const candidate = await buildSandboxLaunch({ ...info.config, root, tmpDir: tmp, outputDir: output, denyRead: [secret, secretDir], denyWrite: [protectedDir] }, info.input);
+    const candidate = await buildSandboxLaunch({ ...info.config, root, tmpDir: tmp, outputDir: output, ...(hostWork ? { hostWorkRoot: hostWork } : {}), denyRead: [secret, secretDir], denyWrite: [protectedDir] }, info.input);
     if (candidate.mode !== "bwrap") return { ok: false, reason: "探测期间 bwrap 已不可用，必须重新构造计划" };
     const pidNamespace = await readlink("/proc/self/ns/pid"), port = (server.address() as AddressInfo).port;
     const text = await runProbe(candidate, plans.get(candidate)!.prefix, info.input.nodePath, PROBE, {
-      root, tmp, protected: protectedDir, secret, secretDir, hidden, writable: info.config.preset !== "read_only", network: info.config.network,
+      root, tmp, output, hostWork, protected: protectedDir, secret, secretDir, hidden, writable: info.config.preset !== "read_only", network: info.config.network,
       pidNamespace, port,
     }, timeoutMs);
     const checks: unknown = JSON.parse(text);
-    const names = ["root", "tmp", "protected", "deniedFile", "deniedDir", "privateTmp", "pidNamespace", "network"];
+    const names = ["root", "tmp", "output", "hostWork", "protected", "deniedFile", "deniedDir", "privateTmp", "pidNamespace", "network"];
     const observedWrites = (await stat(path.join(root, "created")).catch(() => null)) !== null;
     const protectedWrite = (await stat(path.join(protectedDir, "created")).catch(() => null)) !== null;
     if (checks === null || typeof checks !== "object" || names.some((name) => (checks as Record<string, unknown>)[name] !== true)
@@ -300,11 +314,11 @@ export async function probeSandboxLaunch(launch: SandboxLaunch, options: { timeo
     // 用原始 prefix 再核对一次，避免合成夹具通过掩盖真实路径的挂载覆盖错误；仅看 mountinfo 和入口可读性。
     const previousConnections = connections;
     const layout: unknown = JSON.parse(await runProbe(launch, info.prefix, info.input.nodePath, LAYOUT_PROBE, {
-      root: info.config.root, tmp: info.config.tmpDir, entry: info.input.entryPath,
+      root: info.config.root, tmp: info.config.tmpDir, output: info.config.outputDir, hostWork: info.config.hostWorkRoot, entry: info.input.entryPath,
       denyRead: info.config.denyRead, denyWrite: info.config.denyWrite,
       writable: info.config.preset !== "read_only", network: info.config.network, pidNamespace, port,
     }, timeoutMs));
-    if (layout === null || typeof layout !== "object" || ["cwd", "root", "tmp", "privateTmp", "protected", "denied", "pidNamespace", "network"].some((name) => (layout as Record<string, unknown>)[name] !== true)
+    if (layout === null || typeof layout !== "object" || ["cwd", "root", "tmp", "output", "hostWork", "privateTmp", "protected", "denied", "pidNamespace", "network"].some((name) => (layout as Record<string, unknown>)[name] !== true)
       || (info.config.network ? connections <= previousConnections : connections !== previousConnections)) {
       return { ok: false, reason: "原始启动计划的挂载拓扑或联网策略没有通过探测" };
     }

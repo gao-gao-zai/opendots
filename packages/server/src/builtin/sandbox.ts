@@ -177,6 +177,8 @@ export async function probeBuiltinSandbox(opts: {
   platform?: NodeJS.Platform;
   probeBaseDir?: string;
   timeoutMs?: number;
+  /** Opt-in preview additionally verifies the managed Linux computer-task mount layout. */
+  hostPreview?: boolean;
 }): Promise<RuntimeSandboxStatus> {
   const platform = opts.platform ?? process.platform;
   if (platform !== "linux") {
@@ -202,12 +204,15 @@ export async function probeBuiltinSandbox(opts: {
   await mkdir(baseParent, { recursive: true });
   const base = await mkdtemp(path.join(baseParent, "opendots-bwrap-probe-"));
   try {
-    const root = path.join(base, "work");
-    const tmp = path.join(base, "tmp");
-    const output = path.join(tmp, "output");
+    const hostWorkRoot = opts.hostPreview ? path.join(base, "host-work") : undefined;
+    const envRoot = hostWorkRoot ? path.join(hostWorkRoot, "000000000000", "env-1") : base;
+    const root = path.join(envRoot, "work");
+    const tmp = path.join(envRoot, "tmp");
+    const output = path.join(hostWorkRoot ? envRoot : tmp, "output");
     const data = path.join(base, "protected");
     const secret = path.join(data, "secret");
     await mkdir(root, { recursive: true });
+    await mkdir(tmp, { recursive: true });
     await mkdir(output, { recursive: true });
     await mkdir(data, { recursive: true });
     await writeFile(secret, "probe-secret", { mode: 0o600 });
@@ -217,8 +222,9 @@ export async function probeBuiltinSandbox(opts: {
         root,
         tmpDir: tmp,
         outputDir: output,
-        preset: "workspace_write",
-        network: false,
+        ...(hostWorkRoot ? { hostWorkRoot } : {}),
+        preset: hostWorkRoot ? "full_access" : "workspace_write",
+        network: !!hostWorkRoot,
         sandboxed: false,
         denyRead: [secret],
         denyWrite: [data],

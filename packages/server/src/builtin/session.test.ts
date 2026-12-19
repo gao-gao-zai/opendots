@@ -26,9 +26,11 @@ import {
 } from "@opendots/contracts";
 import { afterEach, describe, expect, it } from "vitest";
 import { createOpenDots, type OpenDots } from "../app.ts";
+import { prepareHostEnvironment } from "../agents/host-environment.ts";
 import { createFaux, Gate, gated, ManualTimers } from "../dot/testing/faux.ts";
 import { createProcessManager } from "../process/manager.ts";
 import { createOdjobProvider } from "../process/windows.ts";
+import { fx } from "../store/fixtures.ts";
 import { EffectFatalError, type Paths } from "../types.ts";
 import { ApprovalError } from "./approvals.ts";
 import { createBuiltinDriver, probeBuiltinRuntime, type BuiltinDriverDeps } from "./driver.ts";
@@ -285,6 +287,41 @@ function makeHarness(
 }
 
 describe("内置轻量助手 P0-C 模型循环与受管工具宿主", () => {
+  it("电脑任务按环境代数接线，沙箱不可用时停止，开发开关缺失时不开会话", async () => {
+    const env = await makeTempEnv();
+    const { model, clock, processes } = makeHarness(env);
+    const runtime = makeRuntime({ sandbox: { mode: "bwrap", available: true, reason: null } });
+    runtime.status.capabilities!.execution = { hostReadOnly: true, hostWorkspaceWrite: true, hostFullAccess: true };
+    const agent = fx.agent({ id: "ag_builtin_host", runtimeId: runtime.id, driver: "builtin", executionKind: "host", workspaceId: null,
+      generation: 3, preset: "ask", network: false, hostEnvironment: { generation: 2, state: "ready", error: null },
+    });
+    const dirs = await prepareHostEnvironment(env.paths.dataDir, agent.id, 2);
+    const launches: Parameters<typeof launchManagedToolHost>[1][] = [];
+    let stopped = false;
+    const store = { get: (name: string) => name === "agents" ? agent : runtime } as unknown as NonNullable<BuiltinDriverDeps["store"]>;
+    const deps: BuiltinDriverDeps = {
+      runtime, paths: env.paths, home: env.home, platform: "linux", hostEnv: { OPENDOTS_BUILTIN_HOST_PREVIEW: "1" },
+      store, clock, processes, sink: { submit: async () => { throw new Error("测试不提交事件"); } },
+      resolveModel: async () => ({ model }),
+      launchHost: async (_deps, launch) => {
+        launches.push(launch);
+        return { sandboxed: false, stop: async () => { stopped = true; return { code: 0, signal: null }; } } as Awaited<ReturnType<typeof launchManagedToolHost>>;
+      },
+    };
+    const input: Parameters<ReturnType<typeof createBuiltinDriver>["openSession"]>[0] = {
+      agentId: agent.id, generation: 3, executionKind: "host", cwd: dirs.cwd, tmpDir: dirs.tmpDir, hostOutputDir: dirs.outputDir,
+      preset: "ask", network: false, model: null, reasoningEffort: null, env: {}, denyRead: [], developerInstructions: "", mcpServers: [], resume: null,
+    };
+    await expect(createBuiltinDriver({ ...deps, hostEnv: {} }).openSession(input)).rejects.toThrow("预览未开启");
+    await expect(createBuiltinDriver(deps).openSession({ ...input, hostOutputDir: dirs.tmpDir })).rejects.toThrow("当前受管电脑任务工作环境");
+    expect(launches).toHaveLength(0);
+    await expect(createBuiltinDriver(deps).openSession(input)).rejects.toThrow("未得到已验证的 bwrap 沙箱");
+    expect(launches).toMatchObject([{ root: dirs.cwd, tmpDir: dirs.tmpDir, outputDir: dirs.outputDir,
+      hostWorkRoot: path.dirname(dirs.agentRoot), preset: "ask", network: false, allowUnconfinedFallback: false,
+    }]);
+    expect(stopped).toBe(true);
+  });
+
   it("端到端完成 write/read/submit_report、记录 measured 花费、流式输出并支持断点持久化恢复", async () => {
     const env = await makeTempEnv();
     const { faux, driver, submitted } = makeHarness(env, {
