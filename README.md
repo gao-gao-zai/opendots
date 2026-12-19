@@ -6,7 +6,7 @@ OpenDots is an open-source, local-first multi-agent orchestration tool. Long-liv
 
 Inspired by OpenAI's dots, OpenDots keeps orchestration, memory and secrets on your computer. Dots use a configured model API, Codex or Claude, and store their memory in versioned Markdown files you can open and edit. The SSH preview can run Agents on your own Linux server.
 
-> The package targets are Windows x64 and Linux x64. The web UI and Windows tray are in Chinese. See [installation](#platforms-and-installation) and [validation status](#status).
+> On Windows x64, run the installer or extract the portable ZIP. On Linux x64, extract the archive and run `./opendots`. Pair your browser, then configure your model and Agent runtime. The web UI and Windows tray are in Chinese. [Installation](#platforms-and-installation) · [Validation status](#status)
 
 ## How it works
 
@@ -38,8 +38,8 @@ Codex also supports **computer tasks** without a project or workspace. Each gets
 **Agents**
 
 - Codex, Claude Code (through `claude-runner` and the Claude Agent SDK), DeepSeek Harness, and other ACP agents added from the ACP registry or as a local command.
-- The built-in lightweight runtime uses a configured model for local Agents. It starts disabled. To preview computer tasks, set `OPENDOTS_BUILTIN_HOST_PREVIEW=1`, restart and run runtime detection. Linux requires a successful bubblewrap probe. Windows requires MXC isolation and output writeback checks.
-- Antigravity is a disabled-by-default preview for local project Agents using the separately installed `agy` CLI. OAuth uses the CLI login. API-key mode uses the OpenDots loopback proxy.
+- The built-in lightweight runtime uses a configured model for local Agents and includes search, batch editing and patch tools. It starts disabled. Enable it and configure a model in Settings. Its computer-task preview also requires `OPENDOTS_BUILTIN_HOST_PREVIEW=1` in the OpenDots process environment, a restart and runtime detection. Linux requires a successful bubblewrap probe. Windows requires MXC isolation and output writeback checks, and MXC computer-task tools run offline.
+- Antigravity is a preview for local project Agents. Install the `agy` CLI separately and enable the runtime in Settings. It starts disabled. OAuth uses the CLI login. API-key mode requires the OpenDots loopback proxy.
 - One permission scale for all agents (read-only, ask at each step, workspace-write, full access), mapped onto each agent's own sandbox and approval settings. The approval card shows how strong each constraint really is for that agent.
 - A built-in read-only research agent: web search (Brave, Tavily, SearXNG, DeepSeek), page fetching with SSRF protection, read-only access to allowed local files, and remote MCP tools.
 - Version checks against the agent versions OpenDots was tested with.
@@ -78,14 +78,13 @@ Earlier milestones have the following acceptance records. These runs covered spe
 | 5 | Dots running on Codex or Claude, external-program tokens and MCP, spend and budgets, scheduled tasks, notifications, passphrase mode, moving the data directory | Spend, the secret store and moving the data directory passed; Dots running on Codex or Claude have not been run against real models |
 | 6 | Packaging (Windows installer and zip, Linux tar.gz, all with Node bundled), the Windows tray, start at login, global pause | Linux packages smoke-tested on Linux and Windows packages under Wine. Earlier Windows 11 checks covered installation, the tray and shutdown |
 
-Codex computer tasks have been checked with the native CLI and a synthetic model on Linux and Windows. Acceptance of computer tasks with a real model is pending. The SSH, built-in lightweight runtime and Antigravity integrations have limited acceptance coverage. Antigravity research covered offline model fixtures and the native OAuth handshake.
+Recent checks used different candidates and environments:
 
-Known gaps:
-
-- **Claude:** neither Claude Agents nor Dots running on Claude have been tested with a real model yet.
-- **Windows:** the full native release acceptance suite is pending. A Windows 11 x64 project task ran with a real Codex model. Synthetic tests exercised MXC for both project and computer tasks. The full installation lifecycle and sign-in behavior still need verification.
+- **Windows x64:** Earlier Windows 11 runs covered a local project task with a real Codex model and a simulated Dot. Earlier installers passed install, cross-version upgrade and uninstall checks in a non-interactive Windows 11 session, including data and configuration retention and start-at-login registration. Later portable-package checks exercised MXC in three permission levels for project and non-Git computer tasks without calling a model. Full acceptance of the final installer, interactive sign-in autostart and notification-area interactions are pending.
+- **Linux x64 and SSH:** Packaging checks covered the Linux bundle. SSH checks used a Linux loopback SSH server and test doubles, with selected flows covering project registration, document and diff reads, and reconnection. End-to-end acceptance against a separate Linux server from both Linux and Windows, including real-model runs and remote sandbox checks, is pending.
+- **Runtimes:** Codex computer tasks were checked with the native CLI and a synthetic model on Linux and Windows. Antigravity research covered offline model fixtures and the native OAuth handshake. Real-model acceptance is pending for Codex computer tasks, Codex Dots, Claude Agents and Dots, and Antigravity.
 - **Model APIs:** real-model acceptance for Dots using direct model APIs used DeepSeek. Other configured providers lack equivalent coverage.
-- **Platform coverage:** Windows testing has focused on Windows 11 x64. Windows 10 and macOS lack release verification.
+- **Platform coverage:** Windows testing has focused on Windows 11 x64. Windows 10 lacks release verification. macOS has no release package or release verification.
 - The UI is Chinese only, and the packages are not code-signed.
 
 ## Platforms and installation
@@ -95,7 +94,7 @@ Known gaps:
 | Windows x64 | `OpenDots-<version>-setup-win-x64.exe` (installer) or `OpenDots-<version>-win-x64.zip` | Per-user installer, tray and optional start at login. The installer requires Windows 10 or newer |
 | Linux x64 | `opendots-<version>-linux-x64.tar.gz` | Run it in a terminal. An example systemd user unit for start at login is below |
 
-The Windows and Linux packages bundle Node.js 26.13.1. A release also ships `opendots-<version>-source.tar.gz` with the corresponding source and `SHA256SUMS.txt` with asset checksums.
+The Windows and Linux packages bundle Node.js 26.13.1. Release assets include `opendots-<version>-source.tar.gz` with the corresponding source and `SHA256SUMS.txt` with asset checksums. Before running a downloaded package, compare its SHA-256 to the matching entry. Use `Get-FileHash -Algorithm SHA256 <file>` in PowerShell or `sha256sum <file>` on Linux.
 
 ### Requirements
 
@@ -108,9 +107,9 @@ The Windows and Linux packages bundle Node.js 26.13.1. A release also ships `ope
 ### Windows
 
 1. Run `OpenDots-<version>-setup-win-x64.exe` as your current user. It installs into `%LOCALAPPDATA%\Programs\OpenDots`.
-   - The packages are unsigned. Verify the download against `SHA256SUMS.txt`. Windows SmartScreen may show a warning, and Smart App Control may block the installer under your system policy.
+   - The packages are unsigned. Windows SmartScreen may show a warning, and Smart App Control may block the installer under your system policy.
 2. The tray icon starts and opens the pairing page in your browser. The tray then shows a 6-digit number; if it matches the one in the browser, click **是我** ("It's me").
-3. To install a newer version, run its installer over the old one. Uninstalling keeps your data; the last page of the uninstaller shows where the data and configuration directories are.
+3. Before upgrading, back up your [data and configuration directories](#data-and-settings). Run the new installer over the old version. Uninstalling keeps your data and configuration. The last page of the uninstaller shows their locations.
 
 The zip needs no installation: extract it anywhere and double-click `OpenDots.exe`. Start at login is off by default for the zip; turn it on from the tray menu or the web settings. The zip and the installed version share one data directory, and only one of them can run at a time.
 
@@ -175,7 +174,7 @@ For a computer task, choose **New Agent → Computer task** (`新建 Agent` → 
 
 ## Projects on an SSH server (preview)
 
-This checkout includes the milestone 7 SSH preview. The package build bundles the remote helper. Tests covered a local SSH server and selected sandbox checks. Full acceptance on a separate Linux server with real models is pending.
+The package build bundles the remote helper. Preview checks used a Linux loopback SSH server and test doubles. Full acceptance on a separate Linux server from Linux and Windows clients is pending. See [validation status](#status).
 
 OpenDots stays installed on your computer. After you register a Linux server with SSH key access, project code, environment and compute can run on the server, while Dots, the event store, memory and OpenDots secrets stay on your computer. OpenDots sends a temporary helper for each connection. On disconnect, the helper stops the processes it started and exits. The selected runtime's dependencies live on the server.
 

@@ -6,7 +6,7 @@ OpenDots 是一个开源的、本地优先的多智能体编排工具。长期�
 
 OpenDots 借鉴了 OpenAI 的 dots，将调度、记忆和密钥保存在本机。Dot 可以调用已配置的模型接口，也可以跑在 Codex 或 Claude 上。它的记忆是带版本历史的 Markdown 文件，可以直接打开、修改。SSH 预览功能可以在你自己的 Linux 服务器上运行 Agent。
 
-> 打包目标是 Windows x64 和 Linux x64。网页和 Windows 托盘使用中文。参见[安装说明](#平台和安装)和[验证现状](#现状)。
+> Windows x64 可运行安装程序或解压便携 ZIP。Linux x64 解压后运行 `./opendots`。配对浏览器后配置模型和 Agent 运行时。网页界面和 Windows 托盘为中文。[安装说明](#平台和安装) · [验收现状](#现状)
 
 ## 它是怎么工作的
 
@@ -38,8 +38,8 @@ Codex 也支持不绑定项目或工作区的**电脑任务**。平台分配专�
 **Agent**
 
 - Codex、Claude Code（经 `claude-runner` 和 Claude Agent SDK）、DeepSeek Harness，以及从 ACP 注册表添加、或填一条本地命令接入的其他 ACP 智能体。
-- 内置轻量助手用你配置的模型运行本机 Agent，默认停用。电脑任务为可选预览。设置 `OPENDOTS_BUILTIN_HOST_PREVIEW=1` 后重启并重新检测运行时，Linux 须通过 bubblewrap 探测，Windows 须通过 MXC 隔离和结果写回探测。
-- Antigravity 是本机项目 Agent 的预览条目，默认停用，需要自行安装 `agy` CLI。OAuth 使用 CLI 原生登录。API 密钥模式经 OpenDots 本机代理访问模型。
+- 内置轻量助手用你配置的模型运行本机 Agent，提供搜索、批量编辑和补丁工具。默认停用，可在设置里启用并配置模型。预览轻量助手的电脑任务还需为 OpenDots 进程设置 `OPENDOTS_BUILTIN_HOST_PREVIEW=1`，重启并重新检测运行时。Linux 须通过 bubblewrap 探测，Windows 须通过 MXC 隔离和结果写回探测，MXC 电脑任务的工具以离线方式运行。
+- Antigravity 为本机项目 Agent 预览，默认停用。自行安装 `agy` CLI 后，在设置里启用。OAuth 使用 CLI 原生登录。API 密钥模式须经过 OpenDots 本机代理。
 - 所有智能体共用一套权限档位（只读、每步审批、工作区可写、完全访问），映射到各家自己的沙箱和审批设置。审批卡片写明这一档在这个智能体上实际能约束到什么程度。
 - 内置的只读信息搜集 Agent：联网搜索（Brave、Tavily、SearXNG、DeepSeek）、抓网页（有 SSRF 防护）、只读读取允许的本地文件、调用远程 MCP 工具。
 - 对照测过的版本检测各智能体的版本。
@@ -78,14 +78,13 @@ Codex 也支持不绑定项目或工作区的**电脑任务**。平台分配专�
 | 5 | Dot 跑在 Codex 或 Claude 上、外部程序令牌和 MCP、花费和预算、定时任务、通知、口令模式、搬数据目录 | 花费、密钥库、搬数据目录通过；跑在 Codex 或 Claude 上的 Dot 没有用真模型跑过 |
 | 6 | 打包（Windows 安装程序和压缩包、Linux tar.gz，都附带 Node）、Windows 托盘、登录时自启、全局暂停 | Linux 包在 Linux 上做过冒烟，Windows 包在 Wine 下做过冒烟。早期 Windows 11 真机检查覆盖安装、托盘和退出 |
 
-Codex 电脑任务已在 Linux 和 Windows 上用原生 CLI 配合合成模型验证，真实模型验收待完成。SSH、内置轻量助手和 Antigravity 的验收覆盖仍有限。Antigravity 的调研覆盖离线假模型和原生 OAuth 握手。
+近期检查使用了不同的候选包和环境。
 
-已知的缺口：
-
-- **Claude：** Claude Agent 和跑在 Claude 上的 Dot 都还没有用真模型验过。
-- **Windows** 的完整真机发布验收待完成。Windows 11 x64 上已验证 Codex 项目任务的真实模型流程。内置轻量助手的 MXC 项目和电脑任务均已用合成数据验证。仍需确认完整安装生命周期和登录时自启。
+- **Windows x64**。较早的 Windows 11 测试用真实 Codex 模型和模拟 Dot 跑通了本机项目任务。较早的安装包在 Windows 11 非交互会话中通过了安装、跨版本升级和卸载检查，覆盖数据与配置保留、登录自启注册。后续用便携包在无模型调用的情况下检查了项目任务和非 Git 电脑任务的三档 MXC 权限。最终安装包的完整验收、交互式登录自启和通知区域操作待验证。
+- **Linux x64 和 SSH**。打包检查覆盖 Linux 包。SSH 使用 Linux 回环 SSH 服务和测试替身检查了项目登记、文档和差异读取、重连等场景。从 Linux 和 Windows 客户端连接独立 Linux 服务器的端到端验收待完成，包括真实模型和实际远端沙箱。
+- **运行时**。Codex 电脑任务在 Linux 和 Windows 上用原生 CLI 配合合成模型检查过。Antigravity 调研覆盖离线假模型和原生 OAuth 握手。Codex 电脑任务、Codex Dot、Claude Agent 和 Dot、Antigravity 的真实模型验收待完成。
 - **模型接口**方面，直接调模型接口的 Dot 曾用 DeepSeek 完成真实模型验收。其他可配置供应商尚无同等验证覆盖。
-- **平台覆盖**以 Windows 11 x64 为主。Windows 10 和 macOS 尚无发布验证记录。
+- **平台覆盖**以 Windows 11 x64 为主。Windows 10 尚无发布验证记录。macOS 没有发布包，也尚无发布验证记录。
 - 界面只有中文，安装包没有代码签名。
 
 ## 平台和安装
@@ -95,7 +94,7 @@ Codex 电脑任务已在 Linux 和 Windows 上用原生 CLI 配合合成模型�
 | Windows x64 | `OpenDots-<版本>-setup-win-x64.exe`（安装程序）或 `OpenDots-<版本>-win-x64.zip` | 按当前用户安装，带托盘和可选登录时自启。安装程序要求 Windows 10 或更新版本 |
 | Linux x64 | `opendots-<版本>-linux-x64.tar.gz` | 在终端里跑。下方有用 systemd 用户单元登录时自启的示例 |
 
-Windows 和 Linux 包都附带 Node.js 26.13.1。发布资产还包括对应源码 `opendots-<版本>-source.tar.gz` 和校验清单 `SHA256SUMS.txt`。
+Windows 和 Linux 包都附带 Node.js 26.13.1。发布资产还包括对应源码 `opendots-<版本>-source.tar.gz` 和校验清单 `SHA256SUMS.txt`。运行前核对下载文件的 SHA-256 与清单对应项。PowerShell 使用 `Get-FileHash -Algorithm SHA256 <文件>`，Linux 使用 `sha256sum <文件>`。
 
 ### 需要什么
 
@@ -108,9 +107,9 @@ Windows 和 Linux 包都附带 Node.js 26.13.1。发布资产还包括对应源�
 ### Windows
 
 1. 以当前用户运行 `OpenDots-<版本>-setup-win-x64.exe`。它会安装到 `%LOCALAPPDATA%\Programs\OpenDots`。
-   - 安装包未签名。请对照 `SHA256SUMS.txt` 校验下载文件。SmartScreen 可能提示风险，智能应用控制可能根据系统策略阻止安装。
+   - 安装包未签名。SmartScreen 可能提示风险，智能应用控制可能根据系统策略阻止安装。
 2. 托盘图标起来后，会在浏览器里打开配对页，然后弹出一个 6 位数字。和浏览器上显示的一样，就点"是我"。
-3. 升级：直接运行新版本的安装程序，覆盖安装。卸载不删你的数据，卸载程序最后一页写明数据目录和配置目录在哪。
+3. 升级前备份[数据目录和配置目录](#数据和设置)，再运行新版本的安装程序覆盖安装。卸载会保留数据和配置，卸载程序最后一页会显示两个目录的位置。
 
 压缩包版不用安装：解压到任意位置，双击 `OpenDots.exe`。压缩包版默认不开登录时自启，可以在托盘菜单或网页设置里打开。压缩包版和安装版共用一个数据目录，同一时刻只能跑一份。
 
@@ -175,7 +174,7 @@ journalctl --user -u opendots
 
 ## 在 SSH 服务器上做项目（预览）
 
-当前代码包含里程碑 7 的 SSH 预览功能，打包时会附带远程助手。已验证本机 SSH 服务和部分沙箱场景。独立 Linux 服务器配合真实模型的完整验收待完成。
+打包时会附带远程助手。预览功能已用 Linux 回环 SSH 服务和测试替身检查。从 Linux 和 Windows 客户端连接独立 Linux 服务器的完整验收待完成。见[验收现状](#现状)。
 
 OpenDots 装在你的电脑上。登记一台可以用 SSH 密钥登录的 Linux 服务器后，项目代码、运行环境和 Agent 可以在服务器上，Dot、事件库、记忆和 OpenDots 密钥留在本机。每次连接都会发送一个临时助手，断开时助手会结束自己启动的进程并退出。选用的运行时依赖装在服务器上。
 
