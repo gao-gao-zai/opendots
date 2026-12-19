@@ -7,6 +7,7 @@ import * as E from "./enums.ts";
 import { AgentCapabilities, codexCapabilities } from "./capabilities.ts";
 import { CODEX_RUNTIME_ID } from "./ids.ts";
 import { absPath, posixAbsPath } from "./abs-path.ts";
+import { Responsibility } from "./responsibility.ts";
 import { HostEnvironment } from "./agent-target.ts";
 
 const Iso = z.string(); // ISO 8601 时间
@@ -180,6 +181,7 @@ export const Dot = z.object({
   name: z.string(),
   /** 职责说明（3.9）。 */
   charter: z.string(),
+  responsibility: Responsibility.optional(),
   /** API 大脑的模型。外部大脑时为 null（m5-spec 2.1），用 apiModelOf 取。 */
   model: ModelRef.nullable(),
   projectIds: z.array(z.string()),

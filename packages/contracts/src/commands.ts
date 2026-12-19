@@ -28,6 +28,7 @@ import {
   ScheduleInput,
   WorkOrderRefs,
 } from "./entities.ts";
+import { Responsibility } from "./responsibility.ts";
 import { posixAbsPath } from "./abs-path.ts";
 import {
   HostKeyFingerprint,
@@ -197,6 +198,7 @@ export const CommandBody = z.discriminatedUnion("type", [
       workflowPolicy: WorkflowPolicy.optional(),
       name: S,
       charter: S.default(""),
+      responsibility: Responsibility.optional(),
       /** API 大脑必填；外部大脑必须为 null（m5-spec 2.1）。 */
       model: ModelRef.nullable(),
       projectIds: z.array(S).default([]),
@@ -222,6 +224,7 @@ export const CommandBody = z.discriminatedUnion("type", [
       dotId: S,
       name: S.optional(),
       charter: S.optional(),
+      responsibility: Responsibility.optional(),
       /** 外部大脑时改成 null（m5-spec 2.1）。 */
       model: ModelRef.nullable().optional(),
       projectIds: z.array(S).optional(),
@@ -1046,4 +1049,3 @@ export type Command = z.infer<typeof Command>;
 export type CommandOutcome =
   | { status: "accepted"; commandId: string; sequence: number; result: unknown; duplicate: boolean }
   | { status: "rejected"; commandId: string; code: string; message: string; duplicate: boolean };
-
