@@ -256,7 +256,7 @@ export class Conversation {
     if (m.paused || WORK_ORDER_TERMINAL.includes(w.status) || dot.brain.kind !== "api" || !dot.model || text.length > 1500)
       return this.say(ctx, "无法提问", ["请使用未暂停的 API 任务，问题最多 1500 字。"]);
     this.say(ctx, "确认向 " + dot.name + " 提问", [w.title, text,
-      "将本单信息和当前私聊范围内的对话交给已配置模型，可能产生费用。不会派发 Agent。"],
+      "将任务和验收状态、当前私聊对话交给已配置模型，可能产生费用。不会派发 Agent。"],
       [{ label: "确认提问", run: c => this.execute(c, { type: "dot.message.send", payload: {
         dotId: dot.id, text, managed: { ...address, sessionId: binding.sessionId },
       } }, valid) }], valid, w);

@@ -1006,8 +1006,7 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
     sink: bus, feed: bus, store, clock, contexts: managedContexts, resolveModel: resolveBrain, redactText,
     ...(opts.dot?.streamSimple ? { streamSimple: opts.dot.streamSimple } : {}),
     enabled: () => !gate.isHeld(),
-    isBotAudienceCurrent: (id, audience) => "isBotAudienceCurrent" in messaging &&
-      typeof messaging.isBotAudienceCurrent === "function" && messaging.isBotAudienceCurrent(id, audience) === true,
+    isBotAudienceCurrent: (id, audience) => messaging.isBotAudienceCurrent(id, audience),
     onError: () => logger.warn("受管会话调用失败，未自动重试"),
   });
   const dots = new DotRuntimeManager({
