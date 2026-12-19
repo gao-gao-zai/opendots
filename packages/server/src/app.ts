@@ -107,6 +107,7 @@ import { resolveDotModel } from "./runtime/models.ts";
 import { redactingLogger } from "./runtime/file-logger.ts";
 import { acquireInstanceLock, type InstanceLock } from "./runtime/instance-lock.ts";
 import { StartupCheckError, argon2Problem, nodeVersionOk, startupProblems } from "./runtime/self-check.ts";
+import { createMessaging } from "./messaging/service.ts";
 import { GateController } from "./runtime/gate.ts";
 import { DataDirService, type DataDirContext } from "./runtime/data-dir/service.ts";
 import { installInfo, layout as processLayout, layoutLogFields, type Layout } from "./runtime/layout.ts";
@@ -1442,10 +1443,12 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
     if (opts.port !== undefined && opts.port !== null) await startHttp(opts.port);
   };
 
+  const messaging = createMessaging({ db, vault, store, clock, bus, redact: redactText, open: () => gate.gate() === "open" });
   const startHttp = async (requestedPort: number): Promise<void> => {
     const port = requestedPort === 0 ? await freePort() : requestedPort;
     const pairing = new PairingManager({ port, clock });
     const httpApp = createHttpApp({
+      messaging,
       sink: bus,
       feed: bus,
       output,
@@ -1732,6 +1735,7 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
   /** 模拟崩溃：不提交任何结果、不结束子进程，HTTP 和数据库直接关掉。 */
   const crashStop = async (): Promise<void> => {
     gate.stopped();
+    messaging.stop();
     watchdog?.stop();
     timers.stop();
     for (const off of offs.splice(0)) off();
@@ -1811,6 +1815,7 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
         // 启动途中有人关了服务（stop、quiesce）：不再打开关口
         if (gate.phase() !== "starting") return;
         gate.open();
+        messaging.start();
         resolveOpen();
       })();
       return unlocking;
@@ -1828,6 +1833,7 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
         // 同步设好：之后 unlock() 不再开始第 6 步，正在做的到下一个检查点停下
         quiesceRequested = true;
         gate.quiesce();
+        messaging.stop();
         // 等第 6 步停下来再停各个服务：quiesce() 返回以后不会再有东西启动
         if (unlocking) await unlocking.catch(() => {});
         await runQuiesce();

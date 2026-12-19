@@ -264,6 +264,8 @@ export class VaultManager implements SecretVault {
 
   /** 解密一个已保存的密钥；没有返回 null；主密钥不对时抛错；锁定时抛 VaultLockedError。 */
   reveal(name: string): string | null {
+    // 私聊专用凭据只由主控连接器读取，禁止作为模型或执行器密钥引用。
+    if (/^od-private-bot\.(telegram|qq)\.[a-f0-9]{32}$/.test(name)) return null;
     this.requireKey();
     const r = this.db.get<{ ciphertext: Uint8Array; nonce: Uint8Array }>("SELECT ciphertext, nonce FROM secrets WHERE secret_id = ?", name);
     if (!r) return null;
@@ -356,6 +358,12 @@ export class VaultManager implements SecretVault {
   // ---------- 切换（9.7），都要已经解锁 ----------
 
   /** 默认 → 口令：目标为口令模式的轮换。 */
+  /** 仅用于本机已配对会话核验具体的私聊挑战，不导出密钥、不改变密钥库状态。 */
+  async verifyBotOwner(passphrase: string): Promise<void> {
+    if (this.modeValue !== "passphrase") throw new VaultStateError("conflict", "请先在主控设置密钥库口令");
+    await this.exclusive("verify_bot_owner", () => this.checkCurrentPassphrase(passphrase));
+  }
+
   async enablePassphrase(passphrase: string): Promise<{ keyId: string; secrets: number }> {
     this.requireKey();
     if (this.modeValue !== "default") throw new VaultStateError("conflict", "已经是口令模式");

@@ -12,6 +12,7 @@ export const BotChange = z.discriminatedUnion("action", [
   z.strictObject({ action: z.literal("configure"), botId: z.string().regex(/^[1-9]\d{2,19}$/),
     credential: z.string().min(8).max(256).optional(), allow: z.array(z.string().min(1)).min(1).max(100),
     defaultDot: z.string().min(1), features: BotFeatures, disclose: z.literal(true) }),
+  z.strictObject({ action: z.literal("verify"), challenge: z.string().min(1), passphrase: z.string().min(1).max(1024) }),
   z.strictObject({ action: z.literal("confirm"), account: z.string().min(1), challenge: z.string().min(1) }),
   z.strictObject({ action: z.enum(["invite", "unbind", "disable", "check", "forget"]) }),
 ]);
@@ -29,6 +30,7 @@ export interface BotView {
   account: string | null;
   candidate: { account: string; challenge: string; expires: number } | null;
   invitation?: string;
+  verification?: { challenge: string; summary: string; expires: number };
   dots: { id: string; name: string }[];
   delivery?: "sent" | "rejected" | "unknown" | "expired";
 }

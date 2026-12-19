@@ -29,6 +29,7 @@ import { openEventStream, parseAfter, parseStreams } from "./sse.ts";
 import { registerStatic } from "./static.ts";
 import { registerVaultRoutes } from "./vault.ts";
 import { VaultStateError } from "../secrets/errors.ts";
+import { registerMessaging } from "../messaging/http.ts";
 import { registerWebSessionRoutes } from "./web-sessions.ts";
 
 /** 请求体上限：命令都很小，密钥和清除泄露内容也够用。 */
@@ -166,6 +167,7 @@ export function createHttpApp(deps: HttpAppDeps & TrayHttpDeps): Hono {
     return new Response(body, { status: 200, headers: SSE_HEADERS });
   });
 
+  registerMessaging(app, deps);
   registerReadRoutes(app, deps);
   registerMachineReadRoutes(app, deps, API_PREFIX);
   registerRuntimeReadRoutes(app, deps, API_PREFIX);
