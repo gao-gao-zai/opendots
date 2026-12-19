@@ -6,19 +6,20 @@
 //   - 先查脚本里没有能绕过替身的写法（模块限定名、别名、.NET 直接拿进程、Get-Command 等），有就失败。
 //   - pwsh 用 -NoProfile -NonInteractive -EncodedCommand（和安装程序一样传），关掉遥测和更新检查，不联网；
 //     pwsh 在 Linux 上往 XDG_CACHE_HOME、XDG_DATA_HOME 下写启动缓存，这两个指到临时目录，跑完删掉。HOME、XDG_CONFIG_HOME 不改。
-// Windows 使用正式安装器调用的 Windows PowerShell 5.1；Linux 找不到 pwsh 就跳过。
+// Windows 使用正式安装器调用的 Windows PowerShell 5.1。Linux 可指定 OPENDOTS_PWSH，或从 PATH 查找。
 // wine 里的 powershell.exe 是空壳，跑不了这份脚本（tests/smoke-wine.sh 末尾的说明）。
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, describe, expect, it } from "vitest";
 import { psQuote, scanScriptFor } from "./scan-script.ts";
 
 const PWSH = process.platform === "win32"
   ? join(process.env.SystemRoot ?? "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
-  : "/opt/tyy-build-tools/toolchains/pwsh-7.5.4/pwsh";
+  : process.env.OPENDOTS_PWSH || (process.env.PATH ?? "").split(delimiter)
+      .filter(isAbsolute).map((dir) => join(dir, "pwsh")).find((file) => existsSync(file));
 const PS1 = readFileSync(fileURLToPath(new URL("./scan-processes.ps1", import.meta.url)), "utf8");
 const CODE = PS1.split("\n").filter((l) => l.trim() !== "" && !l.trim().startsWith("#"));
 
@@ -96,6 +97,7 @@ interface Result {
 
 /** 照安装程序的传法（-EncodedCommand，UTF-16LE 的 Base64）让 pwsh 跑一段脚本 */
 function pwsh(script: string) {
+  if (!PWSH) throw new Error("没有找到 pwsh");
   // 替身和假进程表加上被测脚本会超过 Windows 的命令行长度上限。BOM 文件只存测试生成的代码，
   // 仍经 EncodedCommand 调用；生产扫描脚本的直接编码另由 opendots-iss.test.ts 核对。
   const file = join(tmp, "scan-test.ps1");
@@ -172,7 +174,7 @@ describe("scan-processes.ps1 不会绕过替身", () => {
   });
 });
 
-describe.skipIf(!existsSync(PWSH))("scan-processes.ps1 在 pwsh 里跑（假的进程表）", () => {
+describe.skipIf(!PWSH || (process.platform === "win32" && !existsSync(PWSH)))("scan-processes.ps1 在 pwsh 里跑（假的进程表）", () => {
   const app = APP;
   const p = (rest: string) => `${app}\\${rest}`;
 

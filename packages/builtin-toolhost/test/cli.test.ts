@@ -28,6 +28,7 @@ class Client {
   exited: Promise<number | null>;
   messages: Message[] = [];
   stderr = "";
+  #closed = false;
   #tail = "";
   constructor(file: string, cwd: string, child?: ChildProcessWithoutNullStreams) {
     this.child = child ?? spawn(process.execPath, [file], { cwd, env: { PATH: process.env.PATH, HOME: cwd, SystemRoot: process.env.SystemRoot }, stdio: "pipe" });
@@ -39,7 +40,10 @@ class Client {
       }
     });
     this.child.stderr.on("data", (b: Buffer) => { this.stderr += b.toString(); });
-    this.exited = new Promise((resolve, reject) => { this.child.once("error", reject); this.child.once("close", resolve); });
+    this.exited = new Promise((resolve, reject) => {
+      this.child.once("error", reject);
+      this.child.once("close", (code) => { this.#closed = true; resolve(code); });
+    });
     clients.push(this);
   }
   send(id: number, method: string, params?: unknown): Promise<Message> {
@@ -47,7 +51,13 @@ class Client {
     return this.response(id);
   }
   async response(id: unknown): Promise<Message> {
-    await until(() => this.messages.some((m) => m.id === id));
+    await until(() => {
+      if (this.messages.some((m) => m.id === id)) return true;
+      if (this.#closed) {
+        throw new Error(`工具宿主在响应 ${id} 前退出（${this.child.exitCode ?? this.child.signalCode}）：${this.stderr.slice(-500)}`);
+      }
+      return false;
+    }, process.env.OPENDOTS_SLOW_SANDBOX === "1" ? 30_000 : 5000);
     return this.messages.find((m) => m.id === id)!;
   }
 }

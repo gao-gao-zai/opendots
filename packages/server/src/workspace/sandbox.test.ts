@@ -338,11 +338,19 @@ describe.skipIf(process.platform !== "linux" || !hasCodex())("runSandboxed（真
       schedule: timer.schedule,
       onSpawn: (c) => void whenPrinted(c, "started").then(started.resolve),
     });
-    await started.promise;
-    expect(timer.armedMs()).toBe(1234);
-    expect(sleepers(marker).length).toBe(1);
-    timer.fire();
-    const r = await p;
+    let r;
+    try {
+      // 父 shell 打印 started 时，后台子进程可能还没有 exec 为 sleep。
+      // 先观察到目标进程，再触发注入的定时器，仍要求整棵进程树消失。
+      await Promise.race([started.promise, p.then((result) => {
+        throw new Error(`沙箱在输出 started 前退出（${result.status}）：${result.outputTail}`);
+      })]);
+      expect(timer.armedMs()).toBe(1234);
+      await expect.poll(() => sleepers(marker).length, { timeout: 5000 }).toBe(1);
+    } finally {
+      timer.fire();
+      r = await p;
+    }
     expect(r).toMatchObject({ status: "timed_out", exitCode: null });
     expect(sleepers(marker)).toEqual([]);
     expect(pm.terminations.map((t) => t.reason)).toEqual(["check_timeout"]);

@@ -7,6 +7,7 @@
 // （codex-dot-text.ts 的 [M5:<键>]）和这条消息之后已经调过几次工具决定下一步，像一个照做的模型。
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { AGENT_MCP_SERVER_NAME } from "@opendots/contracts";
 import { OFFLINE_TOML } from "../m5-checks/codex/app-server.ts";
 import {
   FakeResponses,
@@ -14,6 +15,7 @@ import {
   responsesFlatToolNames,
   responsesInput,
   responsesItemText,
+  responsesLastUserText,
   responsesRequestKind,
   type FakeResponsesReply,
   type FakeResponsesRequest,
@@ -23,6 +25,7 @@ import { MARK_RE, type CodexDotMarkers } from "./codex-dot-text.ts";
 
 /** 假 API 密钥（只写在临时 CODEX_HOME 的 auth.json 里）。 */
 export const DRY_API_KEY = "fake-m5-codex-dot-dry-key";
+const README_BRIEF = "看 README.md 的第一行，原样写进汇报。";
 
 /** 临时 CODEX_HOME：内置 openai 提供方指到假服务，断网的配置，现写的假 API 密钥登录。 */
 export function writeDryCodexHome(codexHome: string, baseUrl: string): void {
@@ -132,13 +135,17 @@ export class DryBrain {
     }
     const body = req.body;
     const tools = responsesFlatToolNames(body);
-    const nsOf = (name: string): string | null => {
-      const t = tools.find((x) => x.endsWith(`:${name}`) && x.includes("/"));
-      return t ? t.slice(0, t.indexOf("/")) : null;
-    };
-    // Codex Agent 的模型目录没改过：gpt-6.x 开着 code mode，MCP 工具可能只在 exec 的说明里（脚本里用 tools.<名字> 调）
+    // 代码模式下工具可能要搜索才会列出。只在本次只读任务中按已知的 MCP
+    // 命名空间调用汇报工具（与 spend-dry 的 V13 路径一致），不把摘要当成 Agent。
+    const deferredReport = tools.some((tool) => tool === "custom:exec" || tool === "functions/custom:exec")
+      && responsesLastUserText(body).includes(README_BRIEF);
     const nested = responsesCodeModeNested(body);
     const nestedOf = (name: string): string | null => nested.find((n) => n === name || n.endsWith(`__${name}`)) ?? null;
+    const nsOf = (name: string): string | null => {
+      const t = tools.find((x) => x.endsWith(`:${name}`) && x.includes("/"));
+      if (t) return t.slice(0, t.indexOf("/"));
+      return name === "submit_report" && deferredReport && !nestedOf(name) ? `mcp__${AGENT_MCP_SERVER_NAME}` : null;
+    };
     const role = nsOf("submit_report") || nestedOf("submit_report") ? "agent" : nsOf("agent_spawn") ? "specialist" : nsOf("work_order_create") ? "chief" : tools.some((t) => t.startsWith("mcp__opendots")) ? "dot" : "summary";
     // 每种角色第一次来时记下它拿到的工具（排查认错角色用）
     if (!this.seenRoles.has(role)) {
@@ -233,7 +240,7 @@ export class DryBrain {
           { call: "work_order_update", args: { workOrderId: wo, status: "working" } },
           {
             call: "agent_spawn",
-            args: { title: "只读看 README 第一行", brief: "看 README.md 的第一行，原样写进汇报。", workspaceId: ids.workspaceId, workOrderId: wo, preset: "read_only" },
+            args: { title: "只读看 README 第一行", brief: README_BRIEF, workspaceId: ids.workspaceId, workOrderId: wo, preset: "read_only" },
           },
           { text: "接了单，派了一个只读 Agent。" },
         ];

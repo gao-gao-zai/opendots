@@ -401,7 +401,9 @@ export async function runLinuxSmoke(o: LinuxSmokeOptions): Promise<void> {
       ev.tokens.push(pair.waitCookie.split("=")[1]!, pair.cookie.split("=")[1]!);
       pass(/^\d{6}$/.test(pair.code), "托盘收到 pair.confirm（6 位数字和配对页的一样），回'是我'后配对页拿到会话 Cookie");
       cookieA = pair.cookie;
-      web = trayWebClient(portA, pair.cookie);
+      // 同步检查启动脚本时，服务可能已关闭空闲连接，而本进程还没处理关闭事件。
+      // 每次请求都新建连接，避免复用失效的 socket 或重试写请求。
+      web = trayWebClient(portA, pair.cookie, { keepAlive: false });
       web_ = web;
       const sys = await body<{
         version: string;
@@ -716,7 +718,7 @@ export async function runLinuxSmoke(o: LinuxSmokeOptions): Promise<void> {
       const pairB = await pairViaTray(runB, portB);
       ev.codes.push(pairB.code);
       ev.tokens.push(pairB.waitCookie.split("=")[1]!, pairB.cookie.split("=")[1]!);
-      const webB = trayWebClient(portB, pairB.cookie);
+      const webB = trayWebClient(portB, pairB.cookie, { keepAlive: false });
       await body(webB("POST", `/runtimes/${encodeURIComponent(DEEPSEEK_HARNESS_RUNTIME_ID)}/probe`, {}), "POST /runtimes/<DeepSeek Harness>/probe");
       const dshPid = await waitDshPid(pidDir);
       extraPids.push(dshPid);

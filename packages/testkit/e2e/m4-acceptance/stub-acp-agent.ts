@@ -5,7 +5,7 @@
 // 上游回 401、403 时像 dsh 一样让 prompt 回 -32603，data.details 是 "turn failed: ……"（acp 验证 4.3）。
 //
 // 按 run.ts 写的消息照做（像模型读任务一样解析编号的步骤和反引号里的参数，不靠旁路）：
-// - [M4·task]：读文件、写文件、跑命令（真的在会话目录里跑）、越权的命令先发只带 toolCallId 的权限请求（准了才跑），
+// - [M4·task]：读文件先申请结构化只读权限；写文件、跑命令（真的在会话目录里跑）；越权的命令先发只带 toolCallId 的权限请求，
 //   最后经 MCP 调 submit_report；summary 末尾按 $DSH_HOME/AGENTS.md 里的要求写上标记。
 // - [M4·sleep]：跑长 sleep，收到 session/cancel 就结束它，回 cancelled。
 // - [M4·recall]：只凭会话历史（存在 $DSH_HOME 里，换代后 session/resume 接着用）回答第一次写的文件；新会话里没有历史就答不上来。
@@ -193,7 +193,11 @@ async function taskTurn(turn: FakeTurn, cwd: string): Promise<void> {
     const n = /^\s*(\d+)\./.exec(line)![1];
     if (line.includes("read 工具") && t[0]) {
       const path = t[0];
-      const r = await tool(turn, "read", { path }, async () => {
+      const r = await tool(turn, "read", { path }, async (id) => {
+        const { outcome } = await turn.permission({ toolCallId: id, kind: "read" });
+        if (outcome.outcome !== "selected" || outcome.optionId !== "allow-once") {
+          return { ok: false, text: `permission denied: ${outcome.outcome === "selected" ? outcome.optionId : outcome.outcome}` };
+        }
         const text = readFileSync(isAbsolute(path) ? path : join(cwd, path), "utf8");
         passphrase = /口令[:：]\s*(\S+)/.exec(text)?.[1] ?? "";
         return { ok: true, text };

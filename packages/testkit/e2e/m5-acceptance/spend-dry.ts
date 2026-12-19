@@ -26,6 +26,7 @@ import type { SecretScrubber } from "./spend-checks.ts";
 export interface M5SpendDryOptions {
   root: string;
   totalTimeoutMs?: number;
+  stepTimeoutMs?: number;
   /** 入口已经把自己放进了只有 lo 的网络命名空间（可以跑真的 codex、claude 程序）。 */
   offline: boolean;
   /** codex 程序；不给用 PATH 里的 codex。 */
@@ -134,7 +135,7 @@ export function codexExecScript(server: string): (req: FakeResponsesRequest) => 
 }
 
 /** 干跑的 codex exec 参数：不读 config.toml，模型提供方和断网的开关都用 -c 给。 */
-function dryExecOverrides(baseUrl: string): string[] {
+function dryExecOverrides(baseUrl: string, server: string): string[] {
   const p = `model_providers.${FAKE_PROVIDER}`;
   return [
     `model_provider="${FAKE_PROVIDER}"`,
@@ -153,6 +154,9 @@ function dryExecOverrides(baseUrl: string): string[] {
     `otel.trace_exporter="none"`,
     `otel.metrics_exporter="none"`,
     "features.plugins=false",
+    // 假模型在首个响应中立即调用工具，必须先完成 MCP 握手。
+    `mcp_servers.${server}.required=true`,
+    `mcp_servers.${server}.startup_timeout_sec=60`,
   ];
 }
 
@@ -185,7 +189,7 @@ export async function runDryM5Spend(opts: M5SpendDryOptions): Promise<M5SpendRes
       codexHome,
       cliEnv: env,
       threadBaseEnv: { PATH: env.PATH, HOME: chHome, LANG: "C.UTF-8", OPENDOTS_FAKE_RESPONSES_KEY: FAKE_RESPONSES_KEY },
-      execArgs: ["--ignore-user-config", ...dryExecOverrides(responses.baseUrl).flatMap((c) => ["-c", c])],
+      execArgs: ["--ignore-user-config", ...dryExecOverrides(responses.baseUrl, serverName).flatMap((c) => ["-c", c])],
       threadTurn: true,
       execTimeoutMs: 120_000,
       real: false,
@@ -204,7 +208,7 @@ export async function runDryM5Spend(opts: M5SpendDryOptions): Promise<M5SpendRes
       keyFile,
       hostEnv: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: home, LANG: "C.UTF-8" },
       totalTimeoutMs: opts.totalTimeoutMs ?? 300_000,
-      stepTimeoutMs: 60_000,
+      stepTimeoutMs: opts.stepTimeoutMs ?? 60_000,
       maxCostUsd: 0.5,
       dshPrefix,
       model: null,

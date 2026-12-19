@@ -25,7 +25,7 @@
 //   OPENDOTS_E2E_M5_REASONING       dsh 的思考强度，默认用 dsh 自己的默认
 //   OPENDOTS_E2E_M5_MAX_COST_USD    DeepSeek 的花费上限（每一步之前、等待时都查，超过就中断 Agent、不跑后面的步骤），默认 0.5
 //   OPENDOTS_E2E_TIMEOUT_MIN        整个流程的时间上限（分钟），默认 30
-//   OPENDOTS_E2E_STEP_TIMEOUT_MIN   每一轮等 Agent 停下来的上限（分钟），默认 6
+//   OPENDOTS_E2E_STEP_TIMEOUT_MIN   每一轮等 Agent 停下来的上限（分钟），真跑默认 6，干跑默认 1
 //   OPENDOTS_E2E_CODEX_BIN          codex 程序，默认 PATH 里的 codex
 //   OPENDOTS_E2E_CODEX_HOME         CODEX_HOME（ChatGPT 的登录在这里），默认 ~/.codex。脚本绝不打开 auth.json；
 //                                   跑前跑后各算一次 config.toml 的哈希，改了就在报告里列出新增的行；记下 sessions/ 下新的文件
@@ -109,7 +109,7 @@ if (dry && !inNetns && env.OPENDOTS_E2E_M5_NO_NETNS !== "1" && process.platform 
       OPENDOTS_E2E_M5_IN_NETNS: "1",
       OPENDOTS_E2E_M5_ROOT: root,
     };
-    for (const k of ["OPENDOTS_E2E_TIMEOUT_MIN", "OPENDOTS_E2E_CODEX_BIN", "OPENDOTS_E2E_CLAUDE_BIN", "OPENDOTS_E2E_M5_NO_CODEX"]) if (env[k] !== undefined) childEnv[k] = env[k]!;
+    for (const k of ["OPENDOTS_E2E_TIMEOUT_MIN", "OPENDOTS_E2E_STEP_TIMEOUT_MIN", "OPENDOTS_E2E_CODEX_BIN", "OPENDOTS_E2E_CLAUDE_BIN", "OPENDOTS_E2E_M5_NO_CODEX"]) if (env[k] !== undefined) childEnv[k] = env[k]!;
     const self = fileURLToPath(import.meta.url);
     const child = spawn("unshare", ["-rn", "sh", "-c", 'ip link set lo up && exec "$@"', "sh", process.execPath, ...process.execArgv, self], { stdio: "inherit", env: childEnv });
     // Ctrl-C 同一个进程组都收到，由里面的脚本处理；SIGTERM、SIGHUP 转给它
@@ -169,6 +169,7 @@ try {
     result = await runDryM5Spend({
       root,
       totalTimeoutMs,
+      stepTimeoutMs: num("OPENDOTS_E2E_STEP_TIMEOUT_MIN", 1) * 60_000,
       offline: inNetns && !noCodex,
       codexBin: env.OPENDOTS_E2E_CODEX_BIN || null,
       claudeBin,

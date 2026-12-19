@@ -570,7 +570,7 @@ export async function pairViaTray(run: TrayRun, port: number): Promise<{ cookie:
 /** 带 Cookie、Origin 调服务的 /api/v1（改东西的请求另带 Idempotency-Key）。 */
 export type TrayWebCall = (method: string, path: string, body?: unknown) => Promise<Response>;
 
-export function trayWebClient(port: number, cookie: string): TrayWebCall {
+export function trayWebClient(port: number, cookie: string, options: { keepAlive?: boolean } = {}): TrayWebCall {
   const base = `http://127.0.0.1:${port}`;
   return (method, path, body) =>
     fetch(`${base}/api/v1${path}`, {
@@ -578,6 +578,7 @@ export function trayWebClient(port: number, cookie: string): TrayWebCall {
       headers: {
         cookie,
         origin: base,
+        ...(options.keepAlive === false ? { connection: "close" } : {}),
         ...(method !== "GET" ? { "Idempotency-Key": `tray-${randomUUID()}` } : {}),
         ...(body !== undefined ? { "content-type": "application/json" } : {}),
       },

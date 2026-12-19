@@ -5,12 +5,13 @@
 import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect, test, vi } from "vitest";
-
-// 这几个场景要跑真的 git 和多个假 Codex 进程，整套测试并行跑、机器负载高时单个用例会超过 30 秒（和改动无关）。
-vi.setConfig({ testTimeout: 120_000 });
 import type { Workspace } from "@opendots/contracts";
 import { agentTmpDir } from "../../server/src/runtime/tmp.ts";
 import { Scenario, type TurnScript } from "../src/index.ts";
+import { sandboxTestTimeout } from "./helpers/sandbox-timeout.ts";
+
+// 这些场景要运行 Git 和多个假 Codex 进程。保留普通环境的两分钟上限。
+vi.setConfig({ testTimeout: Math.max(120_000, sandboxTestTimeout) });
 
 let s: Scenario | null = null;
 afterEach(async () => {

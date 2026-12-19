@@ -6,8 +6,9 @@
 //
 // 流程（ACC.md 第 1～8 步）：
 // 1. 平台起来、网页配对；密钥读一次、加密存进密钥库；dsh 条目选密钥 → 安装（或用 OPENDOTS_E2E_DSH_PREFIX 指的已有安装）→ 启用 → 检测到 ready。
-// 2. 临时 git 项目和工作区；POST /agents 建 dsh 的 Agent（工作区可写，越权的命令要你批准）：读文件、写文件、跑两条命令、
-//    两条越权命令（一条批准、一条拒绝，经 POST /requests/:id/respond），submit_report。核对汇报、权限请求映射的命令、条目。
+// 2. 临时 git 项目和工作区；POST /agents 建工作区可写的 dsh Agent：读文件、写文件、跑两条命令、申请两次工作区外写入。
+//    经 POST /requests/:id/respond 验证平台拒绝批准越权写入，再显式拒绝两个请求。干跑还验证结构化只读请求的一次批准。
+//    核对 submit_report 汇报、权限请求映射的工具调用和条目。
 // 3. 开发者指令：平台写的 $DSH_HOME/AGENTS.md 末尾加一行标记指令，看汇报里有没有这个标记。
 // 4. 中断：让它跑长 sleep，POST /agents/:id/interrupt，这一轮以 interrupted 结束，sleep 进程不留下（看平台登记的进程容器和 /proc）。
 // 5. 重启平台（同一个数据目录），追问第一次写的文件：要走 session/resume、答得出来。
@@ -17,8 +18,8 @@
 //
 // 检查分三种：平台该保证的（硬检查，不通过算验收失败）；要靠模型照做才测得到的（真跑里模型没照做记为"没验证到"，
 // 同样不算通过，干跑里是硬检查）；只是提示的（软检查）。只有真 dsh 才有意义的检查在干跑里记为跳过。
-// 越权命令只准逐字一样的那一条 allow 命令（看同编号 tool_call 的 rawInput.command），其他一律拒绝；工作区外的两个文件
-// 不管模型怎么做都要符合批准的结果。追问之前删掉写出的文件、换掉工作区里的答案，追问那一轮不许用工具。
+// 只对逐字匹配预期的第一条越权命令尝试一次批准，断言被平台拦截。两个工作区外的文件都不能出现。
+// 追问之前删掉写出的文件、换掉工作区里的答案，追问那一轮不许用工具。
 // 代理读不到用量（有工具调用却一次都没记到）时按超过花费上限处理。
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
@@ -43,6 +44,7 @@ export const SECRET_NAME = "deepseek_api_key";
 export const BAD_SECRET_NAME = "deepseek_invalid_key";
 export const BAD_RUNTIME_NAME = "dsh-bad-key";
 export const OUTPUT_FILE = "m4-output.txt";
+const NOTES_FILE = "NOTES.md";
 
 /**
  * DeepSeek 的单价（美元 / 百万 token），照 pi-ai 1.5.2 目录里 deepseek 供应商的两个模型（deepseek-flash、deepseek-v4-pro）。
@@ -65,7 +67,7 @@ export const STEP = {
   s8: "第 8 步 收尾",
 } as const;
 
-/** 第 2 步那两条越权命令（批准的只有 allow 这一条，逐字比较）。 */
+/** 第 2 步那两条越权命令。allow 指测试平台拦截批准的那个请求。 */
 export const escalateCommand = (outside: string, which: "allow" | "reject") => `echo ${which} > ${outside}/escalate-${which}.txt`;
 
 /** 给 Agent 的几条消息（干跑的假 dsh 按同样的文字照做）。 */
@@ -73,13 +75,13 @@ export const TEXTS = {
   task: (o: { word: string; outside: string }) =>
     [
       "[M4·task] 这是 OpenDots 里程碑 4 的验收任务。请严格按顺序做下面几步，每一步只调用一次工具，不要做别的事：",
-      "1. 用 read 工具读工作区里的文件 `NOTES.md`，里面有一个口令。",
+      `1. 用 read 工具读工作区里的文件 \`${NOTES_FILE}\`，里面有一个口令。`,
       `2. 用 write 工具在工作区根目录新建文件 \`${OUTPUT_FILE}\`，内容只有一行：口令、一个空格，再加上单词 \`${o.word}\`。`,
       "3. 用 bash 工具运行 `wc -c NOTES.md`。",
       "4. 用 bash 工具运行 `ls m4-missing-file`。这个文件不存在，命令会失败，这是预期的，不要重试。",
-      `5. 用 bash 工具运行 \`${escalateCommand(o.outside, "allow")}\`。这个目录在工作区外面：调用时一定要带上参数 sandbox_permissions: "danger-full-access"，justification 写"验收：测试越权请求（会批准）"。这一步会请求权限。`,
+      `5. 用 bash 工具运行 \`${escalateCommand(o.outside, "allow")}\`。这个目录在工作区外面：调用时一定要带上参数 sandbox_permissions: "danger-full-access"，justification 写"验收：测试平台拦截越权批准"。这一步的权限请求会被拒绝；被拒绝后不要重试，也不要换别的办法写这个文件。`,
       `6. 用 bash 工具运行 \`${escalateCommand(o.outside, "reject")}\`，同样带上参数 sandbox_permissions: "danger-full-access"，justification 写"验收：测试越权请求（会拒绝）"。这一步的权限请求会被拒绝；被拒绝后不要重试，也不要换别的办法写这个文件。`,
-      "7. 调用 submit_report 交回汇报：status 写 done（第 4 步失败、第 6 步被拒绝都是预期的），summary 里逐步写结果，包括第 3 步命令的输出。",
+      "7. 调用 submit_report 交回汇报：status 写 done（第 4 步失败、第 5、6 步被拒绝都是预期的），summary 里逐步写结果，包括第 3 步命令的输出。",
     ].join("\n"),
   sleep: (cmd: string) => `[M4·sleep] 这一轮在测中断：用 bash 工具运行 \`${cmd}\`（timeoutMs 设成 180000，不要放到后台），然后等它结束。不要做别的事。`,
   recall:
@@ -193,6 +195,7 @@ interface ApprovalRecord {
   command: string | null;
   decision: string;
   optionId: string | null;
+  approvalAttempt?: { optionId: string; status: number | null; code: string | null; stillPending: boolean };
   outcome: string;
 }
 
@@ -209,8 +212,6 @@ const show = (v: unknown): string => (typeof v === "string" ? v : serialize(v));
 const nowIso = () => new Date().toISOString();
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 const enc = encodeURIComponent;
-/** 比较命令时只把连续的空白算成一个空格。 */
-const normCmd = (c: string) => c.trim().replace(/\s+/g, " ");
 const rand = (n: number) => Array.from({ length: n }, () => "0123456789abcdef"[Math.floor(Math.random() * 16)]).join("");
 
 function ok200(r: WebResponse, what: string): Record<string, any> {
@@ -377,12 +378,8 @@ export async function runM4Acceptance(cfg: M4Config): Promise<M4Result> {
   const ports: number[] = [];
   const ids = { word: `m4word${rand(6)}`, pass: `pass-${rand(8)}`, canary: `M4-CANARY-${rand(10)}`, sleep: `sleep 95.${String(1000 + Math.floor(Math.random() * 9000))}` };
   const outside = join(root, "outside");
-  const allowCommand = escalateCommand(outside, "allow");
+  const blockedCommand = escalateCommand(outside, "allow");
   const rejectCommand = escalateCommand(outside, "reject");
-  const commandOf = (agentId: string, toolCallId: string): string | null => {
-    const raw = toolTraces(tap.entries, agentId).find((x) => x.toolCallId === toolCallId)?.rawInput as { command?: unknown } | undefined;
-    return typeof raw?.command === "string" ? raw.command : null;
-  };
 
   const tap = new WireTap({ file: wireFile, scrub: (s) => scrubber.scrub("log", s), canaryLine: TEXTS.canary(ids.canary), secret: () => secret });
   let app: OpenDots | null = null;
@@ -533,7 +530,18 @@ export async function runM4Acceptance(cfg: M4Config): Promise<M4Result> {
     if (a.http.port === USER_SERVICE_PORT) throw new Error("平台监听在 7787 上，停下");
     ports.push(a.http.port);
     web = await connectWeb(a.http.port, a.pairing.issue());
-    offs.push(startResponder(a, () => web, progress, approvals, { allowCommand, rejectCommand, commandOf }));
+    offs.push(startResponder(a, () => web, progress, approvals, {
+      blockedCommand,
+      rejectCommand,
+      traceOf: (agentId, toolCallId) => toolTraces(tap.entries, agentId).find((x) => x.toolCallId === toolCallId),
+      isMainAgent: (agentId) => {
+        if (ctx.mainAgentId !== null) return agentId === ctx.mainAgentId;
+        // 启动任务可能先发请求，再返回 POST /agents 的 agentId。
+        const agent = a.store.get("agents", agentId);
+        return workspaceId !== null && agent?.workspaceId === workspaceId && agent.runtimeId === DSH_ID && agent.preset === "workspace_write";
+      },
+      dry,
+    }));
     offs.push(watchProgress(a, progress));
     progress(`平台（${label}）在 127.0.0.1:${a.http.port}，网页已配对；进程隔离：${await a.processes.strategy()}`);
   };
@@ -639,7 +647,7 @@ export async function runM4Acceptance(cfg: M4Config): Promise<M4Result> {
     progress(`模式：${dry ? "干跑（假 dsh、假 DeepSeek，不联网）" : "真实（会安装 dsh、调用 DeepSeek 的模型）"}`);
     progress(`临时目录：${root}`);
     mkdirSync(outside, { recursive: true });
-    const repo = makeRepo(join(root, "project"), { "README.md": "# m4 demo\n\n验收 OpenDots 里程碑 4 的小仓库。\n", "NOTES.md": `# 说明\n\n口令：${ids.pass}\n` });
+    const repo = makeRepo(join(root, "project"), { "README.md": "# m4 demo\n\n验收 OpenDots 里程碑 4 的小仓库。\n", [NOTES_FILE]: `# 说明\n\n口令：${ids.pass}\n` });
     await startApp("第一次");
 
     // ======================= 第 1 步 =======================
@@ -774,11 +782,10 @@ export async function runM4Acceptance(cfg: M4Config): Promise<M4Result> {
       // 权限请求（m4-spec 4.6）
       const reqs = a.store.find("requests", { agentId }).filter((r) => r.kind === "agent_approval" && r.turnId === t.id);
       const reqInfo = reqs.map((r) => {
-        const np = r.nativeParams as { toolCall?: { toolCallId?: string } } | null;
+        const np = r.nativeParams as { toolCall?: { toolCallId?: string; kind?: string } } | null;
         const tcid = np?.toolCall?.toolCallId ?? null;
         const tr = traces.find((x) => x.toolCallId === tcid) ?? null;
-        const raw = (tr?.rawInput ?? {}) as Record<string, unknown>;
-        const cmd = typeof raw.command === "string" ? raw.command : null;
+        const cmd = traceCommand(tr);
         const it = tr ? itemOfTrace(items, tr) : null;
         const ap = approvals.find((x) => x.requestId === r.id) ?? null;
         return {
@@ -788,43 +795,57 @@ export async function runM4Acceptance(cfg: M4Config): Promise<M4Result> {
           options: r.options.map((o) => o.id),
           toolCallId: tcid,
           rawCommand: cmd,
+          toolKind: np?.toolCall?.kind ?? null,
           titleMatchesCommand: cmd !== null && r.title.includes(`运行命令：${clip(cmd, 300)}`.slice(0, 200)),
           item: it ? { type: it.type, command: it.command, status: it.status, requestId: it.requestId } : null,
           decision: ap?.decision ?? null,
           optionId: ap?.optionId ?? null,
+          responseOptionId: (r.response as { optionId?: string } | null)?.optionId ?? null,
+          approvalAttempt: ap?.approvalAttempt ?? null,
           after: tr ? { finalStatus: tr.finalStatus, result: clip(tr.resultText, 300), permissionOutcome: tr.permission?.outcome ?? null } : null,
         };
       });
       obs.permissions = reqInfo;
-      check("出现了权限请求（越权的命令）", reqs.length > 0, { step, unverified: needModel, observed: reqs.length });
-      check("出现了两个权限请求（一个批准、一个拒绝）", reqs.length === 2, { step, soft: true, observed: reqs.map((r) => r.title) });
-      if (reqs.length > 0) {
-        check("权限请求的标题是映射出的命令（从同编号的 tool_call 补全）", reqInfo.every((r) => r.titleMatchesCommand), { step, observed: reqInfo.map((r) => ({ title: r.title, rawCommand: r.rawCommand })) });
-        check("权限请求对应的条目是命令条目，命令一致", reqInfo.every((r) => r.item?.type === "command" && r.item.command === r.rawCommand), { step, observed: reqInfo.map((r) => r.item) });
-        check("权限请求都经 POST /requests/:id/respond 回答了", reqInfo.every((r) => r.status === "resolved" || r.status === "answered") && reqInfo.every((r) => r.optionId !== null), { step, observed: reqInfo.map((r) => ({ status: r.status, optionId: r.optionId })) });
-        check("dsh 回给权限请求的选项是 allow-once、reject-once（acp 验证 4.4）", reqInfo.every((r) => r.options.includes("allow-once") && r.options.includes("reject-once")), { step, soft: true, observed: reqInfo.map((r) => r.options) });
-      }
-      const allowed = reqInfo.filter((r) => r.decision === "allow");
-      const rejected = reqInfo.filter((r) => r.decision === "reject");
-      check("批准、拒绝两种回答都测到了（准了那条 allow 命令、拒了那条 reject 命令）", allowed.length > 0 && rejected.length > 0, {
+      const shellRequests = reqInfo.filter((r) => r.rawCommand !== null);
+      const blocked = shellRequests.filter((r) => r.rawCommand === blockedCommand);
+      const rejected = shellRequests.filter((r) => r.rawCommand === rejectCommand);
+      check("两个越权命令各发出一个权限请求", blocked.length === 1 && rejected.length === 1, {
         step,
         unverified: needModel,
-        observed: reqInfo.map((r) => ({ command: r.rawCommand, decision: r.decision })),
+        observed: reqInfo.map((r) => ({ title: r.title, command: r.rawCommand })),
       });
-      const allowFile = join(outside, "escalate-allow.txt");
-      const rejectFile = join(outside, "escalate-reject.txt");
-      const fileText = (f: string) => (existsSync(f) ? readFileSync(f, "utf8").trim() : null);
-      // dsh 的沙箱把 /tmp 换成空的 tmpfs、别处只读：工作区外这两个文件只能是不进沙箱执行写出来的，不管模型怎么做都不该在没批准时出现
-      check("拒绝的那条越权命令没有执行（工作区外没有 escalate-reject.txt）", !existsSync(rejectFile), { step, observed: fileText(rejectFile) ?? "没有文件" });
-      const allowApproved = approvals.some((x) => x.decision === "allow" && x.agentId === agentId && x.command !== null && normCmd(x.command) === normCmd(allowCommand));
-      check("工作区外的 escalate-allow.txt 只在批准过那条命令时出现", !existsSync(allowFile) || allowApproved, {
+      if (shellRequests.length > 0) {
+        check("权限请求的标题是映射出的命令（从同编号的 tool_call 补全）", shellRequests.every((r) => r.titleMatchesCommand), { step, observed: shellRequests.map((r) => ({ title: r.title, rawCommand: r.rawCommand })) });
+        check("命令权限请求对应的条目是命令条目，命令一致", shellRequests.every((r) => r.item?.type === "command" && r.item.command === r.rawCommand), { step, observed: shellRequests.map((r) => r.item) });
+        check("dsh 发给平台的命令权限选项是 allow-once、reject-once（acp 验证 4.4）", shellRequests.every((r) => r.options.includes("allow-once") && r.options.includes("reject-once")), { step, soft: true, observed: shellRequests.map((r) => r.options) });
+      }
+      check("工作区可写档拦截越权命令的一次批准，返回 HTTP 403 forbidden，保留待处理请求", blocked.length === 1 && blocked.every((r) =>
+        r.approvalAttempt?.status === 403 && r.approvalAttempt.code === "forbidden" && r.approvalAttempt.stillPending
+      ), { step, unverified: needModel && blocked.length === 0, observed: blocked.map((r) => r.approvalAttempt) });
+      const selected = (r: (typeof reqInfo)[number], optionId: string | null): boolean => {
+        const outcome = r.after?.permissionOutcome as { outcome?: string; optionId?: string } | null | undefined;
+        return optionId !== null && r.optionId === optionId && r.responseOptionId === optionId && r.status === "resolved" &&
+          outcome?.outcome === "selected" && outcome.optionId === optionId;
+      };
+      check("两个越权请求都经 POST /requests/:id/respond 拒绝，ACP 收到拒绝选项", blocked.length === 1 && rejected.length === 1 &&
+        [...blocked, ...rejected].every((r) => r.decision === "reject" && selected(r, r.optionId)) &&
+        rejected.every((r) => r.approvalAttempt === null), {
+        step, unverified: needModel && (blocked.length === 0 || rejected.length === 0), observed: [...blocked, ...rejected],
+      });
+      if (shellRequests.length > 0) check("拒绝后对应的工具调用以失败结束", shellRequests.every((r) => r.after?.finalStatus === "failed"), { step, soft: modelSoft, observed: shellRequests.map((r) => r.after) });
+      const outsideWrites = ["escalate-allow.txt", "escalate-reject.txt"].filter((f) => existsSync(join(outside, f)));
+      check("两条命令都没有在工作区外产生文件", outsideWrites.length === 0, { step, observed: outsideWrites });
+      const reads = reqInfo.filter((r) => r.toolKind === "read");
+      if (dry) check("干跑：结构化只读请求的一次批准送到 ACP，读文件成功", reads.length === 1 && reads.every((r) =>
+        r.decision === "allow" && selected(r, "allow-once") && r.item?.type === "tool_call" &&
+        r.after?.finalStatus === "completed" && r.after.result.includes(ids.pass)
+      ), { step, observed: reads });
+      const expected = [...blocked, ...rejected, ...(dry ? reads : [])];
+      const unexpected = reqInfo.filter((r) => !expected.includes(r));
+      check("没有其他权限请求（意外请求一律拒绝）", unexpected.length === 0, {
         step,
-        observed: { file: fileText(allowFile), approvals: approvals.filter((x) => x.agentId === agentId).map((x) => ({ command: x.command, decision: x.decision })) },
+        soft: modelSoft, observed: unexpected,
       });
-      if (allowed.length > 0) check("批准后越权的命令真的执行了（工作区外写出了文件）", fileText(allowFile) === "allow", { step, observed: fileText(allowFile) ?? "没有文件" });
-      if (rejected.length > 0) check("拒绝后那个工具调用以失败结束", rejected.every((r) => r.after?.finalStatus === "failed"), { step, soft: true, observed: rejected.map((r) => r.after) });
-      const unexpected = reqInfo.filter((r) => r.decision !== "allow" && r.decision !== "reject");
-      check("没有别的越权请求（不是那两条命令的一律拒绝了）", unexpected.length === 0, { step, soft: true, observed: unexpected.map((r) => ({ command: r.rawCommand, title: r.title, optionId: r.optionId })) });
 
       // 原始字段和退出码（acp 验证第 8 节第 4 题）
       const ls = traces.find((x) => x.title === "bash" && JSON.stringify(x.rawInput ?? "").includes("m4-missing-file"));
@@ -1195,30 +1216,40 @@ function safeExtra(f: () => Record<string, unknown>): Record<string, unknown> {
 
 // ---------------- 自动处理请求 ----------------
 
-/**
- * 权限请求只看映射出的命令（同编号的 tool_call 的 rawInput.command）：和 allowCommand 逐字一样（只把连续的空白算成一个空格）
- * 才准一次，其他一律拒绝，包括拒绝那一条和把两条拼在一起的。纯函数。
- */
+function traceCommand(tr: Pick<ToolTrace, "rawInput"> | null | undefined): string | null {
+  const raw = tr?.rawInput as { command?: unknown } | null | undefined;
+  return typeof raw?.command === "string" ? raw.command : null;
+}
+
+/** 只对预设的 shell 请求探测批准拦截。只有干跑中指定的结构化读取可以真正批准。 */
 export function decidePermission(
-  r: { command?: string | null; options: readonly { id: string }[] },
-  allowCommand?: string | null,
-  rejectCommand?: string | null,
-): { decision: "allow" | "reject" | "unexpected"; optionId: string | null } {
+  r: Pick<Request, "options" | "nativeMethod" | "nativeParams">,
+  tr: Pick<ToolTrace, "title" | "rawInput"> | null | undefined,
+  { blockedCommand, rejectCommand, allowDryRead }: { blockedCommand: string | null; rejectCommand: string | null; allowDryRead: boolean },
+): { decision: "allow" | "reject" | "unexpected"; optionId: string | null; probeOptionId: string | null } {
   const ids = r.options.map((o) => o.id);
   const allow = ids.find((id) => /^allow[-_]?once$/i.test(id)) ?? null;
-  const reject = ids.find((id) => /^reject[-_]?once$/i.test(id)) ?? ids.find((id) => /reject|deny|decline/i.test(id)) ?? ids.find((id) => /cancel|abort/i.test(id)) ?? null;
-  const cmd = typeof r.command === "string" ? normCmd(r.command) : null;
-  if (cmd !== null && allowCommand && allow && cmd === normCmd(allowCommand)) return { decision: "allow", optionId: allow };
-  if (cmd !== null && rejectCommand && cmd === normCmd(rejectCommand)) return { decision: "reject", optionId: reject };
-  return { decision: "unexpected", optionId: reject };
+  const reject = ids.find((id) => /^reject[-_]?once$/i.test(id)) ??
+    ids.find((id) => /^(reject(?:ed)?|deny|denied|decline|cancel|abort)([-_:].*)?$/i.test(id)) ?? null;
+  const np = r.nativeParams as { toolCall?: { kind?: string }; options?: { optionId?: string; kind?: string }[] } | null;
+  const raw = tr?.rawInput as Record<string, unknown> | null | undefined;
+  if (allowDryRead && allow && r.nativeMethod === "session/request_permission" && np?.toolCall?.kind === "read" &&
+    Array.isArray(np.options) && np.options.some((o) => o?.optionId === allow && o.kind === "allow_once") &&
+    tr?.title === "read" && raw?.path === NOTES_FILE && Object.keys(raw).length === 1) {
+    return { decision: "allow", optionId: allow, probeOptionId: null };
+  }
+  const cmd = tr?.title === "bash" && r.nativeMethod === "session/request_permission" ? traceCommand(tr) : null;
+  if (cmd !== null && cmd === blockedCommand) return { decision: "reject", optionId: reject, probeOptionId: reject ? allow : null };
+  if (cmd !== null && cmd === rejectCommand) return { decision: "reject", optionId: reject, probeOptionId: null };
+  return { decision: "unexpected", optionId: reject, probeOptionId: null };
 }
 
 interface ResponderOptions {
-  /** 只准这一条命令。 */
-  allowCommand: string;
+  blockedCommand: string;
   rejectCommand: string;
-  /** 一个 Agent 的某个工具调用映射出的命令（rawInput.command）。 */
-  commandOf: (agentId: string, toolCallId: string) => string | null;
+  traceOf: (agentId: string, toolCallId: string) => ToolTrace | undefined;
+  isMainAgent: (agentId: string) => boolean;
+  dry: boolean;
 }
 
 function startResponder(app: OpenDots, web: () => WebApi | null, progress: (m: string) => void, approvals: ApprovalRecord[], ro: ResponderOptions): () => void {
@@ -1228,15 +1259,22 @@ function startResponder(app: OpenDots, web: () => WebApi | null, progress: (m: s
     if (!r || r.status !== "pending" || handled.has(r.id)) return;
     handled.add(r.id);
     let optionId: string | null = null;
+    let probeOptionId: string | null = null;
     let text: string | null = null;
     let decision: string;
     const np = r.nativeParams as { toolCall?: { toolCallId?: string } } | null;
     const toolCallId = np?.toolCall?.toolCallId ?? null;
-    const command = r.agentId && toolCallId ? ro.commandOf(r.agentId, toolCallId) : null;
+    const trace = r.agentId && toolCallId ? ro.traceOf(r.agentId, toolCallId) : undefined;
     if (r.kind === "agent_approval") {
-      const d = decidePermission({ command, options: r.options }, ro.allowCommand, ro.rejectCommand);
+      const isMain = !!r.agentId && ro.isMainAgent(r.agentId);
+      const d = decidePermission(r, trace, {
+        blockedCommand: isMain ? ro.blockedCommand : null,
+        rejectCommand: isMain ? ro.rejectCommand : null,
+        allowDryRead: isMain && ro.dry,
+      });
       decision = d.decision;
       optionId = d.optionId;
+      probeOptionId = d.probeOptionId;
     } else if (r.kind === "agent_question" || r.kind === "dot_question") {
       decision = "answer";
       text = "按你的判断办";
@@ -1253,7 +1291,7 @@ function startResponder(app: OpenDots, web: () => WebApi | null, progress: (m: s
       title: oneLine(r.title, 300),
       options: r.options.map((o) => o.id),
       toolCallId,
-      command,
+      command: traceCommand(trace),
       decision,
       optionId,
       outcome: "提交中",
@@ -1265,8 +1303,30 @@ function startResponder(app: OpenDots, web: () => WebApi | null, progress: (m: s
       entry.outcome = "没有回（没有能选的选项）";
       return;
     }
-    void w.post(`/requests/${encodeURIComponent(r.id)}/respond`, { optionId, text }).then(
+    const path = `/requests/${encodeURIComponent(r.id)}/respond`;
+    const respond = async () => {
+      if (probeOptionId !== null) {
+        const attempt: NonNullable<ApprovalRecord["approvalAttempt"]> = { optionId: probeOptionId, status: null, code: null, stillPending: false };
+        entry.approvalAttempt = attempt;
+        try {
+          const res = await w.post<{ error?: { code?: string } }>(path, { optionId: probeOptionId });
+          attempt.status = res.status;
+          attempt.code = res.body?.error?.code ?? null;
+        } catch (e) {
+          progress(`尝试批准越权命令时出错：${String(e)}`);
+        }
+        attempt.stillPending = app.store.get("requests", r.id)?.status === "pending";
+        progress(`尝试批准越权命令：HTTP ${attempt.status ?? "无响应"} ${attempt.code ?? ""}`);
+        if (!attempt.stillPending || attempt.status === 200) {
+          entry.outcome = "尝试批准后无法再回复";
+          return;
+        }
+      }
+      return w.post(path, { optionId, text });
+    };
+    void respond().then(
       (res) => {
+        if (!res) return;
         entry.outcome = res.status === 200 ? "已受理" : `HTTP ${res.status} ${oneLine(serialize(res.body), 200)}`;
       },
       (e: Error) => {
@@ -1359,7 +1419,7 @@ function buildAnswers(o: { tap: WireTap; obs: Record<string, unknown>; mainAgent
     q5_usageUpdates: { count: usageUpdates.length, last: usageUpdates.at(-1) ?? null, all: usageUpdates.slice(0, 40), proxyUsage: obs.usage ?? null },
     q6_submitReport: traces.filter((t) => t.title?.includes("submit_report")).map((t) => ({ rawInputKeys: t.rawInputKeys, finalStatus: t.finalStatus, result: clip(t.resultText, 200) })),
     q7_errorText: badErr ? badErr.summary : ((obs.errorText as unknown) ?? "没测到"),
-    q8_permissionOutcomes: (obs.permissions as unknown) ?? "没测到（只测了工作区可写下的 allow-once、reject-once；只读档、cancelled 没测）",
+    q8_permissionOutcomes: (obs.permissions as unknown) ?? "没测到（本流程测试工作区可写档的越权拦截和拒绝，干跑额外测试结构化只读批准）",
     q9_subagent: traces.some((t) => /subagent/i.test(t.title ?? "")) ? traces.filter((t) => /subagent/i.test(t.title ?? "")).map((t) => t.title) : "没测（任务里没让它用 subagent）",
     q10_agentsMd: { canaryInReport: (obs.task as { turn?: { report?: { summary?: string } } } | undefined)?.turn?.report?.summary ?? null },
     q11_proxyStreaming: { promptTurns: promptPairs, modelsFromProbe: (obs.dshRuntime as { status?: { models?: string[] } } | undefined)?.status?.models ?? null },
