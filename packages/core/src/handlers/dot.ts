@@ -348,7 +348,7 @@ export const dotHandlers: H = {
       reject("conflict", "Dot 还在工作或切换会话，请等它停下再归档");
     }
     if (d.count("workOrders", { dotId, status: WORK_ORDER_OPEN })) reject("conflict", "请先结束或取消这个 Dot 的任务单");
-    if (d.count("agents", { dotId, status: AGENT_NOT_ARCHIVED })) reject("conflict", "请先归档或交接这个 Dot 的所有 Agent");
+    if (d.count("agents", { dotId, status: AGENT_NOT_ARCHIVED })) reject("conflict", "请先归档这个 Dot 的所有 Agent");
     if (d.count("infoTasks", { dotId, status: INFO_TASK_ACTIVE })) reject("conflict", "请先停止这个 Dot 的信息搜集任务");
     if (d.find("workflows", { dotId }).some((w) => !["completed", "failed", "cancelled"].includes(w.state))) {
       reject("conflict", "请先结束或取消这个 Dot 的工作流");
@@ -360,7 +360,8 @@ export const dotHandlers: H = {
       reject("conflict", "请先处理这个 Dot 尚未解决的请求");
     }
     const queued = d.find("deliveries", { dotId, status: ["pending", "held"] });
-    if (queued.some((x) => x.kind === "user_message" || x.kind === "user_reply" || (x.source === "dot" && x.kind !== "scheduled_task"))) {
+    // 交接说明由用户填写，即使后来归档了 Agent，也要等说明送达。user_agent_action 则包含归档操作本身的通知。
+    if (queued.some((x) => x.kind === "user_message" || x.kind === "user_reply" || x.kind === "agent_handover" || (x.source === "dot" && x.kind !== "scheduled_task"))) {
       reject("conflict", "还有用户或其他 Dot 的消息没有送达，请先让 Dot 处理");
     }
 

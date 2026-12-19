@@ -64,7 +64,7 @@ import {
   writeContentText,
 } from "./pages/memory/memory.ts";
 import { MemorySettings } from "./pages/settings/MemorySettings.tsx";
-import { invalidateAfterPurgeError } from "./pages/settings/DotsSettings.tsx";
+import { DotsSettings, invalidateAfterPurgeError } from "./pages/settings/DotsSettings.tsx";
 import { buildTranscript } from "./lib/piMessage.ts";
 import { DOT_MODEL, dot, dotMessage, notification, stored } from "./test/fixtures.ts";
 import { dotSession } from "./test/m2-f-fixtures.ts";
@@ -353,6 +353,40 @@ describe("记忆页（服务端渲染）", () => {
     qc.setQueryData(qk.memory("mem_1"), { memory: memory(), usage: { id: "mem_1", dotId: "dot_1", useCount: 5, lastUsedAt: AT } });
     qc.setQueryData(qk.memoryRepos(), listOf([{ id: "dot_1", headRev: 5, committedRev: 4, headOid: null, lastError: "磁盘满", updatedAt: AT }]));
   };
+
+  it("归档记忆可查看和清理，旧链接不能新建、修改或撤销", () => {
+    const render = setup((qc) => {
+      fillDot(qc);
+      qc.setQueryData(qk.dots(), empty);
+      qc.setQueryData(qk.dot("dot_1"), dot({ archivedAt: AT, currentSessionId: null }));
+      qc.setQueryData(qk.memoryWrites({ scope: "dot_1" }), paged([write()]));
+      qc.setQueryData(qk.memoryWrites({ memoryId: "mem_1" }), paged([write()]));
+    });
+    const page = (memoryId: string | null, history = false, creating = false) =>
+      render(createElement(MemoryPage, { route: { page: "memory", target: { kind: "dot", dotId: "dot_1", memoryId, history, creating } } }));
+    const detail = page("mem_1");
+    for (const t of ["已归档", "pnpm build", "清除泄露", "更多操作"]) expect(detail).toContain(t);
+    for (const t of ["添加记忆", "修改</button>", "Dot 看到的索引"]) expect(detail).not.toContain(t);
+    expect(page(null, false, true)).not.toContain("新建记忆");
+    for (const history of [page(null, true), page("mem_1", true)]) {
+      expect(history).toContain("前后对比");
+      expect(history).not.toContain("撤销</button>");
+    }
+  });
+
+  it("旧的设置链接不自动选中同名新 Dot，混用两者编号也不打开记忆", () => {
+    const render = setup((qc) => {
+      fillDot(qc);
+      qc.setQueryData(qk.dots(), listOf([dotItem({ id: "dot_new" })]));
+      qc.setQueryData(qk.archivedDots(), listOf([dotItem({ archivedAt: AT })]));
+    });
+    const settings = render(createElement(DotsSettings, { itemId: "dot_1" }));
+    expect(settings).toContain("请重新选择");
+    expect(settings).not.toContain("归档「前端 Dot」");
+    const detail = render(createElement(MemoryPage, { route: { page: "memory", target: { kind: "dot", dotId: "dot_new", memoryId: "mem_1", creating: false, history: false } } }));
+    expect(detail).toContain("这条记忆不属于当前 Dot");
+    expect(detail).not.toContain("pnpm build");
+  });
 
   it("左边总 Dot 在前和用户档案；中间列表带搜索、筛选、排序、显示已删除；右边全文、修改、删除；仓库落后的提示", () => {
     const out = setup(fillDot)(createElement(MemoryPage, { route: { page: "memory", target: { kind: "dot", dotId: "dot_1", memoryId: "mem_1", creating: false, history: false } } }));

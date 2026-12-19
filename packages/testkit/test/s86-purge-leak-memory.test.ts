@@ -163,6 +163,32 @@ test("场景 86：清除泄露：记忆、档案、写入记录、全文索引�
   expect(found.text).not.toContain(LEAK);
 });
 
+test("归档后仍可删除记忆并清除写入历史、Git 对象中的泄露值", async () => {
+  s = await Scenario.create({ http: true });
+  const sc = s;
+  const dotId = sc.dotId;
+  const web = await webClient(sc);
+  const { memoryId } = (await sc.run("user", {
+    type: "memory.create",
+    payload: { dotId, type: "reference", title: "旧部署记录", description: "部署", body: LEAK, by: "user" },
+  })) as { memoryId: string };
+  await sc.settle();
+  await sc.run("user", { type: "dot.archive", payload: { dotId, confirm: true } });
+  expect((await web.patch(`/memories/${memoryId}`, { baseRev: 1, title: "不允许修改" })).status).toBe(409);
+  expect((await web.post(`/memories/${memoryId}/delete`, { baseRev: 1 })).status).toBe(200);
+  await sc.settle();
+  const dir = memoryRepoDir(sc, dotId);
+  expect(gitObjectsContain(dir, LEAK)).toBe(true);
+  const res = await web.post("/maintenance/purge-leak", { values: [LEAK] });
+  expect(res.status, JSON.stringify(res.body)).toBe(200);
+  await sc.settle();
+  expect(sc.get("memories", memoryId)).toMatchObject({ body: PLACEHOLDER, status: "deleted" });
+  expect(JSON.stringify(sc.find("memoryWrites", { memoryId }))).not.toContain(LEAK);
+  expect(gitObjectsContain(dir, LEAK)).toBe(false);
+  expect(sc.get("dots", dotId)).toMatchObject({ currentSessionId: null, archivedAt: expect.any(String) });
+  expect(sc.find("deliveries", { dotId, status: ["pending", "held"] })).toHaveLength(0);
+});
+
 // ---------- 后半：压缩 ----------
 
 /** 一轮结束时读数到触发点：自动压缩（触发点设成 40000）。 */

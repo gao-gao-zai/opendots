@@ -6,6 +6,7 @@ import { describe, expect, it } from "vitest";
 import type { Agent, Delivery } from "@opendots/contracts";
 import { Draft } from "../src/draft.ts";
 import { FOLLOWUP_TEXT } from "../src/handlers/lifecycle.ts";
+import { appendBatch } from "./m2-a-helpers.ts";
 import { CoreSim, MODEL, boot, deliveries, endTurn, question, report, setup, spawn } from "./regress/helpers.ts";
 
 /** 直接改读模型（造出这一块还建不出来的状态：总 Dot、换会话中）。 */
@@ -160,6 +161,27 @@ describe("workspace.create：你直接新开 worktree（m2-spec 6.1）", () => {
 });
 
 describe("agent.handover：交给 Dot 接管（m2-spec 6.3）", () => {
+  it("交接说明尚未送达时，即使已归档 Agent 也不能归档 Dot", () => {
+    const { s, projectId, rootWs } = setup();
+    const dotId = newDot(s, [projectId]);
+    s.run("user", { type: "dot.pause", payload: { dotId } });
+    const { agentId } = create(s, rootWs);
+    boot(s, agentId);
+    runWithReport(s, agentId);
+    s.run("user", { type: "agent.handover", payload: { agentId, dotId, note: "请先核对交付结果" } });
+    s.run("user", { type: "agent.archive", payload: { agentId } });
+    expect(s.get("agents", agentId).status).toBe("archived");
+    const archive = { type: "dot.archive", payload: { dotId, confirm: true } } as const;
+    expect(s.try("user", archive)).toMatchObject({ ok: false, code: "conflict", message: expect.stringContaining("消息没有送达") });
+    const handover = deliveries(s, dotId, "agent_handover");
+    expect(handover).toMatchObject([{ status: "pending", text: expect.stringContaining("请先核对交付结果") }]);
+    s.run("user", { type: "dot.resume", payload: { dotId } });
+    appendBatch(s, dotId, handover);
+    s.run("user", archive);
+    expect(deliveries(s, dotId, "agent_handover")[0]?.status).toBe("delivered");
+    expect(s.try("user", { type: "agent.reopen", payload: { agentId } })).toMatchObject({ ok: false, code: "invalid_state" });
+  });
+
   it("写上 Dot 和接管时间，投 agent_handover（source=user）；没挂任务单的末尾提示用 adoptAgentIds 登记", () => {
     const { s, projectId, rootWs } = setup();
     const to = newDot(s, [projectId]);

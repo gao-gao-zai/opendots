@@ -24,10 +24,10 @@ import { sortDots } from "../dots/DotsPage.tsx";
 export function DotsSettings({ itemId }: { itemId: string | null }) {
   const dots = useDots();
   const list = sortDots(dots.data?.items ?? []);
-  const selected = list.find((d) => d.id === itemId) ?? list[0] ?? null;
+  const selected = itemId === null ? list[0] : list.find((d) => d.id === itemId);
   if (dots.isPending) return <Loading />;
   if (dots.error) return <ErrorBox error={dots.error} />;
-  if (!selected) return (
+  if (list.length === 0) return (
     <>
       <Empty>还没有可用的 Dot。到 <a href={links.newDot()}>Dot 对话页</a>新建一个。</Empty>
       <ArchivedDots />
@@ -42,7 +42,7 @@ export function DotsSettings({ itemId }: { itemId: string | null }) {
               <Row
                 key={d.id}
                 href={links.settings("dots", d.id)}
-                selected={d.id === selected.id}
+                selected={d.id === selected?.id}
                 lead={<Avatar name={d.name} />}
                 title={d.name}
                 sub={`${d.role === "chief" ? `${label(dotRole, d.role)} · ` : ""}${d.model ? `${d.model.provider}/${d.model.modelId}` : brainSummary(d.brain, null)}`}
@@ -53,15 +53,19 @@ export function DotsSettings({ itemId }: { itemId: string | null }) {
           </Rows>
         </FormRows>
       </Section>
-      <div className="set-item-head">
-        <h2>{selected.name}</h2>
-        <a href={links.dot(selected.id)} className="link small">
-          打开对话
-        </a>
-      </div>
-      <p className="set-item-note">名字、职责说明和编排指引写在会话的系统提示词里，新开会话后才生效。</p>
-      <DotForm key={selected.id} dot={selected} />
-      {selected.role !== "chief" && <ArchiveDot key={`archive-${selected.id}`} id={selected.id} name={selected.name} />}
+      {selected ? (
+        <>
+          <div className="set-item-head">
+            <h2>{selected.name}</h2>
+            <a href={links.dot(selected.id)} className="link small">
+              打开对话
+            </a>
+          </div>
+          <p className="set-item-note">名字、职责说明和编排指引写在会话的系统提示词里，新开会话后才生效。</p>
+          <DotForm key={selected.id} dot={selected} />
+          {selected.role !== "chief" && <ArchiveDot key={`archive-${selected.id}`} id={selected.id} name={selected.name} />}
+        </>
+      ) : <Empty>该 Dot 已归档或不存在，请重新选择。</Empty>}
       <ArchivedDots />
     </>
   );
@@ -74,7 +78,7 @@ function ArchiveDot({ id, name }: { id: string; name: string }) {
     onSuccess: () => setOpen(false),
   });
   return (
-    <Section title="归档 Dot" desc="请先结束任务单、处理请求，并归档或交接所有 Agent。">
+    <Section title="归档 Dot" desc="请先结束任务单、处理请求，等消息和交接说明送达，并归档所有 Agent。">
       <Button onClick={() => setOpen(true)} disabled={archive.isPending}>归档「{name}」</Button>
       <ConfirmDialog
         open={open}

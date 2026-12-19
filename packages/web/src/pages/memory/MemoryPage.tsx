@@ -10,7 +10,7 @@ import { useQueries } from "@tanstack/react-query";
 import type { DotListItem, MemoryListItem, MemoryType } from "@opendots/contracts";
 import type { ListPage, MemoryListFilter } from "../../api/keys.ts";
 import { qk } from "../../api/keys.ts";
-import { useDots, useMemoryIndex } from "../../api/queries.ts";
+import { useDot, useDots, useMemoryIndex } from "../../api/queries.ts";
 import { useServices } from "../../api/services.ts";
 import { ButtonLink } from "../../components/Button.tsx";
 import { SearchBox } from "../../components/Controls.tsx";
@@ -91,12 +91,14 @@ function useAllMemories(dotIds: readonly string[], filter: MemoryListFilter) {
 
 function MemoryRow({
   m,
+  archived,
   dotName,
   selected,
   onEdit,
   onDelete,
 }: {
   m: MemoryListItem;
+  archived: boolean;
   /** “全部”里才给：下面一行先写所属 Dot。 */
   dotName: string | null;
   selected: boolean;
@@ -142,9 +144,9 @@ function MemoryRow({
         className="mem-menu"
         items={
           deleted
-            ? [{ label: "历史（可以撤销删除）", icon: "clock", href: links.memoryOf(m.dotId, m.id, true) }]
+            ? [{ label: archived ? "历史" : "历史（可以撤销删除）", icon: "clock", href: links.memoryOf(m.dotId, m.id, true) }]
             : [
-                { label: t.common.edit, icon: "edit", onSelect: onEdit },
+                !archived && { label: t.common.edit, icon: "edit", onSelect: onEdit },
                 { label: t.common.remove, icon: "trash", danger: true, onSelect: onDelete },
               ]
         }
@@ -207,7 +209,12 @@ export function MemoryPage({ route }: { route: Extract<Route, { page: "memory" }
   const dots = useDots();
   const list = sortDots(dots.data?.items ?? []);
   const chiefId = list.find((d) => d.role === "chief")?.id ?? null;
-  const nameOf = (id: string) => list.find((d) => d.id === id)?.name ?? id;
+  // 已归档的 Dot 不在活跃列表里。按原编号查详情，不能把旧链接的操作转给同名新 Dot。
+  const ids = list.map((d) => d.id);
+  const missingId = target.kind === "dot" && dots.data && !ids.includes(target.dotId) ? target.dotId : null;
+  const missing = useDot(missingId);
+  const archived = !!missing.data?.archivedAt;
+  const nameOf = (id: string) => list.find((d) => d.id === id)?.name ?? (missing.data?.id === id ? missing.data.name : id);
 
   // 筛选放在页上：换标签时不丢
   const [q, setQ] = useState("");
@@ -222,18 +229,17 @@ export function MemoryPage({ route }: { route: Extract<Route, { page: "memory" }
   // 列表看的是谁：#/memory 是全部，#/memory/<dot> 是那个 Dot；打开一条（或新建）时列表保持原样，
   // 所以从“全部”点开一条，左边还是全部。记住上一次的列表（渲染时调整状态，React 文档的写法）。
   const listNow: ListScope | null =
-    target.kind === "none" ? "all" : target.kind === "dot" && !target.memoryId && !target.creating ? target.dotId : null;
+    target.kind !== "dot" ? "all" : !target.memoryId && !target.creating ? target.dotId : null;
   const [lastList, setLastList] = useState<ListScope>(listNow ?? (target.kind === "dot" ? target.dotId : "all"));
   if (listNow !== null && listNow !== lastList) setLastList(listNow);
   const scope: ListScope =
-    listNow ?? (target.kind === "dot" ? (lastList === "all" || lastList === target.dotId ? lastList : target.dotId) : lastList);
+    missingId ?? listNow ?? (target.kind === "dot" ? (lastList === "all" || lastList === target.dotId ? lastList : target.dotId) : lastList);
   const profile = target.kind === "profile";
   const dotHistory = target.kind === "dot" && target.history && !target.memoryId;
 
   const shownSort = effectiveMemorySort(q, sort);
   const sorts = q.trim() ? [RELEVANCE, ...SORTS] : SORTS;
   const filter = memoryListFilter(q, type, shownSort, showDeleted);
-  const ids = list.map((d) => d.id);
   // 链接指向的 Dot 不在 Dot 列表里（比如列表还没更新）：照样拉它的记忆，只是没有标签
   const extraId = scope !== "all" && !dots.isPending && !ids.includes(scope) ? scope : null;
   const results = useAllMemories(extraId ? [...ids, extraId] : ids, filter);
@@ -250,16 +256,19 @@ export function MemoryPage({ route }: { route: Extract<Route, { page: "memory" }
     scope === "all" ? mergeMemoryLists(scoped.map((r) => r.data?.items ?? []), shownSort) : (scoped[0]?.data?.items ?? []);
 
   // 抽屉：打开一条记忆，或者新建
-  const drawerDot = target.kind === "dot" && (target.memoryId || target.creating) ? target.dotId : null;
   const listHref = scope === "all" ? links.memory() : links.memoryOf(scope);
   const closeDrawer = () => {
     setEditId(null);
     navigate(listHref);
   };
-  const newDot = scope !== "all" ? scope : (list[0]?.id ?? null);
+  if (target.kind === "dot") {
+    if (dots.isPending || (missingId && missing.isPending)) return <Loading />;
+    if (dots.error || missing.error) return <ErrorBox error={dots.error ?? missing.error} />;
+  }
+  const newDot = archived ? null : scope !== "all" ? scope : (list[0]?.id ?? null);
 
   let drawerBody = null;
-  if (target.kind === "dot" && target.creating) {
+  if (target.kind === "dot" && target.creating && !archived) {
     drawerBody = (
       <DrawerPanel kicker="记忆" title="新建记忆">
         <NewMemoryForm dotId={target.dotId} dots={list} cancelHref={listHref} />
@@ -275,6 +284,7 @@ export function MemoryPage({ route }: { route: Extract<Route, { page: "memory" }
         history={target.history}
         chiefId={chiefId}
         dotName={nameOf(target.dotId)}
+        archived={archived}
         editing={editId === memoryId}
         onEditingChange={(e) => setEditId(e ? memoryId : null)}
       />
@@ -297,7 +307,7 @@ export function MemoryPage({ route }: { route: Extract<Route, { page: "memory" }
         </>
       }
       drawer={
-        <Drawer open={drawerDot !== null} onClose={closeDrawer} label="记忆">
+        <Drawer open={drawerBody !== null} onClose={closeDrawer} label="记忆">
           {drawerBody}
         </Drawer>
       }
@@ -305,7 +315,7 @@ export function MemoryPage({ route }: { route: Extract<Route, { page: "memory" }
       <div className="mem-page">
         {dots.error && !profile ? (
           <ErrorBox error={dots.error} />
-        ) : !profile && !dots.isPending && list.length === 0 ? (
+        ) : !profile && !dots.isPending && list.length === 0 && scope === "all" ? (
           <EmptyState
             icon="book"
             title="还没有 Dot"
@@ -329,19 +339,24 @@ export function MemoryPage({ route }: { route: Extract<Route, { page: "memory" }
                 <SearchBox className="push" value={q} onChange={(v) => setQ(v.slice(0, 200))} placeholder="搜索记忆" label="搜索标题、描述和正文" />
               )}
             </div>
+            {archived && (
+              <p className="notice info">
+                「{nameOf(scope)}」已归档。可以查看或删除记忆，删除后保留历史且无法撤销。要清理历史中的敏感内容，请用<a href={links.settings("purge")}>清除泄露</a>。
+              </p>
+            )}
             {profile ? (
               <ProfileView history={target.history} chiefId={chiefId} />
             ) : dotHistory ? (
               <Section
                 title={`${nameOf(scope)} 的写入历史`}
-                desc="每一次新建、修改、删除都有一条；撤销是再写一次，把它恢复成那次之前的样子。"
+                desc={archived ? "每次新建、修改、删除都保留记录。" : "每一次新建、修改、删除都有一条；撤销是再写一次，把它恢复成那次之前的样子。"}
                 actions={
                   <a className="mem-filters-link" href={links.memoryOf(scope)}>
                     回到记忆列表
                   </a>
                 }
               >
-                <WriteHistory filter={{ scope }} chiefId={chiefId} />
+                <WriteHistory filter={{ scope }} chiefId={chiefId} archived={archived} />
               </Section>
             ) : (
               <>
@@ -371,7 +386,7 @@ export function MemoryPage({ route }: { route: Extract<Route, { page: "memory" }
                     </a>
                   )}
                 </div>
-                <p className="page-note">Dot 在对话里自己存的、你写的记忆。改了或删了，从它的下一轮对话起生效；直接改数据目录里的文件不会读回来。</p>
+                {!archived && <p className="page-note">Dot 在对话里自己存的、你写的记忆。改了或删了，从它的下一轮对话起生效；直接改数据目录里的文件不会读回来。</p>}
                 {errors.map((e, i) => (
                   <ErrorBox key={i} error={e} />
                 ))}
@@ -379,7 +394,7 @@ export function MemoryPage({ route }: { route: Extract<Route, { page: "memory" }
                   <Loading />
                 ) : items.length === 0 ? (
                   <EmptyState icon="book" title={filter.q || filter.type ? "没有找到" : "还没有记忆"}>
-                    {filter.q || filter.type ? "换个词或类型试试。" : "Dot 用 memory_create 记下以后用得上的东西，你也可以点“添加记忆”。"}
+                    {filter.q || filter.type ? "换个词或类型试试。" : archived ? "可以勾选“显示已删除的”查看历史记录。" : "Dot 用 memory_create 记下以后用得上的东西，你也可以点“添加记忆”。"}
                   </EmptyState>
                 ) : (
                   <div className="mem-list" role="list" aria-label="记忆">
@@ -387,6 +402,7 @@ export function MemoryPage({ route }: { route: Extract<Route, { page: "memory" }
                       <div role="listitem" key={m.id}>
                         <MemoryRow
                           m={m}
+                          archived={archived}
                           dotName={scope === "all" ? nameOf(m.dotId) : null}
                           selected={target.kind === "dot" && target.memoryId === m.id}
                           onEdit={() => {
@@ -399,7 +415,7 @@ export function MemoryPage({ route }: { route: Extract<Route, { page: "memory" }
                     ))}
                   </div>
                 )}
-                {scope !== "all" && (
+                {scope !== "all" && !archived && (
                   <div className="mem-index-fold">
                     <MemoryIndexFold dotId={scope} />
                   </div>
@@ -409,7 +425,7 @@ export function MemoryPage({ route }: { route: Extract<Route, { page: "memory" }
           </>
         )}
       </div>
-      <DeleteMemoryDialog memory={deleting} onClose={() => setDeleting(null)} />
+      <DeleteMemoryDialog memory={deleting} archived={!!deleting && !ids.includes(deleting.dotId)} onClose={() => setDeleting(null)} />
     </ListLayout>
   );
 }

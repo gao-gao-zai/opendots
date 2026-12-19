@@ -293,9 +293,12 @@ export function DotView({ dotId, sessionId }: { dotId: string; sessionId: string
       <ConversationLayout
         title={<TopbarTitle>{dot.data.name} · 已归档（只读）</TopbarTitle>}
         actions={
-          <select aria-label="历史会话" value={current?.id ?? ""} onChange={(e) => navigate(links.dot(dotId, e.target.value))}>
-            {history.map((s) => <option key={s.id} value={s.id}>{friendlyTime(s.startedAt)} 开始</option>)}
-          </select>
+          <>
+            <a className="link" href={links.memoryOf(dotId)}>记忆</a>
+            <select aria-label="历史会话" value={current?.id ?? ""} onChange={(e) => navigate(links.dot(dotId, e.target.value))}>
+              {history.map((s) => <option key={s.id} value={s.id}>{friendlyTime(s.startedAt)} 开始</option>)}
+            </select>
+          </>
         }
       >
         {sessions.isPending ? <Loading /> : sessions.error ? <ErrorBox error={sessions.error} /> : current ? (
