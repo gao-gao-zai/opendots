@@ -5,6 +5,7 @@
 import { describe, expect, it } from "vitest";
 import { createElement } from "react";
 import { qk } from "./api/keys.ts";
+import { planCacheOps } from "./api/cacheUpdates.ts";
 import { claudeCostView, queuedNextLink, statusNote } from "./pages/agents/AgentBits.tsx";
 import { AgentDetail } from "./pages/agents/AgentDetail.tsx";
 import { AgentPanel } from "./pages/agents/AgentPanel.tsx";
@@ -16,9 +17,14 @@ import { WORK_ORDER_DONE } from "./lib/status.ts";
 import { agent, agentSpend, agentTurn, runtime, tokenView } from "./test/fixtures.ts";
 import { infoTask, workOrder } from "./test/m2-f-fixtures.ts";
 import { emptyPage, ssr } from "./test/ssr.ts";
-import type { WorkOrderDetail } from "@opendots/contracts";
+import type { StoredEvent, WorkOrderDetail } from "@opendots/contracts";
 
 const items = { pages: [emptyPage], pageParams: [null] };
+
+it("账号额度变化时刷新 Dot 花费卡", () => {
+  const event = { body: { type: "account.updated", payload: { id: "acc:codex:default" } } } as StoredEvent;
+  expect(planCacheOps(event)).toEqual([{ op: "invalidate", key: qk.dotCosts() }]);
+});
 
 function detail(over: Partial<WorkOrderDetail> = {}): WorkOrderDetail {
   return { ...workOrder(), agents: [agent()], infoTasks: [], dotMails: [], ...over };

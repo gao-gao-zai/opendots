@@ -80,7 +80,9 @@ export const spendHandlers: H = {
       return;
     }
     const spend: AgentSpend = UNMETERED.has(p.spend.source) ? { ...p.spend, costUsd: null } : p.spend;
-    d.put("agentTurns", { ...turn, spend });
+    const recorded = { ...turn, spend };
+    delete recorded.reportedCost;
+    d.put("agentTurns", recorded);
     const a = d.get("agents", turn.agentId);
     if (a) noteUntracked(d, a.runtimeId, turn.dotId, spend);
     if (a?.workflowId) {

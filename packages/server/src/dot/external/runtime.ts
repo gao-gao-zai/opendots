@@ -1372,6 +1372,15 @@ export class ExternalDotRuntime {
       case "reseed.requested":
         await this.onReseedRequested(live, e.requestId);
         return;
+      case "account.updated": {
+        const id = `cmd:dotquota:${live.sessionId}:${this.deps.ids.newId("dotTurn")}`;
+        const out = await this.submit(id, "runtime", {
+          type: "dot.session.quota",
+          payload: { dotId: this.dotId, sessionId: live.sessionId, brainGeneration: live.generation, usedPercent: e.usedPercent, resetsAt: e.resetsAt },
+        });
+        if (out.status === "rejected") this.log("warn", `额度快照被拒绝：${out.message}`);
+        return;
+      }
       case "limit.reached":
         await this.pauseFor("account_limit", null, e.resetsAt);
         return;

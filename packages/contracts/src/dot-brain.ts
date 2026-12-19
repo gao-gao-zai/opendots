@@ -194,6 +194,7 @@ export type DotBrainEvent =
     }
   | { type: "compaction"; by: "opendots" | "brain"; ok: boolean; preTokens: number | null; postTokensEstimate: number | null }
   | { type: "reseed.requested"; requestId: string; trigger: string }
+  | { type: "account.updated"; usedPercent: number | null; resetsAt: string | null }
   | { type: "limit.reached"; resetsAt: string | null }
   | { type: "retrying"; attempt: number }
   | { type: "exited"; code: number | null; reason: string | null };

@@ -154,7 +154,23 @@ export function isPlatformWorktree(d: Draft, workspaceId: string | null): boolea
 
 // ---------- 轮次 ----------
 
+function reportedAtStart(d: Draft, a: Agent): AgentTurn["reportedCost"] {
+  if (a.driver !== "claude" && a.driver !== "acp") return;
+  const rt = d.get("agentRuntimes", a.runtimeId);
+  if (!rt || rt.kind !== a.driver) return;
+  const remote = rt.kind === "claude" && !!rt.machineId;
+  const subscription = rt.kind === "claude" && rt.claude?.auth === "subscription";
+  if (!remote && !subscription && rt.modelApi?.useProxy) return;
+  return {
+    startUsd: Math.max(0, a.costUsd ?? 0),
+    lastUsd: null,
+    source: remote ? (a.remoteCostSource ?? "unknown_auth") : subscription ? "unmetered" : "agent_reported",
+    model: a.model,
+  };
+}
+
 export function newTurn(d: Draft, a: Agent, kind: AgentTurn["kind"], input: string, answerRequestIds: string[] = []): AgentTurn {
+  const reportedCost = reportedAtStart(d, a);
   const turn = d.put("agentTurns", {
     id: d.newId("agentTurn"),
     agentId: a.id,
@@ -181,6 +197,7 @@ export function newTurn(d: Draft, a: Agent, kind: AgentTurn["kind"], input: stri
     dotId: a.dotId,
     workOrderId: a.workOrderId,
     spend: null,
+    ...(reportedCost ? { reportedCost } : {}),
   });
   workflowTurnStarted(d, a, turn);
   return turn;
@@ -227,11 +244,15 @@ export function beginTurn(d: Draft, agentId: string, kind: AgentTurn["kind"], pr
     (x): x is string => !!x && x.length > 0,
   );
   const text = parts.join("\n\n") || "请继续。";
-  const turn = newTurn(d, a, fresh ? "brief" : kind, text, answers.ids);
+  // Claude SDK 按 query 累计，恢复同一线程也新开 query。ACP 恢复同一会话时沿用上轮终值。
+  const reset = !loaded && (a.driver === "claude" || (a.driver === "acp" && (fresh || !thread || continuation)));
+  const counter = reset ? { costUsd: null, ...(a.remoteCostSource ? { remoteCostSource: "unknown_auth" as const } : {}) } : {};
+  const turn = newTurn(d, { ...a, ...counter }, fresh ? "brief" : kind, text, answers.ids);
   const outboxIds = a.outbox.map((m) => m.id);
   // 排着的插话已经并进这一轮，取消掉。
   for (const rec of d.effects({ queueKey: `agent:${a.id}`, status: ["pending"], type: ["agent.steer"] })) d.cancelEffect(rec);
   const common: Partial<Agent> = {
+    ...counter,
     currentTurnId: turn.id,
     turnCount: a.turnCount + 1,
     outbox: [],
@@ -265,11 +286,12 @@ export function beginTurn(d: Draft, agentId: string, kind: AgentTurn["kind"], pr
 export function startWithBrief(d: Draft, agentId: string): Agent {
   const a = must(d, "agents", agentId);
   const text = briefText(d, a);
-  const turn = newTurn(d, a, "brief", text);
+  const turn = newTurn(d, { ...a, costUsd: null }, "brief", text);
   const generation = a.generation + 1;
   const session = startSessionEffect(d, a, generation, turn.id, text);
   return setAgent(d, a.id, {
     ...session,
+    costUsd: null,
     status: "starting",
     generation,
     currentTurnId: turn.id,

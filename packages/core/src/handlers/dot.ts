@@ -22,7 +22,7 @@ import { DEFAULT_DOT_BUDGET, budgetOnPause, budgetOnResume, isBudgetPause, isBud
 import { holdAutoResumeForPlatformPause } from "./platform.ts";
 import { beginCompaction, noteExactReading, resumeStalledCompaction } from "./compaction.ts";
 import { capStatus, dotMetered } from "../cost.ts";
-import { callerDot, clip, deliver, hasControlChar, must, newRequest, notify, oneLine, reject, requireRole, roleOf } from "./helpers.ts";
+import { callerDot, clip, deliver, ensureAccount, hasControlChar, must, newRequest, notify, oneLine, reject, requireRole, roleOf } from "./helpers.ts";
 import { runtimeOf } from "./runtime-records.ts";
 import { noteCostUntracked } from "./spend.ts";
 import { noteDotHealthChange } from "./workorder-health.ts";
@@ -43,6 +43,7 @@ type H = Pick<
   | "dot.ask_user"
   | "dot.propose"
   | "dot.session.bind"
+  | "dot.session.quota"
   | "dot.session.usage"
   | "dot.limit_resume_due"
 >;
@@ -814,6 +815,19 @@ export const dotHandlers: H = {
     if (p.baseOverheadTokens !== undefined && s.baseOverheadTokens === null) next.baseOverheadTokens = p.baseOverheadTokens;
     d.put("dotSessions", next);
     d.result = { sessionId: s.id, brainGeneration: next.brainGeneration, nativeThreadId: next.nativeThreadId, baseOverheadTokens: next.baseOverheadTokens };
+  },
+
+  "dot.session.quota"(d, cmd) {
+    if (cmd.actor !== "runtime") reject("forbidden", "只有平台能记额度快照");
+    const p = cmd.body.payload;
+    const dot = must(d, "dots", p.dotId, "Dot");
+    requireCurrentSession(d, dot, p.sessionId);
+    const s = must(d, "dotSessions", p.sessionId, "会话");
+    if (s.brain.kind !== "codex" || s.brainGeneration !== p.brainGeneration) reject("conflict", "不是当前的 Codex 大脑");
+    // 按开会话时绑定的条目记。百分比不代表已经受限，已有的受限时间也不受本次采样影响。
+    const account = ensureAccount(d, { runtimeId: s.brain.runtimeId, driver: s.brain.kind });
+    d.put("accounts", { ...account, lastSnapshot: { usedPercent: p.usedPercent, resetsAt: p.resetsAt, at: d.now, raw: null }, updatedAt: d.now });
+    d.result = { accountId: account.id };
   },
 
   "dot.session.usage"(d, cmd) {

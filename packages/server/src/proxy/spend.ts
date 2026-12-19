@@ -4,7 +4,7 @@
 // - Agent 经代理的用量按轮次累计（这一轮开始时 Agent 当前的那一轮），同一个 Agent 每 5 秒最多提交一次，一轮结束时必定再提交一次，
 //   complete 为 true。记的是这一轮的累计值，替换不累加；命令编号固定（cmd:spend:<turnId>:<seq>），重放、重复提交只记一次；
 //   seq 接着已经落盘的往上加：平台重启后，新读到的用量加在已经落盘的那份上，不丢已记的，也不重复记。
-// - 没走代理的（关了代理的 Claude、ACP 自报的 cost）：一轮结束时按 Agent.costUsd 的差值记 agent_reported（订阅登录的记 unmetered，
+// - 没走代理的（关了代理的 Claude、ACP 自报的 cost）：一轮结束时按轮次里持久化的累计读数差值记 agent_reported（订阅登录的记 unmetered，
 //   不计钱）；同一轮有代理用量的只算代理的（不重复计入，第 6.1 节）。
 // - Codex 的 Agent（不走代理，第 2.15 节的表照用）：驱动开线程后读出花费来源，写在 session.updated 里；每次采样的 token 在
 //   usage.updated 的 sample 里。两样都只在驱动的事件里，由监督器转给这里（noteAgentEvent），一轮结束时按采样累计记一次：
@@ -87,8 +87,6 @@ export function createSpendService(deps: BlockDeps): SpendService {
   // 测试的假时钟（ManualClock）同时是定时器，用它；否则用真的。
   const scheduler: Scheduler = isScheduler(clock) ? clock : realScheduler;
   const accs = new Map<string, TurnAcc>();
-  /** 这一轮开始时 Agent 自报的累计花费（agent_reported 按差值算）。只在内存里。 */
-  const reportedAtStart = new Map<string, number | null>();
   /** Codex Agent 当前这一代会话的花费来源和模型（session.updated 带来的）。 */
   const agentSources = new Map<string, { generation: number; source: SpendSource; model: string | null }>();
   /** Codex Agent 每一轮按采样累计的 token，键是轮次编号。 */
@@ -236,39 +234,22 @@ export function createSpendService(deps: BlockDeps): SpendService {
 
   /** 没走代理的 Agent 一轮结束时：按自报的累计花费的差值记（m5-spec 6.1、6.2）。 */
   function reportedSpend(turn: AgentTurn): AgentSpend | null {
-    const a = store.get("agents", turn.agentId);
-    if (!a || a.costUsd === null) return null;
-    if (!reportedAtStart.has(turn.id)) return null;
-    const start = reportedAtStart.get(turn.id) ?? null;
-    const rt = store.get("agentRuntimes", a.runtimeId);
-    if (!rt) return null;
-    // 服务器上的 Claude（m7-spec 8.2）：条目的 claude 为 null，看驱动从初始化消息读出的认证来源（随 session.updated 来）：
-    // 订阅 unmetered、API 密钥 agent_reported、读不出来（或者老驱动没给）unknown_auth。不经 /p/（D-355）。
-    const remoteSource: SpendSource | null = rt.kind === "claude" && rt.machineId ? (agentSources.get(turn.agentId)?.source ?? "unknown_auth") : null;
-    const subscription =
-      remoteSource !== null
-        ? remoteSource !== "agent_reported"
-        : (rt.kind === "claude" && rt.claude?.auth === "subscription") || (rt.kind === "antigravity" && rt.antigravity?.auth === "oauth");
-    const proxied = remoteSource === null && !!rt.modelApi?.useProxy && !subscription;
-    // 走代理的以代理读到的为准；代理没读到（没请求、读不出）的不拿自报的补，免得两份都算。
-    // 内置轻量助手（D-357）在平台内按 pi-ai 用量直接记 measured，不从 a.costUsd 差值推。
-    if (proxied || rt.kind === "codex" || rt.kind === "builtin" || rt.kind === "antigravity") return null;
-    // 会话重开后累计值从零算：比开始时小的，整个当作这一轮的。
-    const delta = start === null || a.costUsd < start ? a.costUsd : a.costUsd - start;
-    if (!(delta > 0)) return null;
+    const r = turn.reportedCost;
+    if (!r || r.lastUsd === null || r.lastUsd <= r.startUsd || turn.spend) return null;
     return {
-      seq: (turn.spend?.seq ?? 0) + 1,
+      seq: 1,
       requests: 0,
       inputTokens: 0,
       outputTokens: 0,
       cacheReadTokens: 0,
       cacheWriteTokens: 0,
       cacheWrite1hTokens: 0,
-      model: a.model,
-      costUsd: subscription ? null : delta,
-      source: remoteSource ?? (subscription ? "unmetered" : "agent_reported"),
+      model: r.model,
+      costUsd: r.source === "agent_reported" ? r.lastUsd - r.startUsd : null,
+      source: r.source,
       priceRef: null,
-      complete: true,
+      // 中断或失败时最后一次读数可能在轮次结束之前，只计已知差额，保留页面上的不完整提示。
+      complete: turn.status === "completed",
     };
   }
 
@@ -328,28 +309,18 @@ export function createSpendService(deps: BlockDeps): SpendService {
     };
   }
 
-  function onTurn(turn: AgentTurn): void {
-    if (turn.status === "running") {
-      if (!reportedAtStart.has(turn.id)) reportedAtStart.set(turn.id, store.get("agents", turn.agentId)?.costUsd ?? null);
-      return;
-    }
+  function onTurn(turn: AgentTurn): Promise<void> | void {
     if (!ENDED.has(turn.status)) return;
     const acc = accs.get(turn.id);
-    if (acc) {
-      void submitAcc(acc, true);
-    } else if (!turn.spend?.complete) {
-      const spend = turn.spend && turn.spend.source === "proxy_estimate" ? null : (codexSpend(turn) ?? reportedSpend(turn));
-      if (spend) {
-        void submit({
-          commandId: ids.spendRecord(turn.id, spend.seq),
-          actor: "runtime",
-          issuedAt: clock.now(),
-          body: { type: "agent.spend.record", payload: { agentId: turn.agentId, turnId: turn.id, spend } },
-        });
-      }
-    }
-    reportedAtStart.delete(turn.id);
+    const spend = acc || turn.spend?.complete || turn.spend?.source === "proxy_estimate" ? null : (codexSpend(turn) ?? reportedSpend(turn));
     samples.delete(turn.id);
+    if (acc) return submitAcc(acc, true);
+    if (spend) return submit({
+      commandId: ids.spendRecord(turn.id, spend.seq),
+      actor: "runtime",
+      issuedAt: clock.now(),
+      body: { type: "agent.spend.record", payload: { agentId: turn.agentId, turnId: turn.id, spend } },
+    });
   }
 
   // ---------- 到上限时暂停空闲的 Dot（m5-spec 6.5） ----------
@@ -430,7 +401,7 @@ export function createSpendService(deps: BlockDeps): SpendService {
       switch (e.type) {
         case "agent_turn.updated": {
           const turn = e.payload;
-          onTurn(turn);
+          void onTurn(turn);
           // 刚记下的、有美元数的花费（agent.spend.record 的事件）：这个 Dot 派出的 Agent 可能正被上限打断、挡住，查一次。
           if (ev.commandId?.startsWith("cmd:spend:") && turn.dotId && turn.spend?.costUsd != null && anyCapConfigured(deps.settings(), store.get("dots", turn.dotId))) {
             spendTriggered.add(turn.dotId);
@@ -473,6 +444,8 @@ export function createSpendService(deps: BlockDeps): SpendService {
       offs.push(modelProxy.onUsageEvent(onUsage));
       offs.push(modelProxy.addGate(gate));
       offs.push(bus.subscribe(onEvent));
+      // runtime.reconcile 在订阅之前已把跑到一半的轮次记为中断。也补交结束后、记账前崩溃的轮次。
+      for (const turn of store.find("agentTurns", { "reportedCost.lastUsd": { gte: 0 } })) await onTurn(turn);
       // 启动对齐（m5-spec 6.9）：每个设了上限的空闲 Dot 查一次，到了就暂停。
       await checkIdleDots();
     },
@@ -490,7 +463,6 @@ export function createSpendService(deps: BlockDeps): SpendService {
       running = false;
       await checking?.catch(() => {});
       accs.clear();
-      reportedAtStart.clear();
       agentSources.clear();
       samples.clear();
       spendTriggered.clear();

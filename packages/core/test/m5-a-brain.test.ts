@@ -295,6 +295,20 @@ describe("会话绑定（dot.session.bind）", () => {
 });
 
 describe("读数（dot.session.usage、dot.turn.record）", () => {
+  it("只有当前代的运行时能更新 Codex 账号额度", () => {
+    const s = new CoreSim();
+    codexReady(s);
+    const dotId = createCodexDot(s);
+    expect(bind(s, dotId, { brainGeneration: 2 }).ok).toBe(true);
+    const quota = (brainGeneration: number, usedPercent: number): CommandBodyInput => ({
+      type: "dot.session.quota", payload: { dotId, sessionId: sessionOf(s, dotId).id, brainGeneration, usedPercent, resetsAt: null },
+    });
+    s.run("runtime", quota(2, 30));
+    expect(s.try("runtime", quota(1, 99))).toMatchObject({ ok: false, code: "conflict" });
+    expect(s.try("user", quota(2, 99))).toMatchObject({ ok: false, code: "forbidden" });
+    expect(s.get("accounts", "acc:codex:default").lastSnapshot?.usedPercent).toBe(30);
+  });
+
   it("不在轮次里的读数记到会话上：窗口和阈值有就更新；估计读数不改 contextTokensEstimated", () => {
     const s = new CoreSim();
     codexReady(s);
@@ -650,6 +664,7 @@ describe("外部程序（actor=client）不能发 A 块的平台内部命令（m
   /** A 块新加的、只由平台（运行时、定时器）提交的命令，加上外部大脑的运行时用到的几条老命令。 */
   const INTERNAL: CommandType[] = [
     "dot.session.bind",
+    "dot.session.quota",
     "dot.session.usage",
     "dot.compaction.native_completed",
     "dot.limit_resume_due",
@@ -680,6 +695,7 @@ describe("外部程序（actor=client）不能发 A 块的平台内部命令（m
     const until = "2026-01-01T05:00:00.000Z";
     const bodies: CommandBodyInput[] = [
       { type: "dot.session.bind", payload: { dotId, sessionId, brainGeneration: 9, baseOverheadTokens: 1 } },
+      { type: "dot.session.quota", payload: { dotId, sessionId, brainGeneration: 0, usedPercent: 99, resetsAt: null } },
       { type: "dot.session.usage", payload: { dotId, sessionId, contextTokens: 999_999, quality: "exact" } },
       { type: "dot.compaction.native_completed", payload: { dotId, sessionId } },
       { type: "dot.limit_resume_due", payload: { dotId, pausedUntil: until } },

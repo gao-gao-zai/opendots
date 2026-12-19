@@ -396,6 +396,25 @@ describe("Codex 的 Dot 驱动：运行中（m5-spec 3.6–3.8）", () => {
     expect(t.codex.methods().filter((m) => m === "turn/steer")).toHaveLength(steers);
   });
 
+  it("普通额度也上报，百分比到 100 不触发暂停，重复的到限消息仅通知一次", async () => {
+    const t = await opened();
+    const quota = (usedPercent: number, rateLimitReachedType: string | null) => t.n("account/rateLimits/updated", {
+      rateLimits: { primary: { usedPercent, resetsAt: 200 }, secondary: null, rateLimitReachedType },
+    });
+    quota(42, null);
+    quota(100, null);
+    quota(100, "workspace_member_usage_limit_reached");
+    quota(100, "workspace_member_usage_limit_reached");
+    const resetsAt = "1970-01-01T00:03:20.000Z";
+    expect(t.events).toEqual([
+      { type: "account.updated", usedPercent: 42, resetsAt },
+      { type: "account.updated", usedPercent: 100, resetsAt },
+      { type: "account.updated", usedPercent: 100, resetsAt },
+      { type: "limit.reached", resetsAt },
+      { type: "account.updated", usedPercent: 100, resetsAt },
+    ]);
+    await t.session.close();
+  });
   it("额度用完（usageLimitExceeded）推 limit.reached 再推 turn.ended；进程自己退出推 exited，原因是最后一行 stderr", async () => {
     const t = await opened();
     await t.session.deliver("一", "turn");

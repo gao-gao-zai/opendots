@@ -667,6 +667,8 @@ export const Agent = z.object({
   stateDir: absPath().nullable().default(null),
   /** 外部智能体估算的会话累计花费（Claude 的 total_cost_usd，m4-spec 5.8）。别家为 null。 */
   costUsd: z.number().nullable().default(null),
+  /** 远端 Claude 这一代会话实际使用的登录方式。 */
+  remoteCostSource: z.enum(["agent_reported", "unmetered", "unknown_auth"]).optional(),
   // ---- 里程碑 5（m5-spec 5.7、5.10）。旧事件由 upcast（M5_FIELDS）补上。 ----
   /**
    * 注入给这个 Agent 的汇报服务叫什么。M5 之前开的会话是 opendots（老数据默认），恢复时保留原名；开新会话才用
@@ -770,6 +772,13 @@ export const AgentTurn = z.object({
   workOrderId: z.string().nullable().default(null),
   /** 这一轮的累计花费（agent.spend.record 替换，不累加）。 */
   spend: AgentSpend.nullable().default(null),
+  /** 自报花费的起点与本轮最后一次有效读数。记账完成时一起清除，老轮次没有起点就不推算。 */
+  reportedCost: z.object({
+    startUsd: z.number().nonnegative(),
+    lastUsd: z.number().nonnegative().nullable(),
+    source: z.enum(["agent_reported", "unmetered", "unknown_auth"]),
+    model: z.string().nullable(),
+  }).optional(),
   // ---- 里程碑 6（m6-spec 4.7 第 2 点） ----
   /** 这一轮被全局暂停打断（platform.pause 记下）。以打断结束又没交汇报时，平台给 Dot 写一条说明；不写"你中断了"。 */
   interruptedBy: z.enum(["platform"]).optional(),

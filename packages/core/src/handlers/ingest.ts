@@ -200,7 +200,18 @@ function applyEvent(d: Draft, a: Agent, ev: AgentEvent): void {
           deliverToAgentDot(d, next, "agent_error", "platform", `Agent 的沙箱和预期不一致，已关闭：${ev.message ?? ""}`);
           return;
         }
-        setAgent(d, a.id, { nativeThreadId: ev.nativeThreadId ?? a.nativeThreadId, sessionLoaded: true, ...(a.nativeThreadPending ? { nativeThreadPending: false } : {}) });
+        // 远端 Claude 以这一代会话的实际认证为准，旧驱动没给就不计美元。
+        const remote = a.driver === "claude" && !!d.get("agentRuntimes", a.runtimeId)?.machineId;
+        const source = ev.costSource === "agent_reported" || ev.costSource === "unmetered" ? ev.costSource : "unknown_auth";
+        const turn = remote && a.currentTurnId ? d.get("agentTurns", a.currentTurnId) : null;
+        if (turn?.status === "running" && turn.reportedCost) {
+          d.put("agentTurns", { ...turn, reportedCost: { ...turn.reportedCost, source } });
+        }
+        setAgent(d, a.id, {
+          nativeThreadId: ev.nativeThreadId ?? a.nativeThreadId, sessionLoaded: true,
+          ...(a.nativeThreadPending ? { nativeThreadPending: false } : {}),
+          ...(remote ? { remoteCostSource: source } : {}),
+        });
         return;
       }
       case "turn.updated": {
@@ -224,13 +235,22 @@ function applyEvent(d: Draft, a: Agent, ev: AgentEvent): void {
         return onItem(d, a, ev.turnId, ev.item);
       case "request.updated":
         return onRequest(d, a, ev.turnId, ev.request);
-      case "usage.updated":
+      case "usage.updated": {
+        const cost = ev.costUsd != null && Number.isFinite(ev.costUsd) && ev.costUsd >= 0 ? ev.costUsd : null;
+        const turn = cost !== null && a.currentTurnId ? d.get("agentTurns", a.currentTurnId) : null;
+        if (cost !== null && turn?.status === "running" && turn.reportedCost) {
+          // 读数和 Agent 同一条命令落盘。累计值回退时按新计数器处理，不能从下一轮的 Agent 快照倒推终值。
+          const r = turn.reportedCost;
+          const startUsd = cost < r.startUsd ? 0 : r.startUsd;
+          d.put("agentTurns", { ...turn, reportedCost: { ...r, startUsd, lastUsd: cost > startUsd ? cost : null } });
+        }
         setAgent(d, a.id, {
           usage: { contextTokens: ev.contextTokens, totalTokens: ev.totalTokens, window: ev.window, isEstimate: ev.isEstimate },
           // 外部智能体自己估算的会话累计花费（Claude，m4-spec 5.8）：没给的不动。
-          ...(ev.costUsd !== null && ev.costUsd !== undefined ? { costUsd: ev.costUsd } : {}),
+          ...(cost !== null ? { costUsd: cost } : {}),
         });
         return;
+      }
       case "account.updated": {
         const acc = ensureAccount(d, a);
         d.put("accounts", { ...acc, lastSnapshot: { usedPercent: ev.usedPercent, resetsAt: ev.resetsAt, at: d.now, raw: ev.raw }, updatedAt: d.now });
