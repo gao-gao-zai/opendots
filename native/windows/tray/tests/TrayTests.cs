@@ -2187,6 +2187,7 @@ static class TrayTests {
       // userinfo
       "http://127.0.0.1:80@evil.example/", "http://127.0.0.1@evil.example/", "http://localhost:7787@evil.example/",
       "http://user:pw@127.0.0.1:7787/", "http://user@localhost/", "http://[::1]@evil.example/",
+      "http://[::2]/", "http://[0:0:0:0:0:0:0:1]/", "http://[::1%251]/", "http://[::1]:65536/",
       // 反斜杠
       "http://127.0.0.1\\@evil.example/", "http://127.0.0.1:7787\\..\\x", "http://127.0.0.1:7787/a\\b", "http://evil.example\\127.0.0.1/",
       // %40 等编码
@@ -2678,8 +2679,11 @@ static class TrayTests {
     Func<Process, Process[]> one = delegate(Process self) { return new Process[] { cur }; };
     Func<Process, Process[]> none = delegate(Process self) { return new Process[0]; };
     Func<Process, string> noRead = delegate(Process p) { throw new Exception("不带 --only-self 不该读路径"); };
-    // 一个已经退了的进程（自己起的 mono --version），当作"等它退"的对象
-    ProcessStartInfo dsi = new ProcessStartInfo("mono", "--version");
+    // 起一个会立即退出的子进程，当作“等它退”的对象。
+    ProcessStartInfo dsi = Environment.OSVersion.Platform == PlatformID.Win32NT
+      ? new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "cmd.exe"), "/d /c exit 0")
+      : new ProcessStartInfo("mono", "--version");
+    dsi.CreateNoWindow = true;
     dsi.UseShellExecute = false;
     dsi.RedirectStandardOutput = true;
     Process done = Process.Start(dsi);
@@ -2940,8 +2944,10 @@ static class TrayTests {
       Dir = TempDir();
       string scriptPath = Path.Combine(Dir, "server.mjs");
       File.WriteAllText(scriptPath, script + "\n", new UTF8Encoding(false));
-      // mono 上用 mono 起假服务；Windows 上托盘直接起 node.exe
-      Host = new ServiceHost(1, "mono", InstallLayout.QuoteArg(fakeExe) + " " + InstallLayout.QuoteArg(scriptPath) + " --control-stdio", Dir, Poster,
+      bool windows = Environment.OSVersion.Platform == PlatformID.Win32NT;
+      string args = InstallLayout.QuoteArg(scriptPath) + " --control-stdio";
+      if (!windows) args = InstallLayout.QuoteArg(fakeExe) + " " + args;
+      Host = new ServiceHost(1, windows ? fakeExe : "mono", args, Dir, Poster,
         delegate(int g, string line, bool tooLong) { if (tooLong) TooLong++; else Lines.Add(line); },
         delegate(int g, int code, string[] tail) { ExitCode = code; Tail = tail; },
         delegate(string s) { });

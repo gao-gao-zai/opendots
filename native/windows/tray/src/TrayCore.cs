@@ -536,6 +536,13 @@ public sealed class TrayCore {
     Uri u;
     if (!Uri.TryCreate(url, UriKind.Absolute, out u)) return false;
     if (u.Scheme != Uri.UriSchemeHttp || u.UserInfo.Length != 0 || u.Port != port) return false;
+    // .NET Framework 可能把 [::1] 展开为八组。原文仍须严格匹配上面的 [::1]。
+    if (host == "[::1]") {
+      System.Net.IPAddress address;
+      return u.HostNameType == UriHostNameType.IPv6
+        && System.Net.IPAddress.TryParse(u.DnsSafeHost, out address)
+        && System.Net.IPAddress.IPv6Loopback.Equals(address);
+    }
     return u.Host == host;
   }
 
