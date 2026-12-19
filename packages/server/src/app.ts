@@ -1449,6 +1449,10 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
     const pairing = new PairingManager({ port, clock });
     const httpApp = createHttpApp({
       messaging,
+      goalPlanner: {
+        resolveModel: opts.dot?.resolveModel ?? ((ref) => resolveDotModel(ref, { vault, settings })),
+        streamSimple: opts.dot?.streamSimple, redact: redactText,
+      },
       sink: bus,
       feed: bus,
       output,
