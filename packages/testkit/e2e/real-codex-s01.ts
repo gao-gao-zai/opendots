@@ -14,7 +14,7 @@ import { appendFileSync, existsSync, mkdtempSync, readFileSync, realpathSync, wr
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { createCodexDriver } from "@opendots/adapter-codex";
-import type { CommandBodyInput } from "@opendots/contracts";
+import { CODEX_RUNTIME_ID, type CommandBodyInput } from "@opendots/contracts";
 import { codexBaseEnv, createOpenDots } from "@opendots/server";
 import { FauxDotModel, allText, fauxAssistantMessage, fauxToolCall, git, lastToolResult, makeRepo } from "../src/index.ts";
 
@@ -38,7 +38,7 @@ const progressFile = join(root, "progress.log");
 
 function hostEnv(): Record<string, string> {
   const env: Record<string, string> = {};
-  for (const k of ["PATH", "HOME", "LANG", "USER", "HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "NO_PROXY", "https_proxy", "http_proxy", "all_proxy", "no_proxy"]) {
+  for (const k of ["PATH", "HOME", "LANG", "USER", "SYSTEMROOT", "WINDIR", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP", "PATHEXT", "COMSPEC", "HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "NO_PROXY", "https_proxy", "http_proxy", "all_proxy", "no_proxy"]) {
     const v = process.env[k];
     if (v) env[k] = v;
   }
@@ -88,7 +88,8 @@ const app = createOpenDots({
   hostEnv: env,
   logger: { info: (m, d) => log("info", m, d), warn: (m, d) => log("warn", m, d), error: (m, d) => log("error", m, d) },
   // 和平台默认的 Codex 驱动一样，只是把 app-server 的标准错误（debug 级）也记进平台日志，方便排查。
-  createDriver: (processManager) =>
+  // On Windows use the production sandbox selector and packaged Job helper.
+  createDriver: process.platform === "win32" ? undefined : (processManager) =>
     createCodexDriver({
       machine: { kind: "local" },
       processManager,
@@ -226,16 +227,24 @@ try {
     progress(`Codex：${codex.version ?? "?"}，登录：${String(codex.loggedIn)}${codex.message ? `，${codex.message}` : ""}`);
     if (!codex.version || codex.loggedIn !== true) throw new Error("Codex 没装好或没登录，不调用模型，到此为止");
 
+    // 新任务单的单模型策略只允许使用用户配置的默认执行者和型号。本设置只写入本次验收的临时数据库。
+    const codexModel = process.env.OPENDOTS_E2E_CODEX_MODEL?.trim();
+    await run({
+      type: "settings.update",
+      payload: { patch: { agents: { defaultRuntime: CODEX_RUNTIME_ID }, ...(codexModel ? { codex: { defaultModel: codexModel } } : {}) } },
+    });
+
     const prj = (await run({ type: "project.create", payload: { name: "demo", rootPath: repo, isGitRepo: true, defaultBranch: "main" } })) as { projectId: string };
     const dot = (await run({
       type: "dot.create",
       payload: { name: "小点", charter: "帮你管项目", model: { provider: "faux", modelId: "faux-1" }, projectIds: [prj.projectId] },
     })) as { dotId: string };
-    await run({ type: "command_config.propose", payload: { projectId: prj.projectId, kind: "check", name: "test", commandLine: "test -f NOTES.md" } });
+    await run({ type: "command_config.propose", payload: { projectId: prj.projectId, kind: "check", name: "test", commandLine: process.platform === "win32" ? "if (!(Test-Path -LiteralPath NOTES.md -PathType Leaf)) { exit 1 }" : "test -f NOTES.md" } });
     const approval = find<{ id: string }>("requests", { kind: "command_config_approval", status: "pending" })[0]!;
     await run({ type: "request.respond", payload: { requestId: approval.id, by: "user", optionId: "approve", text: null } });
 
     // Dot 按脚本走：登记任务单 → 要一个 worktree → 派 Agent；汇报和检查结果到了之后把任务单标为完成。
+    let spawnFailure: string | null = null;
     model.script(
       fauxAssistantMessage(fauxToolCall("work_order_open", { title: "加说明", description: "在仓库里加一份说明" })),
       fauxAssistantMessage(fauxToolCall("workspace_request", { projectId: prj.projectId, kind: "worktree", shortName: "notes" })),
@@ -247,10 +256,16 @@ try {
             workspaceId: lastToolResult<{ workspaceId: string }>(ctx, "workspace_request").workspaceId,
             workOrderId: find<{ id: string }>("workOrders")[0]!.id,
             preset: "workspace_write",
+            ...(codexModel ? { reasoningEffort: "low" } : {}),
             changeScope: ["NOTES.md"],
           }),
         ),
-      fauxAssistantMessage("已经派 Agent 去写说明了，好了告诉你。"),
+      (ctx) => {
+        const result = lastToolResult<{ agentId?: string; text?: string }>(ctx, "agent_spawn");
+        if (result.agentId) return fauxAssistantMessage("已经派 Agent 去写说明了，好了告诉你。");
+        spawnFailure = result.text?.slice(0, 300) ?? "工具未返回 Agent ID";
+        return fauxAssistantMessage("没有派出 Agent。");
+      },
     );
     // 之后 Dot 被唤醒时：看到检查通过就把任务单标为完成（只做一次），别的情况只回一句话，不再派活、不再给 Agent 发消息。
     let closed = false;
@@ -285,8 +300,6 @@ try {
       }
     });
 
-    await run({ type: "dot.message.send", payload: { dotId: dot.dotId, text: "帮我在仓库里加一份说明" } });
-
     // 结束等待：任务单完成；或者 Agent 停下来了（失败、停止，或者这一轮结束、检查也跑完了，但任务单没完成）。
     const agent = () => find<{ id: string; status: string }>("agents")[0];
     const woDone = () => find<{ status: string }>("workOrders")[0]?.status === "completed";
@@ -298,12 +311,17 @@ try {
       const checking = find<{ status: string }>("checkRuns", { agentId: a.id }).some((c) => c.status === "running");
       return !running && !checking;
     };
-    await waitFor("任务单完成（或 Agent 停下来）", () => woDone() || agentTerminal() || agentResting(), TOTAL_TIMEOUT_MS);
-    if (!woDone() && !agentTerminal()) {
-      progress(`Agent 停在 ${agent()?.status}，再等 ${GRACE_MS / 1000} 秒看 Dot 会不会把任务单标为完成`);
-      await waitFor("任务单完成", woDone, GRACE_MS).catch((e: Error) => progress(e.message));
+    try {
+      await run({ type: "dot.message.send", payload: { dotId: dot.dotId, text: "帮我在仓库里加一份说明" } });
+      await waitFor("任务单完成（或 Agent 停下来）", () => spawnFailure !== null || woDone() || agentTerminal() || agentResting(), TOTAL_TIMEOUT_MS);
+      if (spawnFailure !== null) throw new Error(`Agent 派发失败：${spawnFailure}`);
+      if (!woDone() && !agentTerminal()) {
+        progress(`Agent 停在 ${agent()?.status}，再等 ${GRACE_MS / 1000} 秒看 Dot 会不会把任务单标为完成`);
+        await waitFor("任务单完成", woDone, GRACE_MS).catch((e: Error) => progress(e.message));
+      }
+    } finally {
+      offRequests();
     }
-    offRequests();
     // 收尾：等执行器手上的动作做完、Dot 停下来（完成任务单之后会归档 Agent、关掉它的进程）。
     await bounded("执行器收尾", app.executor.drain(), SETTLE_TIMEOUT_MS);
     await bounded("Dot 停下来", app.dots.whenIdle(dot.dotId), SETTLE_TIMEOUT_MS);
