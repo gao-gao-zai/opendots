@@ -331,6 +331,6 @@ X13、X14 实测之后另有人按 OpenDots 拼的配置复核（`codex sandbox`
 - X14：`codex sandbox` 那层 2026-12-02 测过：目录、node 路径对，工作区可写只开 work、output、tmp，断网生效，完全访问没有沙箱。服务器上的 codex 0.169.0 拿不到"工作区可写"档（只认 0.171.0-alpha.13、0.172.0-alpha.2），验收这一档要先装核对过的版本。第 17 节第 12 条。
 - X11：建 worktree、检查点、合并、Dot 读的延迟。
 - 第 9 节代理：机器设置里填代理和用服务器自己的两种，Codex、clone 都要走到；联网 Agent 执行的命令里 `env | grep -i proxy` 看得到，`include_only` 在真 codex 上生效。
-- 本机 sshd 端到端（`OPENDOTS_E2E_SSHD=1`）在开发机上跑一遍。
+- 本机 sshd 端到端（`OPENDOTS_E2E_SSHD=1`）：2026-12-02 的会话交付记录为 3 项通过；已完成这层检查。真实模型、app-server 及 Windows/Linux 实机验收仍需按第 17 节继续，不能以本机 sshd 结果替代。2026-12-19 在隔离目录复跑 3 项通过，含临时回环 sshd、假执行者、断线和重连清理。
 - 检测表的登录两行：真 codex 的 `codex login status` 输出（ChatGPT、API 密钥、没登录）和退出码对不对得上脚本的判断。
 - 检测表、安装命令在真服务器上逐行对一遍；没核对过的命令（Node、claude、dnf 系）核对后再补进 `install-hints.ts`。

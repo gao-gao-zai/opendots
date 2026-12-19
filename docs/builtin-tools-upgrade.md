@@ -1,5 +1,7 @@
 # 内置 Agent 工具升级（2026-12-12）
 
+> 2026-12-19 已在集成分支完成新一轮构建与 Windows 11 原生验收。下文中的开发分支、SSH 超时与待验证项属于当时记录。最新结果见[集成验证记录](./integration-20261219.md)。
+
 本批在 `codex/windows-builtin-sandbox` 既有工作副本上继续开发，参考 Pi 的编辑体验和 OpenCode 的 patch、过滤与硬性策略分层。保留独立工具宿主、平台单次批准、MXC/Job、受控回写；外置 Codex 和 Claude Code 的原生行为未改。没有调用真实模型。
 
 ## 实现范围

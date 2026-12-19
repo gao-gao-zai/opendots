@@ -1,19 +1,19 @@
 # OpenDots
 
-English | [简体中文](README.zh-CN.md)
+English | [简体中文](README.zh-CN.md) | [Contributing](CONTRIBUTING.md) | [Security](SECURITY.md)
 
-OpenDots is an open-source, local-first multi-agent orchestration tool. Long-lived **Dots**, each with its own memory, manage the **Agents** that do the actual work. Agents run on external coding agents such as Codex, Claude Code and DeepSeek Harness, with your own accounts and API keys.
+OpenDots is an open-source, local-first multi-agent orchestration tool. Long-lived **Dots**, each with its own memory, manage **Agents** that use your accounts and API keys. Agents can run on Codex, Claude Code, DeepSeek Harness and other ACP drivers, or use the built-in lightweight runtime.
 
-The idea is borrowed from OpenAI's dots. Unlike dots, OpenDots is not tied to any model vendor and has no cloud computers. Everything runs on your own computer, and a Dot's memory is a set of Markdown files that you can open and edit, with version history. Dots can call any model API you configure, or run on Codex or Claude.
+Inspired by OpenAI's dots, OpenDots keeps orchestration, memory and secrets on your computer. Dots use a configured model API, Codex or Claude, and store their memory in versioned Markdown files you can open and edit. The SSH preview can run Agents on your own Linux server.
 
-> 0.1.0 is the first release. The web UI, the tray and all messages are in Chinese only for now. See [Status](#status) for what has and has not been tested with real models and on real machines.
+> The package targets are Windows x64 and Linux x64. The web UI and Windows tray are in Chinese. See [installation](#platforms-and-installation) and [validation status](#status).
 
 ## How it works
 
 ```
 You
 ├─ General Dot ──work order──▶ Specialist Dot (owns a repository or module)
-│                                └─ Agents (Codex / Claude Code / DeepSeek Harness / other ACP agents)
+│                                └─ Agents (Codex / Claude Code / ACP / built-in lightweight runtime)
 └─ You can also talk to a specialist Dot directly, or operate any Agent yourself
 ```
 
@@ -21,11 +21,11 @@ A Dot only manages: it breaks work down, dispatches Agents, follows up, reviews 
 
 Orchestration is the core of the project. Every Agent is recorded in an event-sourced task system: state survives a restart, an interrupted Agent session can be resumed (the Dot decides whether to continue), the same job is not dispatched twice, and Agents that get stuck or go in circles are caught by a watchdog and by periodic patrols.
 
-Project Agents work in git worktrees. OpenDots makes the commits for them, runs the project's checks in a sandbox, checks that the changes stay within the declared scope, and merges only when the checks pass. Agents run sandboxed by default; full access needs your approval, and only you can answer approvals.
+Project Agents work in git worktrees. OpenDots creates commits, runs project checks in a sandbox, checks that changes stay within the declared scope, and merges after the checks pass. The approval card shows the permissions the selected driver can enforce.
 
 Codex also supports **computer tasks** without a project or workspace. Each gets a dedicated working directory, defaults to read-only with external networking off, and uses no Git initialization, project checks or commits. Working files remain until you explicitly clean them up. See the [projectless Agent design](docs/projectless-agent-design.md).
 
-## What 0.1.0 includes
+## Features
 
 **Dots**
 
@@ -38,6 +38,8 @@ Codex also supports **computer tasks** without a project or workspace. Each gets
 **Agents**
 
 - Codex, Claude Code (through `claude-runner` and the Claude Agent SDK), DeepSeek Harness, and other ACP agents added from the ACP registry or as a local command.
+- The built-in lightweight runtime uses a configured model for local Agents. It starts disabled. To preview computer tasks, set `OPENDOTS_BUILTIN_HOST_PREVIEW=1`, restart and run runtime detection. Linux requires a successful bubblewrap probe. Windows requires MXC isolation and output writeback checks.
+- Antigravity is a disabled-by-default preview for local project Agents using the separately installed `agy` CLI. OAuth uses the CLI login. API-key mode uses the OpenDots loopback proxy.
 - One permission scale for all agents (read-only, ask at each step, workspace-write, full access), mapped onto each agent's own sandbox and approval settings. The approval card shows how strong each constraint really is for that agent.
 - A built-in read-only research agent: web search (Brave, Tavily, SearXNG, DeepSeek), page fetching with SSRF protection, read-only access to allowed local files, and remote MCP tools.
 - Version checks against the agent versions OpenDots was tested with.
@@ -51,7 +53,7 @@ Codex also supports **computer tasks** without a project or workspace. Each gets
 **Reliability and control**
 
 - Event sourcing on SQLite (commands are recorded before they run), deduplication, reconciliation after a restart, a watchdog, model patrols and stall detection.
-- Agent process trees are contained with cgroups on Linux and Job objects on Windows, so stopping an Agent also stops the commands it started.
+- Process tracking helps OpenDots stop the commands started by an Agent. Local process isolation uses cgroups where available on Linux and Job objects on Windows.
 - Spend tracking by source; optional daily and monthly caps per Dot, a platform-wide cap and work-order budgets.
 - Scheduled tasks (a Dot requests, you approve), browser notifications, and a global pause.
 - An encrypted secret store with an optional passphrase mode, and moving the data directory from the web UI.
@@ -65,7 +67,7 @@ Codex also supports **computer tasks** without a project or workspace. Each gets
 
 ## Status
 
-0.1.0 is the first release. It was built in six milestones:
+Earlier milestones have the following acceptance records. These runs covered specific versions and scenarios.
 
 | Milestone | What it added | Checked with real models or machines |
 | --- | --- | --- |
@@ -74,27 +76,26 @@ Codex also supports **computer tasks** without a project or workspace. Each gets
 | 3 | Memory, compaction and the user profile | Passed a real-model acceptance run (DeepSeek) |
 | 4 | Generic ACP, DeepSeek Harness, the Claude runner, the unified permission levels and version checks | DeepSeek Harness passed; Claude Agents have not been run against a real model |
 | 5 | Dots running on Codex or Claude, external-program tokens and MCP, spend and budgets, scheduled tasks, notifications, passphrase mode, moving the data directory | Spend, the secret store and moving the data directory passed; Dots running on Codex or Claude have not been run against real models |
-| 6 | Packaging (Windows installer and zip, Linux tar.gz, all with Node bundled), the Windows tray, start at login, global pause | Linux and Windows packages smoke-tested on Linux and under wine respectively. Problems found during Windows 11 acceptance were fixed, and the fixes await another run on the real machine |
+| 6 | Packaging (Windows installer and zip, Linux tar.gz, all with Node bundled), the Windows tray, start at login, global pause | Linux packages smoke-tested on Linux and Windows packages under Wine. Earlier Windows 11 checks covered installation, the tray and shutdown |
 
-Computer tasks have been checked with native Codex and a synthetic model on Linux and Windows. They have not passed real-model acceptance; these focused checks do not change the Windows release acceptance status below.
+Codex computer tasks have been checked with the native CLI and a synthetic model on Linux and Windows. Acceptance of computer tasks with a real model is pending. The SSH, built-in lightweight runtime and Antigravity integrations have limited acceptance coverage. Antigravity research covered offline model fixtures and the native OAuth handshake.
 
 Known gaps:
 
 - **Claude:** neither Claude Agents nor Dots running on Claude have been tested with a real model yet.
-- **Windows:** installing, the tray and shutting down have been checked on a real Windows 11 machine. The problems found were fixed, and the fixes have not yet been checked again on that machine. Upgrading, uninstalling, start at login and running Agents on Windows also await real-machine verification.
-- **Model APIs:** real-model runs so far used DeepSeek models only. Other providers come from pi-ai's catalog and have not been tried with OpenDots.
-- **macOS:** there is no package, and the macOS code paths have never run on a Mac.
+- **Windows:** the full native release acceptance suite is pending. A Windows 11 x64 project task ran with a real Codex model. Synthetic tests exercised MXC for both project and computer tasks. The full installation lifecycle and sign-in behavior still need verification.
+- **Model APIs:** real-model acceptance for Dots using direct model APIs used DeepSeek. Other configured providers lack equivalent coverage.
+- **Platform coverage:** Windows testing has focused on Windows 11 x64. Windows 10 and macOS lack release verification.
 - The UI is Chinese only, and the packages are not code-signed.
 
 ## Platforms and installation
 
 | Platform | Download | Notes |
 | --- | --- | --- |
-| Windows 11, x64 | `OpenDots-0.1.0-setup-win-x64.exe` (installer) or `OpenDots-0.1.0-win-x64.zip` | Tray icon, start at login. Windows 10 has not been tested. The installer requires Windows 10 or newer |
-| Linux, x64 | `opendots-0.1.0-linux-x64.tar.gz` | Run it in a terminal. An example systemd user unit for start at login is below |
-| macOS | none | Not supported |
+| Windows x64 | `OpenDots-<version>-setup-win-x64.exe` (installer) or `OpenDots-<version>-win-x64.zip` | Per-user installer, tray and optional start at login. The installer requires Windows 10 or newer |
+| Linux x64 | `opendots-<version>-linux-x64.tar.gz` | Run it in a terminal. An example systemd user unit for start at login is below |
 
-Each package bundles the official Node.js 26.13.1, so you do not need to install Node to run it. A release also ships `opendots-0.1.0-source.tar.gz` (the corresponding source) and `SHA256SUMS.txt`.
+The Windows and Linux packages bundle Node.js 26.13.1. A release also ships `opendots-<version>-source.tar.gz` with the corresponding source and `SHA256SUMS.txt` with asset checksums.
 
 ### Requirements
 
@@ -106,8 +107,8 @@ Each package bundles the official Node.js 26.13.1, so you do not need to install
 
 ### Windows
 
-1. Run `OpenDots-0.1.0-setup-win-x64.exe`. It installs for the current user into `%LOCALAPPDATA%\Programs\OpenDots` and does not need administrator rights. If you start it with **Run as administrator**, it refuses to install.
-   - The packages are not code-signed. SmartScreen shows "Windows protected your PC": click **More info**, then **Run anyway**. With Smart App Control turned on, Windows blocks the program and there is no way past it.
+1. Run `OpenDots-<version>-setup-win-x64.exe` as your current user. It installs into `%LOCALAPPDATA%\Programs\OpenDots`.
+   - The packages are unsigned. Verify the download against `SHA256SUMS.txt`. Windows SmartScreen may show a warning, and Smart App Control may block the installer under your system policy.
 2. The tray icon starts and opens the pairing page in your browser. The tray then shows a 6-digit number; if it matches the one in the browser, click **是我** ("It's me").
 3. To install a newer version, run its installer over the old one. Uninstalling keeps your data; the last page of the uninstaller shows where the data and configuration directories are.
 
@@ -118,8 +119,9 @@ If you installed Codex through npm, what `PATH` has is `codex.cmd`, which OpenDo
 ### Linux
 
 ```bash
-tar -xzf opendots-0.1.0-linux-x64.tar.gz
-cd opendots-0.1.0-linux-x64
+version=0.1.0  # use the version on your downloaded archive
+tar -xzf "opendots-$version-linux-x64.tar.gz"
+cd "opendots-$version-linux-x64"
 ./opendots
 ```
 
@@ -171,11 +173,11 @@ When no browser has been paired, the service prints a pairing link to standard o
 
 For a computer task, choose **New Agent → Computer task** (`新建 Agent` → `电脑任务`); no project is needed. To delegate through a Dot, create one from the **Computer Assistant** (`电脑助手`) specialist template, which prefers an available, tool-checked Codex brain and its existing default model, so an API key is not required. For an existing specialist Dot, enable **Allow computer tasks** (`允许电脑任务`, `allowHostAgents`) in its settings and replace any older session with a new one to use the current tools (computer tasks require at least V6; Skills use V7).
 
-## Projects on an SSH server (in development)
+## Projects on an SSH server (preview)
 
-This section covers milestone 7 on main. It is not in the 0.1.0 packages. The code is written but has not yet been accepted on a real server.
+This checkout includes the milestone 7 SSH preview. The package build bundles the remote helper. Tests covered a local SSH server and selected sandbox checks. Full acceptance on a separate Linux server with real models is pending.
 
-OpenDots stays installed on your computer. After you register a Linux server you can log in to with an SSH key, projects and Agents can live on that server: code, environment and compute are on the server, while Dots, the event store, memory and secrets stay on your computer. Nothing is installed on the server. Each time OpenDots connects, it sends a temporary helper over. When the connection drops, the helper stops every process it started and exits.
+OpenDots stays installed on your computer. After you register a Linux server with SSH key access, project code, environment and compute can run on the server, while Dots, the event store, memory and OpenDots secrets stay on your computer. OpenDots sends a temporary helper for each connection. On disconnect, the helper stops the processes it started and exits. The selected runtime's dependencies live on the server.
 
 The interface is Chinese only; button names are given in parentheses.
 
@@ -184,9 +186,9 @@ The interface is Chinese only; button names are given in parentheses.
 - The server runs Linux on x64 or arm64, and you are its only user.
 - Your local `ssh` logs in with a key without asking for a passphrase (ssh-agent is fine). Passwords, keys with a passphrase and interactive two-factor login are not supported. On Linux OpenDots uses the `ssh` on your `PATH`; on Windows it uses the built-in `%SystemRoot%\System32\OpenSSH\ssh.exe`. If yours is installed elsewhere (for example `C:\Program Files\OpenSSH`), enter its absolute path under Settings → Machines → "本机的 ssh 程序" (local ssh program).
 - The server needs Node 22 or later and git 2.38 or later. For Codex, install codex and log in. For Claude, the server needs the Claude Agent SDK (the machine page can have the server install it).
-- The 0.1.0 packages do not include this feature, so you need the code on main. There are two ways to run it:
+- Use a package built from a revision that contains the SSH preview, or build the helper when running from source:
   - From source (see "Development"): first run `pnpm -F @opendots/remote-helper build` once to build the helper that is sent to the server on each connection (`dist/` is not in the repository; without it every connection fails with "找不到要传到服务器上的助手", helper not found). Running from source has no bundled `claude-runner.mjs` to send, so **Claude on a server does not work** (the helper answers `runner_mismatch`); only Codex on a server does.
-  - Build a package yourself (see "Building packages", for example `pnpm package:linux`) and run the OpenDots in it. The package contains the helper and `claude-runner.mjs`, so Claude on a server works.
+  - The package build includes the helper and `claude-runner.mjs` needed to try Claude on a server. See [building packages](#building-packages).
 
 ### Registering a machine
 
@@ -300,7 +302,7 @@ You need Node 24.15 or newer (development uses Node 26), pnpm (the version in th
 ```bash
 git clone https://github.com/gao-gao-zai/opendots.git
 cd opendots
-pnpm install
+pnpm install --frozen-lockfile
 pnpm build:web   # build the web UI first
 pnpm -F @opendots/remote-helper build   # for SSH servers: build the helper sent to the server (Claude on a server does not work from source, see "Requirements" above)
 pnpm dev         # start the service from source (node packages/server/src/main.ts)
@@ -321,17 +323,17 @@ Some tests use the real `codex sandbox` (no model calls), so they need the Codex
 
 ```bash
 pnpm package:linux     # opendots-<version>-linux-x64.tar.gz
-pnpm package:windows   # Windows zip and installer
-pnpm package:all       # both
-pnpm package --target win-x64 --no-inno   # pass options through; see the header of scripts/package/build.ts
+pnpm package:windows --toolchain-env /path/to/env.sh   # Windows zip and installer from Linux
+pnpm package:all --toolchain-env /path/to/env.sh       # both from Linux
+pnpm package --target win-x64 --toolchain-env /path/to/env.sh --no-inno   # Windows zip only
 ```
 
 Output goes to `release/<version>/`. The build refuses to run with uncommitted changes unless you pass `--dirty`. It downloads the official Node archive and checks it against the hashes pinned in `scripts/package/node.json`.
 
 Building on Linux needs Node, pnpm, git, `unzip`, `zip`, GNU `tar`, `xz` and `gzip`. The Windows packages additionally need:
 
-- **mono** (`mcs`, `mono`, `monodis`, with the 4.8 reference assemblies) to compile `OpenDots.exe` and `odjob.exe`;
-- **wine** (64-bit is enough) and **Inno Setup 7** (7.1.1), installed in a wine prefix at `C:\Inno7`, for the installer. Pass the prefix with `--wineprefix` or `OPENDOTS_WINEPREFIX`, or pass `--no-inno` to skip the installer. Before installing Inno Setup, verify its signature with `node scripts/package/verify-issig.ts <def02.ispublickey> <installer.exe> <installer.exe.issig>` (the key and `.issig` come from the Inno Setup download page).
+- **Mono** (`mcs`, `mono`, `monodis`, with the 4.8 reference assemblies) to compile `OpenDots.exe`, `odjob.exe` and `od-sandbox.exe`.
+- **Wine** and **Inno Setup 7.1.1** in the 64-bit prefix at `C:\Inno7` for the installer. The toolchain environment supplies the prefix. Override it with `--wineprefix` or `OPENDOTS_WINEPREFIX`. Pass `--no-inno` for the zip only. Verify the Inno Setup installer before running it with `node scripts/package/verify-issig.ts <def02.ispublickey> <installer.exe> <installer.exe.issig>`.
 
 Tell the build where these tools are with a shell file that puts them on `PATH`, passed as `--toolchain-env <file>` or through `OPENDOTS_TOOLCHAIN_ENV`. See [`scripts/package/windows/toolchain-env.example.sh`](scripts/package/windows/toolchain-env.example.sh) for an example.
 
@@ -341,7 +343,7 @@ On Windows you can build with [`scripts/package/build-windows.ps1`](scripts/pack
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\package\build-windows.ps1
 ```
 
-This script has not been run end to end on Windows yet; the 0.1.0 packages were built on Linux.
+The Linux recipe is the tested cross-build route. Native Windows packaging is a separate path. See the [Windows toolchain instructions](scripts/package/windows/README.md) for prerequisites, pinned MXC SDK assets and architecture checks.
 
 `pnpm smoke:package` builds the packages offline (reusing the Node archives cached by an earlier `pnpm package`) and smoke-tests them without calling any model. Its options are described at the top of `packages/testkit/e2e/package-smoke.ts`.
 
@@ -354,6 +356,8 @@ This script has not been run end to end on Windows yet; the 0.1.0 packages were 
 | `packages/server` | The background service: event store, executor, process manager, git and workspaces, Dot runtime, research agent, MCP, HTTP and SSE |
 | `packages/adapter-codex` | Codex App Server adapter, with protocol types generated from Codex 0.169.0 |
 | `packages/adapter-acp` | Generic ACP adapter (DeepSeek Harness and other ACP agents) |
+| `packages/adapter-antigravity` | Local Antigravity Agent adapter over ACP |
+| `packages/builtin-toolhost` | Local execution and file tools for the built-in lightweight runtime |
 | `packages/adapter-claude` | Claude adapter, running in the service process |
 | `packages/claude-runner` | Standalone Claude process that loads the Claude Agent SDK at run time (MIT) |
 | `packages/web` | Web UI (React, Vite) |
@@ -378,7 +382,9 @@ The design documents and implementation notes are written mainly in Chinese.
 
 ## Security notes
 
-OpenDots is a single-user tool that runs as you. Agents work inside their agent's sandbox by default, and OpenDots runs Agent-written code in a sandbox. With the model API proxy enabled, an Agent receives a short-lived local proxy token, and the upstream API key stays in OpenDots. An ACP entry with its proxy disabled receives the real key. An Agent approved for full access can read all your files, including stored credentials. How much a sandbox can enforce differs between agents (DeepSeek Harness, for example, cannot block network access or file reads), and approval cards say so. Other programs running under your account can do whatever you can, including taking over the web session. Defences against prompt injection reduce the risk but cannot remove it. The threat model is in section 10.4 of `docs/design.md`.
+OpenDots runs under your account and is intended for one user. Check the runtime status and approval card for the actual limits on filesystem access, networking and commands. System sandbox enforcement varies by driver and platform. Tool rules and per-command approvals apply where a driver lacks an OS sandbox. Full access can expose your files and credentials.
+
+For runtimes using the model API proxy, Agents receive a short-lived local token and the upstream key stays in OpenDots. Direct ACP configurations can receive the actual key. Antigravity API-key mode requires the proxy, and native OAuth uses the CLI's own login. Other software running under your account can access the local service with your privileges. Review the [threat model](docs/design.md#104-威胁模型) and use [private vulnerability reporting](SECURITY.md) for suspected vulnerabilities.
 
 ## License
 

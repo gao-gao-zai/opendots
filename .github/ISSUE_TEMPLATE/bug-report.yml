@@ -1,0 +1,41 @@
+name: Bug report / 缺陷报告
+description: Report an unexpected result with a minimal reproduction. 提供最小复现。
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use [private security reporting](../blob/main/SECURITY.md) for suspected vulnerabilities.
+        Keep credentials, private paths, conversations, and the full user data directory out of this public issue.
+        安全问题请走私密报告渠道。请勿上传凭据、私有路径、会话内容或完整用户数据目录。
+  - type: input
+    id: version
+    attributes:
+      label: OpenDots version / OpenDots 版本
+      description: Include the commit if you built from source. 从源码运行时可填提交号。
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: Operating system / 操作系统
+      placeholder: Windows 11 x64 or Ubuntu 24.04 x64
+    validations:
+      required: true
+  - type: input
+    id: runtime
+    attributes:
+      label: Runtime or driver / 运行时或驱动
+      description: Include the version if relevant. 相关时请一并填写版本。
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps and outcome / 步骤与结果
+      description: Give the steps, expected behavior, and what happened. 请写明复现步骤、预期结果和实际结果。
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Redacted log excerpts / 脱敏日志片段
+      description: Paste only the relevant lines. 只贴相关片段。
+      render: text

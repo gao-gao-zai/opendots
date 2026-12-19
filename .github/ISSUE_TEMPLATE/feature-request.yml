@@ -1,0 +1,17 @@
+name: Feature request / 功能建议
+description: Describe a workflow you want to improve. 描述想改进的使用场景。
+body:
+  - type: textarea
+    id: goal
+    attributes:
+      label: Goal and current workflow / 目标与当前做法
+      description: What are you trying to do, and where do you get stuck? 想完成什么，现在哪一步遇到困难？
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: Expected behavior / 期望行为
+      description: Describe what OpenDots would do in that situation. 请说明希望 OpenDots 在该场景下怎么做。
+    validations:
+      required: true

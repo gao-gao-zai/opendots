@@ -1,19 +1,19 @@
 # OpenDots
 
-[English](README.md) | 简体中文
+[English](README.md) | 简体中文 | [贡献指南](CONTRIBUTING.md) | [安全报告](SECURITY.md)
 
-OpenDots 是一个开源的、本地优先的多智能体编排工具。长期存在、各自带记忆的 **Dot** 去管理真正干活的 **Agent**。Agent 跑在 Codex、Claude Code、DeepSeek Harness 这类外部智能体上，用你自己的账号和 API 密钥。
+OpenDots 是一个开源的、本地优先的多智能体编排工具。长期存在、各自带记忆的 **Dot** 管理实际执行任务的 **Agent**。Agent 使用你自己的账号和 API 密钥，可以跑在 Codex、Claude Code、DeepSeek Harness 和其他 ACP 驱动上，也可以使用内置轻量助手。
 
-这个思路借鉴自 OpenAI 的 dots。和 dots 不同的是，OpenDots 不绑定任何一家模型厂商，也没有云电脑。所有东西都跑在你自己的电脑上，Dot 的记忆是你能直接打开、修改的 Markdown 文件，带版本历史。Dot 可以直接调你配置的任何模型接口，也可以跑在 Codex 或 Claude 上。
+OpenDots 借鉴了 OpenAI 的 dots，将调度、记忆和密钥保存在本机。Dot 可以调用已配置的模型接口，也可以跑在 Codex 或 Claude 上。它的记忆是带版本历史的 Markdown 文件，可以直接打开、修改。SSH 预览功能可以在你自己的 Linux 服务器上运行 Agent。
 
-> 0.1.0 是第一个发布版。网页界面、托盘和所有提示目前只有中文。哪些用真模型、在真机上验过，哪些还没有，见[现状](#现状)。
+> 打包目标是 Windows x64 和 Linux x64。网页和 Windows 托盘使用中文。参见[安装说明](#平台和安装)和[验证现状](#现状)。
 
 ## 它是怎么工作的
 
 ```
 你
 ├─ 总 Dot ──任务单──▶ 专业 Dot（负责某个仓库或模块）
-│                      └─ Agent（Codex / Claude Code / DeepSeek Harness / 其他 ACP 智能体）
+│                      └─ Agent（Codex / Claude Code / ACP / 内置轻量助手）
 └─ 也可以直接和专业 Dot 对话，或者直接操作任何 Agent
 ```
 
@@ -21,11 +21,11 @@ Dot 只负责管理：拆任务、派 Agent、跟进、验收交回来的结果�
 
 编排是这个项目的重中之重。派出去的每个 Agent 都记录在一个事件溯源的任务系统里：服务重启后状态不丢；被中断的 Agent 会话可以恢复，由 Dot 决定是否续跑；同一件事不会被派两次；Agent 卡住或兜圈子，会被看门狗和巡检发现。
 
-项目 Agent 在 git worktree 里干活。由平台代为提交，在沙箱里跑项目检查，核对改动有没有超出声明的范围，检查通过才合并。Agent 默认在沙箱里干活，"完全访问"要你批准，审批只由你来批。
+项目 Agent 在 git worktree 里干活。平台代为提交，在沙箱里运行项目检查，核对改动范围，检查通过后合并。审批卡片会说明所选驱动能实际约束哪些权限。
 
 Codex 也支持不绑定项目或工作区的**电脑任务**。平台分配专用工作目录，默认只读、关闭外部联网，不初始化 Git、不跑项目检查或提交。工作文件保留到你显式清理。详见[无项目 Agent 设计](docs/projectless-agent-design.md)。
 
-## 0.1.0 有什么
+## 功能
 
 **Dot**
 
@@ -38,6 +38,8 @@ Codex 也支持不绑定项目或工作区的**电脑任务**。平台分配专�
 **Agent**
 
 - Codex、Claude Code（经 `claude-runner` 和 Claude Agent SDK）、DeepSeek Harness，以及从 ACP 注册表添加、或填一条本地命令接入的其他 ACP 智能体。
+- 内置轻量助手用你配置的模型运行本机 Agent，默认停用。电脑任务为可选预览。设置 `OPENDOTS_BUILTIN_HOST_PREVIEW=1` 后重启并重新检测运行时，Linux 须通过 bubblewrap 探测，Windows 须通过 MXC 隔离和结果写回探测。
+- Antigravity 是本机项目 Agent 的预览条目，默认停用，需要自行安装 `agy` CLI。OAuth 使用 CLI 原生登录。API 密钥模式经 OpenDots 本机代理访问模型。
 - 所有智能体共用一套权限档位（只读、每步审批、工作区可写、完全访问），映射到各家自己的沙箱和审批设置。审批卡片写明这一档在这个智能体上实际能约束到什么程度。
 - 内置的只读信息搜集 Agent：联网搜索（Brave、Tavily、SearXNG、DeepSeek）、抓网页（有 SSRF 防护）、只读读取允许的本地文件、调用远程 MCP 工具。
 - 对照测过的版本检测各智能体的版本。
@@ -51,7 +53,7 @@ Codex 也支持不绑定项目或工作区的**电脑任务**。平台分配专�
 **可靠性和控制**
 
 - SQLite 上的事件溯源（命令先记下来再执行）、去重、重启后对账、看门狗、模型巡检和停滞检测。
-- Agent 的进程树用 cgroup（Linux）或 Job 对象（Windows）管住，停掉 Agent 时它起的命令也一起停。
+- 平台跟踪 Agent 拉起的命令，停止时按进程树清理。本机 Linux 在可用时用 cgroup 隔离进程，Windows 使用 Job 对象。
 - 每一笔花费标来源；可选的每个 Dot 的日、月上限，平台总上限，任务单预算。
 - 定时任务（Dot 申请、你批准）、浏览器通知、全局暂停。
 - 加密的密钥库，可选口令模式；在网页上搬数据目录。
@@ -65,7 +67,7 @@ Codex 也支持不绑定项目或工作区的**电脑任务**。平台分配专�
 
 ## 现状
 
-0.1.0 是第一个发布版，分六个里程碑做完：
+早期里程碑的验收记录如下。每次验收覆盖特定版本和场景。
 
 | 里程碑 | 做了什么 | 用真模型或在真机上验过的 |
 | --- | --- | --- |
@@ -74,27 +76,26 @@ Codex 也支持不绑定项目或工作区的**电脑任务**。平台分配专�
 | 3 | 记忆、压缩和用户档案 | 真实模型验收通过（DeepSeek） |
 | 4 | 通用 ACP、DeepSeek Harness、Claude 独立进程、统一权限档位、版本检测 | DeepSeek Harness 通过；Claude Agent 没有用真模型跑过 |
 | 5 | Dot 跑在 Codex 或 Claude 上、外部程序令牌和 MCP、花费和预算、定时任务、通知、口令模式、搬数据目录 | 花费、密钥库、搬数据目录通过；跑在 Codex 或 Claude 上的 Dot 没有用真模型跑过 |
-| 6 | 打包（Windows 安装程序和压缩包、Linux tar.gz，都附带 Node）、Windows 托盘、登录时自启、全局暂停 | Linux 包和 Windows 包分别在 Linux 和 wine 里跑过冒烟。Windows 11 真机验收发现的问题已修好，修复后等待真机复验 |
+| 6 | 打包（Windows 安装程序和压缩包、Linux tar.gz，都附带 Node）、Windows 托盘、登录时自启、全局暂停 | Linux 包在 Linux 上做过冒烟，Windows 包在 Wine 下做过冒烟。早期 Windows 11 真机检查覆盖安装、托盘和退出 |
 
-电脑任务已在 Linux 和 Windows 上用原生 Codex 配合合成模型验证，尚未通过真实模型验收；这些专项验证不改变下面的 Windows 整体发布验收状态。
+Codex 电脑任务已在 Linux 和 Windows 上用原生 CLI 配合合成模型验证，真实模型验收待完成。SSH、内置轻量助手和 Antigravity 的验收覆盖仍有限。Antigravity 的调研覆盖离线假模型和原生 OAuth 握手。
 
 已知的缺口：
 
 - **Claude：** Claude Agent 和跑在 Claude 上的 Dot 都还没有用真模型验过。
-- **Windows：** 在真的 Windows 11 上，目前验过安装、托盘和退出。发现的问题已修好，修复后还没在这台机器上重新验过。升级、卸载、登录时自启，以及在 Windows 上跑 Agent，也等待真机验证。
-- **模型接口：** 真实模型的验收到现在只用过 DeepSeek 的模型。其他供应商来自 pi-ai 的模型目录，没有和 OpenDots 一起试过。
-- **macOS：** 没有安装包，macOS 的代码路径从没在 Mac 上跑过。
+- **Windows** 的完整真机发布验收待完成。Windows 11 x64 上已验证 Codex 项目任务的真实模型流程。内置轻量助手的 MXC 项目和电脑任务均已用合成数据验证。仍需确认完整安装生命周期和登录时自启。
+- **模型接口**方面，直接调模型接口的 Dot 曾用 DeepSeek 完成真实模型验收。其他可配置供应商尚无同等验证覆盖。
+- **平台覆盖**以 Windows 11 x64 为主。Windows 10 和 macOS 尚无发布验证记录。
 - 界面只有中文，安装包没有代码签名。
 
 ## 平台和安装
 
 | 平台 | 下载 | 说明 |
 | --- | --- | --- |
-| Windows 11，x64 | `OpenDots-0.1.0-setup-win-x64.exe`（安装程序）或 `OpenDots-0.1.0-win-x64.zip` | 有托盘、登录时自启。Windows 10 没测过，安装程序要求 Windows 10 以上 |
-| Linux，x64 | `opendots-0.1.0-linux-x64.tar.gz` | 在终端里跑。下方有用 systemd 用户单元登录时自启的示例 |
-| macOS | 无 | 不支持 |
+| Windows x64 | `OpenDots-<版本>-setup-win-x64.exe`（安装程序）或 `OpenDots-<版本>-win-x64.zip` | 按当前用户安装，带托盘和可选登录时自启。安装程序要求 Windows 10 或更新版本 |
+| Linux x64 | `opendots-<版本>-linux-x64.tar.gz` | 在终端里跑。下方有用 systemd 用户单元登录时自启的示例 |
 
-每个包都附带官方的 Node.js 26.13.1，跑起来不用你自己装 Node。发布时还附带对应源码 `opendots-0.1.0-source.tar.gz` 和 `SHA256SUMS.txt`。
+Windows 和 Linux 包都附带 Node.js 26.13.1。发布资产还包括对应源码 `opendots-<版本>-source.tar.gz` 和校验清单 `SHA256SUMS.txt`。
 
 ### 需要什么
 
@@ -106,8 +107,8 @@ Codex 也支持不绑定项目或工作区的**电脑任务**。平台分配专�
 
 ### Windows
 
-1. 运行 `OpenDots-0.1.0-setup-win-x64.exe`。它按当前用户装到 `%LOCALAPPDATA%\Programs\OpenDots`，不要管理员权限。用"以管理员身份运行"启动时，它不装。
-   - 安装包没有代码签名。SmartScreen 会弹"Windows 已保护你的电脑"，点"更多信息"，再点"仍要运行"。智能应用控制开着时，Windows 会直接拦下，没有办法继续。
+1. 以当前用户运行 `OpenDots-<版本>-setup-win-x64.exe`。它会安装到 `%LOCALAPPDATA%\Programs\OpenDots`。
+   - 安装包未签名。请对照 `SHA256SUMS.txt` 校验下载文件。SmartScreen 可能提示风险，智能应用控制可能根据系统策略阻止安装。
 2. 托盘图标起来后，会在浏览器里打开配对页，然后弹出一个 6 位数字。和浏览器上显示的一样，就点"是我"。
 3. 升级：直接运行新版本的安装程序，覆盖安装。卸载不删你的数据，卸载程序最后一页写明数据目录和配置目录在哪。
 
@@ -118,8 +119,9 @@ Codex 也支持不绑定项目或工作区的**电脑任务**。平台分配专�
 ### Linux
 
 ```bash
-tar -xzf opendots-0.1.0-linux-x64.tar.gz
-cd opendots-0.1.0-linux-x64
+version=0.1.0  # 换成下载包上的版本号
+tar -xzf "opendots-$version-linux-x64.tar.gz"
+cd "opendots-$version-linux-x64"
 ./opendots
 ```
 
@@ -171,20 +173,20 @@ journalctl --user -u opendots
 
 电脑任务可以直接在**新建 Agent → 电脑任务**中创建，无需项目。想交给 Dot 管理，可以主动使用**电脑助手**专业 Dot 模板：它优先选用可用且工具核对通过的 Codex 大脑，沿用现有默认模型，不必另配 API 密钥。已有专业 Dot 则在设置里开启**允许电脑任务**（`allowHostAgents`），旧会话需新开会话接替，使用当前工具集（电脑任务至少第 6 版，Skills 为第 7 版）。
 
-## 在 SSH 服务器上做项目（开发中）
+## 在 SSH 服务器上做项目（预览）
 
-这一节说的是 main 上的里程碑 7，0.1.0 的安装包里没有。代码已写完，还没在真服务器上验收。
+当前代码包含里程碑 7 的 SSH 预览功能，打包时会附带远程助手。已验证本机 SSH 服务和部分沙箱场景。独立 Linux 服务器配合真实模型的完整验收待完成。
 
-OpenDots 照旧装在你电脑上。登记一台能用 SSH 密钥登录的 Linux 服务器后，项目和 Agent 可以放在服务器上：代码、环境和算力在服务器上，Dot、事件库、记忆和密钥留在本机。服务器上不装 OpenDots。每次连上时传一个临时助手过去，连接一断，它就清掉自己起的进程并退出。
+OpenDots 装在你的电脑上。登记一台可以用 SSH 密钥登录的 Linux 服务器后，项目代码、运行环境和 Agent 可以在服务器上，Dot、事件库、记忆和 OpenDots 密钥留在本机。每次连接都会发送一个临时助手，断开时助手会结束自己启动的进程并退出。选用的运行时依赖装在服务器上。
 
 ### 要什么
 
 - 服务器是 Linux x64 或 arm64，只有你一个人用。
 - 本机的 `ssh` 能用密钥登录，不问口令（用 ssh-agent 也行）。不支持密码、带口令的密钥和交互式两步验证。Linux 上用 `PATH` 里的 `ssh`，Windows 上用系统自带的 `%SystemRoot%\System32\OpenSSH\ssh.exe`；装在别处的（比如 `C:\Program Files\OpenSSH`），在 设置 → 机器 的"本机的 ssh 程序"里填它的绝对路径。
 - 服务器上要有 Node 22 以上、git 2.38 以上。用 Codex 要装好 codex 并登录；用 Claude 要有 Claude Agent SDK（机器页可以让服务器自己装）。
-- 0.1.0 的安装包里没有这一节的功能，要用 main 上的代码，有两种办法：
+- 使用从包含 SSH 预览功能的代码版本构建的包，也可从源码运行并单独构建远程助手：
   - 从源码跑（见"开发"）：先跑一次 `pnpm -F @opendots/remote-helper build`，构建每次连接时传到服务器上的助手（`dist/` 不在仓库里，不构建的话每次连接都报"找不到要传到服务器上的助手"）。从源码跑时没有打包好的 `claude-runner.mjs`，传不过去，**Claude@服务器 用不了**（助手回 `runner_mismatch`），只能用 Codex@服务器。
-  - 自己出包（见"出包"，比如 `pnpm package:linux`），用包里的 OpenDots。包里有助手和 `claude-runner.mjs`，Claude@服务器 能用。
+  - 构建包时会附带远程助手和试用 Claude@服务器 所需的 `claude-runner.mjs`。参见[出包](#出包)。
 
 ### 登记机器
 
@@ -298,7 +300,7 @@ OpenDots 正常关闭时，先让助手结束进程，最多等 10 秒。崩溃�
 ```bash
 git clone https://github.com/gao-gao-zai/opendots.git
 cd opendots
-pnpm install
+pnpm install --frozen-lockfile
 pnpm build:web   # 先构建网页
 pnpm -F @opendots/remote-helper build   # 要连 SSH 服务器时：构建传到服务器上的助手（从源码跑时 Claude@服务器 用不了，见上面"要什么"）
 pnpm dev         # 从源码启动服务（node packages/server/src/main.ts）
@@ -319,17 +321,17 @@ pnpm --filter @opendots/web test   # 网页的测试
 
 ```bash
 pnpm package:linux     # opendots-<版本>-linux-x64.tar.gz
-pnpm package:windows   # Windows 的压缩包和安装程序
-pnpm package:all       # 两个都出
-pnpm package --target win-x64 --no-inno   # 直接带选项；选项见 scripts/package/build.ts 文件开头
+pnpm package:windows --toolchain-env /path/to/env.sh   # 在 Linux 上出 Windows 压缩包和安装程序
+pnpm package:all --toolchain-env /path/to/env.sh       # 在 Linux 上出两个平台的包
+pnpm package --target win-x64 --toolchain-env /path/to/env.sh --no-inno   # 只出 Windows 压缩包
 ```
 
 产物在 `release/<版本>/`。工作区有未提交的改动时拒绝构建，除非带 `--dirty`。构建时下载官方的 Node 压缩包，按 `scripts/package/node.json` 里钉的哈希校验。
 
 在 Linux 上出包要 Node、pnpm、git、`unzip`、`zip`、GNU `tar`、`xz` 和 `gzip`。出 Windows 包另外要：
 
-- **mono**（`mcs`、`mono`、`monodis`，带 4.8 的参考程序集），用来编 `OpenDots.exe` 和 `odjob.exe`；
-- **wine**（64 位就够）和 **Inno Setup 7**（7.1.1），装在一个 wine 前缀的 `C:\Inno7`，用来出安装程序。前缀用 `--wineprefix` 或 `OPENDOTS_WINEPREFIX` 指定；不要安装程序就带 `--no-inno`。装 Inno Setup 之前先验它的签名：`node scripts/package/verify-issig.ts <def02.ispublickey> <安装程序.exe> <安装程序.exe.issig>`（公钥和 `.issig` 从 Inno Setup 的下载页取）。
+- **Mono**（`mcs`、`mono`、`monodis`，带 4.8 的参考程序集），用来编 `OpenDots.exe`、`odjob.exe` 和 `od-sandbox.exe`。
+- **Wine** 和 **Inno Setup 7.1.1**，用来生成安装程序。Inno 装在 64 位 Wine 前缀的 `C:\Inno7`。默认使用工具链环境提供的前缀，可用 `--wineprefix` 或 `OPENDOTS_WINEPREFIX` 覆盖。只出压缩包可用 `--no-inno`。安装前运行 `node scripts/package/verify-issig.ts <def02.ispublickey> <安装程序.exe> <安装程序.exe.issig>` 验签。
 
 这些工具在哪，用一个把它们放进 `PATH` 的 sh 文件告诉构建脚本：用 `--toolchain-env <文件>` 或环境变量 `OPENDOTS_TOOLCHAIN_ENV` 指定。样例见 [`scripts/package/windows/toolchain-env.example.sh`](scripts/package/windows/toolchain-env.example.sh)。
 
@@ -339,7 +341,7 @@ pnpm package --target win-x64 --no-inno   # 直接带选项；选项见 scripts/
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\package\build-windows.ps1
 ```
 
-这个脚本还没在 Windows 上完整跑过；0.1.0 的包是在 Linux 上出的。
+已验证的交叉构建路径在 Linux 上运行。Windows 原生出包有独立入口。工具依赖、锁定的 MXC SDK 文件和架构核对见 [Windows 工具链说明](scripts/package/windows/README.md)。
 
 `pnpm smoke:package` 不联网出包（用之前 `pnpm package` 缓存下来的 Node 压缩包），再对包跑冒烟，不调任何模型。选项写在 `packages/testkit/e2e/package-smoke.ts` 开头。
 
@@ -352,6 +354,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\package\build-window
 | `packages/server` | 后台服务：事件存储、执行器、进程管理器、git 和工作区、Dot 运行时、信息搜集、MCP、HTTP 和 SSE |
 | `packages/adapter-codex` | Codex App Server 适配器，附带从 Codex 0.169.0 生成的协议类型 |
 | `packages/adapter-acp` | 通用 ACP 适配器（DeepSeek Harness 和其他 ACP 智能体） |
+| `packages/adapter-antigravity` | 本机 Antigravity Agent 的 ACP 适配器 |
+| `packages/builtin-toolhost` | 内置轻量助手的本机执行和文件工具 |
 | `packages/adapter-claude` | Claude 适配器，跑在服务进程里 |
 | `packages/claude-runner` | Claude 独立进程，运行时才加载 Claude Agent SDK（MIT） |
 | `packages/web` | 网页界面（React、Vite） |
@@ -376,7 +380,9 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\package\build-window
 
 ## 安全说明
 
-OpenDots 是单用户工具，以你的身份运行。Agent 默认在它所用智能体的沙箱里干活，平台在沙箱里跑 Agent 写的代码。模型接口代理开启时，Agent 拿到的是本机代理的短期令牌，上游 API 密钥留在 OpenDots 里。关了代理的 ACP 条目会拿到真实密钥。你批准了“完全访问”的 Agent 能读到你的所有文件，包括存下来的凭据。各家沙箱能约束到什么程度不一样（比如 DeepSeek Harness 关不住网，也挡不住读文件），审批卡片上会照实写。以你的身份运行的其他程序，能做到你能做的一切，包括接管网页会话。对提示注入的防护只能降低风险，不能消除。威胁模型见 `docs/design.md` 第 10.4 节。
+OpenDots 为单用户设计，以你的身份运行。文件、联网和命令权限以运行时状态和审批卡片显示为准。系统沙箱能力随驱动和平台而异。缺少系统沙箱时，部分驱动依赖工具规则和逐条审批。完全访问可能让 Agent 读到本机文件和凭据。
+
+经模型接口代理运行时，Agent 拿到的是本机短期令牌，上游 API 密钥留在 OpenDots 里。直接调用上游的 ACP 配置可能把真实密钥交给驱动。Antigravity 的 API 密钥模式必须经过本机代理，OAuth 使用 CLI 原生登录。以你的身份运行的其他程序也能用你的权限访问本机服务。参见[威胁模型](docs/design.md#104-威胁模型)和[私密漏洞报告方式](SECURITY.md)。
 
 ## 许可证
 
