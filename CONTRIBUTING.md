@@ -37,7 +37,7 @@ Dependency installation uses the registry. With a populated pnpm store, add `--o
 
 ### Offline coverage and skips
 
-[`pnpm test:ci`](vitest.ci.config.ts) runs contracts, packaging checks, core decisions, driver adapters and selected server suites. Nine scenarios exercise reported spend recovery, approvals, Codex status, work orders, memory, token pairing, budget recovery after restart, computer tasks and cross-model workflows. They use temporary data and simulated drivers. Run `pnpm test` for the wider suite and check the Vitest report for conditional skips. A file outside the CI selection does not count as a skipped test.
+[`pnpm test:ci`](vitest.ci.config.ts) runs contracts, packaging checks, core decisions, driver adapters and selected server suites. Scenario tests exercise reported spend recovery, approvals, Codex status, work orders, memory, sensitive data removal after archival, token pairing, budget recovery after restart, computer tasks and cross-model workflows. They use temporary data and simulated drivers. Run `pnpm test` for the wider suite and check the Vitest report for conditional skips. A file outside the CI selection does not count as a skipped test.
 
 | Coverage | When to run it |
 | --- | --- |

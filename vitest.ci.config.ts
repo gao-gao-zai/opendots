@@ -19,6 +19,7 @@ export default defineConfig({
       "packages/testkit/test/s33-codex-probe-status.test.ts",
       "packages/testkit/test/s40-work-order-lifecycle.test.ts",
       "packages/testkit/test/s68-memory-write-cycle.test.ts",
+      "packages/testkit/test/s86-purge-leak-memory.test.ts",
       "packages/testkit/test/s130-api-token-claim.test.ts",
       "packages/testkit/test/s140-budget-monthly-restart.test.ts",
       "packages/testkit/test/s169-host-agent.test.ts",
