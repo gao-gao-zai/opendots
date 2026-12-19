@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+import { managedBinding } from "../managed-context.ts";
 import {
   AGENT_HOLDS_SLOT, Command, PRESET_RANK, WORK_ORDER_TERMINAL,
   type Agent, type GoalScope, type ManagedOrder, type WorkOrder,
@@ -35,6 +36,11 @@ function dependenciesReady(d: StateView, m: ManagedOrder): boolean {
   });
 }
 
+function dispatchSession(d: StateView, wo: WorkOrder, m: ManagedOrder): string | undefined {
+  const dot = d.get("dots", wo.dotId);
+  return dot ? managedBinding(d, dot, { workOrderId: wo.id, revision: m.revision })?.sessionId : undefined;
+}
+
 // Recheck the current grant at dequeue as well as on explicit dispatch.
 export function managedAgentProblem(d: StateView, a: Agent, now: string): string | null {
   const wo = a.workOrderId ? d.get("workOrders", a.workOrderId) : null;
@@ -44,6 +50,7 @@ export function managedAgentProblem(d: StateView, a: Agent, now: string): string
   if (wo.status !== "working" || m.paused || a.id !== m.agentId || !dot || dot.id !== a.dotId ||
       dot.status === "paused" || PRESET_RANK[a.preset] > PRESET_RANK[dot.permissionCeiling] ||
       !dependenciesReady(d, m)) return "受管任务已暂停、过期或不再获准";
+  if (!m.executionSessionId || dispatchSession(d, wo, m) !== m.executionSessionId) return "原执行授权已失效，请修订任务";
   const error = accessProblem(d, dot.id, m.scope);
   if (error) return error;
   const sameTarget = m.scope.kind === "project" ? a.executionKind === "workspace" && a.workspaceId === m.scope.workspaceId :
@@ -71,7 +78,10 @@ export function guardManagedCommand(d: Draft, cmd: Command): void {
   const agentId = typeof p.agentId === "string" ? p.agentId :
     typeof p.requestId === "string" ? d.get("requests", p.requestId)?.agentId : null;
   const workOrderId = agentId && d.get("agents", agentId)?.workOrderId;
-  if (!workOrderId || !d.get("workOrders", workOrderId)?.managed) return;
+  const order = workOrderId ? d.get("workOrders", workOrderId) : null;
+  if (!order?.managed) return;
+  if (type === "request.respond" && (!order.managed.executionSessionId || dispatchSession(d, order, order.managed) !== order.managed.executionSessionId ||
+      order.managed.agentId !== agentId || order.managed.paused || order.status !== "working")) reject("forbidden", "原执行授权已失效");
   if (cmd.actor !== "user" || d.viaClient || !["agent.stop", "agent.interrupt", "agent.archive", "request.respond"].includes(type))
     reject("forbidden", "受管 Agent 只接受当前任务范围内的操作");
 }
@@ -108,6 +118,7 @@ function requireSettled(d: Draft, wo: WorkOrder) {
 
 function verifyAttempt(d: Draft, wo: WorkOrder, m: ManagedOrder) {
   if (!m.agentId) return;
+  if (!m.executionSessionId || dispatchSession(d, wo, m) !== m.executionSessionId) reject("forbidden", "原执行授权已失效，请修订任务");
   const a = must(d, "agents", m.agentId, "Agent");
   const turn = d.find("agentTurns", { agentId: a.id }, { orderBy: "ordinal", desc: true, limit: 1 })[0];
   if (a.workOrderId !== wo.id || !turn || turn.status !== "completed" || turn.report?.status !== "done" ||
@@ -220,6 +231,7 @@ export const goalHandlers: H = {
       }] };
       delete next.agentId;
       delete next.runtimeHash;
+      delete next.executionSessionId;
     } else {
       const paused = p.action === "pause";
       if (m.paused === paused) reject("conflict", "任务状态已改变");
@@ -244,6 +256,8 @@ export const goalHandlers: H = {
     if (m.scope.kind === "project" && !m.scope.workspaceId) reject("bad_request", "请在创建任务时固定工作区");
     const target = m.scope.kind === "project" ? { kind: "workspace", workspaceId: m.scope.workspaceId } :
       { kind: "host", machineId: m.scope.machineId ?? undefined };
+    const executionSessionId = dispatchSession(d, wo, m);
+    if (!executionSessionId) reject("forbidden", "无法验证当前机器身份或资源绑定");
     const start = Command.parse({ ...cmd, body: { type: "agent.spawn", payload: {
       dotId: wo.dotId, workOrderId: wo.id, target, title: wo.title, preset: p.preset, runtimeId: p.runtimeId,
       model: p.model ?? null, network: false, brief: `${wo.description}\n\n验收要求\n${wo.acceptanceCriteria}`,
@@ -255,6 +269,6 @@ export const goalHandlers: H = {
       reject("forbidden", "执行器实际权限、网络或身份与本次授权不符");
     const rt = workflowRuntime(d, a.runtimeId, d.now);
     const runtimeHash = runtimeConfigurationHash(rt, d);
-    d.update("workOrders", wo.id, { managed: { ...m, agentId: a.id, runtimeHash }, updatedAt: d.now });
+    d.update("workOrders", wo.id, { managed: { ...m, agentId: a.id, runtimeHash, executionSessionId }, updatedAt: d.now });
   },
 };
