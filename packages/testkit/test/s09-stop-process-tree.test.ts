@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 场景 9（9.4）：停止一个正在跑长命令的 Agent，确认整棵进程树结束（D-138）；
 // 停止一个正在跑项目检查的 Agent，检查立即结束，不用等它跑完（D-153）。
-import { existsSync, readdirSync, readFileSync, readlinkSync, watch, writeFileSync } from "node:fs";
+import { readdirSync, readFileSync, readlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect, test } from "vitest";
 import { Scenario, fauxAssistantMessage, fauxToolCall, git, lastToolResult, scenarioProcessesAlive } from "../src/index.ts";
+import { waitForCommandMarker } from "./helpers/command-marker.ts";
 
 let s: Scenario | null = null;
 afterEach(async () => {
@@ -35,35 +36,6 @@ function scriptSpawn(sc: Scenario, shortName: string): void {
       ),
     fauxAssistantMessage("派出去了。"),
   );
-}
-
-/** 等某个状态出现：每提交一个事件检查一次（订阅总线，不轮询、不 sleep）。 */
-function waitFor(sc: Scenario, cond: () => boolean): Promise<void> {
-  if (cond()) return Promise.resolve();
-  return new Promise((resolve) => {
-    const off = sc.app.bus.subscribe(() => {
-      if (cond()) {
-        off();
-        resolve();
-      }
-    });
-  });
-}
-
-/** 等目录里出现某个文件（inotify，不轮询）。 */
-function waitFile(dir: string, name: string): Promise<void> {
-  return new Promise((resolve) => {
-    const w = watch(dir, () => {
-      if (existsSync(join(dir, name))) {
-        w.close();
-        resolve();
-      }
-    });
-    if (existsSync(join(dir, name))) {
-      w.close();
-      resolve();
-    }
-  });
 }
 
 /** 进程还在不在：僵尸进程（已经结束、还没被回收）算不在。 */
@@ -256,8 +228,7 @@ test("场景 9：停止正在跑项目检查的 Agent，检查立即结束，不
   const ws = sc.get("workspaces", agent.workspaceId!);
   const sess = sc.codex.session(agent.id)!;
   sess.endTurn("completed");
-  await waitFor(sc, () => sc.find("checkRuns", { kind: "check", agentId: agent.id, status: "running" }).length === 1);
-  await waitFile(ws.path, ".od-check-started");
+  await waitForCommandMarker(sc, { kind: "check", agentId: agent.id }, join(ws.path, ".od-check-started"));
   expect(sc.get("agents", agent.id).status).toBe("finishing");
 
   // 各平台都验证真实检查进程存活；Linux 额外检查沙箱内的完整进程树。

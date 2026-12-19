@@ -5,11 +5,12 @@
 // 然后模拟崩溃（不走正常退出、子进程不结束、旧服务什么都写不进数据库），对同一个数据库重新启动，
 // 核对对账结果：中断的 Agent、过期或转换的请求、取消的绑定进程动作、重新排队的可重放动作、残留进程的清理、
 // 给 Dot 的重启通知和给你的重启摘要。
-import { existsSync, readFileSync, readdirSync, watch, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { afterEach, expect, test } from "vitest";
 import { isProcessBound, type Command, type CommandOutcome, type EffectType } from "@opendots/contracts";
 import { Scenario, allText, fauxAssistantMessage, git, scenarioProcessesAlive, type FakeAgentSession, type TurnScript } from "../src/index.ts";
+import { waitForCommandMarker } from "./helpers/command-marker.ts";
 
 let s: Scenario | null = null;
 afterEach(async () => {
@@ -120,21 +121,6 @@ function pidsMatching(token: string): number[] {
     }
   }
   return out;
-}
-
-/** 等某个文件出现：用 fs.watch（inotify）等目录变化，不轮询。 */
-function waitForFile(path: string): Promise<void> {
-  return new Promise((resolve) => {
-    const w = watch(dirname(path), () => {
-      if (!existsSync(path)) return;
-      w.close();
-      resolve();
-    });
-    if (existsSync(path)) {
-      w.close();
-      resolve();
-    }
-  });
 }
 
 interface EffectRow {
@@ -366,7 +352,7 @@ const ROWS: Row[] = [
       // settle 等不到：初始化命令一直在跑。
       await waitFor(sc, () => sc.get("workspaces", ws).status === "initializing");
       const path = sc.get("workspaces", ws).path;
-      await waitForFile(join(path, "started.flag"));
+      await waitForCommandMarker(sc, { kind: "init", workspaceId: ws }, join(path, "started.flag"));
       const a = await spawn(sc, { tag: "init", workspaceId: ws, preset: "workspace_write" });
       await waitFor(sc, () => sc.get("agents", a).queuedReason === "workspace_not_ready");
       const leftovers = pidsMatching("30118");

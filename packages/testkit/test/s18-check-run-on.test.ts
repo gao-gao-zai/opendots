@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { afterEach, expect, test } from "vitest";
 import type { CheckRunOn } from "@opendots/contracts";
 import { Scenario, git } from "../src/index.ts";
+import { sandboxTestTimeout } from "./helpers/sandbox-timeout.ts";
 
 let s: Scenario | null = null;
 afterEach(async () => {
@@ -56,7 +57,7 @@ test.runIf(process.platform === "linux")("场景 18：只读 Agent 交回汇报�
   expect(run.results[0]!.outputTail).toContain("write:denied");
   expect(existsSync(join(sc.repo, "probe.txt"))).toBe(false);
   expect(sc.deliveries({ kind: "check_result" }).length).toBeGreaterThan(0);
-}, 60_000);
+}, sandboxTestTimeout);
 
 test("场景 18：合并检查只跑「合并前跑」的命令；交回汇报后没跑全的，不拿来跳过合并检查", async () => {
   s = await Scenario.create({
@@ -99,4 +100,4 @@ test("场景 18：合并检查只跑「合并前跑」的命令；交回汇报�
   expect(mc.status).toBe("passed");
   // 关掉"合并前跑"的那条不在合并检查里。
   expect(mc.results.map((r) => r.commandConfigId)).toEqual([both, mergeOnly]);
-}, 60_000);
+}, sandboxTestTimeout);

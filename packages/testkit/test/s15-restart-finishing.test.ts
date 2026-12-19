@@ -5,11 +5,12 @@
 // 然后模拟崩溃（不走正常退出、子进程不结束、旧服务什么都写不进数据库），对同一个数据库重新启动，
 // 核对对账结果：收尾照常跑完、额度续跑只续一次、停止流程继续、残留进程（包括项目检查在沙箱里的进程树）的清理、
 // 取消的绑定进程动作、重新排队的可重放动作、重启摘要。
-import { existsSync, readFileSync, readdirSync, watch, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { afterEach, expect, test } from "vitest";
 import { isProcessBound, type Command, type CommandOutcome, type EffectType } from "@opendots/contracts";
 import { Scenario, allText, git, scenarioProcessesAlive, type FakeAgentSession, type TurnScript } from "../src/index.ts";
+import { waitForCommandMarker } from "./helpers/command-marker.ts";
 
 let s: Scenario | null = null;
 afterEach(async () => {
@@ -144,21 +145,6 @@ function pidsMatching(token: string): number[] {
     }
   }
   return out;
-}
-
-/** 等某个文件出现：用 fs.watch（inotify）等目录变化，不轮询。 */
-function waitForFile(path: string): Promise<void> {
-  return new Promise((resolve) => {
-    const w = watch(dirname(path), () => {
-      if (!existsSync(path)) return;
-      w.close();
-      resolve();
-    });
-    if (existsSync(path)) {
-      w.close();
-      resolve();
-    }
-  });
 }
 
 interface EffectRow {
@@ -414,7 +400,7 @@ const ROWS: Row[] = [
       const ws = await worktree(sc, "check");
       const path = sc.get("workspaces", ws).path;
       const a = await spawn(sc, { tag: "check", workspaceId: ws, preset: "workspace_write" });
-      await waitForFile(join(path, "started.flag"));
+      await waitForCommandMarker(sc, { kind: "check", agentId: a }, join(path, "started.flag"));
       const cur = sc.get("agents", a);
       expect(cur.status).toBe("finishing");
       expect(cur.finishing?.step).toBe(4);

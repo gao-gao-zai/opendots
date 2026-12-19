@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 场景 30（9.4）：停止一个待发列表里有消息的 Agent：消息不再发出，列进"Agent 已停止"的投递；
 // 被结束的检查不重试（4.5）。
-import { existsSync, watch, writeFileSync } from "node:fs";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect, test } from "vitest";
 import { Scenario, allText, fauxAssistantMessage, fauxToolCall, git, lastToolResult, scenarioProcessesAlive } from "../src/index.ts";
+import { waitForCommandMarker } from "./helpers/command-marker.ts";
 
 let s: Scenario | null = null;
 afterEach(async () => {
@@ -35,35 +36,6 @@ function scriptSpawn(sc: Scenario, shortName: string): void {
       ),
     fauxAssistantMessage("派出去了。"),
   );
-}
-
-/** 等某个状态出现：每提交一个事件检查一次（订阅总线，不轮询、不 sleep）。 */
-function waitFor(sc: Scenario, cond: () => boolean): Promise<void> {
-  if (cond()) return Promise.resolve();
-  return new Promise((resolve) => {
-    const off = sc.app.bus.subscribe(() => {
-      if (cond()) {
-        off();
-        resolve();
-      }
-    });
-  });
-}
-
-/** 等目录里出现某个文件（inotify，不轮询）。 */
-function waitFile(dir: string, name: string): Promise<void> {
-  return new Promise((resolve) => {
-    const w = watch(dir, () => {
-      if (existsSync(join(dir, name))) {
-        w.close();
-        resolve();
-      }
-    });
-    if (existsSync(join(dir, name))) {
-      w.close();
-      resolve();
-    }
-  });
 }
 
 function effectRows(sc: Scenario, type: string): { status: string; attempt_count: number; stop_requested: number }[] {
@@ -207,8 +179,7 @@ test("场景 30：停止正在跑项目检查的 Agent：检查记为 cancelled�
   const sess = sc.codex.session(agent.id)!;
   const turnId = agent.currentTurnId!;
   sess.endTurn("completed");
-  await waitFor(sc, () => sc.find("checkRuns", { kind: "check", agentId: agent.id, status: "running" }).length === 1);
-  await waitFile(ws.path, ".od-check-started");
+  await waitForCommandMarker(sc, { kind: "check", agentId: agent.id }, join(ws.path, ".od-check-started"));
   expect(sc.get("agents", agent.id).status).toBe("finishing");
   const checkRun = sc.one("checkRuns", { kind: "check", agentId: agent.id });
   const checkProcs = () => sc.find("processes", { ownerKind: "check_run", ownerId: checkRun.id });
@@ -272,8 +243,7 @@ test("场景 30：被结束的检查留下的新文件按检查产物排除，�
   const agent = sc.one("agents");
   const ws = sc.get("workspaces", agent.workspaceId!);
   sc.codex.session(agent.id)!.endTurn("completed");
-  await waitFor(sc, () => sc.find("checkRuns", { kind: "check", agentId: agent.id, status: "running" }).length === 1);
-  await waitFile(ws.path, ".od-check-started");
+  await waitForCommandMarker(sc, { kind: "check", agentId: agent.id }, join(ws.path, ".od-check-started"));
 
   await sc.run("user", { type: "agent.stop", payload: { agentId: agent.id, by: "user" } });
   await sc.until("Agent 已停止", () => sc.get("agents", agent.id).status === "stopped");

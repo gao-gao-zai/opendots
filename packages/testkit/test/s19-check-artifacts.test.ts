@@ -7,6 +7,7 @@ import { dirname, join } from "node:path";
 import { afterEach, expect, test } from "vitest";
 import type { Workspace } from "@opendots/contracts";
 import { Scenario, type TurnScript, allText, fauxAssistantMessage, fauxToolCall, git, lastToolResult } from "../src/index.ts";
+import { sandboxTestTimeout } from "./helpers/sandbox-timeout.ts";
 
 let s: Scenario | null = null;
 afterEach(async () => {
@@ -156,7 +157,7 @@ test("场景 19：检查留下的构建产物不进之后的检查点提交（�
   expect(commitFiles(ws, stopCommit)).toEqual(["src/c.ts"]);
   // 工作目录里只剩产物没提交。
   expect(git(ws.path, "status", "--porcelain", "-uall").split("\n").sort()).toEqual(["?? coverage.out", "?? dist/app.js"]);
-}, 60_000);
+}, sandboxTestTimeout);
 
 test("场景 19：产物被删掉或加进 .gitignore 后从清单里移除，之后同名的正常文件照常提交", async () => {
   const w = world();
@@ -179,4 +180,4 @@ test("场景 19：产物被删掉或加进 .gitignore 后从清单里移除，�
   const t3 = await again(sc, w.jobs, agentId, { files: { "coverage.out": "测试数据\n" } });
   expect(t3.checkpointCommit).toMatch(/^[0-9a-f]{40}$/);
   expect(commitFiles(ws, t3.checkpointCommit!)).toEqual(["coverage.out"]);
-}, 60_000);
+}, sandboxTestTimeout);

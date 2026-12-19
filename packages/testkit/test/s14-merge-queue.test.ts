@@ -9,6 +9,7 @@ import { afterEach, expect, test } from "vitest";
 import type { Merge } from "@opendots/contracts";
 import { Scenario, allText, fauxAssistantMessage, fauxToolCall, git } from "../src/index.ts";
 import { mockSandboxOptions } from "./helpers/mock-sandbox.ts";
+import { sandboxTestTimeout } from "./helpers/sandbox-timeout.ts";
 
 let s: Scenario | null = null;
 const extraDirs: string[] = [];
@@ -121,7 +122,7 @@ test("场景 14：Dot 一次请求两个合并到 main（签出在项目目录�
   const seen = sc.model.requests.map(allText).join("\n");
   expect(seen).toContain(m1.mergeCommit!);
   expect(seen).toContain(m2.mergeCommit!);
-}, 60_000);
+}, sandboxTestTimeout);
 
 test("场景 14：两个合并同时请求到没有签出的分支：依次用带旧值的 update-ref 移动，两边的改动都在", async () => {
   s = await Scenario.create();
@@ -152,7 +153,7 @@ test("场景 14：两个合并同时请求到没有签出的分支：依次用�
   expect(head(sc)).toBe(mainBefore);
   expect(git(sc.repo, "rev-parse", "HEAD")).toBe(mainBefore);
   expect(git(sc.repo, "status", "--porcelain")).toBe("");
-}, 60_000);
+}, sandboxTestTimeout);
 
 test("场景 14：检查期间目标分支被别人移动了：旧值对不上，回到第 1 步重新计算，别人的提交保留", async () => {
   // Linux 的 codex wrapper 在检查前移动 release；Windows 用检查屏障让宿主在检查期间移动。
@@ -219,4 +220,4 @@ test("场景 14：检查期间目标分支被别人移动了：旧值对不上�
     expect(sc.find("checkRuns", { mergeId: m.id }).map((check) => check.status)).toEqual(["passed", "passed"]);
   }
   expect(sc.deliveries({ kind: "merge_result" }).filter((d) => d.attrs.merge === m.id)).toHaveLength(1);
-}, 60_000);
+}, sandboxTestTimeout);

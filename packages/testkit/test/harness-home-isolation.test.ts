@@ -21,6 +21,7 @@ import {
   realHomes,
   testGitEnv,
 } from "../src/index.ts";
+import { sandboxTestTimeout } from "./helpers/sandbox-timeout.ts";
 import { mockSandboxOptions } from "./helpers/mock-sandbox.ts";
 
 let s: Scenario | null = null;
@@ -140,5 +141,5 @@ describe("场景", () => {
     const ws = sc.get("workspaces", sc.one("agents").workspaceId!);
     expect(git(sc.repo, "log", "-1", "--format=%s", ws.branch!)).toContain("opendots checkpoint");
     expect(git(sc.repo, "log", "-1", "--format=%an <%ae>", ws.branch!)).toBe("场景主目录 <scenario-home@example.test>");
-  }, 60_000);
+  }, sandboxTestTimeout);
 });
