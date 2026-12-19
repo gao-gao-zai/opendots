@@ -180,9 +180,11 @@ function serialized<T>(file: string, fn: () => Promise<T>): Promise<T> {
   const prev = queues.get(file) ?? Promise.resolve();
   const next = prev.catch(() => {}).then(fn);
   queues.set(file, next);
-  void next.finally(() => {
+  // finally 会生成另一个拒绝的 Promise。清理两条路径，仍把原错误交给调用者。
+  const release = () => {
     if (queues.get(file) === next) queues.delete(file);
-  });
+  };
+  void next.then(release, release);
   return next;
 }
 

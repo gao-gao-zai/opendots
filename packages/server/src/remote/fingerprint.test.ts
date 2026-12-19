@@ -168,6 +168,17 @@ describe("正式的 known_hosts", () => {
     expect(await readHostKeys(file, "mch_b")).toEqual([k2]);
   });
 
+  it("写入失败只拒绝原调用，后续确认仍可重试", async () => {
+    const parent = path.join(dir, "blocked");
+    const file = path.join(parent, "known_hosts");
+    const key = parseHostKey("ssh-ed25519", KEY)!;
+    await writeFile(parent, "not a directory");
+    await expect(confirmHostKeys(file, "mch_a", [key])).rejects.toThrow();
+    await rm(parent);
+    await confirmHostKeys(file, "mch_a", [key]);
+    expect(await readHostKeys(file, "mch_a")).toEqual([key]);
+  });
+
   it("并发确认不互相覆盖", async () => {
     const file = path.join(dir, "remote2", "known_hosts");
     const keys: HostKey[] = Array.from({ length: 5 }, () => parseHostKey("ssh-ed25519", ed25519())!);
