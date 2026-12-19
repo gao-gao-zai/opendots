@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+import { managedRecord } from "./visibility.ts";
 // 巡检、停滞检测和规则检查（m2-spec 5.2–5.4）：
 // - 模型巡检（model_patrol）什么时候到点、到点后给专业 Dot 的摘要；
 // - 停滞检测：每次巡检按任务单算有没有实质进展，连续没有就提醒、再上报；
@@ -82,7 +83,7 @@ export function patrolDueAt(
   if (dot.status !== "idle" && dot.status !== "running") return `Dot 处于 ${dot.status}，不巡检`;
   // 压缩期间跳过巡检，记 timer.skipped（m3-spec 7.7）。
   if (dot.compacting) return "正在压缩";
-  const agents = view.find("agents", { dotId: dot.id, status: [...AGENT_RUNNING] }, { orderBy: "createdAt" });
+  const agents = view.find("agents", { dotId: dot.id, status: [...AGENT_RUNNING] }, { orderBy: "createdAt" }).filter(a => !managedRecord(view, a));
   if (agents.length === 0) return "没有运行中的 Agent";
   const starts = agents.map((a) => ms(runStartOf(view, a))).filter((t) => !Number.isNaN(t));
   if (starts.length === 0) return "取不到运行中的 Agent 开始运行的时间";
@@ -380,14 +381,16 @@ export function runModelPatrol(d: Draft, dot: Dot, agents: readonly Agent[], act
   const threshold = d.settings().patrol.stallPatrols;
   const checks: StallCheck[] = [];
   for (const wo of d.find("workOrders", { dotId: dot.id, status: "working" }, { orderBy: "createdAt" })) {
+    if (wo.managed) continue;
     const c = checkWorkOrder(d, wo, dot.patrol?.lastAt ?? null);
     if (!c) continue;
     if (c.stall !== wo.stall) d.put("workOrders", { ...wo, stall: c.stall });
     checks.push({ ...c, wo: d.get("workOrders", wo.id) ?? wo });
   }
 
+  agents = agents.filter(a => !managedRecord(d, a));
   const lines = agents.map((a) => agentLines(d, dot, a, activity));
-  const waiting = d.find("agents", { dotId: dot.id, status: "waiting" }, { orderBy: "createdAt" });
+  const waiting = d.find("agents", { dotId: dot.id, status: "waiting" }, { orderBy: "createdAt" }).filter(a => !managedRecord(d, a));
   const lastAt = dot.patrol?.lastAt ?? null;
   const header = `模型巡检（第 ${seq + 1} 次${lastAt ? `，距上次 ${durationText(ms(d.now) - ms(lastAt))}` : ""}）。手下运行中的 Agent：`;
   const tail = [

@@ -9,7 +9,15 @@ import type { ReadStore } from "../types.ts";
 
 /** 一个数据库对应一个个人实例。当前只支持本机本人，每份共享副本仅该专业 Dot 可用。 */
 export class ManagedContexts {
-  constructor(private readonly db: Db, private readonly store: ReadStore, private readonly redact: (text: string) => string) {}
+  private readonly db: Db;
+  private readonly store: ReadStore;
+  private readonly redact: (text: string) => string;
+
+  constructor(db: Db, store: ReadStore, redact: (text: string) => string) {
+    this.db = db;
+    this.store = store;
+    this.redact = redact;
+  }
 
   private binding(dotId: string, address: ManagedAddress): ManagedBinding {
     const dot = this.store.get("dots", dotId);

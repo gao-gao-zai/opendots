@@ -145,6 +145,7 @@ export function resolveForwardReports(
   const out: ResolvedReport[] = [];
   for (const x of inputs) {
     const a = must(d, "agents", x.agentId, "Agent");
+    if (a.workOrderId && d.get("workOrders", a.workOrderId)?.managed) reject("forbidden", "受管报告不能转交给旧会话");
     const why = agentProblem(a);
     if (why) reject("forbidden", why);
     let turn;

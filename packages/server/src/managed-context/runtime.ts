@@ -20,7 +20,9 @@ export class ManagedRuntime {
   private readonly active = new Map<string, { delivery: Delivery; abort: AbortController; done: Promise<void> }>();
   private off?: () => void;
 
-  constructor(private readonly deps: Deps) {}
+  private readonly deps: Deps;
+
+  constructor(deps: Deps) { this.deps = deps; }
 
   start(): void {
     if (this.off) return;
@@ -125,7 +127,7 @@ export class ManagedRuntime {
         ...(apiKey ? { apiKey } : {}), sessionId: b.sessionId });
       const result = await stream.result();
       usage = result.usage;
-      if (usage && (usage.cost.total > 0 || Object.values(model.cost).some(value => value > 0))) costUsd = costOf(model, usage);
+      if (usage && (usage.cost.total > 0 || Object.values(model.cost).some(value => typeof value === "number" && value > 0))) costUsd = costOf(model, usage);
       if (signal.aborted || !this.current(dl) || result.stopReason !== "stop" || result.content.some(part => part.type === "toolCall")) return;
       const answer = result.content.filter(part => part.type === "text").map(part => part.text).join("").trim();
       if (answer) reply = this.deps.redactText?.(answer) ?? answer;

@@ -49,7 +49,7 @@ export function approvalReviewContext(view: StateView, r: Request): Record<strin
   const turn = a?.currentTurnId ? view.get("agentTurns", a.currentTurnId) : null;
   const machine = a?.machineId ? view.get("machines", a.machineId) : null;
   const userDeliveries = view.find("deliveries", { source: "user" }).filter((delivery) =>
-    delivery.dotId === a?.dotId || delivery.dotId === wo?.issuerDotId || delivery.agentId === a?.id);
+    !delivery.managed && !wo?.managed && (delivery.dotId === a?.dotId || delivery.dotId === wo?.issuerDotId || delivery.agentId === a?.id));
   const userIntent = [
     ...(a?.createdBy === "user" && !a.createdViaTokenId ? [{ source: "user_agent_create", text: a.brief }] : []),
     ...userDeliveries.filter((delivery) => delivery.kind === "user_message" && delivery.userInputSource === "user").map((delivery) => ({ source: "user_message", id: delivery.id, text: delivery.text, createdAt: delivery.createdAt })),
@@ -96,6 +96,7 @@ export function approvalReviewProblem(view: StateView, r: Request, now: string):
   if ((!spawn && r.kind !== "agent_approval") || r.status !== "pending" || r.responseCapability !== (spawn ? "platform" : "live") || !r.hasFullText) return "仅支持已授权范围内的待处理审批";
   const a = r.agentId ? view.get("agents", r.agentId) : null;
   if (!a || a.archivePending || (spawn ? a.status !== "queued" || a.spawnApprovalRequestId !== r.id : !a.sessionLoaded || a.generation !== r.generation || a.currentTurnId !== r.turnId || !["waiting", "running"].includes(a.status))) return "Agent 会话、轮次或派活状态已变化";
+  if (a.workOrderId && view.get("workOrders", a.workOrderId)?.managed) return "受管任务必须由本人单独确认";
   if (!spawn && a.driver !== "builtin") return "此工具请求由原生审核负责，平台不调用独立模型重复批准";
   if (a.interruptRequested) return "Agent 正在中断，旧审核不能继续生效";
   if (workOrderBudgetReached(view, a.workOrderId)) return "任务单费用预算已耗尽，拒绝本次请求";

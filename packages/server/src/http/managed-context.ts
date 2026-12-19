@@ -18,7 +18,7 @@ export function registerManagedContext(app: Hono, deps: HttpAppDeps): void {
     const contexts = owner(c);
     const address = ManagedAddress.safeParse({ workOrderId: c.req.query("workOrderId"), revision: Number(c.req.query("revision")) });
     if (!address.success) throw badRequest("需要受管单编号和修订号");
-    return c.json(contexts.read(c.req.param("id"), address.data, c.req.query("q")));
+    return c.json(contexts.read(c.req.param("id")!, address.data, c.req.query("q")));
   });
   app.post(path, async c => {
     const body = await readJsonObject(c);
@@ -28,7 +28,7 @@ export function registerManagedContext(app: Hono, deps: HttpAppDeps): void {
     const address = ManagedAddress.safeParse({ workOrderId: body.workOrderId, revision: body.revision });
     const action = ManagedMemoryAction.safeParse(body.action);
     if (!address.success || !action.success) throw badRequest("请核对受管单、修订和记忆操作");
-    const result = contexts.change(c.req.param("id"), address.data, commandId, action.data);
+    const result = contexts.change(c.req.param("id")!, address.data, commandId, action.data);
     return c.json({ commandId, sequence: deps.store.lastSequence(), result });
   });
 }
