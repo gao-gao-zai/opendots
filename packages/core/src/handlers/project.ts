@@ -32,6 +32,18 @@ type H = Pick<
   | "notification.read"
 >;
 
+/** 账号或供应商变更不能继续使用原模型会话。旧版 Dot 没有受管单时不产生额外事件。 */
+function revokeApiContexts(d: Draft, name: string | null, providers = d.settings().providers): void {
+  for (const dot of d.find("dots", {})) {
+    if (dot.archivedAt || dot.brain.kind !== "api" || !dot.model) continue;
+    const provider = d.settings().providers.find(p => p.provider === dot.model!.provider);
+    const changed = name !== null ? (dot.model.apiKeySecret ?? provider?.apiKeySecret) === name :
+      JSON.stringify(provider) !== JSON.stringify(providers.find(p => p.provider === dot.model!.provider));
+    if (!changed || !d.count("workOrders", { dotId: dot.id, "managed.revision": { gte: 1 } })) continue;
+    d.update("dots", dot.id, { contextGeneration: (dot.contextGeneration ?? 1) + 1 });
+  }
+}
+
 function deepMerge(base: unknown, patch: unknown): unknown {
   if (patch === null || typeof patch !== "object" || Array.isArray(patch)) return patch;
   const out: Record<string, unknown> = { ...(base && typeof base === "object" && !Array.isArray(base) ? (base as Record<string, unknown>) : {}) };
@@ -287,6 +299,7 @@ export const projectHandlers: H = {
       }
     }
     const before = d.settings().codex;
+    if (JSON.stringify(parsed.data.providers) !== JSON.stringify(d.settings().providers)) revokeApiContexts(d, null, parsed.data.providers);
     d.emit({ type: "settings.updated", payload: parsed.data });
     if (codexSettingsChanged(before, parsed.data.codex)) d.effect({ type: "system.probe", payload: {} });
     d.result = parsed.data;
@@ -295,6 +308,7 @@ export const projectHandlers: H = {
   "secret.put"(d, cmd) {
     const p = cmd.body.payload;
     if (!/^[A-Za-z0-9_.-]{1,64}$/.test(p.name)) reject("bad_request", "密钥名只能用字母、数字、_ . -");
+    revokeApiContexts(d, p.name);
     d.emit({ type: "secret.updated", payload: { name: p.name, deleted: false, ciphertext: p.ciphertext, nonce: p.nonce } });
     d.result = { name: p.name };
   },
@@ -302,6 +316,7 @@ export const projectHandlers: H = {
   "secret.delete"(d, cmd) {
     const name = cmd.body.payload.name;
     if (!d.secretNames().includes(name)) reject("not_found", `密钥 ${name} 不存在`);
+    revokeApiContexts(d, name);
     d.emit({ type: "secret.updated", payload: { name, deleted: true, ciphertext: null, nonce: null } });
     d.result = { name };
   },

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+import { archiveWorkOrderAgents } from "./lifecycle.ts";
 import { managedBinding } from "../managed-context.ts";
 // Dot 的命令（2.3、3.2、3.7、3.8）。
 import {
@@ -482,6 +483,11 @@ export const dotHandlers: H = {
       patch.contextGeneration = (dot.contextGeneration ?? 1) + 1;
     }
     const next = setDot(d, p.dotId, patch);
+    if (patch.contextGeneration) {
+      for (const order of d.find("workOrders", { dotId: dot.id, status: WORK_ORDER_OPEN })) {
+        if (order.managed?.agentId) archiveWorkOrderAgents(d, order.id, { reason: "原执行授权已失效", silentImmediateStop: true });
+      }
+    }
     // 名字、职责、绑定的项目真的变了：给其他 Dot 投 held 的名册通知（m2-spec 3.6 第 4 条）。
     const changes: string[] = [];
     if (next.name !== dot.name) changes.push(`名字从「${oneLine(dot.name, 60)}」改成「${oneLine(next.name, 60)}」`);

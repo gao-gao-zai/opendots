@@ -235,7 +235,7 @@ export function deliver(d: Draft, x: DeliverInput): Delivery {
     const dot = d.get("dots", x.dotId);
     const binding = x.managed ?? (dot && order?.managed && (!agent || order.managed.agentId === agent.id)
       ? managedBinding(d, dot, { workOrderId: order.id, revision: order.managed.revision }) : null);
-    if (!binding || archived) {
+    if (!binding || archived || (agent && order?.managed?.executionSessionId !== binding.sessionId)) {
       dl.status = "dropped";
       dl.text = "";
       dl.droppedReason = "受管会话已失效";

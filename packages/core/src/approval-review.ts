@@ -136,6 +136,7 @@ export function approvalReviewProblem(view: StateView, r: Request, now: string):
 }
 
 export function queueApprovalReview(d: Draft, r: Request, a: Agent): void {
+  if (a.workOrderId && d.get("workOrders", a.workOrderId)?.managed) return;
   const config = d.settings().approvalReview;
   if (!config.enabled || (r.kind !== "agent_approval" && !(r.kind === "spawn_approval" && config.reviewSpawns))) return;
   const native = r.kind === "agent_approval" && a.driver !== "builtin";
