@@ -1,0 +1,67 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+import { useEffect, useRef, useState } from "react";
+import { goalSummary, type ManagedOrder, type WorkOrder } from "@opendots/contracts";
+import { useCommand } from "../../api/commands.ts";
+import { qk } from "../../api/keys.ts";
+import { useServices } from "../../api/services.ts";
+import { Button } from "../../components/Button.tsx";
+import { ConfirmDialog } from "../../components/Dialog.tsx";
+import { ErrorBox } from "../../components/ui.tsx";
+import { WORK_ORDER_DONE } from "../../lib/status.ts";
+import { createStore, useStore } from "../../lib/store.ts";
+
+const labels = { completed: "全部完成", canceled: "全部取消", partial: "部分完成", paused: "已暂停", blocked: "受阻", working: "办理中" };
+const buttons = { pause: "暂停整个目标", resume: "恢复整个目标", cancel: "停止整个目标" };
+type Action = keyof typeof buttons;
+const inert = createStore({ state: "live" as const });
+
+export function GoalControls({ m, items, compact }: { m: ManagedOrder; items: WorkOrder[]; compact: boolean }) {
+  const { live, queryClient } = useServices();
+  const conn = useStore(live.status ?? inert);
+  const stale = conn.state !== "live";
+  const ids = m.members ?? [];
+  const key = m.goalId;
+  const refresh = () => {
+    void queryClient.invalidateQueries({ queryKey: ["workOrders"] });
+    for (const id of ids) void queryClient.invalidateQueries({ queryKey: qk.workOrder(id) });
+  };
+  const disconnected = useRef(stale);
+  useEffect(() => {
+    if (!stale && disconnected.current) refresh();
+    disconnected.current = stale;
+  }, [stale, refresh]);
+  const [confirm, setConfirm] = useState<{ action: Action; versions: string } | null>(null);
+  const revisions = items.map((x) => ({ workOrderId: x.id, revision: x.managed!.revision })).sort((a, b) => a.workOrderId.localeCompare(b.workOrderId));
+  const versions = JSON.stringify(revisions);
+  const command = useCommand((action: Action) => ({
+    method: "POST", path: "/goals/" + encodeURIComponent(key) + "/control", body: { action, revisions },
+  }), { onSuccess: () => { setConfirm(null); refresh(); } });
+  const active = items.filter((x) => !WORK_ORDER_DONE.includes(x.status));
+  const state = goalSummary(items);
+  const complete = items.length > 0 && ids.length === items.length && ids.every((id) => items.some((o) => o.id === id));
+  const changed = !complete || confirm?.versions !== versions;
+  return <>
+    {stale && <p className="notice" role="status">实时更新中断，当前状态可能已过期。<Button viewOnly size="sm" onClick={refresh}>刷新</Button></p>}
+    {items.length > 0 && <p>目标{labels[state.status]} · 已完成 {state.completed}/{state.total} · 失败 {state.failed} · 取消 {state.canceled}</p>}
+    {complete && active.length > 0 && !compact && items.length > 1 && <div className="goal-actions">
+      {(["pause", "resume", "cancel"] as const).map((action) => {
+        if (action === "pause" && !active.some((x) => !x.managed!.paused)) return null;
+        if (action === "resume" && !active.some((x) => x.managed!.paused)) return null;
+        return <Button key={action} disabled={command.isPending || (stale && action === "resume")} onClick={() => {
+          command.reset();
+          if (action === "pause") command.mutate(action, { onError: refresh });
+          else setConfirm({ action, versions });
+        }}>{buttons[action]}</Button>;
+      })}
+    </div>}
+    {!confirm && <ErrorBox error={command.error} />}
+    <ConfirmDialog open={!!confirm} title={m.goalTitle} confirmLabel={confirm ? buttons[confirm.action] : "确认"}
+      confirmVariant={confirm?.action === "cancel" ? "danger" : "primary"} pending={command.isPending} error={command.error}
+      confirmDisabled={changed || (stale && confirm?.action === "resume")} onCancel={() => setConfirm(null)}
+      onConfirm={() => { if (confirm && !changed) command.mutate(confirm.action, { onError: refresh }); }}>
+      <p>{confirm?.action === "cancel" ? "取消所有未结束的任务单，保留已验收结果。已发生的操作无法撤销。" : "恢复尚未结束的暂停项。不会自动重派执行器。"}</p>
+      {active.map((o) => <p key={o.id}>{o.title} · 第 {o.managed!.revision} 版</p>)}
+      {changed && <p role="alert">版本发生变化，请返回重新核对。</p>}
+    </ConfirmDialog>
+  </>;
+}

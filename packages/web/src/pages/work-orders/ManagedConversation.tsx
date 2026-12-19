@@ -69,7 +69,7 @@ export function ManagedConversation({ dot, workOrderId, m, ready }: {
     enabled: open && !readOnly, gcTime: 0, retry: false, refetchInterval: open && ready ? 5000 : false,
   });
   const reload = () => { void context.refetch(); };
-  const send = useCommand((text: string) => ({ method: "POST", path: path + "/messages", body: { ...{ text }, managed: address } }), { onSuccess: reload });
+  const send = useCommand((text: string) => ({ method: "POST", path: path + "/messages", body: { text, managed: address } }), { onSuccess: reload });
   const memory = useCommand((action: ManagedMemoryAction) => ({ method: "POST", path: path + "/managed-context", body: { ...address, action } }), {
     onSuccess: () => { setRemove(null); reload(); },
   });

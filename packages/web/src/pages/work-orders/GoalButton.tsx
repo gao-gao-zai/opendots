@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { useEffect, useRef, useState } from "react";
+import { useMutation } from "@tanstack/react-query";
+import { useServices } from "../../api/services.ts";
+import { useReadOnly } from "../../lib/readOnly.ts";
 import { GoalScope } from "@opendots/contracts";
 import { useCommand } from "../../api/commands.ts";
 import { qk } from "../../api/keys.ts";
@@ -11,7 +14,7 @@ import { ConfirmDialog } from "../../components/Dialog.tsx";
 import { FormRows, PickRow, SelectRow, TextAreaRow, TextRow } from "../../components/fields.tsx";
 import { ErrorBox, Loading } from "../../components/ui.tsx";
 import { links, navigate } from "../../lib/router.ts";
-import { blankItem, candidateProblem, executors, goalPreview, machineLabel, recommend, scopeLabel, type Directory, type ItemDraft } from "./goalDraft.ts";
+import { blankItem, candidateProblem, executors, goalPreview, machineLabel, recommend, scopeLabel, proposalItems, selectionFor, type Directory, type ItemDraft, type SuggestedGoal } from "./goalDraft.ts";
 import "./goals.css";
 
 export function useDirectory() {
@@ -37,7 +40,7 @@ function ItemFields({ item, earlier, d, change, owner }: {
 }) {
   const set = (patch: Partial<ItemDraft>) => change({ ...item, ...patch });
   const s = item.scope;
-  const choice = s && recommend(d, s, { explicit: item.dotId, duty: item.duty });
+  const choice = s && recommend(d, s, selectionFor(item));
   const dot = choice?.dot;
   const ready = s && (s.kind === "materials" || executors(d, s, "read_only").length > 0 ||
     (dot?.permissionCeiling !== "read_only" && executors(d, s, "workspace_write").length > 0));
@@ -46,7 +49,10 @@ function ItemFields({ item, earlier, d, change, owner }: {
     <FormRows>
       <SelectRow label="本次范围" hint="切换资源会清空本项草稿，避免夹带其他范围的资料。" ariaLabel="本次范围"
         value={s ? JSON.stringify(s.kind === "project" ? { kind: s.kind, projectId: s.projectId } : s) : ""}
-        onChange={(v) => change(blankItem(owner, v ? GoalScope.parse(JSON.parse(v)) : null))}
+        onChange={(v) => {
+          const scope = v ? GoalScope.parse(JSON.parse(v)) : null;
+          change(s ? blankItem(owner, scope) : { ...item, scope });
+        }}
         options={[
           { value: "", label: "选择项目、电脑或资料" },
           ...d.projects.map((p) => ({ value: JSON.stringify({ kind: "project", projectId: p.id }), label: "项目 · " + p.name + " · " + machineLabel(d, p.machineId) + " · " + p.rootPath + " · " + p.id })),
@@ -61,6 +67,7 @@ function ItemFields({ item, earlier, d, change, owner }: {
           options={[{ value: "", label: "先建单，不派发" }, ...d.workspaces.filter((w) => w.projectId === s.projectId && w.status === "ready")
             .map((w) => ({ value: w.id, label: [w.branch, w.path, w.id].filter(Boolean).join(" · ") }))]} />
       )}
+      {!s && item.description && <p className="goal-summary msg-text">{item.title} · {item.description}</p>}
       {s && <>
         {!!duties.length && <SelectRow label="默认职责" value={item.duty} onChange={(duty) => set({ duty })}
           options={[{ value: "", label: "不指定" }, ...duties.map((v) => ({ value: v, label: v }))]} />}
@@ -84,12 +91,46 @@ function ItemFields({ item, earlier, d, change, owner }: {
   );
 }
 
+function Proposal({ scope, onApply }: { scope: GoalScope | null; onApply: (p: SuggestedGoal) => void }) {
+  const [prompt, setPrompt] = useState("");
+  const [confirm, setConfirm] = useState(false);
+  const { api } = useServices();
+  const readOnly = useReadOnly();
+  const preview = useMutation({
+    mutationFn: () => api.post<SuggestedGoal>("/goals/preview", { prompt, ...(scope && { scope }) }),
+    retry: false, gcTime: 0,
+  });
+  return <details className="fold">
+    <summary>请总 Dot 建议分工</summary>
+    <div className="fold-body goal-summary">
+      <FormRows><TextAreaRow label="交给总 Dot 的要求" hint="只写允许共享的内容。可先在下方选择范围，未选时需逐项指定。"
+        value={prompt} onChange={(s) => { preview.reset(); setPrompt(s); }} /></FormRows>
+      <Button disabled={preview.isPending || !prompt.trim()} onClick={() => setConfirm(true)}>生成建议</Button>
+      <ConfirmDialog open={confirm} title="调用总 Dot 的模型？" confirmLabel="调用一次" confirmVariant="primary"
+        pending={preview.isPending} error={preview.error} onCancel={() => setConfirm(false)}
+        onConfirm={() => {
+          if (!readOnly && !preview.isPending) preview.mutate(undefined, { onSuccess: () => setConfirm(false) });
+        }}>
+        <p>会向已配置的 API 模型发送上面的要求和可见候选摘要，可能产生费用。不会创建任务单或启动执行器。</p>
+      </ConfirmDialog>
+      {preview.data && <>
+        <strong>{preview.data.title}</strong>
+        {preview.data.questions.map((q, i) => <p key={i}>待澄清 · {q}</p>)}
+        {preview.data.items.map((x, i) => <p key={i} className="msg-text">{i + 1}. {x.title} · {x.description}</p>)}
+        <Button viewOnly disabled={!preview.data.items.length} onClick={() => onApply(preview.data)}>替换当前草稿并调整</Button>
+      </>}
+    </div>
+  </details>;
+}
+
 function GoalEditor({ owner, close }: { owner: string; close: () => void }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const d = useDirectory();
   const [title, setTitle] = useState("");
   const [items, setItems] = useState([blankItem(owner)]);
   const preview = goalPreview(d, title, items);
+  const [questions, setQuestions] = useState<string[]>([]);
+  const proposalScope = items.length === 1 ? items[0]?.scope ?? null : null;
   const [confirmation, setConfirmation] = useState<typeof preview>(null);
   const create = useCommand((body: NonNullable<typeof preview>) => ({ method: "POST", path: "/goals", body }), {
     invalidate: () => [qk.workOrders()],
@@ -110,6 +151,14 @@ function GoalEditor({ owner, close }: { owner: string; close: () => void }) {
       <h2>新建目标</h2>
       <p className="muted">预览不派发任务。标题由各项共用，私有内容只填在对应的交付项。</p>
       {d.pending ? <Loading /> : d.error ? <ErrorBox error={d.error} /> : <>
+        {d.dots.some((x) => x.role === "chief" && x.brain.kind === "api") && (
+          <Proposal key={JSON.stringify(proposalScope)} scope={proposalScope} onApply={(p) => {
+            setTitle(p.title);
+            setQuestions(p.questions);
+            setItems(proposalItems(p, owner, proposalScope));
+          }} />
+        )}
+        {questions.map((q, i) => <p className="notice" key={i}>请在具体要求里澄清 · {q}</p>)}
         <FormRows><TextRow label="目标标题" maxLength={160} value={title} onChange={setTitle} /></FormRows>
         {items.map((item, i) => <section key={i}>
           <h2>交付项 {i + 1}</h2>
@@ -119,7 +168,7 @@ function GoalEditor({ owner, close }: { owner: string; close: () => void }) {
           <Button viewOnly disabled={items.length >= 16} onClick={() => setItems([...items, blankItem(owner)])}>添加交付项</Button>
           {items.length > 1 && <Button viewOnly onClick={() => setItems(items.slice(0, -1))}>移除最后一项</Button>}
         </div>
-        {!preview && <p className="muted">请填写目标标题、范围、负责人、具体要求（最多 12000 字）和验收清单。</p>}
+        {!preview && <p className="muted">请填写目标标题、范围、负责人、具体要求（最多 12000 字）和不重复的验收清单。</p>}
       </>}
       <div className="dialog-actions">
         <Button viewOnly onClick={close}>取消</Button>

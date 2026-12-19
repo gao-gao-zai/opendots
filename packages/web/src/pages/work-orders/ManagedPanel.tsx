@@ -12,6 +12,7 @@ import { FormRows, SelectRow, TextAreaRow } from "../../components/fields.tsx";
 import { ErrorBox } from "../../components/ui.tsx";
 import { links } from "../../lib/router.ts";
 import { WORK_ORDER_DONE } from "../../lib/status.ts";
+import { GoalControls } from "./GoalControls.tsx";
 import { ManagedConversation } from "./ManagedConversation.tsx";
 import { useDirectory } from "./GoalButton.tsx";
 import { candidateProblem, executors, lines, scopeLabel, type Directory } from "./goalDraft.ts";
@@ -162,6 +163,7 @@ export function ManagedPanel({ wo, m, compact = false }: Props & { compact?: boo
   const ready = active && !m.paused && !waiting.length && !orders.error;
   return <section className="goal-summary">
     <h2>{m.goalTitle} · 第 {m.revision} 版</h2>
+    <GoalControls m={m} items={siblings} compact={compact} />
     <div className="goal-actions">
       <DotChip dotId={wo.dotId} />
       <strong>{!active ? "已结束" : m.paused ? "已暂停" : waiting.length ? "等待前置项" : m.criteria.some((c) => c.status === "failed") ? "验收未通过" : m.agentId ? "已派发" : "待办理"}</strong>
