@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { SkillPackage, ModelProfile, WorkflowPolicy, REPLY_STYLE_VERSION } from "./skills.ts";
 import { WorkflowProposeInput, WorkflowAdvanceInput, WorkflowCancelInput } from "./workflow.ts";
+import { GoalCreate, OrderControl, OrderDispatch, OrderReview } from "./goals.ts";
 // 命令（m1-spec 5.3）。每条命令带 commandId（5.2），进入全局命令队列串行处理。
 import { z } from "zod";
 import { BuiltinSuggestionAction } from "./builtin-suggestion.ts";
@@ -138,6 +139,10 @@ export const MEMORY_BODY_MAX = 20_000;
 export const MEMORY_USAGE_MAX_PER_TURN = 50;
 
 export const CommandBody = z.discriminatedUnion("type", [
+  cmd("goal.create", GoalCreate),
+  cmd("work_order.review", OrderReview),
+  cmd("work_order.control", OrderControl),
+  cmd("work_order.dispatch", OrderDispatch),
   cmd("catalog.ensure_builtin", z.object({})),
   cmd("skill.install", z.object({ package: SkillPackage })),
   cmd("skill.set_enabled", z.object({ id: S, enabled: z.boolean() })),

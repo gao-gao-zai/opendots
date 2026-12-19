@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { SkillPackage, WorkflowPolicy, DEFAULT_SKILL_IDS } from "./skills.ts";
 import { WorkOrderExecutionPolicy } from "./workflow.ts";
+import { ManagedOrder } from "./goals.ts";
 // 实体快照（m1-spec 2.1、4.3、5.7）。事件里带的就是这些快照，投影按编号覆盖写入。
 import { z } from "zod";
 import * as E from "./enums.ts";
@@ -457,6 +458,7 @@ export const WorkOrderBudget = z.object({
 export type WorkOrderBudget = z.infer<typeof WorkOrderBudget>;
 
 export const WorkOrder = z.object({
+  managed: ManagedOrder.optional(),
   executionPolicy: WorkOrderExecutionPolicy.default({mode:"off",strategy:"undecided",singleConfigHash:null,singleRuntimeId:null,singleModel:null,workflowId:null}),
   id: z.string(),
   /** 办理它的专业 Dot（m2-spec 2.3）。 */
