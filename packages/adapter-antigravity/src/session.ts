@@ -115,6 +115,8 @@ export class AntigravitySession implements AgentSession {
   private readonly terminateAfterCancel?: () => Promise<void>;
   private cancelTimer: ReturnType<typeof setTimeout> | undefined;
   private cancelling = false;
+  private closing = false;
+  private closePromise: Promise<void> | null = null;
 
   private sessionId: string | null = null;
   private s8 = "";
@@ -423,6 +425,7 @@ export class AntigravitySession implements AgentSession {
   async startTurn(input: { turnId: string; text: string }): Promise<void> {
     const sessionId = this.nativeThreadId;
     if (this.wire.isEnded || this.exitInfo) throw new Error("Antigravity 进程已退出");
+    if (this.closing) throw new Error("Antigravity 会话正在关闭");
     if (this.activeTurn !== null) throw new Error("已有进行中的轮次，Antigravity 同会话同时只能运行一个 prompt");
     const turnId = input.turnId;
     this.activeTurn = turnId;
@@ -448,12 +451,14 @@ export class AntigravitySession implements AgentSession {
   }
 
   async interrupt(input: { turnId: string }): Promise<void> {
-    if (this.activeTurn !== input.turnId || this.cancelling || this.sessionId === null || this.wire.isEnded) return;
+    if (this.activeTurn !== input.turnId || this.cancelling || this.closing || this.sessionId === null || this.wire.isEnded) return;
     this.cancelling = true;
     this.expireWhere(() => true);
     if (this.terminateAfterCancel) {
       this.cancelTimer = this.timers.setTimeout(() => {
         if (!this.cancelling || this.activeTurn !== input.turnId) return;
+        // A late prompt result can arrive while the process tree is being terminated.
+        this.closing = true;
         void this.terminateAfterCancel?.().catch((e: unknown) => {
           this.logger.warn(`Antigravity 取消超时，结束进程失败：${errorMessage(e)}`, { agentId: this.agentId });
         });
@@ -468,7 +473,7 @@ export class AntigravitySession implements AgentSession {
 
   async respond(input: { requestId: string; response: RequestResponse }): Promise<void> {
     const lr = this.live.get(input.requestId);
-    if (!lr) throw new RequestNotLiveError(input.requestId);
+    if (!lr || this.closing || this.cancelling) throw new RequestNotLiveError(input.requestId);
     if (input.response.kind !== "decision") throw new InvalidResponseError("Antigravity 权限请求只能选择所提供的选项之一");
     const optionId = input.response.optionId;
     if (!lr.optionIds.includes(optionId)) throw new InvalidResponseError(`无效选项「${optionId}」`);
@@ -477,7 +482,12 @@ export class AntigravitySession implements AgentSession {
     this.emit({ type: "request.updated", turnId: lr.turnId, request: { ...lr.request, status: "resolved" } });
   }
 
-  async close(): Promise<void> {
+  close(): Promise<void> {
+    this.closing = true;
+    return this.closePromise ??= Promise.resolve().then(() => this.closeSession());
+  }
+
+  private async closeSession(): Promise<void> {
     this.expireWhere(() => true);
     if (this.wire.isEnded) return;
     const sc = this.init?.agentCapabilities?.sessionCapabilities;
@@ -687,7 +697,7 @@ export class AntigravitySession implements AgentSession {
   }
 
   private onPermissionFrame(key: string, params: unknown): void {
-    if (this.activeTurn === null || this.cancelling || !isRecord(params) || params.sessionId !== this.sessionId ||
+    if (this.activeTurn === null || this.cancelling || this.closing || !isRecord(params) || params.sessionId !== this.sessionId ||
       !Array.isArray(params.options) || params.options.length === 0) {
       this.wire.answer(key, { outcome: { outcome: "cancelled" } });
       return;
@@ -800,6 +810,11 @@ export class AntigravitySession implements AgentSession {
     const usageEv = extractPromptUsageEvent(result, turnId, this.contextWindow);
     if (usageEv) this.emit(usageEv);
 
+    if (this.cancelling && this.closing) {
+      this.finishTurn(turnId, { status: "interrupted", failure: null, notice: null });
+      return;
+    }
+
     if (error) {
       if (error.code === -32800) {
         this.finishTurn(turnId, { status: "interrupted", failure: null, notice: null });
@@ -862,7 +877,7 @@ export class AntigravitySession implements AgentSession {
     this.exitInfo = info;
     this.wire.end();
     if (this.activeTurn !== null) {
-      this.finishTurn(this.activeTurn, this.cancelling
+      this.finishTurn(this.activeTurn, this.cancelling || this.closing
         ? { status: "interrupted", failure: null, notice: null }
         : { status: "failed", failure: { kind: "other", message: "Antigravity 进程在轮次完成前退出" }, notice: null });
     }

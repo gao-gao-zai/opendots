@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { AgentEvent } from "@opendots/contracts";
 import { silentAdapterLogger, type AcpIo } from "@opendots/adapter-acp";
-import { AntigravitySession, detectAgentExecutorError } from "../src/index.ts";
+import { AntigravitySession, detectAgentExecutorError, type AntigravitySessionOptions } from "../src/index.ts";
 
 function createFakeAcpChild() {
   let stdoutCb: (chunk: string) => void = () => {};
@@ -52,6 +52,35 @@ async function flushMicrotasks(): Promise<void> {
   await new Promise((r) => setTimeout(r, 15));
 }
 
+async function openFakeSession(options: Partial<AntigravitySessionOptions> = {}) {
+  const fake = createFakeAcpChild();
+  const session = new AntigravitySession({
+    agentId: "ag-shutdown", generation: 1, child: fake.io, logger: silentAdapterLogger, sandboxActive: false, auth: "oauth", ...options,
+  });
+  const opened = session.open({
+    input: {
+      agentId: "ag-shutdown", generation: 1, cwd: "/tmp/ws", preset: "read_only", network: false,
+      model: null, reasoningEffort: null, env: {}, denyRead: [], developerInstructions: "",
+      mcpServers: [{ name: "opendots_agent", url: "http://127.0.0.1:9999/mcp", bearerToken: "fake" }], resume: null,
+    },
+    checkReport: async () => ({ ok: true, message: "ok" }),
+  });
+  await flushMicrotasks();
+  const init = fake.sent.shift()!;
+  fake.sendFromAgent({
+    jsonrpc: "2.0", id: init.id,
+    result: { protocolVersion: 1, agentCapabilities: { mcpCapabilities: { http: true }, sessionCapabilities: { close: {} } } },
+  });
+  await flushMicrotasks();
+  const created = fake.sent.shift()!;
+  fake.sendFromAgent({
+    jsonrpc: "2.0", id: created.id,
+    result: { sessionId: "shutdown-session", modes: { currentModeId: "default", availableModes: [{ id: "default" }] } },
+  });
+  await opened;
+  return { fake, session };
+}
+
 describe("detectAgentExecutorError", () => {
   it("flags 401 UNAUTHENTICATED and 429 RESOURCE_EXHAUSTED executor chunks", () => {
     const auth = detectAgentExecutorError("⚠ agent executor error: HTTP 401 UNAUTHENTICATED");
@@ -65,6 +94,52 @@ describe("detectAgentExecutorError", () => {
 });
 
 describe("AntigravitySession protocol lifecycle", () => {
+  it("does not reuse a session whose process tree is being terminated after a cancel timeout", async () => {
+    const terminate = vi.fn(async () => {});
+    const { fake, session } = await openFakeSession({ closeTimeoutMs: 25, terminateAfterCancel: terminate });
+    const events: AgentEvent[] = [];
+    session.onEvent((event) => events.push(event));
+    await session.startTurn({ turnId: "timed-out-cancel", text: "test" });
+    await flushMicrotasks();
+    const prompt = fake.sent.find((message) => message.method === "session/prompt")!;
+    await session.interrupt({ turnId: "timed-out-cancel" });
+    await session.interrupt({ turnId: "timed-out-cancel" });
+    await vi.waitFor(() => expect(terminate).toHaveBeenCalledTimes(1));
+    expect(fake.sent.filter((message) => message.method === "session/cancel")).toHaveLength(1);
+
+    // The agent replies after termination has begun but before the process exits.
+    fake.sendFromAgent({ jsonrpc: "2.0", id: prompt.id, result: { stopReason: "end_turn" } });
+    await flushMicrotasks();
+    expect(events).toContainEqual(expect.objectContaining({
+      type: "turn.terminal", turnId: "timed-out-cancel", status: "interrupted",
+    }));
+    await expect(session.startTurn({ turnId: "next", text: "test" })).rejects.toThrow("正在关闭");
+    expect(fake.sent.filter((message) => message.method === "session/prompt")).toHaveLength(1);
+    fake.exit();
+  });
+
+  it("rejects a late report permission while closing an active session", async () => {
+    const { fake, session } = await openFakeSession();
+    await session.startTurn({ turnId: "closing", text: "test" });
+    const closed = session.close();
+    expect(session.close()).toBe(closed);
+    await flushMicrotasks();
+    const close = fake.sent.find((message) => message.method === "session/close")!;
+    fake.sendFromAgent({
+      jsonrpc: "2.0", id: "late-report", method: "session/request_permission",
+      params: {
+        sessionId: "shutdown-session",
+        toolCall: { toolCallId: "report", name: "mcp_opendots_agent_submit_report", kind: "other" },
+        options: [{ optionId: "allow", kind: "allow_once" }],
+      },
+    });
+    await flushMicrotasks();
+    expect(fake.sent.find((message) => message.id === "late-report")?.result).toEqual({ outcome: { outcome: "cancelled" } });
+    expect(fake.sent.filter((message) => message.method === "session/close")).toHaveLength(1);
+    fake.sendFromAgent({ jsonrpc: "2.0", id: close.id, result: {} });
+    await closed;
+  });
+
   it("rebinds the report server and requires the restricted mode after a native resume", async () => {
     const fake = createFakeAcpChild();
     const session = new AntigravitySession({

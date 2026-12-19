@@ -49,6 +49,7 @@ test("Antigravity 接单、批准工作区改动、MCP 汇报、重启恢复并�
     server.listen(0, "127.0.0.1", resolve);
   });
   const upstreamUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  let previousReportAuth: string | undefined;
 
   const fake = new FakeAcp({
     agent: ({ index, spec }) => ({
@@ -76,6 +77,20 @@ test("Antigravity 接单、批准工作区改动、MCP 汇报、重启恢复并�
         });
         expect(response.status).toBe(200);
         await response.arrayBuffer();
+        if (index !== 0) {
+          const activeReport = fake.reportServer(spec.agentId!);
+          expect(activeReport).not.toBeNull();
+          expect(previousReportAuth).toBeDefined();
+          expect(activeReport!.headers.Authorization).not.toBe(previousReportAuth);
+          const stale = await fetch(activeReport!.url, {
+            method: "POST",
+            headers: { Authorization: previousReportAuth!, "content-type": "application/json" },
+            body: "{}",
+            signal: AbortSignal.timeout(5_000),
+          });
+          expect(stale.status).toBe(401);
+          await stale.arrayBuffer();
+        }
         await turn.chunk(index === 0 ? "说明已写好。" : "说明已复核。", `message-${index}`);
         await fake.submitReport(spec.agentId!, { status: "done", summary: index === 0 ? "添加 NOTES.md" : "复核 NOTES.md" });
         return "end_turn";
@@ -136,6 +151,7 @@ test("Antigravity 接单、批准工作区改动、MCP 汇报、重启恢复并�
   expect(turn.spend?.costUsd).toBeCloseTo(0.11, 10);
   expect(git(ws.path, "rev-parse", "HEAD")).toBe(turn.checkpointCommit);
 
+  previousReportAuth = fake.reportServer(agentId)?.headers.Authorization;
   scenario = await sc.restart({ app });
   const restarted = scenario;
   expect(restarted.get("agents", agentId)).toMatchObject({ nativeThreadId: agent.nativeThreadId, sessionLoaded: false });
