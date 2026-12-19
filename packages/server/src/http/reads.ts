@@ -353,6 +353,10 @@ function readHandlers(deps: HttpAppDeps, get: (path: string, h: (c: Context) => 
     return c.json(list(rows));
   });
   get("/agents/:id", (c) => c.json(mustGet("agents", param(c, "id"))));
+  get("/agents/:id/model-usage", c => {
+    const agentId = mustGet("agents", param(c, "id")).id;
+    return c.json({ agentId, usage: deps.modelUsage?.(agentId) ?? null });
+  });
   get("/agents/:id/host-environment", async (c) => {
     const agent = mustGet("agents", param(c, "id"));
     if (agent.executionKind !== "host" || !agent.hostEnvironment) throw badRequest("项目任务没有电脑任务环境");

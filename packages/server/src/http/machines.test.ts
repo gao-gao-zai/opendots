@@ -4,6 +4,8 @@
 import { COMMAND_ROUTES, type Agent, type EffectRecord, type EventBody, type Machine, type MachineFacts, type MachineView, type ManagedProcess, type RemoteLogin } from "@opendots/contracts";
 import { describe, expect, it } from "vitest";
 import { machineDetectionTable } from "../remote/install-hints.ts";
+import { fx } from "../store/fixtures.ts";
+import { API, tokenHarness } from "./m5-d-harness.ts";
 import { routeAccess } from "./auth.ts";
 import { makeHarness, type Harness } from "./test-helpers.ts";
 
@@ -106,6 +108,23 @@ function seed(h: Harness, m: Machine): void {
 }
 
 describe("GET /machines（13.1）", () => {
+  it("外部令牌不能从机器清理名单找回受管执行的标题或进程", async () => {
+    const h = await tokenHarness();
+    seed(h, machine({ pendingCleanup: { stuck: ["prc_secret"], unknown: [], unmentioned: [] } }));
+    h.store.append({ type: "work_order.updated", payload: fx.workOrder({ id: "wo_secret", managed: {
+      goalId: "g", goalTitle: "私有目标", revision: 1, scope: { kind: "host", machineId: "mch_1" },
+      criteria: [], history: [], dependsOn: [], paused: false,
+    } }) });
+    h.store.append({ type: "agent.updated", payload: fx.agent({ id: "ag_1", title: "私有标题", workOrderId: "wo_secret", machineId: "mch_1" }) });
+    h.store.append({ type: "process.updated", payload: proc("prc_secret") });
+    expect((await get<MachineView>(h, "/machines/mch_1")).unconfirmed[0]?.agentTitle).toBe("私有标题");
+    const { token } = await h.activeToken("admin");
+    for (const path of ["/machines", "/machines/mch_1"]) {
+      const response = await h.bearer("GET", API + path, token);
+      expect(response.status).toBe(200);
+      expect(await response.text()).not.toMatch(/prc_secret|私有标题|ag_1/);
+    }
+  });
   it("连着时：没确认清掉的只算 pendingCleanup 里还 running 的，按 stuck→unknown→unmentioned 只认第一处；正常在跑的不算", async () => {
     const h = await makeHarness();
     seed(h, machine({ pendingCleanup: { stuck: ["prc_1"], unknown: ["prc_1", "prc_2"], unmentioned: ["prc_gone"] } }));

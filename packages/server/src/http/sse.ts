@@ -156,9 +156,13 @@ export function openEventStream(opts: EventStreamOptions): ReadableStream<Uint8A
   const policy = opts.signal ? POLICIES.get(opts.signal) : undefined;
   if (policy?.onClose) cleanups.push(policy.onClose);
 
+  const hasManagedCleanup = (e: StoredEvent) => {
+    const pending = e.body.type === "machine.updated" && e.body.payload.pendingCleanup;
+    return pending && Object.values(pending).some(ids => ids.some(id => managedRecord(store, store.get("processes", id))));
+  };
   const wantsEvent = (e: StoredEvent): boolean =>
     !(e.body.type === "delivery.updated" && e.body.payload.managed) &&
-    !(policy?.legacyOnly && managedRecord(store, e.body.payload)) && !policy?.hide?.(e.body.type) && (streams === null || streams.some((s) => s.kind === e.streamKind && s.id === e.streamId));
+    !(policy?.legacyOnly && (managedRecord(store, e.body.payload) || hasManagedCleanup(e))) && !policy?.hide?.(e.body.type) && (streams === null || streams.some((s) => s.kind === e.streamKind && s.id === e.streamId));
   const wantsOutput = (c: OutputChunk): boolean =>
     !(policy?.legacyOnly && managedRecord(store, c)) && (streams === null || streams.some((s) => s.kind === "agent" && s.id === c.agentId));
   const wantsDotOutput = (c: DotOutputFrame): boolean =>

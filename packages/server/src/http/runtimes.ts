@@ -112,12 +112,7 @@ export function registerRuntimeReadRoutes(app: Hono, deps: HttpAppDeps, prefix: 
       throw e;
     }
   });
-  // 代理读到的用量：只在内存里，平台重启后从零算；没经代理的（Codex、关了代理的）为 null
-  app.get(`${prefix}/agents/:id/model-usage`, (c) => {
-    const agentId = c.req.param("id");
-    if (!deps.store.get("agents", agentId)) throw notFound("没有这个 Agent");
-    return c.json({ agentId, usage: deps.modelUsage?.(agentId) ?? null });
-  });
+  // /agents/:id/model-usage 与其他 Agent 详情一起在 reads.ts 检查可见性。
   app.get(`${prefix}/acp-registry`, async (c) => {
     if (!deps.acpRegistry) throw notFound("没有接上 ACP 注册表");
     try {

@@ -185,7 +185,7 @@ it("an admin API token cannot recover managed data via known IDs, list, hierarch
     expect(response.status).toBe(200);
     expect(await response.text()).not.toMatch(/only-A|private-A/);
   }
-  for (const path of ["/work-orders/wo_A?managed=1", "/agents/ag_1", "/dots/dot_1/managed-context?workOrderId=wo_A&revision=1"]) {
+  for (const path of ["/work-orders/wo_A?managed=1", "/agents/ag_1", "/agents/ag_1/model-usage", "/dots/dot_1/managed-context?workOrderId=wo_A&revision=1"]) {
     const response = await h.bearer("GET", API + path, token);
     expect([403, 404]).toContain(response.status);
     expect(await response.text()).not.toMatch(/only-A|private-A/);
