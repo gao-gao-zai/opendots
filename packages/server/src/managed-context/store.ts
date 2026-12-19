@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { randomUUID } from "node:crypto";
-import type { ManagedAddress, ManagedBinding, ManagedContextView, ManagedMemory, ManagedMemoryAction } from "@opendots/contracts";
+import { WORK_ORDER_OPEN, type ManagedAddress, type ManagedBinding, type ManagedContextView, type ManagedMemory, type ManagedMemoryAction } from "@opendots/contracts";
 import { managedBinding, sha256Hex } from "@opendots/core";
 import type { Db } from "../db/database.ts";
 import { HttpError } from "../http/errors.ts";
@@ -58,6 +58,10 @@ export class ManagedContexts {
       if (receipt) {
         if (receipt.fingerprint !== fingerprint) throw new HttpError("conflict", "命令编号已被使用");
         return { id: receipt.id };
+      }
+      const order = this.store.get("workOrders", b.workOrderId)!;
+      if (action.kind !== "delete" && (!WORK_ORDER_OPEN.includes(order.status) || order.managed?.paused)) {
+        throw new HttpError("invalid_state", "当前任务不能保存或共享记忆");
       }
       const id = action.kind === "delete" ? action.id : randomUUID();
       if (action.kind === "delete") {

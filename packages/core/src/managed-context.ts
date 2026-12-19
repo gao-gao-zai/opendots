@@ -25,5 +25,7 @@ export function managedBinding(view: Pick<StateView, "get">, dot: Dot, address: 
   const scopeId = sha256Hex(JSON.stringify([scope.kind, resource, machineId, machine?.identity, machine?.hostKeys]));
   const generation = dot.contextGeneration ?? 1;
   const key = [dot.id, generation, goalId, order.id, managed.revision, scopeId, scope.kind === "project" ? scope.workspaceId : null];
-  return { dotId: dot.id, goalId, workOrderId: order.id, revision: managed.revision, scopeId, generation, sessionId: "managed:" + sha256Hex(JSON.stringify(key)) };
+  const sessionId = "managed:" + sha256Hex(JSON.stringify(key));
+  if (address.sessionId !== undefined && address.sessionId !== sessionId) return null;
+  return { dotId: dot.id, goalId, workOrderId: order.id, revision: managed.revision, scopeId, generation, sessionId };
 }
