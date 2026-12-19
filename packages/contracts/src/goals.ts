@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { z } from "zod";
+import type { WorkOrder } from "./entities.ts";
 
 const id = z.string().trim().min(1).max(256);
 const title = z.string().trim().min(1).max(160);
@@ -22,6 +23,10 @@ export const GoalCreate = z.strictObject({
     budgetUsd: z.number().positive().optional(),
   })).min(1).max(16),
 });
+export const GoalControl = z.strictObject({
+  goalId: id, action: z.enum(["pause", "resume", "cancel"]),
+  revisions: z.array(z.strictObject(address)).min(1).max(16),
+});
 export const OrderReview = z.strictObject({
   ...address, criterionId: id, status: z.enum(["passed", "failed"]),
   evidence: z.string().trim().min(1).max(4000),
@@ -39,7 +44,7 @@ const Criterion = z.object({
   evidence: z.string().optional(), reviewedAt: z.string().optional(), source: z.enum(["owner", "check"]).optional(),
 });
 export const ManagedOrder = z.object({
-  goalId: id, goalTitle: title, revision, scope: GoalScope,
+  goalId: id, goalTitle: title, revision, scope: GoalScope, members: z.array(id).optional(),
   dependsOn: z.array(id), paused: z.boolean(), criteria: z.array(Criterion),
   agentId: id.optional(),
   runtimeHash: z.string().optional(),
@@ -48,3 +53,23 @@ export const ManagedOrder = z.object({
   })),
 });
 export type ManagedOrder = z.infer<typeof ManagedOrder>;
+
+export function goalSummary(orders: readonly WorkOrder[]) {
+  const group = orders[0]?.managed;
+  const byId = new Map(orders.filter(o => group && o.managed?.goalId === group.goalId).map(o => [o.id, o]));
+  const ids = group?.members ?? [...byId.keys()];
+  const total = ids.length;
+  let completed = 0, failed = 0, canceled = 0, paused = 0, missing = 0;
+  for (const key of ids) {
+    const o = byId.get(key);
+    if (!o?.managed) missing++;
+    else if (o.status === "completed" && o.managed.criteria.length && o.managed.criteria.every(c => c.status === "passed")) completed++;
+    else if (o.status === "canceled") canceled++;
+    else if (o.status === "failed" || o.status === "rejected" || o.managed.criteria.some(c => c.status === "failed")) failed++;
+    else if (o.managed.paused) paused++;
+  }
+  const pending = total - completed - canceled - failed;
+  const status = !total || missing ? "blocked" : completed === total ? "completed" : canceled === total ? "canceled" :
+    completed && (failed || canceled) ? "partial" : failed || canceled ? "blocked" : paused === pending ? "paused" : "working";
+  return { status, total, completed, failed, pending, canceled } as const;
+}

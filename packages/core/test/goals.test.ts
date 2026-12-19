@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { expect, it } from "vitest";
+import { CommandBody, goalSummary } from "@opendots/contracts";
 import { boot, endTurn, report, setup } from "./regress/helpers.ts";
 import { managedAgentProblem } from "../src/index.ts";
 
@@ -8,15 +9,15 @@ function fixture() {
   const { s, dotId, projectId, rootWs } = ctx;
   const item = { dotId, title: "整理", description: "列出发现", criteria: ["有出处"], scope: { kind: "materials" } };
   const project = { ...item, title: "审查", scope: { kind: "project", projectId, workspaceId: rootWs } };
-  const create = (...items: unknown[]) => ({ type: "goal.create", payload: { title: "发布准备", items } });
+  const create = (...items: unknown[]) => CommandBody.parse({ type: "goal.create", payload: { title: "发布准备", items } });
   const open = (...items: unknown[]) => (s.run("user", create(...items)).result as { workOrderIds: string[] }).workOrderIds;
   return { ...ctx, item, project, open, create };
 }
-const dispatch = (workOrderId: string, revision = 1) => ({ type: "work_order.dispatch",
+const dispatch = (workOrderId: string, revision = 1) => CommandBody.parse({ type: "work_order.dispatch",
   payload: { workOrderId, revision, runtimeId: "rt:codex", preset: "read_only" } });
-const review = (workOrderId: string, revision = 1, status = "passed", n = 1) => ({ type: "work_order.review",
+const review = (workOrderId: string, revision = 1, status = "passed", n = 1) => CommandBody.parse({ type: "work_order.review",
   payload: { workOrderId, revision, criterionId: `r${revision}-c${n}`, status, evidence: "对照记录 A" } });
-const control = (workOrderId: string, revision: number, action: string) => ({ type: "work_order.control",
+const control = (workOrderId: string, revision: number, action: string) => CommandBody.parse({ type: "work_order.control",
   payload: { workOrderId, revision, action, ...(action === "revise" ? { description: "新范围", criteria: ["有记录"] } : {}) } });
 
 it("rejects cycles, missing grants, mismatched targets and duplicate criteria atomically", () => {
@@ -34,7 +35,7 @@ it("waits for all upstream evidence, rejects legacy completion and new execution
   const { s, item, project, open } = fixture();
   const [a, b] = open({ ...item, criteria: ["包含依据", "评估影响"] }, { ...project, dependsOn: [0] }) as [string, string];
   expect(s.try("user", dispatch(a))).toMatchObject({ ok: false });
-  expect(s.try("user", { type: "work_order.close", payload: { workOrderId: a, result: "x" } })).toMatchObject({ ok: false });
+  expect(s.try("dot", { type: "work_order.update", payload: { dotId: item.dotId, workOrderId: a, status:"completed", result: "x" } })).toMatchObject({ ok: false });
   s.run("user", review(a));
   expect(s.try("user", review(a))).toMatchObject({ ok: false });
   expect(s.try("user", dispatch(b))).toMatchObject({ ok: false });
@@ -51,6 +52,7 @@ it("waits for all upstream evidence, rejects legacy completion and new execution
   expect(s.get("workOrders", b).status).toBe("working");
   s.run("user", review(b));
   expect(s.get("workOrders", b).status).toBe("completed");
+  expect(goalSummary([s.get("workOrders", a), s.get("workOrders", b)]).status).toBe("completed");
 });
 it("invalidates a launch on pause and rejects stale controls", () => {
   const { s, project, open } = fixture();

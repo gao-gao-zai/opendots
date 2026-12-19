@@ -2,6 +2,7 @@
 // 命令总线（m1-spec 5.1、5.2、D-144）：全局一个队列，逐条串行处理。
 // 每条命令：查回执去重 → BEGIN IMMEDIATE → decide → 同一个事务里追加事件、更新投影、写动作、取消动作、写回执 → COMMIT
 // → 提交后按序号同步发布事件给订阅者 → 通知 onCommitted（动作执行器）。
+import { createHash } from "node:crypto";
 import {
   Command,
   CommandRejected,
@@ -213,7 +214,21 @@ export class CommandBus implements CommandSink, EventFeed {
   private decideAndWrite(cmd: Command): TxResult {
     const { db, store, clock, ids } = this.deps;
     const dup = store.receipt(cmd.commandId);
+    const protectedKinds = ["goal.create", "goal.control", "work_order.review", "work_order.control", "work_order.dispatch"];
+    const managed = protectedKinds.includes(cmd.body.type) || (cmd.body.type === "dot.message.send" && cmd.body.payload.managed);
+    // Parsed schema fields have deterministic order. Issue time changes on reconnect.
+    const fingerprint = managed ? createHash("sha256").update(JSON.stringify([cmd.actor, cmd.body])).digest("hex") : null;
+    const bindRequest = () => {
+      if (fingerprint) db.run("UPDATE command_receipts SET managed_request_hash = ? WHERE command_id = ?", fingerprint, cmd.commandId);
+    };
     if (dup) {
+      if (managed || protectedKinds.includes(dup.commandType) || dup.commandType === "dot.message.send") {
+        const prior = db.get<{ managed_request_hash: string | null }>("SELECT managed_request_hash FROM command_receipts WHERE command_id = ?", cmd.commandId);
+        if (prior?.managed_request_hash !== fingerprint) return {
+          kind: "duplicate", outcome: { status: "rejected", commandId: cmd.commandId, code: "conflict",
+            message: "同一命令编号对应不同的操作，请核对原回执", duplicate: true },
+        };
+      }
       if (dup.commandType !== cmd.body.type) {
         this.log.warn?.(`命令编号 ${cmd.commandId} 重复，但种类不同（${dup.commandType} / ${cmd.body.type}），按原结果返回`);
       }
@@ -241,6 +256,7 @@ export class CommandBus implements CommandSink, EventFeed {
         JSON.stringify({ code: err.code, message: err.message, details: err.details ?? null }),
         now,
       );
+      bindRequest();
       return { kind: "rejected", outcome: { status: "rejected", commandId: cmd.commandId, code: err.code, message: err.message, duplicate: false } };
     }
 
@@ -296,6 +312,7 @@ export class CommandBus implements CommandSink, EventFeed {
       JSON.stringify(result),
       now,
     );
+    bindRequest();
     return {
       kind: "accepted",
       outcome: { status: "accepted", commandId: cmd.commandId, sequence: last, result, duplicate: false },
