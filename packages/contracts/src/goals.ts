@@ -40,6 +40,7 @@ export const OrderDispatch = z.strictObject({
   ...address, runtimeId: id, preset: z.enum(["read_only", "workspace_write"]), model: id.optional(),
 });
 const Criterion = z.object({
+  turnId: id.optional(), checkRunId: id.optional(), checkpointCommit: id.optional(), checkTree: id.optional(),
   id, title: z.string(), status: z.enum(["pending", "passed", "failed", "na"]),
   evidence: z.string().optional(), reviewedAt: z.string().optional(), source: z.enum(["owner", "check"]).optional(),
 });
