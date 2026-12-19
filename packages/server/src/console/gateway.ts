@@ -139,6 +139,9 @@ export class PrivateConsole {
     this.server?.closeAllConnections();
     this.server = undefined;
   }
+  permitCurrent(commandId: string, dotId: string): boolean {
+    return !!this.origin && !!this.access?.permitCurrent(commandId, dotId);
+  }
   info(): ConsoleInfo {
     return (this.access ??= new Access(this.deps, "")).info(this.origin);
   }
