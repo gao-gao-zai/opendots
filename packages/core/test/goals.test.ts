@@ -201,3 +201,18 @@ it("serializes chief previews with compaction and aborts interrupted previews wi
     ...preview, sessionId: "managed:preview:two", dotTurnId: "two", phase: "start",
   } })).toMatchObject({ ok: false, code: "invalid_state" });
 });
+
+it("rotating a model credential revokes its managed execution, leaving unrelated names alone", () => {
+  const { s, dotId, project, open } = fixture();
+  const putKey = (name: string) => s.run("user", { type: "secret.put", payload: { name, ciphertext: "ct", nonce: "n" } });
+  putKey("account");
+  s.run("user", { type: "dot.update", payload: { dotId, model: { ...s.get("dots", dotId).model!, apiKeySecret: "account" } } });
+  const id = open(project)[0]!;
+  s.run("user", dispatch(id));
+  const agent = s.get("agents", s.get("workOrders", id).managed!.agentId!);
+  putKey("other");
+  expect(managedAgentProblem(s.state, agent, agent.createdAt)).toBeNull();
+  putKey("account");
+  expect(managedAgentProblem(s.state, agent, agent.createdAt)).toBeTruthy();
+  expect(s.get("agents", agent.id).archivePending || s.get("agents", agent.id).status === "archived").toBeTruthy();
+});

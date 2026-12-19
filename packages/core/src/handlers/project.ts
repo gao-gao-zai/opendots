@@ -16,6 +16,7 @@ import {
 import type { Draft } from "../draft.ts";
 import type { HandlerMap } from "../decide.ts";
 import { must, newRequest, notify, reject } from "./helpers.ts";
+import { stopRevokedExecutions } from "./lifecycle.ts";
 import { driverVersionNotice } from "./runtime.ts";
 
 type H = Pick<
@@ -41,6 +42,7 @@ function revokeApiContexts(d: Draft, name: string | null, providers = d.settings
       JSON.stringify(provider) !== JSON.stringify(providers.find(p => p.provider === dot.model!.provider));
     if (!changed || !d.count("workOrders", { dotId: dot.id, "managed.revision": { gte: 1 } })) continue;
     d.update("dots", dot.id, { contextGeneration: (dot.contextGeneration ?? 1) + 1 });
+    stopRevokedExecutions(d, dot.id);
   }
 }
 
