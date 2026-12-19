@@ -3060,7 +3060,7 @@ static class TrayTests {
   // 第 5.7 节：起服务前补上的 PATH 真的交到了服务进程手里；别的环境变量照继承
   static void PipeEnvironment() {
     string path0 = Environment.GetEnvironmentVariable("PATH");
-    string path = path0 + ":/opendots-补上的 路径";
+    string path = path0 + Path.PathSeparator + Path.Combine(Path.GetTempPath(), "opendots-补上的 路径");
     // 审查 tray-env-duplicate-keys：托盘的环境里两项名字只差大小写（Linux 上本来就区分，正好造得出来），服务只拿到一份
     Environment.SetEnvironmentVariable("OPENDOTS_DUP", "大写");
     Environment.SetEnvironmentVariable("opendots_dup", "小写");
@@ -3084,7 +3084,12 @@ static class TrayTests {
       True(log.Contains("env OPENDOTS_TEST_NULL=(没有)\n"), "null 不设");
       string home = Environment.GetEnvironmentVariable("HOME");
       if (home != null) True(log.Contains("env HOME=" + home + "\n"), "别的照继承");
-      True(log.Contains("env OPENDOTS_DUP=大写\n") && log.Contains("env opendots_dup=(没有)\n"), "只差大小写的两项只留一份（托盘自己读到的那个）：" + log);
+      if (Environment.OSVersion.Platform == PlatformID.Win32NT) {
+        // Windows 的 SetEnvironmentVariable 第二次写入覆盖第一次，读两个拼法都应得到新值。
+        True(log.Contains("env OPENDOTS_DUP=小写\n") && log.Contains("env opendots_dup=小写\n"), "Windows 忽略变量名大小写");
+      } else {
+        True(log.Contains("env OPENDOTS_DUP=大写\n") && log.Contains("env opendots_dup=(没有)\n"), "只差大小写的两项只留一份（托盘自己读到的那个）");
+      }
       Eq(path0, Environment.GetEnvironmentVariable("PATH"), "托盘自己的 PATH 没变");
     } finally { r.Cleanup(); }
   }
