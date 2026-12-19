@@ -29,6 +29,10 @@ export interface CommandRoute {
 export type RouteTokenScope = "operate" | "admin" | "web";
 
 export const COMMAND_ROUTES: readonly CommandRoute[] = [
+  { method: "POST", path: "/goals", command: "goal.create", params: {}, tokenScope: "web" },
+  { method: "POST", path: "/work-orders/:id/review", command: "work_order.review", params: { id: "workOrderId" }, tokenScope: "web" },
+  { method: "POST", path: "/work-orders/:id/control", command: "work_order.control", params: { id: "workOrderId" }, tokenScope: "web" },
+  { method: "POST", path: "/work-orders/:id/dispatch", command: "work_order.dispatch", params: { id: "workOrderId" }, tokenScope: "web" },
   { method: "POST", path: "/skills", command: "skill.install", params: {}, tokenScope: "web" },
   { method: "POST", path: "/skills/:id/enabled", command: "skill.set_enabled", params: {id:"id"}, tokenScope: "web" },
   { method: "POST", path: "/model-profiles", command: "model_profile.upsert", params: {}, tokenScope: "web" },

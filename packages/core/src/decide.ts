@@ -4,6 +4,7 @@ import { CommandRejected, type Command, type CommandType, type CommandOf } from 
 import { Draft, type DecideContext, type DecideOutput } from "./draft.ts";
 import type { StateView } from "./state.ts";
 import { HANDLERS } from "./handlers/index.ts";
+import { guardManagedCommand } from "./handlers/goals.ts";
 import { schedule } from "./schedule.ts";
 import { queuePendingApprovalReviews } from "./approval-review.ts";
 import { callerDot } from "./handlers/helpers.ts";
@@ -22,6 +23,10 @@ export type HandlerMap = { [T in CommandType]: Handler<T> };
  * 核过没有 actor=dot 或别的调用方之后加进来的。别的身份提交一律 forbidden，免得总 Dot 借它绕过 D-104、D-135。
  */
 export const USER_ONLY_COMMANDS: ReadonlySet<CommandType> = new Set<CommandType>([
+  "goal.create",
+  "work_order.review",
+  "work_order.control",
+  "work_order.dispatch",
   "skill.install",
   "skill.set_enabled",
   "model_profile.upsert",
@@ -137,6 +142,7 @@ export function decide(view: StateView, cmd: Command, ctx: DecideContext): Decid
   // actor=dot 的命令先认准调用方（m2-spec 3.2）：命令编号里的会话、载荷里的 dotId。处理函数里要用调用方时再调一次，结果一样。
   // 放在这里，还没实现的命令（占位）和以后新加的命令也都先过这一关。
   if (cmd.actor === "dot") callerDot(d, cmd);
+  guardManagedCommand(d, handled);
   const h = HANDLERS[cmd.body.type] as Handler<CommandType>;
   h(d, handled as Command & { body: CommandOf<CommandType> });
   // 排队判断（schedule）不是这条命令的话：它新建的投递不算外部程序发的。

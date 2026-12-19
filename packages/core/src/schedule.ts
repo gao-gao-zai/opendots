@@ -8,6 +8,7 @@ import type { Draft } from "./draft.ts";
 import { hostWriteBlockers, idleHostWritersToSuspend } from "./host-write.ts";
 import { noSandboxLevelProblem, staleSpawnReason } from "./handlers/agent.ts";
 import { workOrderBudgetReached } from "./handlers/budget.ts";
+import { managedAgentProblem } from "./handlers/goals.ts";
 import { accountLimited, freeSlots, isResumableIdle, setAgent, writeLockFree } from "./handlers/helpers.ts";
 import { startInfoTask } from "./handlers/info.ts";
 import { LIMIT_RESUME_TEXT, beginTurn, startWithBrief } from "./handlers/lifecycle.ts";
@@ -98,6 +99,7 @@ function consumePauseExemption(d: Draft, agentId: string): void {
 }
 
 function blocker(d: Draft, a: Agent, memo: CostMemo): Blocker | null {
+  if (managedAgentProblem(d, a, d.now)) return "workflow_stage";
   if (a.spawnApprovalRequestId) return "spawn_approval";
   if (workflowAgentProblem(d, a, d.now)) return "workflow_stage";
   if (a.workspaceId && workflowWorkspaceBlocker(d, a.workspaceId, a.workflowId)) return "workflow_stage";
