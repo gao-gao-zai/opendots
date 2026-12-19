@@ -1,6 +1,6 @@
 # 2026-12-19 本机集成与验证
 
-本轮在 codex/release-integration 集成。版本源仍为 0.1.0，0.1.1 仅用于本轮 Windows 升级实验。未发布，也未改写历史。
+这次集成早于公开预发布。当时的开发版本为 `0.1.0`，`0.1.1` 仅用于 Windows 升级实验。后来发布的 [v0.1.0-rc.1](https://github.com/gao-gao-zai/opendots/releases/tag/v0.1.0-rc.1) 来自提交 `3b9187a`，其 Windows 实机验收仍待完成。
 
 ## 已验证
 
@@ -14,4 +14,4 @@
 
 本机电脑任务预览默认为关。设置 OPENDOTS_BUILTIN_HOST_PREVIEW=1 后重启并重新检测已启用、配置了模型的内置运行时。只在专用沙箱和目录探测通过后派活。Windows 禁止联网、完全访问和无沙箱降级。原生验收入口为 packages/testkit/e2e/windows-builtin-sandbox.ts，使用打包脚本生成的独立 .mjs 和便携版目录。传 --host 验证电脑任务，省略则验证项目任务。
 
-SSH 实际服务器、双平台完整矩阵、真实模型恢复、登录自启和公开发布需独立核验。不可用替身测试或历史记录代替。公开前须按 public-release-plan.md 另行处理仓库历史、公开范围和最终发行物。
+SSH 独立服务器、双平台完整矩阵、真实模型恢复和登录自启仍需独立核验。各版本的验收结果以对应发布说明为准。

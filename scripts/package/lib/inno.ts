@@ -10,7 +10,7 @@
 //
 // 传给 .iss（F 块写 scripts/package/windows/opendots.iss）的预处理变量：
 //   OdVersion  版本号（S/version.ts 的 VERSION），给 AppVersion
-//   OdCommit   commit（40 位）
+//   OdCommit   与托盘一致的 12 位短 SHA，完整提交号保留在 app/build.json
 //   OdStage    组装好的目录（Windows 路径），[Files] 的 Source 从这里取
 //   OdArch     x64
 //   OdIcon     托盘的图标 OpenDots.ico（Windows 路径，给 SetupIconFile）：D 块的 build.sh 用 tools/ResGen.cs 画的，和 exe 里嵌的是同一份。
@@ -20,6 +20,7 @@
 // 输出目录和文件名由 /O、/F 给：<输出目录>\OpenDots-<版本>-setup-win-x64.exe（3.2 第 8 步），.iss 里的 OutputDir、OutputBaseFilename 会被覆盖。
 import { readdir, writeFile } from "node:fs/promises";
 import { join, relative } from "node:path";
+import { trayCommit } from "./csharp.ts";
 import { requireToolchainEnv, runInToolchain, run, toolchainWinePrefix, type RunResult } from "./exec.ts";
 
 export interface IsccOptions {
@@ -63,9 +64,14 @@ export function wineWinPath(unixPath: string): string {
 
 /** ISCC 的参数（路径已经是 Windows 形式）。 */
 export function isccArgs(o: IsccOptions, toWin: (p: string) => string): string[] {
+  const shortCommit = trayCommit(o.commit);
+  // opendots.iss 拼接这两段。超过 50 个字符时 ISCC 会截断产品版本。
+  if (`${o.version}+${shortCommit}`.length > 50) {
+    throw new Error("Inno Setup 的 VersionInfoProductTextVersion 超过 50 个字符，请缩短版本号");
+  }
   return [
     `/DOdVersion=${o.version}`,
-    `/DOdCommit=${o.commit}`,
+    `/DOdCommit=${shortCommit}`,
     `/DOdStage=${toWin(o.stage)}`,
     "/DOdArch=x64",
     ...(o.icon ? [`/DOdIcon=${toWin(o.icon)}`] : []),

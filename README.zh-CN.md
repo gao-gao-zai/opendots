@@ -2,6 +2,8 @@
 
 [English](README.md) | 简体中文 | [贡献指南](CONTRIBUTING.md) | [安全报告](SECURITY.md)
 
+**[下载 v0.1.0-rc.1](https://github.com/gao-gao-zai/opendots/releases/tag/v0.1.0-rc.1)** · 提供 Windows x64 安装版和便携版、Linux x64 运行包、源码及校验清单。本预发布版未签名，尚未完成 Windows 实机验收。
+
 OpenDots 是一个开源的、本地优先的多智能体编排工具。长期存在、各自带记忆的 **Dot** 管理实际执行任务的 **Agent**。Agent 使用你自己的账号和 API 密钥，可以跑在 Codex、Claude Code、DeepSeek Harness 和其他 ACP 驱动上，也可以使用内置轻量助手。
 
 OpenDots 借鉴了 OpenAI 的 dots，将调度、记忆和密钥保存在本机。Dot 可以调用已配置的模型接口，也可以跑在 Codex 或 Claude 上。它的记忆是带版本历史的 Markdown 文件，可以直接打开、修改。SSH 预览功能可以在你自己的 Linux 服务器上运行 Agent。
@@ -91,22 +93,23 @@ Codex 也支持不绑定项目或工作区的**电脑任务**。平台分配专�
 
 | 平台 | 下载 | 说明 |
 | --- | --- | --- |
-| Windows x64 | `OpenDots-<版本>-setup-win-x64.exe`（安装程序）或 `OpenDots-<版本>-win-x64.zip` | 按当前用户安装，带托盘和可选登录时自启。安装程序要求 Windows 10 或更新版本 |
-| Linux x64 | `opendots-<版本>-linux-x64.tar.gz` | 在终端里跑。下方有用 systemd 用户单元登录时自启的示例 |
+| Windows x64 | [安装程序](https://github.com/gao-gao-zai/opendots/releases/download/v0.1.0-rc.1/OpenDots-0.1.0-rc.1-setup-win-x64.exe) 或[便携 ZIP](https://github.com/gao-gao-zai/opendots/releases/download/v0.1.0-rc.1/OpenDots-0.1.0-rc.1-win-x64.zip) | 按当前用户安装，带托盘和可选登录时自启。安装程序要求 Windows 10 或更新版本，托盘使用 .NET Framework 4.8 |
+| Linux x64 | [opendots-0.1.0-rc.1-linux-x64.tar.gz](https://github.com/gao-gao-zai/opendots/releases/download/v0.1.0-rc.1/opendots-0.1.0-rc.1-linux-x64.tar.gz) | 在终端里跑。下方有用 systemd 用户单元登录时自启的示例 |
 
-Windows 和 Linux 包都附带 Node.js 26.13.1。发布资产还包括对应源码 `opendots-<版本>-source.tar.gz` 和校验清单 `SHA256SUMS.txt`。运行前核对下载文件的 SHA-256 与清单对应项。PowerShell 使用 `Get-FileHash -Algorithm SHA256 <文件>`，Linux 使用 `sha256sum <文件>`。
+Windows 和 Linux 包都附带 Node.js 26.13.1。发布页还提供[对应源码](https://github.com/gao-gao-zai/opendots/releases/download/v0.1.0-rc.1/opendots-0.1.0-rc.1-source.tar.gz)和[校验清单 SHA256SUMS.txt](https://github.com/gao-gao-zai/opendots/releases/download/v0.1.0-rc.1/SHA256SUMS.txt)。安装或解压前，将下载文件的 SHA-256 与清单同名项核对。以安装程序和 Linux 包为例，PowerShell 使用 `Get-FileHash -Algorithm SHA256 .\OpenDots-0.1.0-rc.1-setup-win-x64.exe`，Linux 使用 `sha256sum opendots-0.1.0-rc.1-linux-x64.tar.gz`。
 
 ### 需要什么
 
 - **git** 2.38 以上。
-- **Codex CLI**，装好并登录。OpenDots 测过的是 Codex 0.169.0，其他版本会给出提示。Codex Agent 和跑在 Codex 上的 Dot 都用它，项目检查也在它的沙箱里跑。
+- **Codex CLI**，使用 Codex Agent 和 Codex Dot 时请装好并登录。项目检查也在其沙箱里跑。App Server 协议类型和回放样本以 **0.169.0** 为基线。版本提示表示当前版本与基线不同，请核对运行时检测结果和审批卡上的权限。
+  - **Codex 电脑任务**的“仅工作目录可写”只对[已核验的组合](packages/adapter-codex/src/config.ts)开放。Linux 支持 `0.171.0-alpha.13`、`0.172.0-alpha.2`，Windows 需使用普通用户、MXC 沙箱和 `0.171.0-alpha.13`。基线版本 `0.169.0` 未开放该权限。上述权限检查使用了合成模型。
 - **模型的 API 密钥**，给直接调模型接口的 Dot 用。密钥存在 OpenDots 的密钥库里。
 - **Claude（可选）。** 使用 Claude 始终需要安装 Claude Agent SDK。第一次启用时，设置页会提示安装；你确认后，OpenDots 用附带的 npm 下载到你的数据目录（版本锁定为测过的 0.3.326）。条目默认用 SDK 自带的 `claude` 程序。如果你已经装了 `claude` 2.1.261 以上，可以在条目里填它的可执行文件路径，配合 SDK 使用。认证以 Anthropic API 密钥为主；订阅登录是可选项，由你自己在自己的终端里登录。
 - **DeepSeek Harness（可选）。** 内置一个条目，默认停用。启用时 OpenDots 从 npm 装到数据目录，也可以用你 `PATH` 里已有的 `dsh`。要一个 DeepSeek 的 API 密钥。
 
 ### Windows
 
-1. 以当前用户运行 `OpenDots-<版本>-setup-win-x64.exe`。它会安装到 `%LOCALAPPDATA%\Programs\OpenDots`。
+1. 以当前用户运行 `OpenDots-0.1.0-rc.1-setup-win-x64.exe`。它会安装到 `%LOCALAPPDATA%\Programs\OpenDots`。
    - 安装包未签名。SmartScreen 可能提示风险，智能应用控制可能根据系统策略阻止安装。
 2. 托盘图标起来后，会在浏览器里打开配对页，然后弹出一个 6 位数字。和浏览器上显示的一样，就点"是我"。
 3. 升级前备份[数据目录和配置目录](#数据和设置)，再运行新版本的安装程序覆盖安装。卸载会保留数据和配置，卸载程序最后一页会显示两个目录的位置。
@@ -118,7 +121,7 @@ Windows 和 Linux 包都附带 Node.js 26.13.1。发布资产还包括对应源�
 ### Linux
 
 ```bash
-version=0.1.0  # 换成下载包上的版本号
+version=0.1.0-rc.1  # 与下载包上的版本号一致
 tar -xzf "opendots-$version-linux-x64.tar.gz"
 cd "opendots-$version-linux-x64"
 ./opendots
@@ -136,8 +139,8 @@ Description=OpenDots
 
 [Service]
 Type=simple
-WorkingDirectory=%h/apps/opendots-0.1.0-linux-x64
-ExecStart="%h/apps/opendots-0.1.0-linux-x64/opendots"
+WorkingDirectory=%h/apps/opendots-0.1.0-rc.1-linux-x64
+ExecStart="%h/apps/opendots-0.1.0-rc.1-linux-x64/opendots"
 Environment="PATH=/opt/codex/bin:/usr/local/bin:/usr/bin:/bin"
 Restart=on-failure
 RestartSec=5
@@ -170,7 +173,7 @@ journalctl --user -u opendots
 4. 加一个项目（本机的一个 git 仓库），给它建一个专业 Dot：名字、职责、用哪个模型。
 5. 告诉这个 Dot 你要做什么。它会规划，派 Codex Agent 到 worktree 里干活，跟进，再向你汇报。审批和提问出现在收件箱里。
 
-电脑任务可以直接在**新建 Agent → 电脑任务**中创建，无需项目。想交给 Dot 管理，可以主动使用**电脑助手**专业 Dot 模板：它优先选用可用且工具核对通过的 Codex 大脑，沿用现有默认模型，不必另配 API 密钥。已有专业 Dot 则在设置里开启**允许电脑任务**（`allowHostAgents`），旧会话需新开会话接替，使用当前工具集（电脑任务至少第 6 版，Skills 为第 7 版）。
+电脑任务可以直接在**新建 Agent → 电脑任务**中创建，无需项目。想交给 Dot 管理，可以使用**电脑助手**专业 Dot 模板。它优先选用可用且工具核对通过的 Codex 大脑，沿用现有默认模型，不必另配 API 密钥。已有专业 Dot 则在设置里开启**允许电脑任务**（`allowHostAgents`），新开会话以使用当前工具集。本机电脑任务至少需要第 6 版工具集，Skills 至少需要第 7 版，远程电脑任务需要第 8 版。
 
 ## 在 SSH 服务器上做项目（预览）
 
@@ -220,7 +223,8 @@ for f in /etc/ssh/ssh_host_*_key.pub; do ssh-keygen -lf "$f"; done
 | 系统 | Linux x64 或 arm64 | 不能连 |
 | Node | 22 以上 | 不能连。装了却找不到（比如 nvm 装的），在机器设置里填 node 的绝对路径 |
 | git | 2.38 以上 | 给安装或升级的说明；版本不够时不能登记项目 |
-| codex | 照本机的版本要求 | 没装就用不了 Codex@这台机器；版本不在测过的范围时给提示 |
+| codex | App Server 协议基线 0.169.0 | 没装就用不了 Codex@这台机器。与基线不同的版本会给提示 |
+| Codex 和 Claude 登录 | 在服务器上自行管理凭据 | 只读检测可能显示状态未知。登录提示不阻止 SSH 连接 |
 | claude | 2.1.261 以上，或者用 SDK 自带的 | 可以不装，用 SDK 自带的：没装、装了测过版本的 SDK 时这一行算满足，SDK 也没装时是黄色提示 |
 | Claude Agent SDK | 服务器自己从 npm 装的 0.3.326 | 点"让服务器装 SDK" |
 | bubblewrap | 有（Codex 的沙箱要用） | 黄色提示，沙箱那行通常也过不了 |
@@ -229,8 +233,6 @@ for f in /etc/ssh/ssh_host_*_key.pub; do ssh-keygen -lf "$f"; done
 | 代理 | 机器设置里的，或服务器环境里的 | 只是说明用哪个。服务器环境里的代理值不回本机 |
 
 缺的每一项后面给一条在服务器上要跑的命令（带复制按钮）。没在真服务器上核对过的命令不给，只给文档链接。改了服务器上的东西，点"重新检测"。
-
-codex、claude 的登录状态现在不在表里。
 
 ### 服务器上要装的
 

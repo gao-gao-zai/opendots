@@ -2,6 +2,7 @@
 // 场景：探测 Codex（4.4）。启动时的探测结果进读模型：可选模型出现在 Dot 的 capabilities 和 /system 里；
 // 没登录、版本和测试过的不同各发一次通知，再探测、重启都不重复发；改了 codex 的设置会重新探测。
 import { afterEach, expect, test } from "vitest";
+import { versionMessage } from "@opendots/adapter-codex";
 import type { DriverProbe } from "@opendots/contracts";
 import { Scenario } from "../src/index.ts";
 
@@ -11,7 +12,7 @@ afterEach(async () => {
   s = null;
 });
 
-const VM = "Codex 0.170.0 高于测试过的 0.169.0，建议先跑一遍回放测试（D-142）";
+const VM = versionMessage("0.170.0")!;
 
 function probeResult(loggedIn: boolean): DriverProbe {
   return {

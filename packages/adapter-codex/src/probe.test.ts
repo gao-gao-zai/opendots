@@ -150,8 +150,10 @@ describe("版本号", () => {
     expect(compareVersions("0.169.0", "0.169.0")).toBe(0);
     expect(compareVersions("1.0.0", "0.169.0")).toBeGreaterThan(0);
     expect(versionMessage("0.169.0")).toBeNull();
-    expect(versionMessage("0.168.0")).toContain("低于测试过的 0.169.0");
-    expect(versionMessage("0.170.0")).toContain("高于测试过的 0.169.0");
+    expect(versionMessage("0.168.0")).toContain("低于 OpenDots 的 App Server 协议基线 0.169.0");
+    expect(versionMessage("0.170.0")).toContain("高于 OpenDots 的 App Server 协议基线 0.169.0");
+    expect(versionMessage("0.169.0-alpha.1")).toContain("不同于 OpenDots 的 App Server 协议基线 0.169.0");
+    expect(versionMessage("0.169.0+custom")).toContain("部分功能可能不兼容");
   });
 });
 
@@ -175,9 +177,10 @@ describe("probeCodex", () => {
     const r = await probeCodex(opts(f.spawn));
     expect(r.loggedIn).toBe(false);
     expect(r.version).toBe("0.171.2");
-    expect(r.message).toBe("Codex 0.171.2 高于测试过的 0.169.0，建议先跑一遍回放测试（D-142）；Codex 没有登录，请在终端里运行 codex login");
+    const warning = "Codex 0.171.2 高于 OpenDots 的 App Server 协议基线 0.169.0，部分功能可能不兼容。请核对检测结果和审批卡上的权限";
+    expect(r.message).toBe(`${warning}；Codex 没有登录，请在终端里运行 codex login`);
     // 单独的版本提示，用来发 driver_version 通知
-    expect(r.versionMessage).toBe("Codex 0.171.2 高于测试过的 0.169.0，建议先跑一遍回放测试（D-142）");
+    expect(r.versionMessage).toBe(warning);
   });
 
   it("找不到 codex：不再往下查", async () => {
@@ -270,10 +273,18 @@ describe("probeCodex", () => {
   });
 });
 
-it('电脑任务多目录写入能力只对已验证的原生版本和平台开放', async () => {
-  for (const [platform, version, writable] of [['linux', '0.171.0-alpha.13', true], ['win32', '0.171.0-alpha.13', true], ['linux', '0.172.0', false]] as const) {
+it("协议基线提示与电脑任务的原生写入权限分别判断", async () => {
+  for (const [platform, windowsSandbox, version, writable] of [
+    ["linux", null, "0.171.0-alpha.13", true],
+    ["linux", null, "0.172.0-alpha.2", true],
+    ["win32", "mxc", "0.171.0-alpha.13", true],
+    ["win32", "elevated", "0.171.0-alpha.13", false],
+    ["win32", "mxc", "0.172.0-alpha.2", false],
+    ["linux", null, "0.172.0", false],
+  ] as const) {
     const fake = fakeSpawn({ version: (child) => { child.stdoutWrite(`codex-cli ${version}\n`); child.exit(0); } });
-    const result = await probeCodex(opts(fake.spawn, { platform, windowsSandbox: platform === 'win32' ? 'mxc' : null }));
+    const result = await probeCodex(opts(fake.spawn, { platform, windowsSandbox }));
+    expect(result.versionMessage).toContain("App Server 协议基线 0.169.0");
     expect(result.capabilities?.execution).toEqual({ hostReadOnly: true, hostWorkspaceWrite: writable, hostFullAccess: true });
   }
 });

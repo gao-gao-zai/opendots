@@ -1,6 +1,6 @@
 # 轻量助手续开发与离线验收
 
-2026-12-06。分支 `codex/builtin-toolhost`，工作区 `<worktree>`。修改仍在本分支工作区，未合并、推送或发布。下文更新旧交接中“只有工具宿主”的状态。
+此文记录 2026-12-06 开发阶段的验证。轻量助手后来已集成到 [v0.1.0-rc.1](https://github.com/gao-gao-zai/opendots/releases/tag/v0.1.0-rc.1)，默认停用。电脑任务需单独启用预览并通过沙箱探测，详见[当前说明](../README.zh-CN.md#功能)和[后续集成验证](./integration-20261219.md)。
 
 ## 当前实现
 

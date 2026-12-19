@@ -121,7 +121,13 @@ describe("检测表", () => {
     expect(byItem(detectionTable(facts({}, { claude: prog(null, null, "setting_bad") }))).claude).toMatchObject({ status: "missing" });
     expect(t.bwrap).toMatchObject({ status: "warn" });
     expect(t.codex).toMatchObject({ status: "warn" });
-    expect(t.codex!.detail).toContain("低于测试过的");
+    expect(t.codex!.detail).toContain("低于 OpenDots 的 App Server 协议基线 0.169.0");
+  });
+
+  it("同号预发布版提示协议差异，不因版本提示阻断连接", () => {
+    const t = byItem(detectionTable(facts({}, { codex: prog("/x/codex", "0.169.0-alpha.1") })));
+    expect(t.codex).toMatchObject({ required: "App Server 协议基线 0.169.0", status: "warn", blocking: false });
+    expect(t.codex!.detail).toContain("部分功能可能不兼容");
   });
 
   it("不是 Linux、没有 Node", () => {

@@ -30,10 +30,23 @@ pnpm lint
 pnpm typecheck
 pnpm build:web
 pnpm --filter @opendots/web test
-pnpm test packages/contracts/test scripts/package
+pnpm test:ci
 ```
 
 Dependency installation uses the registry. With a populated pnpm store, add `--offline` to reproduce the install without registry access. The source archive check reads `HEAD`, so run it on the commit you want to verify. The remaining commands need no model credentials. Native package builds, real-model acceptance, and release publishing run separately from CI.
+
+### Offline coverage and skips
+
+[`pnpm test:ci`](vitest.ci.config.ts) runs contracts, packaging checks, core decisions, driver adapters and selected server suites. Eight scenarios exercise approvals, Codex status, work orders, memory, token pairing, budget recovery after restart, computer tasks and cross-model workflows. They use temporary data and simulated drivers. Run `pnpm test` for the wider suite and check the Vitest report for conditional skips. A file outside the CI selection does not count as a skipped test.
+
+| Coverage | When to run it |
+| --- | --- |
+| Windows helpers, process cleanup and MXC | Use Windows with the required native tools. Check the final installer, upgrades, login startup and tray interactions separately on a Windows desktop. |
+| Linux isolation and project checks | Use Linux with the Codex CLI for native sandbox checks. Bubblewrap tests need a working isolation probe. Some process tests need systemd. |
+| SSH preview | Loopback integration needs a usable local sshd. Test a separate Linux host independently. |
+| Optional SDK and transcript checks | Some tests require an installed Claude SDK, an isolated environment or local capture logs. Public Codex fixtures still run without capture logs. Keep private captures and credentials out of the repository. |
+
+Report the platform, revision, commands and reasons for any skips. Run the matching suite on a suitable host before claiming that coverage. Keep live model acceptance separate.
 
 Keep changes focused. For changes to permissions, event replay, or database schema, include the case that exercises the affected behavior. Keep released migrations intact and add a new numbered migration for future schema changes.
 
