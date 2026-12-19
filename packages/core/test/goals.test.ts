@@ -115,6 +115,7 @@ it("replaces only paused work with a fresh order and moves dependency edges with
   expect(s.get("workOrders", downstream).managed).toMatchObject({ revision: 2, dependsOn: [workOrderId] });
   expect(s.try("user", review(downstream, 2))).toMatchObject({ ok: false });
   s.run("user", review(workOrderId));
+  expect(s.try("user", review(downstream, 1))).toMatchObject({ ok: false });
   s.run("user", review(downstream, 2));
   expect(goalSummary(s.state.find("workOrders", {}))).toMatchObject({ status: "completed", total: 2, completed: 2 });
 });

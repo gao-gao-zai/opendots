@@ -234,8 +234,10 @@ export const goalHandlers: H = {
       const prev = other.managed;
       if (!prev || prev.goalId !== m.goalId || prev.supersededBy) reject("conflict", "目标的交付项已变化");
       const affected = prev.dependsOn.includes(wo.id);
-      if (affected && prev.agentId) reject("conflict", "依赖方已经开始执行，请先核对范围");
+      if (affected && (prev.agentId || prev.criteria.some(c => c.status !== "pending")))
+        reject("conflict", "依赖方已经开始执行，请先核对范围");
       d.update("workOrders", sibling, { updatedAt: d.now, managed: { ...prev, members,
+        criteria: affected ? criteriaFor(prev.criteria.map(c => c.title), prev.revision + 1) : prev.criteria,
         revision: affected ? prev.revision + 1 : prev.revision, dependsOn: prev.dependsOn.map(replace) } });
     }
     d.update("workOrders", wo.id, { status: "canceled", canceledBy: "user", closedAt: d.now, updatedAt: d.now,
