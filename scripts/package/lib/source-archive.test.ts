@@ -52,6 +52,10 @@ describe("源码分发", () => {
       await add(".gitattributes", "");
       await commit();
       await expect(checkedSourceArchive(repo, "HEAD", "0.1.0", out)).rejects.toThrow(/私有交接文档/);
+      await add(".gitattributes", rules + "\n/README.md export-ignore\n");
+      await add("README.md", "sample");
+      await commit();
+      await expect(checkedSourceArchive(repo, "HEAD", "0.1.0", out)).rejects.toThrow(/遗漏受版本管理的文件/);
       await add(".gitattributes", rules);
       await add("README.md", "sk-" + "a".repeat(40));
       await commit();

@@ -42,8 +42,12 @@ export function sourceContentProblems(file: string, text: string): string[] {
 // 只处理本次从指定 Git 提交生成的归档。导出规则失效时拒绝分发，不把未检查的归档复制到目标目录。
 export async function checkedSourceArchive(repo: string, commit: string, version: string, destination?: string): Promise<number> {
   const { stdout } = await run("git", ["-C", repo, "ls-tree", "-rz", commit]);
+  const expected = new Set<string>();
   for (const entry of stdout.split("\0")) {
-    if (entry && !/^100(?:644|755) blob /.test(entry)) throw new Error("源码树包含非普通文件，无法安全打包");
+    if (!entry) continue;
+    if (!/^100(?:644|755) blob /.test(entry)) throw new Error("源码树包含非普通文件，无法安全打包");
+    const file = entry.slice(entry.indexOf("\t") + 1);
+    if (file !== "docs/交接-2026-11-22.md" && !/^spikes\/(?:[^/]+\/)*logs\//.test(file)) expected.add(file);
   }
   const dir = await mkdtemp(join(destination ?? tmpdir(), "opendots-source-"));
   const top = "opendots-" + version + "-source";
@@ -56,8 +60,11 @@ export async function checkedSourceArchive(repo: string, commit: string, version
     const problems = checkSourceArchiveList(files.map((f) => top + "/" + f), version);
     if (problems.length) throw new Error(problems.join("\n"));
     for (const file of files) {
-      if (!file.endsWith("/")) problems.push(...sourceContentProblems(file, await readFile(join(source, file), "utf8")));
+      if (file.endsWith("/")) continue;
+      if (!expected.delete(file)) problems.push("源码包存在非预期文件：" + JSON.stringify(file));
+      problems.push(...sourceContentProblems(file, await readFile(join(source, file), "utf8")));
     }
+    for (const missing of expected) problems.push("源码包遗漏受版本管理的文件：" + JSON.stringify(missing));
     if (problems.length) throw new Error(problems.join("\n"));
     if (destination) await rename(archive, join(destination, top + ".tar.gz"));
     return files.length;

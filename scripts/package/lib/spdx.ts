@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 源码文件的 SPDX 头（D-103；公开前检查 LIC-4）和按目录定的许可证（D-39、D-83、D-263）。spdx.test.ts 拿它查受版本管理的全部文件，
-// 也就是源码包（m6-spec 9.3，git archive HEAD）里的文件。
+// 检查范围也包含被 export-ignore 排除的文件。
 //
 // - 要有头的：下面 SOURCE_EXT 这些扩展名的文件。不查数据文件（.json、.jsonl、.ndjson、.md、.txt、.yml 等），
 //   也不查 packages/adapter-codex/gen/ 下 Codex 生成的类型（Apache-2.0，见那里的 LICENSE、README.md）。

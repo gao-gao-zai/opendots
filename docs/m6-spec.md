@@ -752,7 +752,7 @@ D-301 说"不开网页也能收到的通知，等托盘程序订阅同一条事�
 
 打包后的 JS 不管压不压缩都是目标代码，GPLv3 第 1 节说对应源码包括构建脚本，第 6 节要求随目标代码提供对应源码，或者在同一个地方提供同等的获取方式（[GPLv3](https://www.gnu.org/licenses/gpl-3.0.txt)）。现在仓库没有 git remote，还没有公开的发布地点。推荐：
 
-- 构建脚本用 `git archive <commit>` 出 `opendots-<版本>-source.tar.gz`（所有进 git 的文件：源码、`pnpm-lock.yaml`、`scripts/package/`、托盘源码、文档），放进包的 `source/`，同时放在 `release/<版本>/` 和二进制一起发布。几 MB，不在乎这点体积。
+- 构建脚本用 `git archive <commit>` 导出 `opendots-<版本>-source.tar.gz`，保留源码、`pnpm-lock.yaml`、`scripts/package/`、托盘源码和文档。`.gitattributes` 用 `export-ignore` 排除私有交接文档和原始探针日志。构建和 CI 均核对实际归档，出现敏感文件、命中凭据规则或遗漏其他受版本管理的文件时停止。通过后，同一份源码包放进各平台的 `source/` 和发布目录 `release/<版本>/`。
 - `licenses/SOURCE.txt` 写明：版本、commit、源码包在哪、怎么构建（`pnpm install --frozen-lockfile && pnpm package --target win-x64`）、附带的 Node 是官方原版（给出下载地址和哈希）。
   - v0.8 补：Windows 包要的工具链参数写出来：`--toolchain-env`，给一个把 mcs、monodis、wine 放进 PATH 的 sh 文件；安装程序另要 `--wineprefix` 或 `--inno-license`。再指向 `scripts/package/build.ts` 文件头的说明。v1.0：`--toolchain-env` 没有默认位置，不给就要设 `OPENDOTS_TOOLCHAIN_ENV`，样例在 `scripts/package/windows/toolchain-env.example.sh`（3.3）。
   - 还写明：从源码包重新构建时，`build.json` 里的 commit 会和原包不同。
