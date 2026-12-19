@@ -65,6 +65,7 @@ export interface InfoProbeUsage {
 }
 
 export interface HttpAppDeps {
+  privateConsole?: import("../console/gateway.ts").PrivateConsole;
   messaging?: import("../messaging/service.ts").Messaging;
   sink: CommandSink;
   feed: EventFeed;
