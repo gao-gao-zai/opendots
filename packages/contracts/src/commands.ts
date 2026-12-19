@@ -311,6 +311,16 @@ export const CommandBody = z.discriminatedUnion("type", [
     }),
   ),
   cmd(
+    "dot.session.quota",
+    z.object({
+      dotId: S,
+      sessionId: S,
+      brainGeneration: z.number().int().nonnegative(),
+      usedPercent: z.number().nullable(),
+      resetsAt: S.nullable(),
+    }),
+  ),
+  cmd(
     "dot.session.usage",
     z.object({
       dotId: S,

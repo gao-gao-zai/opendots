@@ -698,6 +698,27 @@ describe("进程退出、工具锁定、自带工具（m5-spec 2.9、2.14，B �
     expect(env.rt.status().readOnlyFallback).toBe(false);
   });
 
+  test("只开 Codex Dot 也记账号快照，百分比不代替到限通知", async () => {
+    const env = await setup();
+    env.send("一");
+    await env.settle();
+    await startTurn(env);
+    const s = env.driver.session;
+    const resetsAt = "2026-11-19T06:00:00.000Z";
+    expect(env.host.store.find("agents", {})).toHaveLength(0);
+    s.emit({ type: "account.updated", usedPercent: 42, resetsAt });
+    await env.settle();
+    const account = () => env.host.store.get("accounts", "acc:codex:default");
+    expect(account()).toMatchObject({ limitedUntil: null, lastSnapshot: { usedPercent: 42, resetsAt } });
+    s.emit({ type: "account.updated", usedPercent: 100, resetsAt });
+    await env.settle();
+    expect(env.host.accepted("dot.pause")).toHaveLength(0);
+    s.emit({ type: "limit.reached", resetsAt });
+    await env.settle();
+    expect(env.host.store.get("dots", env.dotId)).toMatchObject({ status: "paused", pauseReason: "account_limit", pausedUntil: resetsAt });
+    expect(account()?.lastSnapshot).toMatchObject({ usedPercent: 100, resetsAt });
+  });
+
   test("额度用完：limit.reached → dot.pause {account_limit, resumesAt}", async () => {
     const env = await setup();
     env.send("一");

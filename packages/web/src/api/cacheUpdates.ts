@@ -311,8 +311,10 @@ export function planCacheOps(event: StoredEvent): CacheOp[] {
       return body.payload.machineId ? [{ op: "invalidate", key: qk.machines() }] : [];
     case "effect.settled":
       return body.payload.effectType.startsWith("machine.") ? [{ op: "invalidate", key: qk.machines() }] : [];
-    // 不在网页上显示的：账号额度、看门狗、定时器、冲突预检。
+    // 同一条目的多个 Dot 共用额度，已打开的花费卡都重新读快照。
     case "account.updated":
+      return [{ op: "invalidate", key: qk.dotCosts() }];
+    // 不在网页上显示的：看门狗、定时器、冲突预检。
     case "watchdog.fired":
     case "timer.skipped":
     case "conflict_check.recorded":

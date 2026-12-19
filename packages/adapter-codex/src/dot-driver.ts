@@ -989,7 +989,8 @@ export class CodexDotSession implements DotBrainSession {
   }
 
   private onRateLimits(p: NotificationParams<"account/rateLimits/updated">): void {
-    const { limit } = translateRateLimits(p);
+    const { account, limit } = translateRateLimits(p);
+    this.emit({ type: "account.updated", usedPercent: account.usedPercent, resetsAt: account.resetsAt });
     if (!limit) {
       this.lastLimitKey = null;
       return;

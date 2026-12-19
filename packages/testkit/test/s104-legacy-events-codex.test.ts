@@ -109,6 +109,7 @@ function downgradeToM3(dataDir: string): void {
       // 里程碑 5 的迁移（009～012）先撤：新表、agent_turns 的新列和索引；requests 去掉 schedule_request，processes 去掉 'dot'。
       for (const t of ["scheduled_tasks", "api_tokens", "api_token_usage", "platform_state"]) db.exec(`DROP TABLE ${t}`);
       for (const t of M14_TABLES) db.exec(`DROP TABLE ${t}`);
+      db.exec("DROP INDEX agent_turns_pending_reported_cost");
       db.exec("DROP INDEX agent_turns_by_dot_started");
       db.exec("DROP INDEX agent_turns_by_work_order");
       for (const c of ["dot_id", "work_order_id", "cost_usd", "cost_source"]) db.exec(`ALTER TABLE agent_turns DROP COLUMN ${c}`);
@@ -234,7 +235,7 @@ test("场景 104：里程碑 3 的老事件重放成 rt:codex、Codex 的能力�
 
   // 迁移 007～018 跑过、读模型按事件重建了（投影版本是现在的）。
   const raw = sc.app.db;
-  expect(raw.all<{ version: number }>("SELECT version FROM schema_migrations ORDER BY version").map((r) => Number(r.version))).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18]);
+  expect(raw.all<{ version: number }>("SELECT version FROM schema_migrations ORDER BY version").map((r) => Number(r.version))).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]);
   expect(projectionMeta(raw)?.schemaVersion).toBe(PROJECTION_SCHEMA_VERSION);
 
   // ---- 老 Agent 投影成 rt:codex、Codex 的能力常量 ----

@@ -999,9 +999,7 @@ export async function runM5CodexDot(cfg: CodexDotConfig): Promise<CodexDotResult
       const dotAt = dotRate?.at ?? null;
       const snapAt = (acc?.lastSnapshot as { at?: string } | null | undefined)?.at ?? null;
       check(9, "Dot 自己收到的额度推送也更新了额度快照（不只 Agent 的）", !dotAt || (snapAt !== null && snapAt >= dotAt.slice(0, 19)), {
-        soft: true,
         observed: { dotLastRateLimitsAt: dotAt, snapshotAt: snapAt, snapshotAfterAgent: obs.accountAfterAgent ?? null },
-        detail: "Codex 的 Dot 驱动只从 account/rateLimits/updated 推 limit.reached，不推账号快照；GET /dots/:id/costs 的 quota 只来自 Codex Agent 的推送",
       });
       if (!dry) review.push({ item: 9, what: "额度百分比和重置时间（和 ChatGPT 网页上的对一下）", text: serialize(obs.spend) });
       return `花费来源 ${brain.costSource ?? "?"}，额度 ${pct ?? "?"}%（重置 ${quota?.resetsAt ?? "?"}）`;
