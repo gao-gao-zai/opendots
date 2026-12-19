@@ -140,6 +140,15 @@ it.each(["telegram", "qq"])("private %s through real authenticated HTTP, vault, 
     expect(app.store.get("workOrders", id)?.managed?.paused).toBe(true);
     await send(button("保存修订"));
     expect(app.store.get("workOrders", id)?.description).toBe("只读核对");
+    const extra = await app.run("user", { type: "goal.create", payload: { title: "分页",
+      items: Array.from({ length: 5 }, (_, i) => ({ title: "旧记录" + i, description: "测试", dotId: original,
+        scope: { kind: "materials" as const }, criteria: ["检查"] })) } });
+    expect(extra.status).toBe("accepted");
+    await send("/tasks 旧记录");
+    const page = button("下一页");
+    const stale = app.store.find("workOrders", { title: "旧记录0" })[0]!;
+    await app.run("user", { type: "work_order.control", payload: { workOrderId: stale.id, revision: 1, action: "pause" } });
+    expect((await send(page)).card.title).toContain("失效");
     if (platform === "telegram") {
       const passphrase = "offline verification for private challenge";
       await app.vault.enablePassphrase(passphrase);

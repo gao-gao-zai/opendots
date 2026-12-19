@@ -256,6 +256,8 @@ export interface EffectWhere {
 }
 
 export interface StateView {
+  /** Ephemeral origin grants are unavailable in replay and after a restart. */
+  permitCurrent?(commandId: string, dotId: string): boolean;
   get<C extends Collection>(c: C, id: string): Entities[C] | null;
   find<C extends Collection>(c: C, where: Where<Entities[C]>, opts?: FindOptions<Entities[C]>): Entities[C][];
   /** 符合条件的有几条（和 find 同样的条件）。只要个数时用它：SQLite 用 COUNT，不读出、不解析整行。 */

@@ -88,7 +88,7 @@ export class Conversation {
   private async execute(ctx: Context, body: CommandBody, valid: () => boolean) {
     if (!this.current() || !valid()) return this.say(ctx, expired);
     const result = await this.deps.bus.submitGuarded({ actor: "user", issuedAt: this.deps.clock.now(),
-      commandId: "cmd:bot:" + ctx.key, body }, () => this.current() && valid());
+      commandId: "cmd:bot:" + this.audience(ctx.e.thread) + ":" + ctx.key, body }, () => this.current() && valid());
     if (!this.current()) return;
     if (result.status === "rejected") {
       this.say(ctx, "操作未生效", [result.code === "forbidden" ? expired : "目标状态或策略不允许，请在主控检查。"]);
@@ -133,10 +133,11 @@ export class Conversation {
     }
     await this.execute(ctx, v.body, () => Date.now() < v.expires && session() && v.valid());
   }
-  private list(ctx: Context, title: string, items: Action[], page = 0) {
+  private list(ctx: Context, title: string, items: Action[], page = 0, valid: () => boolean = this.current) {
+    if (!valid()) return this.say(ctx, expired);
     const actions = items.slice(page, page + 4);
-    if (items.length > page + 4) actions.push({ label: "下一页", run: c => this.list(c, title, items, page + 4) });
-    this.say(ctx, title, actions.length ? ["按钮或 /do 引用三分钟内有效。"] : ["没有可用项。"], actions);
+    if (items.length > page + 4) actions.push({ label: "下一页", run: c => this.list(c, title, items, page + 4, valid) });
+    this.say(ctx, title, actions.length ? ["按钮或 /do 引用三分钟内有效。"] : ["没有可用项。"], actions, valid);
   }
   private choose(ctx: Context, mode: string, query: string) {
     const dots = this.binding.allow.map(id => this.dot(id)).filter((d): d is Dot => !!d);
@@ -319,7 +320,7 @@ export class Conversation {
         } });
       }
     }
-    this.list(ctx, "选择本次执行器 · " + code(w.id), actions);
+    this.list(ctx, "选择本次执行器 · " + code(w.id), actions, 0, this.guard(w));
   }
   private async control(ctx: Context, w: WorkOrder, op: string, text: string): Promise<void> {
     const valid = this.guard(w);
@@ -347,6 +348,18 @@ export class Conversation {
       "验收 · " + criteria.join("；"), "修订会清空本版验收结论。完成后请单独恢复。"], [{
       label: "保存修订", run: c => this.execute(c, { type: "work_order.control", payload: { ...address, action: "revise", description, criteria } }, valid),
     }], valid, w);
+  }
+  private mayReadRequest(r: Request) {
+    if (!r.dotId || !this.dot(r.dotId) || r.status !== "pending") return false;
+    const agent = r.agentId && this.deps.store.get("agents", r.agentId);
+    if (r.agentId && (!agent || agent.dotId !== r.dotId)) return false;
+    const data = r.data as { workOrderId?: unknown } | null;
+    const ids = [agent && agent.workOrderId, data?.workOrderId];
+    return ids.every(id => {
+      if (typeof id !== "string") return true;
+      const order = this.deps.store.get("workOrders", id);
+      return !!order && order.dotId === r.dotId && (!order.managed || this.readable(order));
+    });
   }
   private request(ctx: Context, r: Request) {
     if (!r.dotId || !this.dot(r.dotId)) return this.say(ctx, expired);
@@ -398,8 +411,9 @@ export class Conversation {
       ...Object.entries(BOT_MENU).map(([k, v]) => "/" + k + " · " + v), "请勿发送密钥或口令。"]);
     if (["use", "default", "dots"].includes(cmd)) return this.choose(ctx, cmd, arg);
     if (cmd === "inbox") {
-      const items = this.deps.store.find("requests", { status: "pending" }).filter(r => r.dotId && this.dot(r.dotId));
-      return this.list(ctx, "待本人处理", items.map(r => ({ label: code(r.id) + " · " + r.title, run: c => this.request(c, r) })));
+      const items = this.deps.store.find("requests", { status: "pending" }).filter(r => this.mayReadRequest(r));
+      return this.list(ctx, "待本人处理", items.map(r => ({ label: code(r.id) + " · " + r.title, run: c => this.request(c, r) })),
+        0, () => items.every(r => this.mayReadRequest(r) && hash(this.deps.store.get("requests", r.id)) === hash(r)));
     }
     const quoted = e.replyTo && this.deps.db.get<{ target: string | null; revision: number }>(
       "SELECT target,revision FROM bot_receipts WHERE epoch=? AND thread=? AND (message=? OR ref=?) ORDER BY at DESC LIMIT 1",
@@ -418,9 +432,13 @@ export class Conversation {
     const orders = this.deps.store.find("workOrders", {}, { orderBy: "updatedAt", desc: true })
       .filter(w => this.readable(w));
     const matches = orders.filter(w => id ? w.id === id || code(w.id) === id.toUpperCase() : quoted && w.id === quoted.target);
-    if (matches.length !== 1 || cmd === "tasks") return this.list(ctx, "选择任务，查看后再操作", orders
-      .filter(w => cmd !== "tasks" || !arg || w.title.includes(arg) || code(w.id).includes(arg))
-      .map(w => ({ label: code(w.id) + " · " + w.title, run: c => this.status(c, w) })));
+    if (matches.length !== 1 || cmd === "tasks") {
+      const visible = orders.filter(w => !w.managed?.supersededBy &&
+        (cmd !== "tasks" || !arg || w.title.includes(arg) || code(w.id).includes(arg)));
+      const guards = visible.map(w => this.guard(w));
+      return this.list(ctx, "选择任务，查看后再操作", visible
+        .map(w => ({ label: code(w.id) + " · " + w.title, run: c => this.status(c, w) })), 0, () => guards.every(check => check()));
+    }
     const w = matches[0]!;
     if (quoted && (quoted.target !== w.id || quoted.revision !== w.managed!.revision))
       return this.say(ctx, "引用或版本不一致，请重新查询 /status " + code(w.id));

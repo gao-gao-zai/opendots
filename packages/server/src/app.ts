@@ -1456,6 +1456,10 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
   };
 
   const privateConsole = new PrivateConsole({ db, vault, store, clock, bus, redact: redactText, open: () => gate.gate() === "open" });
+  store.permitCurrent = (commandId, dotId) => {
+    const bot = /^cmd:bot:(bot:[a-f0-9]{64}):[a-f0-9]{64}$/.exec(commandId);
+    return bot ? messaging.isBotAudienceCurrent(dotId, bot[1]!) : privateConsole.permitCurrent(commandId, dotId);
+  };
   const messaging = createMessaging({ db, vault, store, clock, bus, redact: redactText, open: () => gate.gate() === "open" });
   const startHttp = async (requestedPort: number): Promise<void> => {
     const port = requestedPort === 0 ? await freePort() : requestedPort;

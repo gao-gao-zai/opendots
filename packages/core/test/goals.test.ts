@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { expect, it } from "vitest";
 import { CommandBody, goalReport, goalSummary } from "@opendots/contracts";
-import { boot, endTurn, report, setup, MODEL } from "./regress/helpers.ts";
+import { boot, endTurn, report, setup, spawn, MODEL } from "./regress/helpers.ts";
 import { setupA } from "./m2-a-helpers.ts";
 import { managedAgentProblem } from "../src/index.ts";
 
@@ -69,6 +69,30 @@ it("invalidates a launch on pause and rejects stale controls", () => {
   expect(managedAgentProblem(s.state, agent, agent.createdAt)).toBeTruthy();
   expect(s.try("user", control(id, 1, "resume"))).toMatchObject({ ok: false });
   expect(s.try("user", review(id, 2))).toMatchObject({ ok: false });
+});
+
+it.each(["bot", "console"])("requires the originating %s permit at dequeue and launch", origin => {
+  const { s, dotId, rootWs, project, open } = fixture();
+  const id = open(project)[0]!;
+  const key = "cmd:" + origin + ":controller:request";
+  let granted = true;
+  Object.assign(s.state, { permitCurrent: (source: string, dot: string) => granted && source === key && dot === dotId });
+  s.run("user", { type: "settings.update", payload: { patch: { maxConcurrentAgents: 1 } } });
+  const blocker = spawn(s, dotId, rootWs, { preset: "read_only" });
+  boot(s, blocker.agentId);
+  s.run("user", dispatch(id), key);
+  const agentId = s.get("workOrders", id).managed!.agentId!;
+  const agent = s.get("agents", agentId);
+  expect(agent.status).toBe("queued");
+  expect(managedAgentProblem(s.state, agent, agent.createdAt)).toBeNull();
+  granted = false;
+  report(s, blocker.agentId);
+  endTurn(s, blocker.agentId);
+  expect(managedAgentProblem(s.state, agent, agent.createdAt)).toContain("撤销");
+  expect(s.get("agents", agentId).status).toBe("queued");
+  expect(s.pending("agent.start").some(e => "agentId" in e.body.payload && e.body.payload.agentId === agentId)).toBe(false);
+  s.run("user", control(id, 1, "pause"));
+  expect(s.get("workOrders", id).managed!.paused).toBe(true);
 });
 it("preserves failed evidence on revision and never replays a prior verdict", () => {
   const { s, item, open } = fixture();

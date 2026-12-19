@@ -50,6 +50,7 @@ const Criterion = z.object({
 export const ManagedOrder = z.object({
   goalId: id, goalTitle: title, revision, scope: GoalScope, members: z.array(id).optional(),
   replaces: id.optional(), supersededBy: id.optional(),
+  originPermits: z.array(z.string().max(512)).max(2).optional(),
   dependsOn: z.array(id), paused: z.boolean(), criteria: z.array(Criterion),
   agentId: id.optional(),
   runtimeHash: z.string().optional(),

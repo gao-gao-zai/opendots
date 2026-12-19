@@ -51,6 +51,7 @@ export function managedAgentProblem(d: StateView, a: Agent, now: string): string
   const wo = a.workOrderId ? d.get("workOrders", a.workOrderId) : null;
   const m = wo?.managed;
   if (!wo || !m) return null;
+  if (m.originPermits?.some(key => !d.permitCurrent?.(key, wo.dotId))) return "远程操作授权已过期或撤销，请在主控核对后修订";
   const dot = d.get("dots", wo.dotId);
   if (wo.status !== "working" || m.paused || a.id !== m.agentId || !dot || dot.id !== a.dotId ||
       dot.status === "paused" || PRESET_RANK[a.preset] > PRESET_RANK[dot.permissionCeiling] ||
@@ -101,6 +102,12 @@ export function guardManagedCommand(d: Draft, cmd: Command): void {
       order.managed.agentId !== agentId || order.managed.paused || order.status !== "working")) reject("forbidden", "原执行授权已失效");
   if (cmd.actor !== "user" || d.viaClient || !["agent.stop", "agent.interrupt", "agent.archive", "request.respond"].includes(type))
     reject("forbidden", "受管 Agent 只接受当前任务范围内的操作");
+  if (type === "request.respond" && cmd.commandId.startsWith("cmd:bot:") && payload.optionId === "approve" &&
+      d.get("requests", payload.requestId)?.kind === "spawn_approval") {
+    const originPermits = [...(order.managed.originPermits ?? []), cmd.commandId];
+    if (originPermits.length > 2 || !d.permitCurrent(cmd.commandId, order.dotId)) reject("forbidden", "审批端已失效");
+    d.update("workOrders", order.id, { managed: { ...order.managed, originPermits } });
+  }
 }
 
 function criteriaFor(titles: string[], revision: number): ManagedOrder["criteria"] {
@@ -291,6 +298,7 @@ export const goalHandlers: H = {
       delete next.agentId;
       delete next.runtimeHash;
       delete next.executionSessionId;
+      delete next.originPermits;
     } else {
       const paused = p.action === "pause";
       if (m.paused === paused) reject("conflict", "任务状态已改变");
@@ -329,6 +337,8 @@ export const goalHandlers: H = {
       reject("forbidden", "执行器实际权限、网络或身份与本次授权不符");
     const rt = workflowRuntime(d, a.runtimeId, d.now);
     const runtimeHash = runtimeConfigurationHash(rt, d);
-    d.update("workOrders", wo.id, { managed: { ...m, agentId: a.id, runtimeHash, executionSessionId }, updatedAt: d.now });
+    const originPermits = /^cmd:(bot|console):/.test(cmd.commandId) ? [cmd.commandId] : undefined;
+    if (originPermits && !d.permitCurrent(cmd.commandId, wo.dotId)) reject("forbidden", "远程操作端授权已失效");
+    d.update("workOrders", wo.id, { managed: { ...m, agentId: a.id, runtimeHash, executionSessionId, originPermits }, updatedAt: d.now });
   },
 };

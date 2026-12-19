@@ -185,6 +185,9 @@ export class Draft implements StateView {
     return s;
   }
 
+  permitCurrent(commandId: string, dotId: string): boolean {
+    return this.base.permitCurrent?.(commandId, dotId) === true;
+  }
   settings(): Settings {
     return this.settingsOverride ?? this.base.settings();
   }

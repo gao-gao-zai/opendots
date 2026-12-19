@@ -57,6 +57,7 @@ export function rowToEffect(r: Row): EffectRecord {
 }
 
 export class SqliteStore implements ReadStore {
+  permitCurrent?: (commandId: string, dotId: string) => boolean;
   readonly db: Db;
   private settingsCache: { raw: string; value: Settings } | null = null;
 
