@@ -87,7 +87,7 @@ export class RuntimeDriverRegistry implements DriverRegistry {
 function sameConfig(a: AgentRuntime, b: AgentRuntime): boolean {
   return (
     a.kind === b.kind &&
-    JSON.stringify([a.launch, a.modelApi, a.claude, a.defaultModel, a.machineId ?? null, a.remote ?? null]) ===
-      JSON.stringify([b.launch, b.modelApi, b.claude, b.defaultModel, b.machineId ?? null, b.remote ?? null])
+    JSON.stringify([a.launch, a.modelApi, a.claude, a.antigravity ?? null, a.defaultModel, a.machineId ?? null, a.remote ?? null]) ===
+      JSON.stringify([b.launch, b.modelApi, b.claude, b.antigravity ?? null, b.defaultModel, b.machineId ?? null, b.remote ?? null])
   );
 }

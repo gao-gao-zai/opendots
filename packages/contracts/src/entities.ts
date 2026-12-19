@@ -1012,6 +1012,25 @@ export const RuntimeClaude = z.object({
 });
 export type RuntimeClaude = z.infer<typeof RuntimeClaude>;
 
+/** Antigravity 系统沙箱自检结果（Windows 上 `--sandbox` 可能返回 0xC0000142）。 */
+export const RuntimeSandboxStatus = z.object({
+  mode: z.enum(["os", "none"]),
+  available: z.boolean(),
+  lastTestedAt: Iso.nullable().default(null),
+  exitCode: z.number().int().nullable().default(null),
+  message: z.string().nullable().default(null),
+});
+export type RuntimeSandboxStatus = z.infer<typeof RuntimeSandboxStatus>;
+
+/** Antigravity (`agy acp`) 条目的设置。 */
+export const RuntimeAntigravity = z.object({
+  auth: E.AntigravityAuth.default("oauth"),
+  executable: absPath().nullable().default(null),
+  configDir: absPath().nullable().default(null),
+  sandbox: z.boolean().default(true),
+});
+export type RuntimeAntigravity = z.infer<typeof RuntimeAntigravity>;
+
 /**
  * dotToolCheck 没通过的种类（A 块收尾，网页审查 F-04）：结论和下一步按它写。
  * - extra_tools：核对跑完了，请求里多出了自带工具，也就是"自带工具关不干净"。D-308 的退路只放行这一种。
@@ -1103,6 +1122,8 @@ export const RuntimeStatus = z.object({
   probedAt: Iso.nullable().default(null),
   /** Codex 条目的 Dot 工具核对（m5-spec 3.3）。没核对过、别的种类没有。 */
   dotToolCheck: DotToolCheck.nullable().optional(),
+  /** Antigravity 条目的系统沙箱自检结果。 */
+  antigravitySandbox: RuntimeSandboxStatus.nullable().optional(),
 });
 export type RuntimeStatus = z.infer<typeof RuntimeStatus>;
 
@@ -1137,6 +1158,7 @@ export const AgentRuntime = z.object({
   launch: RuntimeLaunch.nullable().default(null),
   modelApi: RuntimeModelApi.nullable().default(null),
   claude: RuntimeClaude.nullable().default(null),
+  antigravity: RuntimeAntigravity.nullable().default(null),
   status: RuntimeStatus,
   createdAt: Iso,
   updatedAt: Iso,

@@ -51,7 +51,9 @@ export function secretReferences(d: Draft, names: readonly string[]): string[] {
 export function runtimeSecretNames(rt: AgentRuntime): string[] {
   const out: string[] = [];
   const api = rt.modelApi?.secretName;
-  if (api && !(rt.kind === "claude" && rt.claude?.auth === "subscription")) out.push(api);
+  if (api && !(rt.kind === "claude" && rt.claude?.auth === "subscription") && !(rt.kind === "antigravity" && rt.antigravity?.auth === "oauth")) {
+    out.push(api);
+  }
   for (const n of Object.values(rt.launch?.secretEnv ?? {})) if (n && !out.includes(n)) out.push(n);
   return out;
 }

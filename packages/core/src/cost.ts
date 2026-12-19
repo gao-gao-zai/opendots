@@ -193,6 +193,7 @@ export function agentMetered(view: Pick<StateView, "get" | "find">, a: Pick<Agen
   const rt = runtimeFor(view, a.runtimeId, nowIso);
   if (!rt) return false;
   if (rt.kind === "claude") return rt.claude?.auth === "api_key";
+  if (rt.kind === "antigravity") return rt.antigravity?.auth === "api_key";
   if (rt.kind === "acp") return rt.modelApi !== null;
   return false;
 }

@@ -17,6 +17,7 @@ import {
   ModelRef,
   Report,
   PlanStep,
+  RuntimeAntigravity,
   RuntimeClaude,
   RuntimeLaunch,
   RuntimeModelApi,
@@ -824,13 +825,14 @@ export const CommandBody = z.discriminatedUnion("type", [
   cmd(
     "runtime.create",
     z.object({
-      kind: z.enum(["claude", "acp"]),
+      kind: z.enum(["claude", "acp", "antigravity"]),
       source: z.enum(["registry", "local"]),
       name: S,
       defaultModel: S.nullable().default(null),
       launch: RuntimeLaunch.nullable().default(null),
       modelApi: RuntimeModelApi.nullable().default(null),
       claude: RuntimeClaude.nullable().default(null),
+      antigravity: RuntimeAntigravity.nullable().default(null),
       /** 里程碑 5（m5-spec 6.1）：可选的单价，填了就优先用它（代理按它算 proxy_estimate，priceRef 是条目编号）。 */
       price: ModelPrice.nullable().optional(),
     }),
@@ -849,6 +851,7 @@ export const CommandBody = z.discriminatedUnion("type", [
       launch: RuntimeLaunch.nullable().optional(),
       modelApi: RuntimeModelApi.nullable().optional(),
       claude: RuntimeClaude.nullable().optional(),
+      antigravity: RuntimeAntigravity.nullable().optional(),
       /** 里程碑 5（m5-spec 6.1）：单价，null 清掉（回到按目录查）。改单价不重新检测。 */
       price: ModelPrice.nullable().optional(),
       /**

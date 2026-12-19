@@ -4,7 +4,7 @@
 import { z } from "zod";
 import * as E from "./enums.ts";
 import type { AgentCapabilities } from "./capabilities.ts";
-import { FileChange, ItemTool, type AgentRuntime } from "./entities.ts";
+import { FileChange, ItemTool, type AgentRuntime, type RuntimeSandboxStatus } from "./entities.ts";
 
 // ---------- 统一事件（4.3） ----------
 
@@ -151,6 +151,8 @@ export interface DriverProbe {
   supportedLevels?: E.AgentPreset[];
   /** 能力（ACP 的由 initialize 推出，m4-spec 6.1）；不给用驱动的 capabilities。 */
   capabilities?: AgentCapabilities;
+  /** Antigravity 条目的沙箱自检结果。 */
+  antigravitySandbox?: RuntimeSandboxStatus | null;
 }
 
 export interface OpenSessionInput {
@@ -241,6 +243,7 @@ export interface DriverFactories {
   codex?: (processes: ProcessManager) => AgentDriver;
   claude?: (processes: ProcessManager, runtime: AgentRuntime) => AgentDriver;
   acp?: (processes: ProcessManager, runtime: AgentRuntime) => AgentDriver;
+  antigravity?: (processes: ProcessManager, runtime: AgentRuntime) => AgentDriver;
 }
 
 // ---------- 进程管理器（4.5） ----------

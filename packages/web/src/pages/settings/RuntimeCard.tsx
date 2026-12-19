@@ -9,7 +9,7 @@
 import { Fragment, useEffect, useId, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { PRESET_LABEL, isDeepseekHarness } from "@opendots/contracts";
-import type { AgentRuntime, ClaudeAuth, RuntimeClaude, RuntimeModelApi, Settings, SystemInfo, SystemStatus, WindowsSandboxMode } from "@opendots/contracts";
+import type { AgentRuntime, AntigravityAuth, ClaudeAuth, RuntimeAntigravity, RuntimeClaude, RuntimeModelApi, Settings, SystemInfo, SystemStatus, WindowsSandboxMode } from "@opendots/contracts";
 import { commands, useCommand } from "../../api/commands.ts";
 import type { InputOf } from "../../api/commands.ts";
 import { qk } from "../../api/keys.ts";
@@ -486,6 +486,8 @@ function ModelApiRows({ rt, api, env, probe }: { rt: AgentRuntime; api: RuntimeM
 
 const NO_CLAUDE: RuntimeClaude = { auth: "api_key", configDir: null, executable: null };
 const ANTHROPIC_API: RuntimeModelApi = { upstreamUrl: "https://api.anthropic.com", secretName: null, useProxy: true };
+const NO_ANTIGRAVITY: RuntimeAntigravity = { auth: "oauth", executable: null, configDir: null, sandbox: true };
+const GEMINI_API: RuntimeModelApi = { upstreamUrl: "https://generativelanguage.googleapis.com", secretName: null, useProxy: true };
 
 /** 订阅登录：在你自己的终端里跑的命令；条目上还没记配置目录的，给一个"用这个配置目录"。 */
 function LoginRow({ rt, env, probe }: { rt: AgentRuntime; env: RuntimeCardEnv; probe: ProbeMark }) {
@@ -578,6 +580,82 @@ function ClaudeConfig({ rt, env, probe }: { rt: AgentRuntime; env: RuntimeCardEn
         mono
         toBody={(v) => ({ claude: { ...claude, executable: v || null } })}
       />
+    </>
+  );
+}
+
+function AntigravityConfig({ rt, env, probe }: { rt: AgentRuntime; env: RuntimeCardEnv; probe: ProbeMark }) {
+  const auth = useRuntimeUpdate(rt, probe);
+  const ag = rt.antigravity ?? NO_ANTIGRAVITY;
+  const api = rt.modelApi;
+  const sb = rt.status.antigravitySandbox;
+  return (
+    <>
+      <FieldRow label={withSaved(rtText.auth, auth.saved)} error={auth.error ? errorMessage(auth.error) : undefined}>
+        <Segmented<AntigravityAuth>
+          label={rtText.auth}
+          value={ag.auth}
+          onChange={(v) => {
+            if (v === ag.auth) return;
+            auth.reset();
+            auth.send({ antigravity: { ...ag, auth: v } });
+          }}
+          options={[
+            { value: "oauth", label: "本机 OAuth / Keyring", disabled: auth.isPending },
+            { value: "api_key", label: rtText.authApiKey, disabled: auth.isPending },
+          ]}
+        />
+      </FieldRow>
+      {ag.auth === "api_key" ? (
+        <>
+          <SecretRow rt={rt} probe={probe} env={env} value={api?.secretName ?? null} toBody={(secretName) => ({ modelApi: { ...(api ?? GEMINI_API), secretName } })} />
+          <ProxyRow rt={rt} api={api ?? GEMINI_API} probe={probe} />
+          {api && (
+            <RtTextRow
+              rt={rt}
+              probe={probe}
+              label={rtText.upstream}
+              hint={rtText.upstreamHint}
+              value={api.upstreamUrl}
+              mono
+              validate={(v) => (v ? null : rtText.needUpstream)}
+              toBody={(upstreamUrl) => ({ modelApi: { ...api, upstreamUrl } })}
+            />
+          )}
+        </>
+      ) : (
+        <NoteRow>通过隔离 HOME + Windows/本机 OAuth 凭据登录，工作流权限和目录隔离由 OpenDots `policy.ts` 严格拦截。</NoteRow>
+      )}
+      <RtTextRow
+        rt={rt}
+        probe={probe}
+        label="CLI 路径（agy）"
+        hint="留空时自动在默认安装目录与 PATH 中查找"
+        value={ag.executable ?? ""}
+        mono
+        toBody={(v) => ({ antigravity: { ...ag, executable: v.trim() || null } })}
+      />
+      <RtTextRow
+        rt={rt}
+        probe={probe}
+        label="配置目录（.gemini）"
+        hint="留空时按每个 Agent 隔离临时目录；指定时也会纳入拒绝读取清单"
+        value={ag.configDir ?? ""}
+        mono
+        toBody={(v) => ({ antigravity: { ...ag, configDir: v.trim() || null } })}
+      />
+      <FieldRow label="系统沙箱（--sandbox）" hint="检测时自动跑一次离线命令自检；若 Windows 返回 0xC0000142 则自动降级并要求每条命令人工审批">
+        <Switch
+          checked={ag.sandbox}
+          label="启用 Antigravity --sandbox"
+          disabled={auth.isPending}
+          onChange={(on) => {
+            auth.reset();
+            auth.send({ antigravity: { ...ag, sandbox: on } });
+          }}
+        />
+      </FieldRow>
+      {sb && <NoteRow>{sb.available ? `沙箱自检通过（mode=${sb.mode}）` : sb.message ?? "当前环境无可用 --sandbox，已降级为逐条审批"}</NoteRow>}
     </>
   );
 }
@@ -1009,6 +1087,7 @@ function ConfigRows({ rt, env, probe }: { rt: AgentRuntime; env: RuntimeCardEnv;
   if (isRemoteRuntime(rt)) return <RemoteConfig rt={rt} probe={probe} />;
   if (rt.kind === "codex") return <CodexConfig env={env} />;
   if (rt.kind === "claude") return <ClaudeConfig rt={rt} env={env} probe={probe} />;
+  if (rt.kind === "antigravity") return <AntigravityConfig rt={rt} env={env} probe={probe} />;
   if (isDeepseekHarness(rt)) return <DshConfig rt={rt} env={env} probe={probe} />;
   return <AcpConfig rt={rt} env={env} probe={probe} />;
 }

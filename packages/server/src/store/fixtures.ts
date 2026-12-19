@@ -531,6 +531,7 @@ export const fx = {
       launch: { command: "/usr/bin/agent", args: ["--acp"], env: {}, secretEnv: {}, registryId: null, registryVersion: null, levels: { read_only: { modeId: "plan" } } },
       modelApi: null,
       claude: null,
+      antigravity: null,
       status: { state: "unknown" },
       createdAt: T,
       updatedAt: T,

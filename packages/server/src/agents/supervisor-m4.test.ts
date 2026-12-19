@@ -131,7 +131,7 @@ function setup(rt: AgentRuntime, agentOver: Partial<Agent> = {}, opts: { secrets
   const opened: OpenSessionInput[] = [];
   const sessions: FakeSession[] = [];
   const built: string[] = [];
-  const makeDriver = (kind: "codex" | "claude" | "acp"): AgentDriver => ({
+  const makeDriver = (kind: AgentDriver["kind"]): AgentDriver => ({
     kind,
     capabilities: codexCapabilities(),
     async probe() {

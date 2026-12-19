@@ -29,7 +29,14 @@ function validatePlan(d: Draft, w: Workflow): void {
   if (w.plan.limits.budgetUsd !== null) {
     for (const rt of [design, implementation]) {
       const previous = d.find("agents", { runtimeId: rt.id }).flatMap((a) => d.find("agentTurns", { agentId: a.id })).find((t) => t.spend !== null)?.spend;
-      const api = rt.kind === "claude" ? rt.claude?.auth === "api_key" : rt.kind === "acp" ? rt.modelApi !== null : previous && !["unmetered", "unknown_auth"].includes(previous.source);
+      const api =
+        rt.kind === "claude"
+          ? rt.claude?.auth === "api_key"
+          : rt.kind === "antigravity"
+            ? rt.antigravity?.auth === "api_key"
+            : rt.kind === "acp"
+              ? rt.modelApi !== null
+              : previous && !["unmetered", "unknown_auth"].includes(previous.source);
       if (!api || !rt.price) reject("invalid_state", "订阅、未知计费或未配置实际单价时不能承诺美元上限；请留空预算并使用阶段/次数限制");
     }
   }

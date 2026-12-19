@@ -92,7 +92,7 @@ export function registerScheduleRoutes(app: Hono, deps: HttpAppDeps): void {
       if (dot.model) choice = priceForModelRef(dot.model, store.settings().providers.find((x) => x.provider === dot.model!.provider)?.price ?? null, cat);
     } else {
       const rt = store.get("agentRuntimes", dot.brain.runtimeId);
-      const subscription = rt?.kind === "claude" ? rt.claude?.auth === "subscription" : false;
+      const subscription = rt?.kind === "claude" ? rt.claude?.auth === "subscription" : rt?.kind === "antigravity" ? rt.antigravity?.auth === "oauth" : false;
       if (subscription) return { perRunUsd: null, per30DaysUsd: null, contextTokens, priceRef: null, note: "粗估：这个 Dot 走订阅额度，不按美元计" };
       choice = choosePrice(rt, dot.brain.model ?? rt?.defaultModel ?? null, cat);
     }

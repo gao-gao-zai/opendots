@@ -2,11 +2,13 @@
 // 外部智能体条目的读法（m4-spec 2.2、2.3、6.1）：内置条目的样子、按编号或名字取条目、派活时抄到 Agent 上的能力和状态目录名。
 // 处理函数（runtime.ts 的命令、agent.ts 的派活、helpers.ts 的账号）共用，不 import 任何处理函数，免得循环引用。
 import {
+  ANTIGRAVITY_RUNTIME_ID,
   BUILTIN_RUNTIME_IDS,
   CLAUDE_RUNTIME_ID,
   CODEX_RUNTIME_ID,
   DEEPSEEK_HARNESS_RUNTIME_ID,
   accountIdFor,
+  antigravityCapabilities,
   codexCapabilities,
   remoteRuntimeId,
   remoteRuntimeName,
@@ -40,7 +42,19 @@ export function unknownStatus(rt: Pick<AgentRuntime, "id" | "kind" | "launch">):
  * Codex 的配置仍在 settings.codex，条目只记启用开关、名字和检测结果（2.2）。
  */
 export function builtinRuntime(id: string, now: string): AgentRuntime | null {
-  const base = { source: "builtin" as const, accountId: accountIdFor(id), defaultModel: null, launch: null, modelApi: null, claude: null, machineId: null, remote: null, createdAt: now, updatedAt: now };
+  const base = {
+    source: "builtin" as const,
+    accountId: accountIdFor(id),
+    defaultModel: null,
+    launch: null,
+    modelApi: null,
+    claude: null,
+    antigravity: null,
+    machineId: null,
+    remote: null,
+    createdAt: now,
+    updatedAt: now,
+  };
   let rt: Omit<AgentRuntime, "status">;
   switch (id) {
     case CODEX_RUNTIME_ID:
@@ -68,6 +82,16 @@ export function builtinRuntime(id: string, now: string): AgentRuntime | null {
         modelApi: { upstreamUrl: "https://api.deepseek.com/anthropic", secretName: null, useProxy: true, extraPaths: ["/v1/files"] },
       };
       break;
+    case ANTIGRAVITY_RUNTIME_ID:
+      rt = {
+        ...base,
+        id,
+        kind: "antigravity",
+        name: "antigravity",
+        enabled: false,
+        antigravity: { auth: "oauth", executable: null, configDir: null, sandbox: true },
+      };
+      break;
     default:
       return null;
   }
@@ -92,6 +116,7 @@ export function remoteRuntimeRecord(kind: RemoteRuntimeKind, machine: { id: stri
     launch: null,
     modelApi: null,
     claude: null,
+    antigravity: null,
     machineId: machine.id,
     // "读服务器上的用户设置"默认关（m7-spec 8.2）：开了以后 settings.json 里的 permissions.allow、PreToolUse hook 先于 OpenDots 的
     // 档位和拒绝读取放行，X10 核实盖得住之前不默认开（A2 复核第 3 条）
@@ -136,6 +161,7 @@ export function allRuntimes(view: Pick<StateView, "find">, now: string): AgentRu
 export function fallbackCapabilities(kind: AgentRuntime["kind"]): AgentCapabilities {
   const c = codexCapabilities();
   if (kind === "codex") return c;
+  if (kind === "antigravity") return antigravityCapabilities();
   if (kind === "claude") {
     return {
       ...c,
@@ -168,7 +194,7 @@ export function stateDirName(agentId: string): string {
  * （按 Agent 分开的配置目录），订阅登录时用条目的配置目录，不要。Codex 不要。
  */
 export function needsStateDir(rt: Pick<AgentRuntime, "kind" | "claude">): boolean {
-  if (rt.kind === "acp") return true;
+  if (rt.kind === "acp" || rt.kind === "antigravity") return true;
   if (rt.kind === "claude") return rt.claude?.auth !== "subscription";
   return false;
 }

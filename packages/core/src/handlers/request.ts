@@ -40,6 +40,9 @@ function safeRestrictedPermission(d: Draft, a: Agent, r: Request, optionId: stri
   if (item?.type === "command" || item?.type === "file_change") return false;
   if (raw.toolName === reportTool) return true;
   if (item?.tool?.server === a.reportServerName && item.tool.name === "submit_report") return true;
+  if (r.nativeMethod === "antigravity/tool_approval") {
+    return once;
+  }
   if (r.nativeMethod === "session/request_permission") {
     const call = record(raw.toolCall);
     return ["read", "search", "think"].includes(typeof call?.kind === "string" ? call.kind : "");

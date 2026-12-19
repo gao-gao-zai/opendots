@@ -100,6 +100,7 @@ function runtime(over: Partial<AgentRuntime> = {}): AgentRuntime {
     launch: { command: "my-agent", args: ["--acp"], env: {}, secretEnv: {}, registryId: null, registryVersion: null, levels: {} },
     modelApi: null,
     claude: null,
+    antigravity: null,
     status: status({ state: "unknown", probedAt: null }),
     createdAt: AT,
     updatedAt: AT,

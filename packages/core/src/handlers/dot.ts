@@ -96,7 +96,9 @@ export function checkPatrolForBrain(d: Draft, intervalMin: number | null, brain:
 export function checkExternalBrain(d: Draft, brain: ExternalBrain): void {
   const rt = runtimeOf(d, brain.runtimeId);
   if (!rt) reject("not_found", `条目 ${brain.runtimeId} 不存在`);
-  if (rt.kind === "acp") reject("bad_request", "ACP 条目不能当 Dot 的大脑");
+  if (rt.kind === "acp" || rt.kind === "antigravity") {
+    reject("bad_request", `${rt.kind === "antigravity" ? "Antigravity" : "ACP"} 条目不能当 Dot 的大脑`);
+  }
   // 里程碑 7（m7-spec 1.2、8.1）：Dot 的大脑只跑在本机，服务器上的条目选不了。
   if (rt.machineId || rt.source === "machine") reject("bad_request", `「${oneLine(rt.name, 60)}」是服务器上的条目，Dot 的大脑只能用本机的条目`);
   if (rt.kind !== brain.kind) reject("bad_request", `条目「${oneLine(rt.name, 60)}」是 ${rt.kind}，不是 ${brain.kind}`);

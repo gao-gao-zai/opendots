@@ -234,7 +234,7 @@ test("场景 104：里程碑 3 的老事件重放成 rt:codex、Codex 的能力�
 
   // 迁移 007～015 跑过、读模型按事件重建了（投影版本是现在的）。
   const raw = sc.app.db;
-  expect(raw.all<{ version: number }>("SELECT version FROM schema_migrations ORDER BY version").map((r) => Number(r.version))).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]);
+  expect(raw.all<{ version: number }>("SELECT version FROM schema_migrations ORDER BY version").map((r) => Number(r.version))).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]);
   expect(projectionMeta(raw)?.schemaVersion).toBe(PROJECTION_SCHEMA_VERSION);
 
   // ---- 老 Agent 投影成 rt:codex、Codex 的能力常量 ----
@@ -259,7 +259,7 @@ test("场景 104：里程碑 3 的老事件重放成 rt:codex、Codex 的能力�
   expect(raw.get<{ r: string }>("SELECT runtime_id AS r FROM accounts WHERE account_id = ?", CODEX_ACCOUNT)?.r).toBe(CODEX_RUNTIME_ID);
   // 内置条目由启动时补齐：rt:codex 用的就是这个老账号。
   expect(sc.get("agentRuntimes", CODEX_RUNTIME_ID)).toMatchObject({ kind: "codex", source: "builtin", enabled: true, accountId: CODEX_ACCOUNT });
-  expect(sc.find("agentRuntimes", {}).map((r) => r.id).sort()).toEqual([CODEX_RUNTIME_ID, "rt:acp:deepseek-harness", "rt:claude"].sort());
+  expect(sc.find("agentRuntimes", {}).map((r) => r.id).sort()).toEqual([CODEX_RUNTIME_ID, "rt:acp:deepseek-harness", "rt:antigravity", "rt:claude"].sort());
 
   // ---- 行为照旧：账号受限照样挡 rt:codex 的 Agent（新派的、给老 Agent 发消息的都等着） ----
   const queued = (await dotSpawn(sc, { title: "升级后新派", preset: "read_only" })).agentId!;

@@ -45,7 +45,7 @@ describe("015_machines.sql", () => {
     db.run(runtimeSql, "rt:codex", "Codex", "builtin");
     const ws = fx.workspace();
     db.run("INSERT INTO workspaces (workspace_id, project_id, path, kind, status, payload_json) VALUES (?, ?, ?, ?, ?, ?)", ws.id, ws.projectId, ws.path, ws.kind, ws.status, JSON.stringify(ws));
-    expect(runMigrations(db)).toEqual(["015_machines.sql"]);
+    expect(runMigrations(db)).toEqual(["015_machines.sql", "016_antigravity_runtime.sql"]);
     expect(db.get("SELECT project_id, machine_id, root_path FROM projects")).toEqual({ project_id: p.id, machine_id: "", root_path: p.rootPath });
     expect(db.get("SELECT runtime_id, source, machine_id FROM agent_runtimes")).toEqual({ runtime_id: "rt:codex", source: "builtin", machine_id: "" });
     expect(db.get("SELECT machine_id FROM workspaces")).toEqual({ machine_id: "" });
@@ -111,7 +111,7 @@ function legacy<T extends object>(e: T, ...keys: string[]): T {
 
 describe("投影版本 11：老事件补里程碑 7 的字段", () => {
   it("版本是 11；老事件重放后 machineId 是 null、hostMachineIds 是空、remote 是 null；事件本身不变", () => {
-    expect(PROJECTION_SCHEMA_VERSION).toBe(11);
+    expect(PROJECTION_SCHEMA_VERSION).toBeGreaterThanOrEqual(11);
     const { db, store, mem, emit } = setup();
     emit(
       { type: "project.created", payload: legacy(fx.project(), "machineId") },
@@ -119,13 +119,13 @@ describe("投影版本 11：老事件补里程碑 7 的字段", () => {
       { type: "dot.created", payload: legacy(fx.dot(), "hostMachineIds") },
       { type: "agent.updated", payload: legacy(fx.agent(), "machineId") },
       { type: "process.updated", payload: legacy(fx.process(), "machineId") },
-      { type: "runtime.updated", payload: legacy(fx.agentRuntime(), "machineId", "remote") },
+      { type: "runtime.updated", payload: legacy(fx.agentRuntime(), "machineId", "remote", "antigravity") },
     );
     const before = db.all("SELECT payload_json FROM events ORDER BY sequence");
     // 模拟里程碑 6 的投影：版本记成 10，启动时重建
     db.run("UPDATE projection_meta SET schema_version = 10");
     expect(ensureProjections(db)).toBe(true);
-    expect(projectionMeta(db)?.schemaVersion).toBe(11);
+    expect(projectionMeta(db)?.schemaVersion).toBe(PROJECTION_SCHEMA_VERSION);
     expect(db.all("SELECT payload_json FROM events ORDER BY sequence")).toEqual(before);
     const checks: [Collection, string, Record<string, unknown>][] = [
       ["projects", "prj_1", { machineId: null }],
@@ -133,7 +133,7 @@ describe("投影版本 11：老事件补里程碑 7 的字段", () => {
       ["dots", "dot_1", { hostMachineIds: [] }],
       ["agents", "ag_1", { machineId: null }],
       ["processes", "prc_1", { machineId: null }],
-      ["agentRuntimes", "rt:acp:local-1", { machineId: null, remote: null }],
+      ["agentRuntimes", "rt:acp:local-1", { machineId: null, remote: null, antigravity: null }],
     ];
     for (const [c, id, want] of checks) {
       expect(store.get(c, id), c).toMatchObject(want);

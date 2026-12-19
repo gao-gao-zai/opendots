@@ -88,7 +88,13 @@ export const MachineId = idSchema("machine");
 export const CODEX_RUNTIME_ID = "rt:codex";
 export const CLAUDE_RUNTIME_ID = "rt:claude";
 export const DEEPSEEK_HARNESS_RUNTIME_ID = "rt:acp:deepseek-harness";
-export const BUILTIN_RUNTIME_IDS: readonly string[] = [CODEX_RUNTIME_ID, CLAUDE_RUNTIME_ID, DEEPSEEK_HARNESS_RUNTIME_ID];
+export const ANTIGRAVITY_RUNTIME_ID = "rt:antigravity";
+export const BUILTIN_RUNTIME_IDS: readonly string[] = [
+  CODEX_RUNTIME_ID,
+  CLAUDE_RUNTIME_ID,
+  DEEPSEEK_HARNESS_RUNTIME_ID,
+  ANTIGRAVITY_RUNTIME_ID,
+];
 /** Codex 条目的账号：里程碑 1～3 唯一的账号，编号不变（m4-spec 2.1）。 */
 export const CODEX_ACCOUNT_ID = "acc:codex:default";
 

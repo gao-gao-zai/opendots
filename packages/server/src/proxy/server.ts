@@ -47,6 +47,7 @@ const DROP_REQUEST = new Set([
   "upgrade",
   "authorization",
   "x-api-key",
+  "x-goog-api-key",
   "cookie",
   "forwarded",
   "x-real-ip",
@@ -187,9 +188,17 @@ function normalizeExtra(p: string): string | null {
   return t;
 }
 
+const GEMINI_MODEL_PATH = /^\/v1beta\/models(?:\/[^/]+:(?:generateContent|streamGenerateContent|countTokens))?$/;
+
 /** 这条接口放不放行（m4-spec 9.2 第 4 条）。 */
-export function endpointAllowed(method: string, path: string, extraPaths: readonly string[] = []): boolean {
+export function endpointAllowed(
+  method: string,
+  path: string,
+  extraPaths: readonly string[] = [],
+  runtimeKind?: AgentRuntime["kind"],
+): boolean {
   if (MODEL_API_ENDPOINTS.some((e) => e.method === method && e.path === path)) return true;
+  if (runtimeKind === "antigravity" && (method === "GET" || method === "POST") && GEMINI_MODEL_PATH.test(path)) return true;
   if (!EXTRA_METHODS.has(method)) return false;
   return extraPaths.some((x) => {
     const base = normalizeExtra(x);
@@ -358,15 +367,21 @@ export class ModelApiProxy {
     return h === `127.0.0.1:${this.#port}` || h === `localhost:${this.#port}`;
   }
 
-  /** 核对令牌：x-api-key、Authorization: Bearer 里带了的都要是同一个有效令牌。 */
-  #authenticate(req: IncomingMessage): ProxyOwnerBinding & { hash: string; viaApiKey: boolean; viaBearer: boolean } {
+  /** 核对令牌：x-api-key、x-goog-api-key、Authorization: Bearer 里带了的都要是同一个有效令牌。 */
+  #authenticate(req: IncomingMessage): ProxyOwnerBinding & { hash: string; viaApiKey: boolean; viaGoogApiKey: boolean; viaBearer: boolean } {
     const apiKeyHeader = req.headers["x-api-key"];
     const apiKey = Array.isArray(apiKeyHeader) ? null : apiKeyHeader;
+    const googHeader = req.headers["x-goog-api-key"];
+    const googKey = Array.isArray(googHeader) ? null : googHeader;
     const bearer = bearerOf(req.headers.authorization);
     const presented: string[] = [];
     if (apiKey !== undefined) {
       if (!apiKey) throw new ProxyError(401, "authentication_error", "代理令牌无效或已过期");
       presented.push(apiKey.trim());
+    }
+    if (googKey !== undefined) {
+      if (!googKey) throw new ProxyError(401, "authentication_error", "代理令牌无效或已过期");
+      presented.push(googKey.trim());
     }
     if (bearer !== undefined) {
       if (bearer === null) throw new ProxyError(401, "authentication_error", "代理令牌无效或已过期");
@@ -379,7 +394,7 @@ export class ModelApiProxy {
       if (!b || (binding && b.hash !== binding.hash)) throw new ProxyError(401, "authentication_error", "代理令牌无效或已过期");
       binding = b;
     }
-    return { ...binding!, viaApiKey: apiKey !== undefined, viaBearer: bearer !== undefined };
+    return { ...binding!, viaApiKey: apiKey !== undefined, viaGoogApiKey: googKey !== undefined, viaBearer: bearer !== undefined };
   }
 
   async #handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
@@ -406,9 +421,11 @@ export class ModelApiProxy {
       const api = rt?.modelApi ?? null;
       if (!rt || !api || !api.useProxy) throw new ProxyError(403, "permission_error", "这个条目没有经代理的模型接口");
       const method = (req.method ?? "GET").toUpperCase();
-      if (!endpointAllowed(method, rest, api.extraPaths ?? [])) throw new ProxyError(404, "not_found_error", "代理只放行模型接口");
+      if (!endpointAllowed(method, rest, api.extraPaths ?? [], rt.kind)) throw new ProxyError(404, "not_found_error", "代理只放行模型接口");
       // 挡板（花费上限，m5-spec 6.5）：只挡模型请求，列模型、数 token 不花钱，不挡。
-      if (method === "POST" && rest === "/v1/messages") {
+      const isModelGeneration =
+        method === "POST" && (rest === "/v1/messages" || /:(?:generateContent|streamGenerateContent)$/.test(rest));
+      if (isModelGeneration) {
         const rejection = this.#checkGates(binding);
         if (rejection) throw new ProxyError(rejection.status, rejection.type, rejection.message, rejection.headers ?? {});
       }
@@ -434,7 +451,7 @@ export class ModelApiProxy {
   #forward(
     req: IncomingMessage,
     res: ServerResponse,
-    x: { binding: ProxyOwnerBinding & { hash: string; viaApiKey: boolean; viaBearer: boolean }; key: string; upstream: URL; path: string; method: string },
+    x: { binding: ProxyOwnerBinding & { hash: string; viaApiKey: boolean; viaGoogApiKey: boolean; viaBearer: boolean }; key: string; upstream: URL; path: string; method: string },
   ): void {
     const { binding, upstream } = x;
     const headers: OutgoingHttpHeaders = {};
@@ -453,6 +470,7 @@ export class ModelApiProxy {
       }
     }
     if (binding.viaApiKey) headers["x-api-key"] = x.key;
+    if (binding.viaGoogApiKey) headers["x-goog-api-key"] = x.key;
     if (binding.viaBearer) headers.authorization = `Bearer ${x.key}`;
 
     const send = upstream.protocol === "https:" ? httpsRequest : httpRequest;

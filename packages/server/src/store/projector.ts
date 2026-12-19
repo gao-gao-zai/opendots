@@ -29,7 +29,7 @@ export const PROJECTION_NAME = "read_model";
 // 10：Skill/模型资料和持久工作流、产物；旧 Dot/任务单策略由 upcastEntity 补默认值。
 // 11：里程碑 7（m7-spec 12.5）。015_machines.sql 的 machines 表、各表的 machine_id 列靠重建写上；老事件由 upcastEntity 补
 // machineId: null、hostMachineIds: []、remote: null（M7_FIELDS）。实例编号（platform_state 的 remote_instance）按 remote.instance_created 重放，不变。
-export const PROJECTION_SCHEMA_VERSION = 11;
+export const PROJECTION_SCHEMA_VERSION = 12;
 
 export type ProjectableEvent = Pick<StoredEvent, "sequence" | "occurredAt" | "body">;
 

@@ -144,7 +144,7 @@ function startSessionEffect(d: Draft, a: Agent, generation: number, turnId: stri
     return { nativeThreadId: sessionId, nativeThreadPending: true, reportServerName };
   }
   d.effect({ type: "agent.start", payload: { agentId: a.id, generation, turnId, text } });
-  return a.driver === "acp" ? { nativeThreadId: null, reportServerName } : { reportServerName };
+  return a.driver === "acp" || a.driver === "antigravity" ? { nativeThreadId: null, reportServerName } : { reportServerName };
 }
 
 export function isPlatformWorktree(d: Draft, workspaceId: string | null): boolean {

@@ -45,7 +45,7 @@ describe("条目的投影", () => {
     const rt = { id: "rt:acp:x", kind: "acp", name: "x", source: "local", enabled: true, accountId: "acc:acp:x", status: { state: "unknown" } } as unknown as AgentRuntime;
     mem.applyEvent({ type: "runtime.updated", payload: rt });
     // 里程碑 7（m7-spec 12.5）：投影时补 machineId、remote。
-    expect(mem.get("agentRuntimes", "rt:acp:x")).toEqual({ ...rt, machineId: null, remote: null });
+    expect(mem.get("agentRuntimes", "rt:acp:x")).toEqual({ ...rt, machineId: null, remote: null, antigravity: null });
     mem.applyEvent({ type: "runtime.deleted", payload: { id: "rt:acp:x" } });
     expect(mem.get("agentRuntimes", "rt:acp:x")).toBeNull();
   });

@@ -54,3 +54,23 @@ export const CODEX_CAPABILITIES: AgentCapabilities = deepFreeze({
 export function codexCapabilities(): AgentCapabilities {
   return JSON.parse(JSON.stringify(CODEX_CAPABILITIES)) as AgentCapabilities;
 }
+
+/** Antigravity (`agy acp`) 的能力声明。 */
+export const ANTIGRAVITY_CAPABILITIES: AgentCapabilities = deepFreeze({
+  execution: { hostReadOnly: true, hostWorkspaceWrite: true, hostFullAccess: true },
+  turns: {
+    steering: "none",
+    steeringMergesMessages: false,
+    interruptStopsCommands: true,
+    steerDuringCompaction: false,
+  },
+  sessions: { resumable: true, resumeKeepsConfig: false, pendingRequestsSurviveRestart: false },
+  context: { canCompact: false, compactAcceptsInstructions: false },
+  workspace: { agentCanCommit: false },
+  reports: { supportsMcp: true },
+  usage: { reportsContextUsage: "exact" },
+});
+
+export function antigravityCapabilities(): AgentCapabilities {
+  return JSON.parse(JSON.stringify(ANTIGRAVITY_CAPABILITIES)) as AgentCapabilities;
+}

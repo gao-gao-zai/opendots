@@ -256,7 +256,7 @@ const M7_FIELDS: Partial<Record<Collection, { schema: ObjectSchema; keys: readon
   projects: { schema: Project, keys: ["machineId"] },
   workspaces: { schema: Workspace, keys: ["machineId"] },
   agents: { schema: Agent, keys: ["machineId"] },
-  agentRuntimes: { schema: AgentRuntime, keys: ["machineId", "remote"] },
+  agentRuntimes: { schema: AgentRuntime, keys: ["machineId", "remote", "antigravity"] },
   processes: { schema: ManagedProcess, keys: ["machineId"] },
   dots: { schema: Dot, keys: ["hostMachineIds"] },
 };

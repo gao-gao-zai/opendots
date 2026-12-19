@@ -38,6 +38,7 @@
     "@mozilla/readability": "0.6.0",
     "@noble/ciphers": "2.4.0",
     "@opendots/adapter-acp": "workspace:*",
+    "@opendots/adapter-antigravity": "workspace:*",
     "@opendots/adapter-claude": "workspace:*",
     "@opendots/adapter-codex": "workspace:*",
     "@opendots/contracts": "workspace:*",

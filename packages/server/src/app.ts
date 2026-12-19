@@ -69,7 +69,14 @@ import type { SearchSource } from "./info/search/index.ts";
 import type { LookupFn } from "./info/ssrf.ts";
 import { McpReportServer } from "./mcp/index.ts";
 import { ModelApiProxy, ProxyTokens } from "./proxy/index.ts";
-import { defaultRuntimeBindings, type AcpDriverDeps, type ClaudeDriverDeps, type NpmCommand, type RuntimeBindings } from "./runtimes/bindings.ts";
+import {
+  defaultRuntimeBindings,
+  type AcpDriverDeps,
+  type AntigravityDriverDeps,
+  type ClaudeDriverDeps,
+  type NpmCommand,
+  type RuntimeBindings,
+} from "./runtimes/bindings.ts";
 import { RuntimeDriverRegistry } from "./runtimes/registry.ts";
 import { createProcessManager, type PlatformProcessManager, type ProcessManagerDeps } from "./process/index.ts";
 import { consoleLogger, createIdGen, ensurePaths, MemoryOutputFeed, resolvePaths, systemClock, type Logger } from "./runtime/basics.ts";
@@ -731,6 +738,14 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
     probeEnv: externalAgentEnv({ hostEnv, platform, network: false, tmpDir: null }),
     probeSpawn: managedProbeSpawn(processes, rt.id, paths.tmpDir),
   });
+  const antigravityDeps = (rt: AgentRuntime): AntigravityDriverDeps => ({
+    processes: recorder,
+    runtime: rt,
+    logger: adapterLogger("antigravity"),
+    baseEnv: hostEnv,
+    probeEnv: externalAgentEnv({ hostEnv, platform, network: false, tmpDir: null }),
+    probeSpawn: managedProbeSpawn(processes, rt.id, paths.tmpDir),
+  });
   // 服务器上的 Codex 条目的驱动和检测（m7-spec 3.2）：机器、实例编号、会话在连接管理里（下面才建，用到时再取）
   const remoteCodexDeps = {
     processes: recorder,
@@ -755,7 +770,9 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
     build: (rt) =>
       rt.kind === "claude"
         ? (opts.createDrivers?.claude?.(recorder, rt) ?? bindings.createClaudeDriver(claudeDeps(rt)))
-        : (opts.createDrivers?.acp?.(recorder, rt) ?? bindings.createAcpDriver(acpDeps(rt))),
+        : rt.kind === "antigravity"
+          ? (opts.createDrivers?.antigravity?.(recorder, rt) ?? bindings.createAntigravityDriver(antigravityDeps(rt)))
+          : (opts.createDrivers?.acp?.(recorder, rt) ?? bindings.createAcpDriver(acpDeps(rt))),
     // 里程碑 7（m7-spec 3.2、12.3）：服务器上的条目。Codex 按 Linux 建、经助手起，不包 Windows 沙箱的就绪等待；
     // Claude 经助手起服务器上的 runner（8.2）
     buildRemote: (rt) => {
@@ -827,10 +844,25 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
       .find("agentRuntimes", { kind: "claude" })
       .map((r) => r.claude?.configDir ?? null)
       .filter((d): d is string => !!d);
+  const antigravityConfigDirs = (): string[] =>
+    store
+      .find("agentRuntimes", { kind: "antigravity" })
+      .map((r) => r.antigravity?.configDir ?? null)
+      .filter((d): d is string => !!d);
   // 拒绝读取清单加上外部程序的令牌文件目录（m5-spec 5.9，D 块的 denyReadWithClientTokens）。
   // 还在的旧数据目录（带 MOVED-TO.json）整个拒绝读取（m5-spec 10.5 第 8 点，E2）。
   const denyRead = () =>
-    denyReadWithClientTokens({ paths, home: hostHome, codexHome: codexHome(), env: hostEnv, platform, claudeConfigDirs: claudeConfigDirs(), extra: dataDirSvc.denyReadExtra(), warn: (msg, meta) => logger.warn(msg, meta) });
+    denyReadWithClientTokens({
+      paths,
+      home: hostHome,
+      codexHome: codexHome(),
+      env: hostEnv,
+      platform,
+      claudeConfigDirs: claudeConfigDirs(),
+      antigravityConfigDirs: antigravityConfigDirs(),
+      extra: dataDirSvc.denyReadExtra(),
+      warn: (msg, meta) => logger.warn(msg, meta),
+    });
 
   const supervisor = new AgentSupervisor(
     {
@@ -1094,6 +1126,7 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
     },
     claudeDeps,
     acpDeps,
+    antigravityDeps,
     npm: () => opts.npm ?? defaultNpmCommand(process.execPath, platform),
     fetch: opts.fetch ?? globalThis.fetch,
     spawnInstall: (command, args, o) =>

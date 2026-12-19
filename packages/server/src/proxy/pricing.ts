@@ -103,6 +103,7 @@ const FAMILY_PROVIDERS: readonly [RegExp, string][] = [
 function providersOf(rt: AgentRuntime | null, names: readonly string[]): string[] {
   const out: string[] = [];
   if (rt?.kind === "claude") out.push("anthropic");
+  if (rt?.kind === "antigravity") out.push("google", "anthropic");
   const url = rt?.modelApi?.upstreamUrl ?? "";
   let host = "";
   try {
