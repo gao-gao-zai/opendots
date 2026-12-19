@@ -56,6 +56,7 @@ export const qk = {
   commandConfigs: (projectId: string) => list("commandConfigs", { projectId }),
   workspaces: (filter: { projectId?: string } = {}) => list("workspaces", filter),
   dots: () => list("dots"),
+  archivedDots: () => ["archivedDots"] as const,
   dot: (id: string) => ["dot", id] as const,
   /** 层级图（GET /dots/hierarchy），由事件就地修补（lib/hierarchy.ts）。 */
   hierarchy: () => ["hierarchy"] as const,

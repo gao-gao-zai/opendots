@@ -190,6 +190,8 @@ export const Dot = z.object({
   hostMachineIds: z.array(z.string()).default([]),
   /** 默认编排指引（design.md 6.7），为空用平台默认的。 */
   orchestrationGuide: z.string().nullable(),
+  /** 归档后保留会话和费用历史，停止接收工作。旧快照没有此字段。 */
+  archivedAt: Iso.optional(),
   status: E.DotStatus,
   pauseReason: E.DotPauseReason.nullable(),
   errorMessage: z.string().nullable(),

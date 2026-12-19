@@ -278,7 +278,7 @@ export const projectHandlers: H = {
     const interval = parsed.data.patrol.intervalMin;
     if (interval !== d.settings().patrol.intervalMin) {
       for (const dot of d.find("dots", {})) {
-        if ((dot.role ?? "specialist") !== "specialist") continue;
+        if (dot.archivedAt || (dot.role ?? "specialist") !== "specialist") continue;
         if (dot.patrolIntervalMin !== null && dot.patrolIntervalMin !== undefined) continue;
         // 外部大脑的 Dot 没有 API 模型（m5-spec 2.1），缓存有效期由 A 块另算。
         if (dot.model === null) continue;

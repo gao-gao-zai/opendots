@@ -33,6 +33,7 @@ export const USER_ONLY_COMMANDS: ReadonlySet<CommandType> = new Set<CommandType>
   "workspace.create",
   "info.stop",
   "dot.create",
+  "dot.archive",
   "dot.update",
   "settings.update",
   // M1 的命令

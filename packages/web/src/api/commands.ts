@@ -47,6 +47,7 @@ export const commands = {
     path: `/dots/${e(dotId)}`,
     body: b,
   }),
+  dotArchive: (dotId: string) => post(`/dots/${e(dotId)}/archive`, { confirm: true } satisfies Omit<InputOf<"dot.archive">, "dotId">),
   dotPause: (dotId: string) => post(`/dots/${e(dotId)}/pause`),
   dotResume: (dotId: string) => post(`/dots/${e(dotId)}/resume`),
   dotRetry: (dotId: string) => post(`/dots/${e(dotId)}/retry`),

@@ -189,6 +189,21 @@ describe("applyCacheOps：里程碑 2", () => {
     expect(qc.getQueryState(qk.hierarchy())!.isInvalidated).toBe(true);
   });
 
+  it("归档会从当前列表移除 Dot，保留只读详情并刷新历史列表和层级图", () => {
+    const qc = client();
+    const d = dot({ id: "dot_1" });
+    qc.setQueryData(qk.dots(), { items: [d, dot({ id: "dot_2" })], nextCursor: null });
+    qc.setQueryData(qk.dot(d.id), d);
+    qc.setQueryData(qk.archivedDots(), { items: [] });
+    qc.setQueryData(qk.hierarchy(), hierarchy());
+    const archivedAt = "2026-11-10T00:00:00.000Z";
+    apply(qc, stored({ type: "dot.updated", payload: { ...d, archivedAt, status: "paused", currentSessionId: null } }));
+    expect(qc.getQueryData(qk.dots())).toMatchObject({ items: [{ id: "dot_2" }] });
+    expect(qc.getQueryData(qk.dot(d.id))).toMatchObject({ archivedAt });
+    expect(qc.getQueryState(qk.archivedDots())!.isInvalidated).toBe(true);
+    expect(qc.getQueryState(qk.hierarchy())!.isInvalidated).toBe(true);
+  });
+
   it("没拉过层级图时不建它的缓存", () => {
     const qc = client();
     apply(qc, stored({ type: "dot.created", payload: dot({ id: "dot_9" }) }));

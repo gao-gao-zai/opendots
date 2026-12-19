@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Dot 的命令（2.3、3.2、3.7、3.8）。
 import {
+  AGENT_NOT_ARCHIVED,
+  INFO_TASK_ACTIVE,
+  WORK_ORDER_OPEN,
   PATROL_MIN_INTERVAL_MIN,
   DEFAULT_SKILL_IDS,
   newSessionBrainFields,
@@ -24,12 +27,14 @@ import { beginCompaction, noteExactReading, resumeStalledCompaction } from "./co
 import { capStatus, dotMetered } from "../cost.ts";
 import { callerDot, clip, deliver, ensureAccount, hasControlChar, must, newRequest, notify, oneLine, reject, requireRole, roleOf } from "./helpers.ts";
 import { runtimeOf } from "./runtime-records.ts";
+import { onDotDeleted } from "./scheduled-task.ts";
 import { noteCostUntracked } from "./spend.ts";
 import { noteDotHealthChange } from "./workorder-health.ts";
 
 type H = Pick<
   HandlerMap,
   | "dot.create"
+  | "dot.archive"
   | "dot.update"
   | "dot.pause"
   | "dot.resume"
@@ -229,7 +234,7 @@ function rosterLine(d: Draft, dot: Pick<Dot, "charter" | "projectIds" | "role">)
  */
 function rosterNotice(d: Draft, dot: Dot, text: string, skip: string | null = null): void {
   for (const other of d.find("dots", {}, { orderBy: "createdAt" })) {
-    if (other.id === dot.id || other.id === skip) continue;
+    if (other.archivedAt || other.id === dot.id || other.id === skip) continue;
     deliver(d, { dotId: other.id, kind: "platform_notice", source: "platform", text, attrs: { dot: dot.id }, held: true });
   }
 }
@@ -333,6 +338,48 @@ export const dotHandlers: H = {
     }
     rosterNotice(d, dot, `名册有变化：用户新建了${label}。${rosterLine(d, dot)}。`, notified);
     d.result = { dotId: id };
+  },
+
+  "dot.archive"(d, cmd) {
+    const { dotId } = cmd.body.payload;
+    const dot = must(d, "dots", dotId, "Dot");
+    if (roleOf(dot) === "chief") reject("forbidden", "不能归档总 Dot");
+    if (dot.rotating || dot.compacting || dot.status === "running" || d.count("dotTurns", { dotId, endedAt: null })) {
+      reject("conflict", "Dot 还在工作或切换会话，请等它停下再归档");
+    }
+    if (d.count("workOrders", { dotId, status: WORK_ORDER_OPEN })) reject("conflict", "请先结束或取消这个 Dot 的任务单");
+    if (d.count("agents", { dotId, status: AGENT_NOT_ARCHIVED })) reject("conflict", "请先归档或交接这个 Dot 的所有 Agent");
+    if (d.count("infoTasks", { dotId, status: INFO_TASK_ACTIVE })) reject("conflict", "请先停止这个 Dot 的信息搜集任务");
+    if (d.find("workflows", { dotId }).some((w) => !["completed", "failed", "cancelled"].includes(w.state))) {
+      reject("conflict", "请先结束或取消这个 Dot 的工作流");
+    }
+    if (d.find("merges", { status: ["queued", "preparing", "checking", "applying", "blocked"] }).some(
+      (m) => m.dotId === dotId && (m.status !== "blocked" || m.checkSkip === "awaiting_user"),
+    )) reject("conflict", "这个 Dot 还有未完成的合并，请先处理");
+    if (d.find("requests", { dotId, status: ["pending", "answered"] }).some((r) => r.kind !== "schedule_request")) {
+      reject("conflict", "请先处理这个 Dot 尚未解决的请求");
+    }
+    const queued = d.find("deliveries", { dotId, status: ["pending", "held"] });
+    if (queued.some((x) => x.kind === "user_message" || x.kind === "user_reply" || (x.source === "dot" && x.kind !== "scheduled_task"))) {
+      reject("conflict", "还有用户或其他 Dot 的消息没有送达，请先让 Dot 处理");
+    }
+
+    // 归档、撤销定时任务、结束会话在同一条命令中落盘。留存历史记录和费用归属。
+    onDotDeleted(d, dotId);
+    for (const x of d.find("deliveries", { dotId, status: ["pending", "held"] })) {
+      d.put("deliveries", { ...x, status: "dropped", droppedReason: "Dot 已归档" });
+    }
+    for (const e of d.effects({ queueKey: `dot:${dotId}`, status: ["pending", "running"] })) d.cancelEffect(e);
+    if (dot.currentSessionId) {
+      const session = must(d, "dotSessions", dot.currentSessionId, "会话");
+      d.put("dotSessions", { ...session, status: "ended", endedAt: d.now });
+    }
+    setDot(d, dotId, {
+      archivedAt: d.now, currentSessionId: null, status: "paused", pauseReason: "user",
+      pausedPeriod: null, pausedUntil: null, platformHeldFrom: null, capOverride: {}, errorMessage: null,
+    });
+    rosterNotice(d, dot, `名册有变化：用户归档了专业 Dot「${oneLine(dot.name, 60)}」（${dotId}）。它不再接收消息和任务单。`);
+    d.result = { dotId, archivedAt: d.now };
   },
 
   "dot.update"(d, cmd) {
@@ -772,7 +819,7 @@ export const dotHandlers: H = {
     requireRole(d, chief, "chief");
     if (!p.name.trim()) reject("bad_request", "请写建议的名字");
     const name = checkDotName(p.name);
-    if (d.find("dots", {}).some((x) => x.name.trim() === name)) reject("conflict", `已经有叫「${clip(name, 60)}」的 Dot 了`);
+    if (d.find("dots", {}).some((x) => !x.archivedAt && x.name.trim() === name)) reject("conflict", `已经有叫「${clip(name, 60)}」的 Dot 了`);
     for (const pid of p.projectIds) must(d, "projects", pid, "项目");
     const pending = d.find("requests", { kind: "dot_proposal", status: "pending" }, { orderBy: "createdAt" });
     if (pending.some((r) => proposalName(r).trim() === name)) reject("conflict", `「${clip(name, 60)}」已经有一条待处理的建议`);

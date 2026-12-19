@@ -34,6 +34,29 @@ async function seedDot(h: TokenHarness): Promise<string> {
   return r.dotId;
 }
 
+describe("专业 Dot 归档", () => {
+  it("要求网页确认，归档后默认列表和层级图不再列出，历史和重试回执仍在", async () => {
+    const h = await harness();
+    const dotId = await seedDot(h);
+    await h.sink.user({
+      type: "dot.session.rotated",
+      payload: { dotId, oldSessionId: null, newSession: { nonce: "abcd1234", systemPrompt: "sys", tools: [] } },
+    });
+    const path = `${API}/dots/${dotId}/archive`;
+    const { token } = await h.activeToken("admin");
+    const body = { commandId: "archive-1", confirm: true };
+    expect((await h.bearer("POST", path, token, { body })).status).toBe(403);
+    expect((await h.request("POST", path, { body: { commandId: "archive-no-confirm" } })).status).toBe(400);
+    expect((await h.request("POST", path, { body })).status).toBe(200);
+    expect((await h.request("POST", path, { body })).status).toBe(200);
+    const get = async (suffix: string) => (await h.request("GET", `${API}/dots${suffix}`)).json();
+    expect(await get("")).toMatchObject({ items: [] });
+    expect(await get("/hierarchy")).toMatchObject({ specialists: [] });
+    expect(await get("?archived=true")).toMatchObject({ items: [{ id: dotId, archivedAt: h.clock.now() }] });
+    expect(await get(`/${dotId}/sessions`)).toMatchObject({ items: [{ dotId, status: "ended", systemPrompt: "sys" }] });
+  });
+});
+
 describe("认证顺序（5.4）", () => {
   it("查询串里有 token=、access_token= 的一律 400，带 Cookie 也一样；/mcp 也挡", async () => {
     const h = await harness();

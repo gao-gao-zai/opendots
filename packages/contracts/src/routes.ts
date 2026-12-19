@@ -45,6 +45,7 @@ export const COMMAND_ROUTES: readonly CommandRoute[] = [
   { method: "POST", path: "/dots", command: "dot.create", params: {}, tokenScope: "admin" },
   { method: "PATCH", path: "/dots/:id", command: "dot.update", params: { id: "dotId" }, tokenScope: "admin" },
   { method: "POST", path: "/dots/:id/pause", command: "dot.pause", params: { id: "dotId" }, fixed: { reason: "user" }, tokenScope: "operate" },
+  { method: "POST", path: "/dots/:id/archive", command: "dot.archive", params: { id: "dotId" }, tokenScope: "web" },
   { method: "POST", path: "/dots/:id/resume", command: "dot.resume", params: { id: "dotId" }, tokenScope: "operate" },
   { method: "POST", path: "/dots/:id/retry", command: "dot.retry", params: { id: "dotId" }, tokenScope: "operate" },
   { method: "POST", path: "/dots/:id/sessions", command: "dot.session.start_new", params: { id: "dotId" }, tokenScope: "operate" },
@@ -123,7 +124,7 @@ export const READ_ROUTES = [
   "/projects/:id", // Project
   "/projects/:id/command-configs", // { items: CommandConfig[] }
   "/workspaces", // ?projectId= → { items: (Workspace & { diskUsageBytes: number | null })[] }
-  "/dots", // ?status=&role= → { items: DotListItem[] }
+  "/dots", // ?status=&role=&archived=true（默认只列未归档的 Dot） → { items: DotListItem[] }
   "/dots/hierarchy", // DotHierarchy（m2-spec 8.1）
   "/dots/:id", // Dot
   "/dots/:id/sessions", // { items: DotSession[] }

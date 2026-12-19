@@ -1189,6 +1189,7 @@ export const tokenText = {
   /** 详情里的操作：命令种类写成人话（认不出的原样写）。 */
   commandType: {
     "dot.message.send": "给 Dot 发消息",
+    "dot.archive": "归档 Dot",
     "dot.pause": "暂停 Dot",
     "dot.resume": "继续 Dot",
     "dot.retry": "让 Dot 重试",

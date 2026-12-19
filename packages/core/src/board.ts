@@ -161,7 +161,7 @@ function collect(view: StateView, dot: Dot): BoardData {
       agents: [],
       dots: view
         .find("dots", {}, { orderBy: "createdAt" })
-        .filter((d) => d.id !== dot.id && (d.role ?? "specialist") === "specialist"),
+        .filter((d) => !d.archivedAt && d.id !== dot.id && (d.role ?? "specialist") === "specialist"),
       infos,
       // 它自己的提问和建议（m2-spec 3.3）。
       requests: pending.filter((r) => r.dotId === dot.id),

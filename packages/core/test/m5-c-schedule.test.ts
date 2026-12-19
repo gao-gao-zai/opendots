@@ -11,7 +11,7 @@ import { countOccurrences, localToUtc, nextOccurrence, normalizeSchedule, occurr
 import type { CoreSim } from "../src/testing.ts";
 import { addDot } from "./m2-d-helpers.ts";
 import { DAY_MS, HOUR_MS, fire, notes } from "./m5-c-helpers.ts";
-import { setup } from "./regress/helpers.ts";
+import { setup, spawn } from "./regress/helpers.ts";
 
 // ---------- Temporal 对照（Node 26 自带） ----------
 
@@ -187,6 +187,68 @@ function fireDue(s: CoreSim, id: string, lateMs = 0) {
   s.advance(Date.parse(t.nextRunAt!) + lateMs - Date.parse(s.now));
   return fire(s, "schedule_due", id, t.seq, null, ids.watchdog("schedule_due", id, t.seq));
 }
+
+describe("专业 Dot 归档（场景 147）", () => {
+  const archive = (dotId: string) => ({ type: "dot.archive", payload: { dotId, confirm: true } }) as const;
+
+  it("结束会话，撤销定时任务和申请，丢弃未送达的指令，旧触发和重开命令都不能复活它", () => {
+    const { s, dotId } = world();
+    const sessionId = s.get("dots", dotId).currentSessionId!;
+    const other = addDot(s);
+    const keep = userCreate(s, other);
+    const active = userCreate(s, dotId);
+    const paused = userCreate(s, dotId);
+    s.run("user", { type: "schedule.pause", payload: { scheduleId: paused } });
+    const pending = request(s, dotId);
+    expect(pending.ok).toBe(true);
+    fireDue(s, active);
+    const prior = task(s, active);
+    expect(scheduledDeliveries(s, dotId)).toHaveLength(1);
+    s.run("user", archive(dotId));
+    expect(s.get("dots", dotId)).toMatchObject({ archivedAt: s.now, currentSessionId: null, status: "paused" });
+    expect(s.get("dotSessions", sessionId)).toMatchObject({ status: "ended", endedAt: s.now, systemPrompt: "sys" });
+    for (const id of [active, paused]) expect(task(s, id)).toMatchObject({ status: "deleted", nextRunAt: null });
+    expect(task(s, keep).status).toBe("active");
+    expect(s.state.find("requests", { dotId, kind: "schedule_request" })).toMatchObject([{ status: "cancelled", resolvedAt: s.now }]);
+    expect(scheduledDeliveries(s, dotId)).toMatchObject([{ status: "dropped" }]);
+    expect(s.state.find("deliveries", { dotId, status: ["pending", "held"] })).toHaveLength(0);
+    expect(s.state.effects({ queueKey: `dot:${dotId}`, status: ["pending"] })).toHaveLength(0);
+    s.advance(Date.parse(prior.nextRunAt!) - Date.parse(s.now));
+    expect(fire(s, "schedule_due", active, prior.seq).events.map((e) => e.type)).toEqual(["timer.skipped"]);
+    for (const type of ["dot.resume", "dot.retry", "dot.session.start_new"] as const) {
+      expect(s.try("user", { type, payload: { dotId } })).toMatchObject({ ok: false, code: "invalid_state" });
+    }
+    expect(s.try("user", { type: "dot.message.send", payload: { dotId, text: "继续" } }).ok).toBe(false);
+    expect(s.try("dot", { type: "dot.mail.send", payload: { dotId: other, toDotId: dotId, kind: "notice", title: "问候", body: "你好" } }).ok).toBe(false);
+    expect(s.try("user", { type: "schedule.create", payload: { dotId, title: "t", instruction: "i", schedule: DAILY_9, timezone: TZ } } as CommandBodyInput).ok).toBe(false);
+  });
+
+  it("总 Dot 和非用户操作都拒绝，仍有任务单时不动定时任务和会话", () => {
+    const { s, dotId } = world();
+    const chief = addDot(s, { chief: true });
+    expect(s.try("user", archive(chief))).toMatchObject({ ok: false, code: "forbidden" });
+    expect(s.try("dot", archive(dotId))).toMatchObject({ ok: false, code: "forbidden" });
+    const scheduleId = userCreate(s, dotId);
+    s.run("dot", { type: "work_order.open", payload: { dotId, title: "仍在做" } });
+    expect(s.try("user", archive(dotId))).toMatchObject({ ok: false, code: "conflict" });
+    expect(task(s, scheduleId).status).toBe("active");
+    expect(s.get("dots", dotId).archivedAt).toBeUndefined();
+    expect(s.get("dots", dotId).currentSessionId).toBeTruthy();
+  });
+
+  it("拒绝未归档的 Agent、尚未处理的消息、未结轮次（即使 Dot 看起来空闲）和待答请求", () => {
+    for (const reason of ["agent", "message", "turn", "request"]) {
+      const { s, dotId, rootWs } = world();
+      if (reason === "agent") spawn(s, dotId, rootWs);
+      if (reason === "message") s.run("user", { type: "dot.message.send", payload: { dotId, text: "别漏掉我" } });
+      if (reason === "turn") s.run("runtime", { type: "dot.turn.record", payload: {
+        dotId, sessionId: s.get("dots", dotId).currentSessionId!, dotTurnId: "dtn_1", phase: "start", purpose: "memory_flush",
+      } });
+      if (reason === "request") s.run("dot", { type: "dot.ask_user", payload: { dotId, question: "继续吗？" } });
+      expect(s.try("user", archive(dotId)), reason).toMatchObject({ ok: false, code: "conflict" });
+    }
+  });
+});
 
 describe("申请和批准（m5-spec 7.3，不变量 19）", () => {
   it("Dot 的申请进收件箱，批准前不生效；你批准后才建任务，author 是 Dot，回 Dot 一条 held 的消息", () => {

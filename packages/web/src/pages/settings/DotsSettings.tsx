@@ -4,7 +4,9 @@ import { useState } from "react";
 import type { QueryClient } from "@tanstack/react-query";
 import { commands, useCommand } from "../../api/commands.ts";
 import { useServices } from "../../api/services.ts";
-import { useDots } from "../../api/queries.ts";
+import { useArchivedDots, useDots } from "../../api/queries.ts";
+import { qk } from "../../api/keys.ts";
+import { friendlyTime } from "../dots/time.ts";
 import { Button } from "../../components/Button.tsx";
 import { ConfirmDialog } from "../../components/Dialog.tsx";
 import { DotStateBadge } from "../../components/DotState.tsx";
@@ -25,7 +27,12 @@ export function DotsSettings({ itemId }: { itemId: string | null }) {
   const selected = list.find((d) => d.id === itemId) ?? list[0] ?? null;
   if (dots.isPending) return <Loading />;
   if (dots.error) return <ErrorBox error={dots.error} />;
-  if (!selected) return <Empty>还没有 Dot。到 <a href={links.newDot()}>Dot 对话页</a>新建一个。</Empty>;
+  if (!selected) return (
+    <>
+      <Empty>还没有可用的 Dot。到 <a href={links.newDot()}>Dot 对话页</a>新建一个。</Empty>
+      <ArchivedDots />
+    </>
+  );
   return (
     <>
       <Section title="Dot" count={list.length}>
@@ -54,7 +61,50 @@ export function DotsSettings({ itemId }: { itemId: string | null }) {
       </div>
       <p className="set-item-note">名字、职责说明和编排指引写在会话的系统提示词里，新开会话后才生效。</p>
       <DotForm key={selected.id} dot={selected} />
+      {selected.role !== "chief" && <ArchiveDot key={`archive-${selected.id}`} id={selected.id} name={selected.name} />}
+      <ArchivedDots />
     </>
+  );
+}
+
+function ArchiveDot({ id, name }: { id: string; name: string }) {
+  const [open, setOpen] = useState(false);
+  const archive = useCommand(() => commands.dotArchive(id), {
+    invalidate: () => [qk.dot(id), qk.dots(), qk.archivedDots(), qk.hierarchy(), qk.dotSessions(id), qk.schedules(), qk.requests()],
+    onSuccess: () => setOpen(false),
+  });
+  return (
+    <Section title="归档 Dot" desc="请先结束任务单、处理请求，并归档或交接所有 Agent。">
+      <Button onClick={() => setOpen(true)} disabled={archive.isPending}>归档「{name}」</Button>
+      <ConfirmDialog
+        open={open}
+        title={`归档「${name}」？`}
+        confirmLabel="确认归档"
+        pending={archive.isPending}
+        error={archive.error}
+        onCancel={() => { setOpen(false); archive.reset(); }}
+        onConfirm={() => archive.mutate()}
+      >
+        <p>这会结束当前会话，删除它的全部定时任务，撤销待批的定时任务申请，并停止投递剩余通知。</p>
+        <p>历史对话、记忆和费用记录会保留。归档后不能恢复，也不能重新打开它名下的 Agent。</p>
+      </ConfirmDialog>
+    </Section>
+  );
+}
+
+function ArchivedDots() {
+  const archived = useArchivedDots();
+  if (archived.error) return <ErrorBox error={archived.error} />;
+  const list = archived.data?.items ?? [];
+  if (!list.length) return null;
+  return (
+    <Section title="已归档的 Dot" count={list.length}>
+      <Rows>
+        {list.map((d) => (
+          <Row key={d.id} href={links.dot(d.id)} title={d.name} sub={d.archivedAt ? `${friendlyTime(d.archivedAt)} 归档 · 查看历史对话` : "查看历史对话"} chevron />
+        ))}
+      </Rows>
+    </Section>
   );
 }
 

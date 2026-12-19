@@ -94,7 +94,7 @@ export class CodexDotToolChecker {
     const fallback = this.deps.settings().codex.defaultModel ?? null;
     const models = new Set<string | null>();
     for (const dot of this.deps.store.find("dots", {})) {
-      if (dot.brain.kind === "codex") models.add(dot.brain.model ?? fallback);
+      if (!dot.archivedAt && dot.brain.kind === "codex") models.add(dot.brain.model ?? fallback);
     }
     if (models.size === 0) models.add(fallback);
     return [...models];

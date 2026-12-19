@@ -185,7 +185,7 @@ class ExternalDotsService implements ExternalDots {
     }
     this.limits.start();
     // 外部大脑的 Dot 不急着起进程（2.14 第 2 步）：对齐时先记账（没结束的轮次记 aborted、读数标未知），有活的才起。
-    const owned = this.deps.store.find("dots", {}).filter((d) => this.owns(d));
+    const owned = this.deps.store.find("dots", {}).filter((d) => !d.archivedAt && this.owns(d));
     await Promise.all(owned.map((d) => this.runtime(d.id)?.reconcile()));
   }
 
@@ -278,7 +278,7 @@ class ExternalDotsService implements ExternalDots {
   }
 
   private runtime(dotId: string): ExternalDotRuntime | null {
-    if (this.stopped) return null;
+    if (this.stopped || this.deps.store.get("dots", dotId)?.archivedAt) return null;
     let rt = this.runtimes.get(dotId);
     if (!rt) {
       rt = new ExternalDotRuntime(dotId, this.rtDeps);

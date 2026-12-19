@@ -91,6 +91,11 @@ export function useDots() {
   return useQuery({ queryKey: qk.dots(), queryFn: () => api.get<ListPage<DotListItem>>("/dots") });
 }
 
+export function useArchivedDots() {
+  const { api } = useServices();
+  return useQuery({ queryKey: qk.archivedDots(), queryFn: () => api.get<ListPage<DotListItem>>("/dots?archived=true") });
+}
+
 /** 层级图（m2-spec 8.2）。 */
 export function useHierarchy() {
   const { api } = useServices();
