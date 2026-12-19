@@ -3,6 +3,10 @@ import type { Dot, ManagedAddress, ManagedBinding } from "@opendots/contracts";
 import { sha256Hex } from "./sha256.ts";
 import type { StateView } from "./state.ts";
 
+export function hasManagedTurn(store: Pick<StateView, "find">, dotId: string): boolean {
+  return store.find("dotTurns", { dotId, endedAt: null }).some(t => t.sessionId.startsWith("managed:"));
+}
+
 export function managedBinding(view: Pick<StateView, "get">, dot: Dot, address: ManagedAddress): ManagedBinding | null {
   const order = view.get("workOrders", address.workOrderId);
   const managed = order?.managed;

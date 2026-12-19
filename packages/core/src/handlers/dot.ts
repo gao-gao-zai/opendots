@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { archiveWorkOrderAgents } from "./lifecycle.ts";
-import { managedBinding } from "../managed-context.ts";
+import { hasManagedTurn, managedBinding } from "../managed-context.ts";
 // Dot 的命令（2.3、3.2、3.7、3.8）。
 import {
   AGENT_NOT_ARCHIVED,
@@ -646,6 +646,7 @@ export const dotHandlers: H = {
     if (dot.rotating) reject("conflict", "正在换会话");
     // 压缩期间不能新开（m3-spec 7.7、8.2）。
     if (dot.compacting) reject("conflict", "正在压缩，等它做完再新开");
+    if (hasManagedTurn(d, dot.id)) reject("conflict", "受管轮次尚未结束");
     setDot(d, dot.id, { rotating: true });
     d.effect({ type: "dot.session.rotate", payload: { dotId: dot.id, oldSessionId: dot.currentSessionId } });
     d.result = { dotId: dot.id };
@@ -718,7 +719,8 @@ export const dotHandlers: H = {
       const order = d.get("workOrders", managed.workOrderId)!;
       if (dot.brain.kind !== "api" || !dot.model) reject("invalid_state", "当前大脑无法隔离原生线程。请使用 API 大脑。");
       if (!WORK_ORDER_OPEN.includes(order.status) || order.managed?.paused || d.platformState("paused") ||
-          dot.status === "paused" || dot.rotating || dot.compacting) reject("invalid_state", "受管会话当前不可运行");
+          !["idle", "running"].includes(dot.status) || dot.rotating || dot.compacting ||
+          capStatus(d, dot.id, Date.parse(d.now))) reject("invalid_state", "受管会话当前不可运行，请检查状态和预算");
       if (p.text.length > 24000 || !p.text.trim()) reject("bad_request", "消息为空或过长");
       const dl = deliver(d, { dotId: dot.id, managed, kind: "user_message", source: "user", text: p.text });
       d.result = { deliveryId: dl.id, sessionId: managed.sessionId };
@@ -800,7 +802,7 @@ export const dotHandlers: H = {
       }
     } else {
       requireCurrentSession(d, dot, p.sessionId);
-      if (p.phase === "start" && d.find("dotTurns", { dotId: dot.id, endedAt: null }).some(t => t.sessionId.startsWith("managed:"))) {
+      if (p.phase === "start" && hasManagedTurn(d, dot.id)) {
         reject("conflict", "受管轮次尚未结束");
       }
     }

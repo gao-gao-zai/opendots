@@ -104,6 +104,9 @@ export async function submitCommandRoute(c: Context, route: CommandRoute, deps: 
   const given = commandIdOf(body, c.req.header("idempotency-key"));
   const client = clientOf(c);
   checkGivenCommandId(given, client !== null);
+  if (route.command === "dot.message.send" && body.managed && typeof body.managed === "object" && "audience" in body.managed) {
+    throw badRequest("网页不能指定其他受众");
+  }
   const commandId = client ? ids.clientApiCommand(client.tokenId, given) : given;
   // 令牌限流（m5-spec 5.6）放在一切准备工作之前：超了就不再跑 git、加密、查文件这些（审查 D-HTTP-2）。
   if (client && deps.apiTokens && !deps.apiTokens.takeCommandSlot(client.tokenId)) {

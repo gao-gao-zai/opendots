@@ -2,6 +2,7 @@
 import { expect, it } from "vitest";
 import { CommandBody, goalSummary } from "@opendots/contracts";
 import { boot, endTurn, report, setup } from "./regress/helpers.ts";
+import { setupA } from "./m2-a-helpers.ts";
 import { managedAgentProblem } from "../src/index.ts";
 
 function fixture() {
@@ -125,4 +126,40 @@ it("rebinding the same project never revives an old Agent or its permission", ()
   }
   expect(s.get("agents", agent.id).archivePending || s.get("agents", agent.id).status === "archived").toBeTruthy();
   expect(s.try("user", review(id))).toMatchObject({ ok: false });
+});
+
+it("routes a late Agent report only to its original order while another order is open", () => {
+  const { s, project, item, dotId, open } = fixture();
+  const [a, b] = open(project, item) as [string, string];
+  s.run("user", dispatch(a));
+  const execution = s.get("workOrders", a).managed!;
+  const agentId = execution.agentId!;
+  boot(s, agentId);
+  s.run("user", { type: "dot.message.send", payload: { dotId, text: "第二单", managed: { workOrderId: b, revision: 1 } } });
+  report(s, agentId);
+  endTurn(s, agentId);
+  const reports = s.state.find("deliveries", { dotId, kind: "agent_report" });
+  expect(reports).toMatchObject([{ managed: { workOrderId: a }, sessionId: execution.executionSessionId, status: "delivered" }]);
+  expect(s.state.find("deliveries", { dotId, status: ["pending", "held"] }).some(r => r.agentId === agentId)).toBe(false);
+});
+
+it("serializes chief previews with compaction and aborts interrupted previews without replay", () => {
+  const { s, chief: dotId } = setupA();
+  const old = s.get("dots", dotId).currentSessionId!;
+  const preview = { dotId, purpose: "goal_preview", sessionId: "managed:preview:one", dotTurnId: "one" } as const;
+  s.run("runtime", { type: "dot.turn.record", payload: { ...preview, phase: "start" } });
+  const compact = { type: "dot.compact", payload: { dotId, trigger: "manual", resume: false } } as const;
+  expect(s.try("user", compact)).toMatchObject({ ok: false, code: "conflict" });
+  expect(s.try("user", { type: "dot.session.start_new", payload: { dotId } })).toMatchObject({ ok: false });
+  expect(s.try("runtime", { type: "dot.turn.record", payload: {
+    dotId, sessionId: old, dotTurnId: "other", phase: "start",
+  } })).toMatchObject({ ok: false, code: "conflict" });
+  s.run("startup", { type: "runtime.reconcile", payload: { startedAt: s.now, firstStart: false } });
+  expect(s.get("dotTurns", "one")).toMatchObject({ endedAt: s.now, errorKind: "aborted" });
+  expect(s.get("dots", dotId)).toMatchObject({ currentSessionId: old, status: "idle" });
+  expect(s.try("runtime", { type: "dot.turn.record", payload: { ...preview, phase: "end" } })).toMatchObject({ ok: false });
+  s.run("user", compact);
+  expect(s.try("runtime", { type: "dot.turn.record", payload: {
+    ...preview, sessionId: "managed:preview:two", dotTurnId: "two", phase: "start",
+  } })).toMatchObject({ ok: false, code: "invalid_state" });
 });

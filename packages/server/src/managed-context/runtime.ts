@@ -115,7 +115,7 @@ export class ManagedRuntime {
       const fresh = this.current(dl);
       if (!fresh || signal.aborted || capStatus(store, dl.dotId, clock.nowMs())) return;
       const { order } = fresh;
-      const view = contexts.read(b.dotId, b);
+      const view = contexts.read(b.dotId, b, "", dl.id);
       const input = view.messages.find(message => message.id === dl.id);
       if (!input) return;
       // 重新从投影读原文，避免清除泄露后使用队列里旧的字符串。只取本会话的有限后缀。
