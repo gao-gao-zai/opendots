@@ -10,6 +10,7 @@ import { ListLayout } from "../../components/Layout.tsx";
 import { brainText, kbText, notifyText, rtText, t, tokenText } from "../../i18n/zh.ts";
 import { links } from "../../lib/router.ts";
 import type { Route, SettingsSection } from "../../lib/router.ts";
+import { BotSettings } from "./BotSettings.tsx";
 import { BrainSettings } from "./BrainSettings.tsx";
 import { ApprovalReviewSettings } from "./ApprovalReviewSettings.tsx";
 import { BudgetSettings } from "./BudgetSettings.tsx";
@@ -39,6 +40,7 @@ const TABS: { id: SettingsSection; label: string }[] = [
   { id: "general", label: "常规" },
   { id: "shortcuts", label: kbText.section },
   { id: "notify", label: notifyText.section },
+  { id: "private-bots", label: "私用机器人" },
   { id: "providers", label: "供应商和密钥" },
   { id: "machines", label: machinesText.section },
   { id: "projects", label: "项目" },
@@ -66,6 +68,8 @@ function Section({ route }: { route: Extract<Route, { page: "settings" }> }): Re
       return <GeneralSettings />;
     case "shortcuts":
       return <ShortcutsSettings />;
+    case "private-bots":
+      return <BotSettings />;
     case "notify":
       return <NotifySettings />;
     case "providers":
