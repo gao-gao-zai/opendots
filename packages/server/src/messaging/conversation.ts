@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { managedBinding } from "@opendots/core";
+import { managedBinding, readBotReply } from "@opendots/core";
 import { listRuntimes } from "../http/runtimes.ts";
 import { BOT_MENU, type CommandBody, WORK_ORDER_TERMINAL, type BotCard, type BotEvent, type BotView,
   type Dot, type GoalScope, type Request, type WorkOrder } from "@opendots/contracts";
@@ -44,6 +44,7 @@ export class Conversation {
   private persist: () => void;
   private choices = new Map<string, Selection>();
   private chosen = new Map<string, string>();
+  private audiences = new Set<string>();
   private verification?: Pending;
   onSend!: (e: BotEvent, key: string, output: Output) => void;
 
@@ -59,6 +60,13 @@ export class Conversation {
     return d && !d.archivedAt ? d : null;
   }
   private safe(value: string) { return safeField([value], this.deps.redact); }
+  private audience(thread: string) {
+    const b = this.binding;
+    return "bot:" + hash([b.platform, b.botId, b.epoch, b.account, thread]);
+  }
+  isAudienceCurrent(dotId: string, audience: string) {
+    return this.audiences.has(audience) && !!this.binding.account && !!this.dot(dotId);
+  }
   private say(ctx: Context, title: string, lines: string[] = [], actions: Action[] = [],
       valid: () => boolean = this.current, order?: WorkOrder, edit?: string) {
     if (!this.current()) return;
@@ -84,6 +92,12 @@ export class Conversation {
     if (!this.current()) return;
     if (result.status === "rejected") {
       this.say(ctx, "操作未生效", [result.code === "forbidden" ? expired : "目标状态或策略不允许，请在主控检查。"]);
+      return;
+    }
+    if (body.type === "dot.message.send" && body.payload.managed) {
+      const order = this.deps.store.get("workOrders", body.payload.managed.workOrderId);
+      if (order && valid()) return this.say(ctx, "已提交私聊提问", ["使用 /reply " + code(order.id) + " 查看本次回复。"],
+        [{ label: "查看回复", run: c => this.ask(c, order, "") }], valid, order);
       return;
     }
     const id = (result.result as { workOrderIds?: string[] } | null)?.workOrderIds?.[0] ??
@@ -147,7 +161,7 @@ export class Conversation {
       .filter(d => !query || d.name.includes(query) || d.id.includes(query) || code(d.id) === query)
       .map(d => ({ label: code(d.id) + " " + d.name + (d.role === "chief" ? " · 总 Dot" : ""), run: c => change(c, d) })));
   }
-  private begin(ctx: Context, text: string, specialist?: string) {
+  private begin(ctx: Context, text: string, specialist?: string): void {
     const d = this.dot(specialist ?? this.chosen.get(ctx.e.thread) ?? this.binding.defaultDot);
     if (!d || d.status === "paused") return this.say(ctx, "当前负责人不可用，请用 /use 重新选择");
     if (d.role === "chief") {
@@ -203,6 +217,11 @@ export class Conversation {
       actions.push({ label: m.paused ? "恢复" : "暂停", run: c => this.control(c, w, op, "") });
       if (!m.agentId && !m.paused && m.scope.kind !== "materials") actions.push({ label: "选择执行器", run: c => this.dispatch(c, w) });
       lines.push("修改 /revise " + key + " 新需求 | 验收条件", "取消 /cancel " + key);
+      if (!m.paused && dot.brain.kind === "api" && dot.model) {
+        lines.push("提问 /ask " + key + " 问题", "查看私聊回复 /reply " + key);
+        actions.push({ label: "私聊回复", run: c => this.ask(c, w, "") });
+      }
+      if (evidence) lines.push("核对 /review " + key + " 验收项编号 通过或失败 核对依据");
     }
     this.say(ctx, prefix + " " + key, lines, actions, this.guard(w), w, edit);
   }
@@ -212,7 +231,49 @@ export class Conversation {
   }
   private guard(w: WorkOrder) {
     const stamp = hash(w);
-    return () => this.readable(w) && hash(this.deps.store.get("workOrders", w.id)) === stamp;
+    const generation = this.dot(w.dotId)?.contextGeneration;
+    return () => this.readable(w) && this.dot(w.dotId)?.contextGeneration === generation &&
+      hash(this.deps.store.get("workOrders", w.id)) === stamp;
+  }
+  private ask(ctx: Context, w: WorkOrder, text: string): void {
+    const dot = this.dot(w.dotId);
+    const audience = this.audience(ctx.e.thread);
+    const m = w.managed;
+    if (!dot || !m || !this.isAudienceCurrent(dot.id, audience)) return this.say(ctx, expired);
+    const address = { workOrderId: w.id, revision: m.revision, audience };
+    const binding = managedBinding(this.deps.store, dot, address);
+    if (!binding) return this.say(ctx, expired);
+    const stable = this.guard(w);
+    const valid = () => stable() && this.isAudienceCurrent(dot.id, audience) &&
+      managedBinding(this.deps.store, this.dot(dot.id)!, address)?.sessionId === binding.sessionId;
+    if (!text) {
+      const latest = readBotReply(this.deps.store, dot.id, address);
+      const note = !latest ? "当前版本在此私聊中尚未提问。" : !latest.reply ? "暂未收到回复，不会自动重发。" :
+        "模型回复，仅作参考，不代表通过验收。";
+      return this.say(ctx, dot.name + " · " + code(w.id), [note, latest?.reply ? clip(this.safe(latest.reply), 1000) : ""],
+        [{ label: "刷新私聊回复", run: c => this.ask(c, w, "") }], valid, w);
+    }
+    if (m.paused || WORK_ORDER_TERMINAL.includes(w.status) || dot.brain.kind !== "api" || !dot.model || text.length > 1500)
+      return this.say(ctx, "无法提问", ["请使用未暂停的 API 任务，问题最多 1500 字。"]);
+    this.say(ctx, "确认向 " + dot.name + " 提问", [w.title, text,
+      "将本单信息和当前私聊范围内的对话交给已配置模型，可能产生费用。不会派发 Agent。"],
+      [{ label: "确认提问", run: c => this.execute(c, { type: "dot.message.send", payload: {
+        dotId: dot.id, text, managed: { ...address, sessionId: binding.sessionId },
+      } }, valid) }], valid, w);
+  }
+  private review(ctx: Context, w: WorkOrder, args: string[]) {
+    const [criterionId, verdict, ...rest] = args;
+    const evidence = rest.join(" ").trim();
+    const m = w.managed!;
+    const criterion = m.criteria.find(c => c.id === criterionId && c.status === "pending");
+    if (!criterion || !["通过", "失败"].includes(verdict ?? "") || !evidence || evidence.length > 500)
+      return this.say(ctx, "请核对验收项", ["使用 /evidence " + code(w.id) + " 查看编号。核对依据为 1 到 500 字。"]);
+    const valid = this.guard(w);
+    const summary = [w.title, "版本 " + m.revision, criterion.title, verdict!, evidence].join(" · ");
+    const body: CommandBody = { type: "work_order.review", payload: { workOrderId: w.id, revision: m.revision,
+      criterionId: criterion.id, status: verdict === "通过" ? "passed" : "failed", evidence } };
+    this.say(ctx, "记录人工核对", [summary, "通过全部验收项会结束任务，提交后需修订才能重做。"],
+      [{ label: "发起验证", run: c => this.challenge(c, summary, body, valid) }], valid, w);
   }
   private dispatch(ctx: Context, w: WorkOrder) {
     const m = w.managed!;
@@ -305,6 +366,7 @@ export class Conversation {
   }
   async run(e: BotEvent, key: string) {
     if (!this.current() || !this.binding.account || e.account !== this.binding.account) return;
+    this.audiences.add(this.audience(e.thread));
     const ctx = { e, key };
     if (!this.chosen.has(e.thread)) this.chosen.set(e.thread, this.binding.defaultDot);
     const text = e.kind === "callback" ? "/do " + e.ref : e.kind === "menu" ? "/" + e.command : e.text.trim();
@@ -336,7 +398,7 @@ export class Conversation {
       if (!arg) this.chosen.set(e.thread, this.binding.defaultDot);
       return this.begin(ctx, arg);
     }
-    if (text.startsWith("/") && !["tasks", "status", "evidence", "open", "pause", "resume", "cancel", "revise", "dispatch"].includes(cmd)) {
+    if (text.startsWith("/") && !["tasks", "status", "evidence", "open", "pause", "resume", "cancel", "revise", "dispatch", "ask", "reply", "review"].includes(cmd)) {
       const options = Object.keys(BOT_MENU).filter(k => k.startsWith(cmd));
       return this.say(ctx, "未执行，请选择完整命令", options.length ? options.map(k => "/" + k) : ["/help"]);
     }
@@ -353,6 +415,9 @@ export class Conversation {
       return this.say(ctx, "引用或版本不一致，请重新查询 /status " + code(w.id));
     if (cmd === "open") return this.say(ctx, "主控 → 任务单", [w.id, w.title], [], this.guard(w));
     if (cmd === "dispatch") return this.dispatch(ctx, w);
+    if (cmd === "review") return this.review(ctx, w, args);
+    if (cmd === "ask" && !args.length) return this.say(ctx, "请在编号后输入问题");
+    if (cmd === "ask" || cmd === "reply") return this.ask(ctx, w, cmd === "ask" ? args.join(" ") : "");
     if (cmd === "status" || cmd === "evidence") return this.status(ctx, w, "任务", cmd === "evidence");
     if (cmd && cmd !== "revise" && args.length) return this.say(ctx, "参数不明确，请使用 /help");
     return this.control(ctx, w, pause ? "pause" : cmd || "revise", cmd ? args.join(" ") : text);
