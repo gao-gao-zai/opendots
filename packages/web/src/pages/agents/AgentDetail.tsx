@@ -12,7 +12,7 @@ import type { Agent, OutboxMessage, SendMode } from "@opendots/contracts";
 import { commands, useCommand } from "../../api/commands.ts";
 import { qk } from "../../api/keys.ts";
 import { useMachineNames } from "../../api/machines.ts";
-import { useAgent, useDots, useRequests, useWorkOrders, useWorkspaces } from "../../api/queries.ts";
+import { useAgent, useDots, useRequests, useWorkOrder, useWorkOrders, useWorkspaces } from "../../api/queries.ts";
 import { Button } from "../../components/Button.tsx";
 import { Composer } from "../../components/Composer.tsx";
 import { ConfirmDialog } from "../../components/Dialog.tsx";
@@ -283,6 +283,7 @@ function ModeSelect({ mode, onChange }: { mode: SendMode; onChange: (m: SendMode
 
 function DetailView({ a, filter }: { a: Agent; filter: AgentFilter }) {
   const agentId = a.id;
+  const managed = useWorkOrder(a.workOrderId).data?.managed;
   const pending = useRequests("pending");
   const machineNames = useMachineNames();
   const [mode, setMode] = useState<SendMode>("queue");
@@ -307,7 +308,7 @@ function DetailView({ a, filter }: { a: Agent; filter: AgentFilter }) {
 
   const requests = (pending.data?.items ?? []).filter((r) => r.agentId === agentId);
   const note = statusNote(a, machineNames);
-  const blocked = a.executionKind === "host" && a.hostEnvironment && ["cleaned", "missing", "cleaning"].includes(a.hostEnvironment.state)
+  const blocked = managed ? "受管 Agent 不能直接续办，请回任务详情修订" : a.executionKind === "host" && a.hostEnvironment && ["cleaned", "missing", "cleaning"].includes(a.hostEnvironment.state)
     ? "工作环境不可用，请等清理完成或重新打开后再发消息"
     : agentAcceptsMessages(a.status) ? null : a.status === "archived" ? "已归档，重新打开后才能发消息" : "正在停止，不能发消息";
   const archiveBlock = agentArchiveBlock(a);
@@ -329,7 +330,7 @@ function DetailView({ a, filter }: { a: Agent; filter: AgentFilter }) {
         : `中断这一轮，Agent 回到空闲${a.capabilities.turns.interruptStopsCommands ? "" : `；${agentFacts.interruptMayNotStop}`}`,
       onSelect: () => interrupt.mutate(),
     },
-    handoverAgentProblem(a) === null && { label: "交给 Dot 接管", icon: "arrowRight", onSelect: () => setDialog("handover") },
+    !managed && handoverAgentProblem(a) === null && { label: "交给 Dot 接管", icon: "arrowRight", onSelect: () => setDialog("handover") },
     // 归档只在它停下以后出现（还在跑的先停止）
     archiveBlock === null && { label: "归档", icon: "folder", disabled: busy, title: archiveText, onSelect: () => setDialog("archive") },
   ];
@@ -353,7 +354,7 @@ function DetailView({ a, filter }: { a: Agent; filter: AgentFilter }) {
       }
       actions={
         <>
-          {(a.status === "archived" || canReopenHostEnvironment(a)) && (
+          {!managed && (a.status === "archived" || canReopenHostEnvironment(a)) && (
             <Button disabled={busy || a.hostEnvironment?.state === "cleaning"} onClick={() => reopen.mutate()}>
               {canReopenHostEnvironment(a) ? "新环境重新打开" : "重新打开"}
             </Button>
@@ -382,6 +383,7 @@ function DetailView({ a, filter }: { a: Agent; filter: AgentFilter }) {
       }
     >
       <div className="ag-detail">
+        {managed && a.workOrderId && <div className="notice info"><a href={links.workOrder(a.workOrderId)}>返回受管任务 · 第 {managed.revision} 版</a></div>}
         {note && (
           <div className={`notice${a.status === "failed" ? " danger" : a.status === "stopped" ? " info" : ""}`}>
             {note}
@@ -437,7 +439,7 @@ function DetailView({ a, filter }: { a: Agent; filter: AgentFilter }) {
       >
         <p>{archiveText}</p>
       </ConfirmDialog>
-      {handoverAgentProblem(a) === null && <HandoverDialog a={a} open={dialog === "handover"} onClose={() => setDialog(null)} />}
+      {!managed && handoverAgentProblem(a) === null && <HandoverDialog a={a} open={dialog === "handover"} onClose={() => setDialog(null)} />}
     </ConversationLayout>
   );
 }

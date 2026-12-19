@@ -27,11 +27,11 @@ export function OriginTag({ wo }: { wo: WorkOrder }) {
 }
 
 export function PlanProgress({ wo }: { wo: WorkOrder }) {
-  const p = planProgress(wo.plan);
+  const p = wo.managed ? { done: wo.managed.criteria.filter((c) => c.status === "passed").length, total: wo.managed.criteria.length } : planProgress(wo.plan);
   if (p.total === 0) return <span className="muted small">还没有计划</span>;
   return (
-    <span className="small" title="做完和跳过的步数 / 总步数">
-      计划 {p.done}/{p.total}
+    <span className="small" title={wo.managed ? "已通过 / 验收项" : "做完和跳过的步数 / 总步数"}>
+      {wo.managed ? "验收" : "计划"} {p.done}/{p.total}
     </span>
   );
 }
@@ -119,10 +119,10 @@ export function WorkOrderNum({ id, className }: { id: string; className?: string
 
 /** 计划进度：一条 64px 的进度条 + "2 / 4"；没有计划时写"还没有计划"。 */
 export function PlanBar({ wo }: { wo: WorkOrder }) {
-  const p = planProgress(wo.plan);
+  const p = wo.managed ? { done: wo.managed.criteria.filter((c) => c.status === "passed").length, total: wo.managed.criteria.length } : planProgress(wo.plan);
   if (p.total === 0) return <span className="wo-none">还没有计划</span>;
   return (
-    <span className="wo-prog" title="做完和跳过的步数 / 总步数">
+    <span className="wo-prog" title={wo.managed ? "已通过 / 验收项" : "做完和跳过的步数 / 总步数"}>
       <span className="progress">
         <span style={{ width: `${Math.round((p.done / p.total) * 100)}%` }} />
       </span>

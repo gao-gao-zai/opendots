@@ -8,6 +8,8 @@ import { workOrder } from "../../test/m2-f-fixtures.ts";
 import { emptyPage, ssr } from "../../test/ssr.ts";
 import { EMPTY_DOT_FORM, dotCreateBody, dotUpdateBody, formFromDot } from "../dots/dotForm.ts";
 import { blankProfile, draftOf, readDraft, templateFields, templates } from "../dots/responsibilityForm.ts";
+import { handoverWorkOrders } from "../agents/handover.ts";
+import { matchesWorkOrderSearch } from "./workOrders.ts";
 import { ManagedPanel } from "./ManagedPanel.tsx";
 import { blankItem, executors, goalPreview, proposalItems, recommend, type Directory } from "./goalDraft.ts";
 
@@ -88,6 +90,8 @@ describe("职责建档与范围推荐", () => {
       qc.setQueryData(qk.runtimes(), emptyPage);
       qc.setQueryData(qk.workOrders(), { items: [wo] });
     });
+    expect(matchesWorkOrderSearch(wo, 42, "目标")).toBe(true);
+    expect(handoverWorkOrders(first.id, [wo])).toEqual([]);
     const html = render(createElement(ManagedPanel, { wo, m }));
     expect(html).toContain("未通过 · 当前检查");
     expect(html).toContain("历史 · 第 1 版");

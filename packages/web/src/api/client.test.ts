@@ -59,6 +59,13 @@ describe("createApiClient", () => {
     expect(unauthorized).toBe(1);
   });
 
+  it("显式重试使用原命令编号，不受业务正文里的编号影响", async () => {
+    const f = fakeFetch([json(200, { commandId: "same", sequence: 1 })]);
+    const api = createApiClient({ fetch: f.fn, newCommandId: () => "other" });
+    await api.command("POST", "/goals", { title: "目标", commandId: "in-body" }, "same");
+    expect(JSON.parse(String(f.calls[0]!.init!.body))).toEqual({ title: "目标", commandId: "same" });
+  });
+
   it("连不上服务", async () => {
     const api = createApiClient({ fetch: fakeFetch([]).fn });
     await expect(api.get("/system")).rejects.toMatchObject({ status: 0, code: "network" });
