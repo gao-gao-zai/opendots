@@ -1,0 +1,232 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+import {
+  AGENT_HOLDS_SLOT, Command, PRESET_RANK, WORK_ORDER_TERMINAL,
+  type Agent, type GoalScope, type ManagedOrder, type WorkOrder,
+} from "@opendots/contracts";
+import type { HandlerMap } from "../decide.ts";
+import type { Draft } from "../draft.ts";
+import type { StateView } from "../state.ts";
+import { checkTitle, must, reject, requireRole } from "./helpers.ts";
+import { agentHandlers } from "./agent.ts";
+import { newWorkOrderRecord } from "./workorder.ts";
+import { archiveWorkOrderAgents } from "./lifecycle.ts";
+import { newExecutionPolicy, runtimeConfigurationHash, workflowRuntime } from "./workflow-state.ts";
+
+type H = Pick<HandlerMap, "goal.create" | "work_order.review" | "work_order.control" | "work_order.dispatch">;
+
+function accessProblem(d: StateView, dotId: string, scope: GoalScope): string | null {
+  const dot = d.get("dots", dotId);
+  if (!dot || dot.archivedAt || dot.role === "chief") return "需要可用的专业 Dot";
+  if (scope.kind === "project") {
+    if (!dot.projectIds.includes(scope.projectId) || !d.get("projects", scope.projectId)) return "这个项目没有授权给负责人";
+    if (scope.workspaceId && d.get("workspaces", scope.workspaceId)?.projectId !== scope.projectId) return "工作区与项目不一致";
+  }
+  if (scope.kind === "host" && (!dot.allowHostAgents || (scope.machineId !== null &&
+    (!dot.hostMachineIds.includes(scope.machineId) || !d.get("machines", scope.machineId))))) return "负责人无权操作这台机器";
+  return null;
+}
+
+function dependenciesReady(d: StateView, m: ManagedOrder): boolean {
+  return m.dependsOn.every(id => {
+    const upstream = d.get("workOrders", id);
+    return upstream?.managed?.goalId === m.goalId && upstream.status === "completed" &&
+      upstream.managed.criteria.every(c => c.status === "passed");
+  });
+}
+
+// Recheck the current grant at dequeue as well as on explicit dispatch.
+export function managedAgentProblem(d: StateView, a: Agent, _now: string): string | null {
+  const wo = a.workOrderId ? d.get("workOrders", a.workOrderId) : null;
+  const m = wo?.managed;
+  if (!wo || !m) return null;
+  const dot = d.get("dots", wo.dotId);
+  if (wo.status !== "working" || m.paused || a.id !== m.agentId || !dot || dot.id !== a.dotId ||
+      dot.status === "paused" || PRESET_RANK[a.preset] > PRESET_RANK[dot.permissionCeiling] ||
+      !dependenciesReady(d, m)) return "受管任务已暂停、过期或不再获准";
+  const error = accessProblem(d, dot.id, m.scope);
+  if (error) return error;
+  const sameTarget = m.scope.kind === "project" ? a.executionKind === "workspace" && a.workspaceId === m.scope.workspaceId :
+    m.scope.kind === "host" && a.executionKind === "host" && (a.machineId ?? null) === m.scope.machineId;
+  if (!sameTarget || a.network || a.effectiveNetwork || a.preset === "full_access") return "执行器的实际权限或目标超出任务范围";
+  const rt = d.get("agentRuntimes", a.runtimeId);
+  if (m.runtimeHash && (!rt || runtimeConfigurationHash(rt, d) !== m.runtimeHash)) return "执行器配置已经变更";
+  return null;
+}
+
+// Only the owner endpoints below may launch managed work. Do not allow an older
+// tool, even one owned by the same Dot, to attach work or certify completion.
+export function guardManagedCommand(d: Draft, cmd: Command): void {
+  const { type, payload } = cmd.body;
+  if (["goal.create", "work_order.review", "work_order.control", "work_order.dispatch"].includes(type)) return;
+  const p = payload as Record<string, unknown>;
+  if (typeof p.workOrderId === "string" && d.get("workOrders", p.workOrderId)?.managed &&
+    !(cmd.actor === "user" && !d.viaClient && ["work_order.cancel", "work_order.set_budget"].includes(type))) {
+    if (cmd.actor !== "runtime" || ["agent.spawn", "branch.merge", "workflow.propose"].includes(type))
+      reject("forbidden", "请从受管任务详情操作，不能用普通任务命令更改此单");
+  }
+  if (typeof p.basedOnWorkOrderId === "string" && d.get("workOrders", p.basedOnWorkOrderId)?.managed)
+    reject("forbidden", "不能把受管单转为普通任务");
+  if (cmd.actor === "runtime") return;
+  const agentId = typeof p.agentId === "string" ? p.agentId :
+    typeof p.requestId === "string" ? d.get("requests", p.requestId)?.agentId : null;
+  const workOrderId = agentId && d.get("agents", agentId)?.workOrderId;
+  if (!workOrderId || !d.get("workOrders", workOrderId)?.managed) return;
+  if (cmd.actor !== "user" || d.viaClient || !["agent.stop", "agent.interrupt", "agent.archive", "request.respond"].includes(type))
+    reject("forbidden", "受管 Agent 只接受当前任务范围内的操作");
+}
+
+function criteriaFor(titles: string[], revision: number): ManagedOrder["criteria"] {
+  if (new Set(titles).size !== titles.length) reject("bad_request", "验收项不能重复");
+  return titles.map((title, i) => ({ id: `r${revision}-c${i + 1}`, title, status: "pending" }));
+}
+
+function active(d: Draft, workOrderId: string, revision: number, allowStop = false) {
+  const wo = must(d, "workOrders", workOrderId, "任务单");
+  const m = wo.managed;
+  if (!m || m.revision !== revision) reject("conflict", "任务版本已改变，请刷新");
+  if (WORK_ORDER_TERMINAL.includes(wo.status)) reject("invalid_state", "任务已经结束");
+  if (!allowStop) {
+    const problem = accessProblem(d, wo.dotId, m.scope);
+    if (problem) reject("forbidden", problem);
+  }
+  return { wo, m };
+}
+
+function ready(d: Draft, wo: WorkOrder, m: ManagedOrder) {
+  if (m.paused || wo.status !== "working" || d.get("dots", wo.dotId)?.status === "paused") reject("invalid_state", "任务或负责人已暂停");
+  if (!dependenciesReady(d, m)) reject("invalid_state", "前置交付尚未通过验收");
+}
+
+function requireSettled(d: Draft, wo: WorkOrder) {
+  for (const a of d.find("agents", { workOrderId: wo.id })) {
+    if (a.status === "queued" || a.status === "limited" || AGENT_HOLDS_SLOT.includes(a.status) ||
+        d.count("processes", { agentId: a.id, status: "running" }) && !a.sessionLoaded)
+      reject("conflict", "请等执行结束或确认已停止后再操作");
+  }
+}
+
+function verifyAttempt(d: Draft, wo: WorkOrder, m: ManagedOrder) {
+  if (!m.agentId) return;
+  const a = must(d, "agents", m.agentId, "Agent");
+  const turn = d.find("agentTurns", { agentId: a.id }, { orderBy: "ordinal", desc: true, limit: 1 })[0];
+  if (a.workOrderId !== wo.id || !turn || turn.status !== "completed" || turn.report?.status !== "done" ||
+      turn.scope?.outOfScope.length || turn.checkpointError) reject("invalid_state", "当前执行尚无成功报告或存在越界、检查点异常");
+  if (turn.checkRunId) {
+    const check = d.get("checkRuns", turn.checkRunId);
+    if (check?.status !== "passed" || check.turnId !== turn.id || check.agentId !== a.id || check.workspaceId !== a.workspaceId)
+      reject("invalid_state", "本次平台检查未通过，不能以人工结论覆盖");
+  }
+}
+
+export const goalHandlers: H = {
+  "goal.create"(d, cmd) {
+    const { items, title } = cmd.body.payload;
+    const goalTitle = checkTitle(title, "任务单");
+    const workOrderIds = items.map(() => d.newId("workOrder"));
+    const goalId = `goal:${workOrderIds[0]}`;
+    const path = new Set<number>();
+    const checked = new Set<number>();
+    function visit(i: number) {
+      const item = items[i];
+      if (!item || path.has(i)) reject("bad_request", "交付项依赖不存在或构成循环");
+      if (checked.has(i)) return;
+      path.add(i);
+      for (const parent of item.dependsOn ?? []) visit(parent);
+      path.delete(i);
+      checked.add(i);
+    }
+    items.forEach((item, i) => {
+      visit(i);
+      const dot = must(d, "dots", item.dotId, "Dot");
+      requireRole(d, dot, "specialist");
+      const problem = accessProblem(d, dot.id, item.scope);
+      if (problem) reject("forbidden", problem);
+      const managed: ManagedOrder = {
+        goalId, goalTitle, revision: 1, paused: false, history: [], scope: item.scope,
+        criteria: criteriaFor(item.criteria, 1),
+        dependsOn: [...new Set(item.dependsOn)].map(j => workOrderIds[j]!),
+      };
+      d.put("workOrders", newWorkOrderRecord({
+        id: workOrderIds[i]!, dotId: item.dotId, title: checkTitle(item.title, "任务单"), description: item.description,
+        status: "working", plan: [], origin: "user", createdAt: d.now, updatedAt: d.now,
+        managed, acceptanceCriteria: item.criteria.join("\n"), executionPolicy: newExecutionPolicy(d, item.dotId),
+        budget: { costUsd: item.budgetUsd ?? null, warned: false, reached: false },
+      }));
+    });
+    d.result = { goalId, workOrderIds };
+  },
+
+  "work_order.review"(d, cmd) {
+    const p = cmd.body.payload;
+    const { wo, m } = active(d, p.workOrderId, p.revision);
+    ready(d, wo, m);
+    requireSettled(d, wo);
+    const criterion = m.criteria.find(c => c.id === p.criterionId);
+    if (!criterion) reject("bad_request", "验收项不存在");
+    if (criterion.status !== "pending") reject("conflict", "已记录验收，请先修订再重新验收");
+    if (p.status === "passed") verifyAttempt(d, wo, m);
+    const criteria = m.criteria.map(c => c.id !== p.criterionId ? c : {
+      ...c, status: p.status, source: "owner" as const, evidence: p.evidence, reviewedAt: d.now,
+    });
+    const done = criteria.every(c => c.status === "passed");
+    d.update("workOrders", wo.id, {
+      managed: { ...m, criteria },
+      updatedAt: d.now,
+      ...(done ? { status: "completed" as const, closedAt: d.now, result: criteria.map(c => `${c.title} — ${c.evidence}`).join("\n") } : {}),
+    });
+    if (done) archiveWorkOrderAgents(d, wo.id, { reason: "受管单已验收", silentImmediateStop: true });
+    d.result = { workOrderId: wo.id, completed: done };
+  },
+
+  "work_order.control"(d, cmd) {
+    const p = cmd.body.payload;
+    const { wo, m } = active(d, p.workOrderId, p.revision, p.action === "pause");
+    const revision = m.revision + 1;
+    let next = { ...m, revision };
+    if (p.action === "revise") {
+      requireSettled(d, wo);
+      if (m.history.length >= 50) reject("invalid_state", "修订过多，请新建任务");
+      archiveWorkOrderAgents(d, wo.id, { reason: "已修订任务", silentImmediateStop: true });
+      next = { ...next, criteria: criteriaFor(p.criteria, revision), history: [...m.history, {
+        revision: m.revision, criteria: m.criteria, description: wo.description, agentId: m.agentId, changedAt: d.now,
+      }] };
+      delete next.agentId;
+      delete next.runtimeHash;
+    } else {
+      const paused = p.action === "pause";
+      if (m.paused === paused) reject("conflict", "任务状态已改变");
+      if (paused) archiveWorkOrderAgents(d, wo.id, { reason: "用户暂停受管任务", silentImmediateStop: true });
+      else requireSettled(d, wo);
+      next.paused = paused;
+    }
+    d.update("workOrders", wo.id, { managed: next, updatedAt: d.now,
+      ...(p.action === "revise" ? { description: p.description, acceptanceCriteria: p.criteria.join("\n"), progress: null, result: null } : {}),
+    });
+    d.result = { workOrderId: wo.id, revision, paused: next.paused };
+  },
+
+  "work_order.dispatch"(d, cmd) {
+    const p = cmd.body.payload;
+    const { wo, m } = active(d, p.workOrderId, p.revision);
+    ready(d, wo, m);
+    requireSettled(d, wo);
+    if (m.agentId || m.criteria.some(c => c.status !== "pending")) reject("conflict", "本版已派发或验收，请先修订");
+    if (m.scope.kind === "materials") reject("forbidden", "资料任务不能启动设备执行器");
+    if (m.scope.kind === "host" && p.preset !== "read_only") reject("forbidden", "受管电脑任务只允许只读");
+    if (m.scope.kind === "project" && !m.scope.workspaceId) reject("bad_request", "请在创建任务时固定工作区");
+    const target = m.scope.kind === "project" ? { kind: "workspace", workspaceId: m.scope.workspaceId } :
+      { kind: "host", machineId: m.scope.machineId ?? undefined };
+    const start = Command.parse({ ...cmd, body: { type: "agent.spawn", payload: {
+      dotId: wo.dotId, workOrderId: wo.id, target, title: wo.title, preset: p.preset, runtimeId: p.runtimeId,
+      model: p.model ?? null, network: false, brief: `${wo.description}\n\n验收要求\n${wo.acceptanceCriteria}`,
+    } } });
+    if (start.body.type !== "agent.spawn") throw new Error("invalid dispatch");
+    agentHandlers["agent.spawn"](d, { ...start, body: start.body });
+    const a = d.find("agents", { workOrderId: wo.id }).find(candidate => candidate.status === "queued");
+    if (!a || a.runtimeId !== p.runtimeId || a.preset !== p.preset || a.effectiveNetwork || a.network)
+      reject("forbidden", "执行器实际权限、网络或身份与本次授权不符");
+    const rt = workflowRuntime(d, a.runtimeId, d.now);
+    const runtimeHash = d.get("agentRuntimes", a.runtimeId) ? runtimeConfigurationHash(rt, d) : undefined;
+    d.update("workOrders", wo.id, { managed: { ...m, agentId: a.id, runtimeHash }, updatedAt: d.now });
+  },
+};
