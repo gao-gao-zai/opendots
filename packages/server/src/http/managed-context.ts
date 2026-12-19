@@ -25,7 +25,7 @@ export function registerManagedContext(app: Hono, deps: HttpAppDeps): void {
     const contexts = owner(c);
     const commandId = commandIdOf(body, c.req.header("idempotency-key"));
     checkGivenCommandId(commandId, false);
-    const address = ManagedAddress.safeParse({ workOrderId: body.workOrderId, revision: body.revision });
+    const address = ManagedAddress.safeParse({ workOrderId: body.workOrderId, revision: body.revision, sessionId: body.sessionId });
     const action = ManagedMemoryAction.safeParse(body.action);
     if (!address.success || !action.success) throw badRequest("请核对受管单、修订和记忆操作");
     const result = contexts.change(c.req.param("id")!, address.data, commandId, action.data);
