@@ -125,9 +125,12 @@ function verifyAttempt(d: Draft, wo: WorkOrder, m: ManagedOrder) {
       turn.scope?.outOfScope.length || turn.checkpointError) reject("invalid_state", "当前执行尚无成功报告或存在越界、检查点异常");
   if (turn.checkRunId) {
     const check = d.get("checkRuns", turn.checkRunId);
-    if (check?.status !== "passed" || check.turnId !== turn.id || check.agentId !== a.id || check.workspaceId !== a.workspaceId)
+    if (check?.status !== "passed" || check.turnId !== turn.id || check.agentId !== a.id || check.workspaceId !== a.workspaceId ||
+        !check.completedAt || !check.results.length || check.results.some(r => r.status !== "passed"))
       reject("invalid_state", "本次平台检查未通过，不能以人工结论覆盖");
+    return { turnId: turn.id, checkRunId: check.id, checkTree: check.tree ?? undefined, checkpointCommit: turn.checkpointCommit ?? undefined };
   }
+  return { turnId: turn.id, checkpointCommit: turn.checkpointCommit ?? undefined };
 }
 
 export const goalHandlers: H = {
@@ -203,9 +206,9 @@ export const goalHandlers: H = {
     const criterion = m.criteria.find(c => c.id === p.criterionId);
     if (!criterion) reject("bad_request", "验收项不存在");
     if (criterion.status !== "pending") reject("conflict", "已记录验收，请先修订再重新验收");
-    if (p.status === "passed") verifyAttempt(d, wo, m);
+    const proof = p.status === "passed" ? verifyAttempt(d, wo, m) : undefined;
     const criteria = m.criteria.map(c => c.id !== p.criterionId ? c : {
-      ...c, status: p.status, source: "owner" as const, evidence: p.evidence, reviewedAt: d.now,
+      ...c, ...proof, status: p.status, source: "owner" as const, evidence: p.evidence, reviewedAt: d.now,
     });
     const done = criteria.every(c => c.status === "passed");
     d.update("workOrders", wo.id, {

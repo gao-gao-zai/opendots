@@ -1,0 +1,146 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { expect, it, vi } from "vitest";
+import type { BotCard, BotEvent, BotView } from "@opendots/contracts";
+import { createOpenDots } from "../app.ts";
+import { createProcessManager } from "../process/index.ts";
+import { TEST_KDF, TEST_KDF_LIMITS } from "../secrets/testing.ts";
+import type { Hooks } from "./transport.ts";
+
+const mock = vi.hoisted(() => {
+  const sent: { e: BotEvent; card: BotCard; id: string }[] = [];
+  const received: Hooks[] = [];
+  const ack = vi.fn(async () => {});
+  const make = () => ({
+    listen: async (h: Hooks) => { received.push(h); h.ready(true, "mock"); },
+    send: async (e: BotEvent, card: BotCard) => {
+      const id = String(sent.length + 1);
+      sent.push({ e, card, id });
+      return { state: "sent", id };
+    }, ack,
+  });
+  return { make, sent, received, ack };
+});
+vi.mock("./telegram.ts", () => ({ telegram: mock.make }));
+vi.mock("./qq.ts", () => ({ qq: mock.make }));
+
+it.each(["telegram", "qq"])("private %s through real authenticated HTTP, vault, command bus and SQLite", async platform => {
+  mock.sent.length = 0;
+  mock.received.length = 0;
+  mock.ack.mockClear();
+  const root = mkdtempSync(join(tmpdir(), "od-private-bot-"));
+  const app = createOpenDots({
+    dataDir: join(root, "data"), masterKeyFile: join(root, "keys", "master.key"), port: 0,
+    hostEnv: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: join(root, "home") },
+    watchdog: false, createDriver: () => ({}) as never,
+    dot: { resolveModel: async () => { throw new Error("offline"); } },
+    processManager: deps => createProcessManager({ ...deps, linux: { force: "pgroup" } }),
+    vault: { kdf: { params: TEST_KDF, limits: TEST_KDF_LIMITS } },
+  });
+  try {
+    await app.start();
+    const origin = "http://127.0.0.1:" + app.http!.port;
+    const path = origin + "/api/v1/private-bots/" + platform;
+    const paired = await fetch(app.pairing!.issue(), { redirect: "manual" });
+    const Cookie = paired.headers.get("set-cookie")!.split(";")[0]!;
+    const api = async (input?: object, expected = 200) => {
+      const response = await fetch(path, { method: input ? "POST" : "GET", body: input && JSON.stringify(input),
+        headers: { Origin: origin, Cookie, "Content-Type": "application/json" } });
+      const body = await response.json() as BotView;
+      expect(response.status, JSON.stringify(body)).toBe(expected);
+      return body;
+    };
+    expect((await fetch(path)).status).toBe(401);
+    expect((await api()).enabled).toBe(false);
+    expect(mock.received).toHaveLength(0);
+    for (const name of ["红", "蓝"]) {
+      const result = await app.run("user", { type: "dot.create", payload: { name, model: { provider: "fake", modelId: "fake", reasoning: null } } });
+      expect(result.status, JSON.stringify(result)).toBe("accepted");
+    }
+    const dots = (await api()).dots;
+    const original = dots[0]!.id;
+    const second = dots[1]!.id;
+    const credential = platform === "telegram" ? "123:fake-private-key" : "fake-qq-secret";
+    const config = { action: "configure", botId: "123", allow: [original, second], defaultDot: original, disclose: true,
+      features: { markdown: false, stream: false, template: "", buttons: true } };
+    await api({ ...config, credential, allow: [] }, 400);
+    const configured = await api({ ...config, credential });
+    expect(configured.connected).toBe(true);
+    expect(JSON.stringify(configured)).not.toContain(credential);
+    const secret = app.store.secretNames().find(n => n.startsWith("od-private-bot."))!;
+    expect(secret).toBeTruthy();
+    expect(app.vault.reveal(secret)).toBeNull();
+    expect(JSON.stringify(app.db.all("SELECT * FROM private_bots"))).not.toContain(credential);
+    const hooks = () => mock.received.at(-1)!;
+    let seq = 0;
+    const event = (text: string, account = "owner"): BotEvent =>
+      ({ kind: "message", eventId: "in" + ++seq, at: Date.now(), text, account, thread: "" });
+    const send = async (e: string | BotEvent) => {
+      await hooks().accept(typeof e === "string" ? event(e) : e);
+      await new Promise<void>(resolve => setImmediate(resolve));
+      return mock.sent.at(-1)!;
+    };
+    const button = (label: string) => {
+      const latest = mock.sent.at(-1)!;
+      const action = latest.card.buttons.find(b => b.label.includes(label));
+      expect(action, JSON.stringify(latest.card)).toBeDefined();
+      return { ...event(""), kind: "callback" as const, ref: action!.ref, replyTo: latest.id };
+    };
+    await send("/tasks");
+    await send("/bind wrong");
+    expect(mock.sent).toHaveLength(0);
+    const invitation = (await api({ action: "invite" })).invitation!;
+    await send(invitation);
+    await send(event(invitation, "other"));
+    const candidate = (await api()).candidate!;
+    expect(candidate.account).toBe("owner");
+    await api({ action: "confirm", account: candidate.account, challenge: "wrong" }, 409);
+    await api({ action: "confirm", account: candidate.account, challenge: candidate.challenge });
+    await send(event("/help", "other"));
+    expect(mock.sent).toHaveLength(1);
+    expect((await send("/sta")).card.lines).toContain("/status");
+    await send("只做离线检查 | 说明未验证项");
+    await send(button("资料任务"));
+    const create = button("确认建单");
+    await send({ ...create, account: "other" });
+    expect(mock.ack).not.toHaveBeenCalledWith(expect.objectContaining({ account: "other" }), expect.anything());
+    await send(create);
+    expect(app.store.find("workOrders", {})).toHaveLength(1);
+    const accepted = mock.sent.at(-1)!;
+    const pause = button("暂停");
+    await send(create);
+    expect(mock.sent.at(-1)).toBe(accepted);
+    await send({ ...create, eventId: "duplicate" });
+    expect(app.store.find("workOrders", {})).toHaveLength(1);
+    const id = app.store.find("workOrders", {})[0]!.id;
+    await send("/use " + second);
+    expect((await send({ ...event("/status"), replyTo: accepted.id })).card.lines.join(" ")).toContain(dots[0]!.name);
+    await send(pause);
+    expect(app.store.get("workOrders", id)?.managed?.paused).toBe(true);
+    const resume = button("恢复");
+    const browser = await app.run("user", { type: "work_order.control", payload: { workOrderId: id, revision: 2, action: "resume" } });
+    expect(browser.status).toBe("accepted");
+    expect((await send(resume)).card.title).toContain("失效");
+    expect(app.store.get("workOrders", id)?.managed?.revision).toBe(3);
+    await send("/cancel " + id);
+    const cancel = button("取消任务");
+    const old = hooks();
+    await api({ ...config, allow: [second], defaultDot: second });
+    expect(old.signal.aborted).toBe(true);
+    await old.accept(cancel);
+    await send({ ...cancel, eventId: "old-auth" });
+    expect(app.store.get("workOrders", id)?.status).toBe("working");
+    expect((await send("/tasks")).card.buttons).toHaveLength(0);
+    await api({ action: "unbind" });
+    const before = mock.sent.length;
+    await send("/help");
+    expect(mock.sent).toHaveLength(before);
+    await api({ action: "forget" });
+    expect(app.store.secretNames()).not.toContain(secret);
+  } finally {
+    await app.stop();
+    rmSync(root, { recursive: true, force: true });
+  }
+}, 60_000);

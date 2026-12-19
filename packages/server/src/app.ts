@@ -1460,6 +1460,10 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
     const httpApp = createHttpApp({
       managedContexts,
       messaging,
+      goalPlanner: {
+        resolveModel: opts.dot?.resolveModel ?? ((ref) => resolveDotModel(ref, { vault, settings })),
+        streamSimple: opts.dot?.streamSimple, redact: redactText,
+      },
       sink: bus,
       feed: bus,
       output,
