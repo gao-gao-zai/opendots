@@ -134,7 +134,7 @@ describe("电脑助手Dot和接管", () => {
     const loggedOut = { ...codex, id: "rt:logged-out", status: { ...codex.status, state: "needs_auth" as const } };
     const options = [bad, loggedOut, codex];
     const f = computerAssistantForm(options, bad.id);
-    expect(f).toMatchObject({ brainKind: "codex", runtimeId: codex.id, brainModel: "", readOnlyCommandsAck: false, projectIds: [], allowHostAgents: true });
+    expect(f).toMatchObject({ brainKind: "codex", runtimeId: codex.id, brainModel: "", readOnlyCommandsAck: false, projectIds: [], allowHostAgents: false });
     expect(dotFormIssues(f)).toEqual([]);
     const body = dotCreateBody(f);
     expect(body.model).toBeNull();
@@ -154,10 +154,11 @@ describe("电脑助手Dot和接管", () => {
     expect(render(createElement(DotForm))).toContain("模型编号");
   });
 
-  it("模板需要主动创建、无项目可保存；总Dot不输出host开关", () => {
+  it("模板需要主动创建、无项目可保存，使用模板不授权电脑；总Dot不输出host开关", () => {
     const f = { ...COMPUTER_ASSISTANT_FORM, modelId: "model" };
     expect(dotFormIssues(f)).toEqual([]);
-    expect(dotCreateBody(f)).toMatchObject({ projectIds: [], allowHostAgents: true, permissionCeiling: "read_only" });
+    expect(dotCreateBody(f)).toMatchObject({ projectIds: [], permissionCeiling: "read_only" });
+    expect(dotCreateBody(f)).not.toHaveProperty("allowHostAgents");
     expect(dotCreateBody({ ...EMPTY_CHIEF_FORM, allowHostAgents: true })).not.toHaveProperty("allowHostAgents");
     const d = dot({ projectIds: [] });
     expect(formFromDot(d).allowHostAgents).toBe(false);

@@ -12,6 +12,8 @@ import { FormRows, SelectRow, TextAreaRow } from "../../components/fields.tsx";
 import { ErrorBox } from "../../components/ui.tsx";
 import { links } from "../../lib/router.ts";
 import { WORK_ORDER_DONE } from "../../lib/status.ts";
+import { GoalControls } from "./GoalControls.tsx";
+import { ManagedConversation } from "./ManagedConversation.tsx";
 import { useDirectory } from "./GoalButton.tsx";
 import { candidateProblem, executors, lines, scopeLabel, type Directory } from "./goalDraft.ts";
 import { DayTime, DotChip } from "./WorkOrderBits.tsx";
@@ -153,6 +155,7 @@ export function ManagedPanel({ wo, m, compact = false }: Props & { compact?: boo
   const d = useDirectory();
   const orders = useWorkOrders({});
   const control = useManagedAction(wo, "control");
+  const owner = d.dots.find((x) => x.id === wo.dotId);
   const active = !WORK_ORDER_DONE.includes(wo.status);
   const siblings = orders.data?.items.filter((x) => x.managed?.goalId === m.goalId) ?? [];
   const waiting = m.dependsOn.filter((id) => !siblings.some((x) => x.id === id && x.status === "completed" && x.managed?.criteria.every((c) => c.status === "passed")));
@@ -160,6 +163,7 @@ export function ManagedPanel({ wo, m, compact = false }: Props & { compact?: boo
   const ready = active && !m.paused && !waiting.length && !orders.error;
   return <section className="goal-summary">
     <h2>{m.goalTitle} · 第 {m.revision} 版</h2>
+    <GoalControls m={m} items={siblings} compact={compact} />
     <div className="goal-actions">
       <DotChip dotId={wo.dotId} />
       <strong>{!active ? "已结束" : m.paused ? "已暂停" : waiting.length ? "等待前置项" : m.criteria.some((c) => c.status === "failed") ? "验收未通过" : m.agentId ? "已派发" : "待办理"}</strong>
@@ -186,6 +190,7 @@ export function ManagedPanel({ wo, m, compact = false }: Props & { compact?: boo
     {compact ? <a className="link" href={links.workOrder(wo.id)}>打开详情核对与办理</a> : <>
       {ready && !d.error && !d.pending && <Dispatch wo={wo} m={m} d={d} />}
       {active && <Revise wo={wo} m={m} />}
+      {owner && !d.error && <ManagedConversation key={owner.contextGeneration ?? 1} dot={owner} workOrderId={wo.id} m={m} ready={ready} />}
       {m.history.map((h) => <details className="fold" key={h.revision}>
         <summary>历史 · 第 {h.revision} 版 · <DayTime iso={h.changedAt} /></summary>
         <div className="fold-body goal-summary">

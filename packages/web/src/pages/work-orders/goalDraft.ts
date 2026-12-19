@@ -84,6 +84,7 @@ export interface ItemDraft {
   description: string;
   criteria: string;
   duty: string;
+  proposed?: string;
   dependsOn: number[];
 }
 
@@ -95,6 +96,25 @@ export function lines(text: string) {
   return text.split("\n").map((s) => s.trim()).filter(Boolean);
 }
 
+export interface SuggestedGoal {
+  title: string;
+  questions: string[];
+  items: { title: string; description: string; criteria: string[]; dependsOn: number[]; scope: GoalScope | null; dotId: string | null }[];
+}
+
+// Use only the scope the user selected before the model call. A response cannot
+// select a project, agent or authority on behalf of the user.
+export function proposalItems(suggestion: SuggestedGoal, owner: string, scope: GoalScope | null) {
+  return suggestion.items.map((item, index) => ({
+    ...blankItem(owner, scope), proposed: item.dotId ?? undefined, title: item.title, description: item.description,
+    criteria: item.criteria.join("\n"), dependsOn: item.dependsOn.filter((i) => i >= 0 && i < index),
+  }));
+}
+
+export function selectionFor(item: ItemDraft) {
+  return { explicit: item.dotId, duty: item.duty, proposed: item.proposed ? [item.proposed] : [] };
+}
+
 export function goalPreview(d: Directory, title: string, items: readonly ItemDraft[]) {
   const body = [];
   for (const [i, item] of items.entries()) {
@@ -103,7 +123,8 @@ export function goalPreview(d: Directory, title: string, items: readonly ItemDra
     if (s.kind === "project" && (!d.projects.some((p) => p.id === s.projectId) ||
       (s.workspaceId && !d.workspaces.some((w) => w.id === s.workspaceId && w.projectId === s.projectId && w.status === "ready")))) return null;
     if (s.kind === "host" && s.machineId !== null && !d.machines.some((m) => m.id === s.machineId)) return null;
-    const { dot } = recommend(d, s, { explicit: item.dotId, duty: item.duty });
+    const { dot } = recommend(d, s, selectionFor(item));
+    if (new Set(lines(item.criteria)).size !== lines(item.criteria).length) return null;
     if (!dot) return null;
     body.push({ dotId: dot.id, title: item.title || title, description: item.description, scope: s, criteria: lines(item.criteria), dependsOn: item.dependsOn });
   }

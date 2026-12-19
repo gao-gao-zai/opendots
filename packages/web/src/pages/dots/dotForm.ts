@@ -4,7 +4,8 @@
 // 里程碑 5（m5-spec 2.1、11.2）：大脑三选一（直接调模型 API、Codex、Claude）。外部大脑时 model 为 null，
 // 模型、强度、上下文窗口覆盖都在 brain 里；改了大脑（包括只改外部大脑的模型、强度）服务端在下一次空闲时新开会话接替。
 // 花费上限（m5-spec 6.4）：每天、每月各一项，跟设置 / 不设 / 自己定（dotBudget.ts），只带改过的那一项。
-import type { AgentPreset, AgentRuntime, Dot, DotBrain, DotRole, WorkflowPolicy } from "@opendots/contracts";
+import { blankProfile, profileFor } from "./responsibilityForm.ts";
+import type { Responsibility, AgentPreset, AgentRuntime, Dot, DotBrain, DotRole, WorkflowPolicy } from "@opendots/contracts";
 import type { InputOf } from "../../api/commands.ts";
 import type { DotProposal } from "../../lib/requests.ts";
 import { INHERIT_CAP, capFormOf, capIssue, capOf, dotBudgetOf, sameCap } from "./dotBudget.ts";
@@ -17,6 +18,7 @@ import { brainRuntimeReason } from "./brainForm.ts";
 export interface DotFormState {
   name: string;
   charter: string;
+  responsibility: Responsibility;
   provider: string;
   modelId: string;
   reasoning: string;
@@ -60,6 +62,7 @@ export interface DotFormState {
 export const EMPTY_DOT_FORM: DotFormState = {
   name: "",
   charter: "",
+  responsibility: blankProfile,
   provider: "anthropic",
   modelId: "",
   reasoning: "",
@@ -95,7 +98,8 @@ export const COMPUTER_ASSISTANT_FORM: DotFormState = {
   name: "电脑助手",
   charter: "负责电脑信息查询和日常文件任务。使用电脑任务 Agent 执行；默认只读、不联网。需要修改工作目录外的文件时先说明范围，再按权限上限和平台审批规则派发。汇报实际结果、文件位置和未确认的操作。",
   projectIds: [],
-  allowHostAgents: true,
+  allowHostAgents: false,
+  responsibility: { ...blankProfile, template: "computer", examples: "查询磁盘占用，核对系统版本", exclusions: "不删除文件，不修改系统配置，不联网" },
   permissionCeiling: "read_only",
 };
 
@@ -120,6 +124,7 @@ export function formFromDot(dot: Dot): DotFormState {
   return {
     name: dot.name,
     charter: dot.charter,
+    responsibility: dot.responsibility ?? blankProfile,
     provider: model?.provider ?? EMPTY_DOT_FORM.provider,
     modelId: model?.modelId ?? "",
     reasoning: model?.reasoning ?? "",
@@ -232,6 +237,7 @@ export interface DotFormIssue {
  */
 export function dotFormIssues(f: DotFormState, defaultPatrolMin = 15, original?: Dot): DotFormIssue[] {
   const out: DotFormIssue[] = [];
+  if (f.responsibility.examples.length > 2000 || f.responsibility.exclusions.length > 2000) out.push({ field: null, text: "常见任务和不接事项每项最多 2000 字" });
   if (!original || f.name.trim() !== original.name) {
     const nameProblem = dotNameProblem(f.name);
     if (nameProblem) out.push({ field: "name", text: nameProblem });
@@ -293,6 +299,7 @@ export function dotCreateBody(f: DotFormState): InputOf<"dot.create"> {
     orchestrationGuide: orNull(f.orchestrationGuide),
   };
   if (chief) body.role = "chief";
+  else if (JSON.stringify(profileFor(f)) !== JSON.stringify(blankProfile)) body.responsibility = profileFor(f);
   if (!chief && f.allowHostAgents) body.allowHostAgents = true;
   body.skillIds = f.skillIds;
   body.workflowPolicy = chief ? "off" : f.workflowPolicy;
@@ -344,6 +351,7 @@ export function dotUpdateBody(dot: Dot, f: DotFormState): Omit<InputOf<"dot.upda
   if (brainChanged(dot, f)) body.brain = brainOf(f);
   // 总 Dot 改不了身份、项目和权限上限（m2-spec 3.2），这几项不带。
   const chief = dot.role === "chief";
+  if (!chief && JSON.stringify(profileFor(f)) !== JSON.stringify(dot.responsibility ?? blankProfile)) body.responsibility = profileFor(f);
   if (!chief && !sameList(f.projectIds, dot.projectIds)) body.projectIds = f.projectIds;
   if (!chief && f.allowHostAgents !== (dot.allowHostAgents ?? false)) body.allowHostAgents = f.allowHostAgents;
   if (!chief && !sameList(f.hostMachineIds, dot.hostMachineIds ?? [])) body.hostMachineIds = f.hostMachineIds;
