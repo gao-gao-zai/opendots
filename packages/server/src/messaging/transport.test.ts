@@ -1,0 +1,87 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+import { afterEach, expect, it, vi } from "vitest";
+import type { BotCard, BotEvent } from "@opendots/contracts";
+import { telegram, telegramEvent } from "./telegram.ts";
+import { qq, qqEvent } from "./qq.ts";
+import { cardText, deliver, plainSimulator, Refused } from "./transport.ts";
+import { safeField } from "./conversation.ts";
+
+const features = { stream: true, markdown: true, buttons: true, template: "" };
+const account = "111";
+const telegramBot = () => telegram({ platform: "telegram", botId: "123", features }, "123:test", account);
+const qqBot = () => qq({ platform: "qq", botId: "123", features }, "fake-app-secret");
+const event: BotEvent = { kind: "message", eventId: "m", account, at: Date.now(), thread: "", text: "/help" };
+const card: BotCard = { title: "中文 *标题*", lines: ["\\ **中** [link](example.invalid)"], buttons: [] };
+const signal = new AbortController().signal;
+function responses(...bodies: unknown[]) {
+  const calls: { url: string; body: Record<string, unknown> }[] = [];
+  vi.stubGlobal("fetch", vi.fn(async (url: string, init: RequestInit) => {
+    calls.push({ url, body: JSON.parse(String(init.body)) });
+    const r = bodies.shift();
+    if (!r) throw new Error("no response");
+    return r instanceof Response ? r : Response.json(r);
+  }));
+  return calls;
+}
+afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); });
+it("rejects group, business, forwarded, channel, proxy and foreign callbacks", () => {
+  const m = { message_id: 1, date: 12, chat: { type: "private", id: 111 }, from: { is_bot: false, id: 111 }, text: "/help" };
+  const convert = (patch: object) => telegramEvent({ update_id: 1, message: { ...m, ...patch } }, "123");
+  expect(convert({})).toMatchObject({ kind: "message", account });
+  for (const bad of [{ chat: { type: "group", id: 111 } }, { forward_origin: {} }, { via_bot: {} }, { sender_chat: {} },
+      { from: { id: 12, is_bot: false } }, { business_connection_id: "id" }, { from: { id: 111, is_bot: true } }])
+    expect(convert(bad)).toBeNull();
+  const callback_query = { message: { ...m, from: { id: 123, is_bot: true } }, from: m.from, id: "cb", data: "k" };
+  expect(telegramEvent({ update_id: 1, callback_query }, "123")).toMatchObject({ kind: "callback", replyTo: "1" });
+  expect(telegramEvent({ update_id: 1, callback_query }, "456")).toBeNull();
+  const c = { id: "m", content: "/help", author: { user_openid: account }, timestamp: new Date().toISOString() };
+  expect(qqEvent("C2C_MESSAGE_CREATE", c, "123")).toMatchObject({ account });
+  for (const t of ["DIRECT_MESSAGE_CREATE", "GROUP_AT_MESSAGE_CREATE", "AT_MESSAGE_CREATE", "MESSAGE_CREATE"])
+    expect(qqEvent(t, c, "123")).toBeNull();
+  const i = { id: "i", type: 11, user_openid: account, chat_type: 2, data: { resolved: { button_data: "ref", message_id: "m" } } };
+  expect(qqEvent("INTERACTION_CREATE", i, "123")).toMatchObject({ kind: "callback", replyTo: "m" });
+  for (const bad of [{ scene: "group" }, { group_openid: "x" }, { guild_id: "g" }, { application_id: "456" }, { chat_type: 1 }])
+    expect(qqEvent("INTERACTION_CREATE", { ...i, ...bad }, "123")).toBeNull();
+});
+it("keeps a formal Telegram result, literal entities and opaque callback data", async () => {
+  const calls = responses({ ok: true, result: true }, { ok: true, result: { message_id: 3 } });
+  await expect(telegramBot().send(event, { ...card, buttons: [{ label: "查看", ref: "short" }] }, signal)).resolves.toEqual({ state: "sent", id: "3" });
+  expect(calls.map(c => c.url.split("/").pop())).toEqual(["sendMessageDraft", "sendMessage"]);
+  expect(calls[1]?.body).toMatchObject({ entities: [{ type: "bold", offset: 0, length: card.title.length }],
+    reply_markup: { inline_keyboard: [[{ text: "查看", callback_data: "short" }]] } });
+});
+it("QQ stream uses one sequence, cumulative replacement and DONE, never sends after the reply window", async () => {
+  const calls = responses({ access_token: "token" }, { id: "s" }, { id: "s" });
+  const bot = qqBot();
+  expect(await bot.send(event, card, signal)).toMatchObject({ state: "sent" });
+  const [first, last] = calls.slice(1).map(c => c.body);
+  expect(first).toMatchObject({ index: 0, msg_id: "m", input_state: 1, input_mode: "replace" });
+  expect(last).toMatchObject({ index: 1, stream_msg_id: "s", msg_seq: first?.msg_seq, input_state: 10 });
+  expect(String(last?.content_raw).startsWith(String(first?.content_raw))).toBe(true);
+  expect(await bot.send({ ...event, at: Date.now() - 301000 }, card, signal)).toEqual({ state: "expired" });
+  expect(calls).toHaveLength(3);
+});
+it("falls back after explicit format rejection and never retries an ambiguous send", async () => {
+  const calls = responses({ access_token: "token" }, Response.json({}, { status: 400 }), { id: "m" });
+  const bot = qqBot();
+  const buttons = [{ label: "查看", ref: "short" }];
+  expect(await bot.send(event, { ...card, buttons }, signal)).toMatchObject({ state: "sent" });
+  expect(calls[2]?.body).toMatchObject({ msg_type: 0, content: expect.stringContaining("/do short") });
+  expect(await bot.send(event, { ...card, buttons }, signal)).toEqual({ state: "unknown" });
+  expect(calls).toHaveLength(4);
+  const retry = vi.fn().mockRejectedValueOnce(new Refused(429, 1)).mockResolvedValueOnce({ state: "sent", id: "m" });
+  await expect(deliver(retry, signal)).resolves.toMatchObject({ state: "sent" });
+  expect(retry).toHaveBeenCalledTimes(2);
+});
+it("redacts across fragments before clipping and always keeps a plain-text action", async () => {
+  const safe = safeField(["样例密", "钥", "值"], v => v.replaceAll("密钥值", "隐藏"));
+  expect(safe).toBe("样例隐藏");
+  const long = { ...card, lines: ["😀".repeat(5000)], buttons: [{ label: "状态", ref: "short" }] };
+  const plain = vi.fn();
+  const adapter = plainSimulator(plain);
+  await adapter.send(event, long, signal);
+  expect(plain).toHaveBeenCalledWith(expect.stringContaining("/do short"));
+  expect(cardText(long, 400).isWellFormed()).toBe(true);
+  expect(cardText(long, 400).length).toBeLessThanOrEqual(400);
+  expect(adapter.capabilities).not.toHaveProperty("trusted");
+});

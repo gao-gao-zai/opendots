@@ -21,7 +21,7 @@ function Configuration({ view, save, busy }: { view: BotView; save: (change: Bot
   const platform = tg ? "Telegram" : "QQ";
   return <Section title="连接与授权" desc={tg ? "使用 Bot API 长轮询，同一令牌请勿启用 Webhook 或其他轮询服务。" :
     "使用 QQ 官方 WebSocket 网关。先在开放平台为应用开通 C2C 私聊事件，按实际审核权限勾选功能。"}>
-    <div className="stack">
+    <div className="set-stack">
       <TextField label={tg ? "机器人数字 ID（令牌冒号前的数字）" : "AppID"} value={botId} onChange={id} />
       <TextField label={tg ? "Bot Token" : "AppSecret"} type="password" autoComplete="new-password" value={credential} onChange={key}
         hint={view.configured ? "留空沿用。填写新凭据会清除绑定，旧令牌需在平台撤销。" : "只保存在主控密钥库。"} />
@@ -56,7 +56,7 @@ function Configuration({ view, save, busy }: { view: BotView; save: (change: Bot
 function Verification({ v, save, busy }: { v: NonNullable<BotView["verification"]>; save: (change: BotChange) => void; busy: boolean }) {
   const [passphrase, set] = useState("");
   return <Section title="独立验证" desc="只核验下方具体操作，成功后立即提交。请先与本人私聊中的编号核对。">
-    <div className="stack">
+    <div className="set-stack">
       <strong>{v.challenge}</strong><p>{v.summary}</p>
       <TextField label="主控密钥库口令" type="password" value={passphrase} onChange={set} autoComplete="off"
         hint={"有效至 " + new Date(v.expires).toLocaleTimeString() + "。请勿在聊天中输入口令。"} />
