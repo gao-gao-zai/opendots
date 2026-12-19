@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+import { registerManagedContext } from "./managed-context.ts";
 // HTTP 层入口（m1-spec 7）：Host/Origin 校验、配对、会话 Cookie、REST、SSE、OpenAPI、静态文件。
 // 里程碑 2（m2-spec 8.1）：CSP、两个探测接口（info-probes.ts）。
 // 里程碑 6（m6-spec 5.6、5.8、10.1）：控制模式下的核对式配对（配对页、/pair/requests）、事件流按认证方式数在线连接、/autostart 的转发。
@@ -167,6 +168,7 @@ export function createHttpApp(deps: HttpAppDeps & TrayHttpDeps): Hono {
   });
 
   registerReadRoutes(app, deps);
+  registerManagedContext(app, deps);
   registerMachineReadRoutes(app, deps, API_PREFIX);
   registerRuntimeReadRoutes(app, deps, API_PREFIX);
   // 里程碑 5 各块的路由（m5-spec 11.1、第 14 节）：在命令路由之前注册，同一路径以各块的为准（比如新建令牌的响应多带配对码）。
