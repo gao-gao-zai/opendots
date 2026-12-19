@@ -27,3 +27,4 @@ export * from "./workflow.ts";
 export * from "./machine.ts";
 export * from "./clone.ts";
 export * from "./managed-context.ts";
+export * from "./messaging.ts";

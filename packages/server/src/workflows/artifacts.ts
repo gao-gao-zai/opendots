@@ -3,7 +3,7 @@ import { WorkflowArtifact, type Agent, type EffectBody, type Workflow, type Work
 import { renderReportText } from "../mcp/report-text.ts";
 import { EffectFatalError, type Paths, type ReadStore } from "../types.ts";
 import { materializeWorkflowInput, readWorkflowReport, workflowContentHash, WorkflowInputError } from "./artifact-files.ts";
-import { workflowAgentProblem } from "@opendots/core";
+import { managedAgentProblem, workflowAgentProblem } from "@opendots/core";
 
 type Capture = Extract<EffectBody, { type: "workflow.capture_artifact" }>["payload"];
 
@@ -42,7 +42,7 @@ export async function workflowInputForAgent(store: ReadStore, paths: Paths, agen
   const authorized = () => {
     const current = store.get("agents", agent.id);
     if (!current || current.generation !== agent.generation || current.workflowId !== agent.workflowId || current.workflowOperationId !== agent.workflowOperationId || current.workflowRole !== agent.workflowRole) throw new EffectFatalError("config_mismatch", "工作流 Agent 的进程或操作绑定已变化");
-    const problem = workflowAgentProblem(store, current, now);
+    const problem = managedAgentProblem(store, current, now) ?? workflowAgentProblem(store, current, now);
     if (problem) throw new EffectFatalError("config_mismatch", problem);
   };
   authorized();

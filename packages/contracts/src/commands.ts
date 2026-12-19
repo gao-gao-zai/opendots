@@ -2,7 +2,7 @@
 import { ManagedAddress } from "./managed-context.ts";
 import { SkillPackage, ModelProfile, WorkflowPolicy, REPLY_STYLE_VERSION } from "./skills.ts";
 import { WorkflowProposeInput, WorkflowAdvanceInput, WorkflowCancelInput } from "./workflow.ts";
-import { GoalCreate, OrderControl, OrderDispatch, OrderReview } from "./goals.ts";
+import { GoalControl, GoalCreate, OrderControl, OrderDispatch, OrderReview } from "./goals.ts";
 // 命令（m1-spec 5.3）。每条命令带 commandId（5.2），进入全局命令队列串行处理。
 import { z } from "zod";
 import { BuiltinSuggestionAction } from "./builtin-suggestion.ts";
@@ -141,6 +141,7 @@ export const MEMORY_USAGE_MAX_PER_TURN = 50;
 
 export const CommandBody = z.discriminatedUnion("type", [
   cmd("goal.create", GoalCreate),
+  cmd("goal.control", GoalControl),
   cmd("work_order.review", OrderReview),
   cmd("work_order.control", OrderControl),
   cmd("work_order.dispatch", OrderDispatch),
