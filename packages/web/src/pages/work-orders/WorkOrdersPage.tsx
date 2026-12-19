@@ -18,6 +18,7 @@ import type { ClosedWithin, Route, WorkOrderFilter } from "../../lib/router.ts";
 import { label, workOrderOrigin, workOrderStatus } from "../../i18n/zh.ts";
 import { AgentPanel } from "../agents/AgentPanel.tsx";
 import { DayTime, DeadlineTag, DotChip, PlanBar, StallTag, useWorkOrderNumbers } from "./WorkOrderBits.tsx";
+import { GoalButton } from "./GoalButton.tsx";
 import { WorkOrderDetail } from "./WorkOrderDetail.tsx";
 import { WorkOrderPanel } from "./WorkOrderPanel.tsx";
 import {
@@ -154,6 +155,7 @@ function Board({ filter }: { filter: WorkOrderFilter }) {
           ]}
         />
         <span className="push" />
+        <GoalButton />
         <Filters filter={filter} />
         <SearchBox className="wo-search" value={search} onChange={setSearch} placeholder="搜索任务单" />
       </div>
