@@ -14,6 +14,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ensureHelperBundle } from "./fake-remote.ts";
 import { HOME_LIKE_ENV } from "./test-home.ts";
+import { buildToolHost } from "../../builtin-toolhost/scripts/build-lib.ts";
+import { buildWindowsMxcBroker } from "../../../scripts/package/lib/windows-mxc-broker-build.ts";
 
 /** 跑 tsdown 的环境：HOME 换成 home，指到主目录、配置目录的变量都去掉，git 不读系统配置。 */
 export function isolatedBuildEnv(base: NodeJS.ProcessEnv, home: string): NodeJS.ProcessEnv {
@@ -28,9 +30,16 @@ export function isolatedBuildEnv(base: NodeJS.ProcessEnv, home: string): NodeJS.
 export default async function setup(): Promise<void> {
   const home = realpathSync(mkdtempSync(join(tmpdir(), "opendots-helper-build-home-")));
   try {
-    await ensureHelperBundle({ env: isolatedBuildEnv(process.env, home) });
-  } catch (err) {
-    console.warn(`[testkit 全局准备] 没打出助手单文件 remote-helper.mjs，用到它的测试会自己再打一次：${(err as Error).message.split("\n")[0] ?? ""}`);
+    // Windows 的真实沙箱只能装入经产物审计的独立入口，不能装入服务器源码。
+    if (process.platform === "win32") {
+      await buildToolHost();
+      await buildWindowsMxcBroker();
+    }
+    try {
+      await ensureHelperBundle({ env: isolatedBuildEnv(process.env, home) });
+    } catch (err) {
+      console.warn(`[testkit 全局准备] 没打出助手单文件 remote-helper.mjs，用到它的测试会自己再打一次：${(err as Error).message.split("\n")[0] ?? ""}`);
+    }
   } finally {
     rmSync(home, { recursive: true, force: true });
   }

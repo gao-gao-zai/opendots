@@ -10,16 +10,17 @@ import type { BundleManifest } from "./manifest.ts";
  * remote-helper.mjs（m7-spec 3.5、21 B1；它在 Linux 服务器上跑，Windows 包里也带）。
  */
 export const ENTRY_NAMES = ["server", "info-worker", "claude-runner", "opendots-mcp", "remote-helper", "builtin-toolhost"] as const;
+export const WINDOWS_ENTRY_NAMES = [...ENTRY_NAMES, "windows-mxc-broker"] as const;
 
 /** Windows 包的两种：压缩包版（2.2）和安装版（2.1，多了 Inno 的卸载程序）。 */
 export type WinChannel = "zip" | "installer";
 
 /** 2.1 的顶层。 */
-export const WIN_TOP_LEVEL = ["OpenDots.exe", "odjob.exe", "node/", "app/", "licenses/", "source/"] as const;
+export const WIN_TOP_LEVEL = ["OpenDots.exe", "odjob.exe", "od-sandbox.exe", "node/", "app/", "licenses/", "source/"] as const;
 /** 只在安装版里的（Inno 写的卸载程序）。 */
 export const WIN_INSTALLER_ONLY = ["unins000.exe", "unins000.dat"] as const;
 /** app/ 下面的（2.1）。 */
-export const APP_ENTRIES = [...ENTRY_NAMES.flatMap((e) => [`app/${e}.mjs`, `app/${e}.mjs.map`]), "app/claude-runner.LICENSE", "app/build.json", "app/migrations/", "app/web/"] as const;
+export const APP_ENTRIES = [...WINDOWS_ENTRY_NAMES.flatMap((e) => [`app/${e}.mjs`, `app/${e}.mjs.map`]), "app/windows-mxc-sdk/", "app/claude-runner.LICENSE", "app/build.json", "app/migrations/", "app/web/"] as const;
 /** licenses/ 下面的（9.1、9.3）。 */
 export const LICENSE_ENTRIES = ["licenses/COPYING", "licenses/THIRD_PARTY_NOTICES.txt", "licenses/claude-runner.LICENSE", "licenses/SOURCE.txt"] as const;
 /** node/ 里服务要用的（S/effects/runtimes.ts 按 node.exe 旁边的 node_modules\npm 找 npm，2.1）。 */
@@ -69,6 +70,7 @@ export function checkWinLayout(entries: readonly string[], want: WinLayoutExpect
   out.push(...sameSet("app/migrations/ ", childrenOf(entries, "app/migrations/"), want.migrations.map((m) => `app/migrations/${m}`)));
   const have = new Set(entries);
   for (const p of WIN_NODE_REQUIRED) if (!have.has(p)) out.push(`缺 ${p}`);
+  for (const p of ["app/windows-mxc-sdk/manifest.json", "app/windows-mxc-sdk/node_modules/@microsoft/mxc-sdk/dist/v1/index.js", "app/windows-mxc-sdk/node_modules/@microsoft/mxc-sdk/bin/x64/mxc_ffi.dll", "app/windows-mxc-sdk/node_modules/@microsoft/mxc-sdk/bin/x64/wxc-exec.exe", "app/windows-mxc-sdk/node_modules/@koromix/koffi-win32-x64/win32_x64/koffi.node", "app/windows-mxc-sdk/node_modules/node-pty/prebuilds/win32-x64/conpty.node"]) if (!have.has(p)) out.push(`缺 ${p}`);
   if (!have.has("app/web/index.html")) out.push("缺 app/web/index.html");
   for (const e of entries) {
     if (e.startsWith("app/web/.vite/") || e === "app/web/.vite/") out.push(`app/web/ 里有 .vite/（${e}），静态服务会原样给出去（3.2 第 4 步）`);
@@ -189,7 +191,7 @@ export function checkSourceArchiveList(names: readonly string[], version: string
   const top = `opendots-${version}-source/`;
   const out: string[] = [];
   for (const n of names) if (!n.startsWith(top)) out.push(`源码包里有不在 ${top} 下的条目：${n}`);
-  for (const f of ["LICENSE", "package.json", "pnpm-lock.yaml", "scripts/package/build.ts", "scripts/package/node.json", "native/windows/tray/build.sh", "packages/server/src/version.ts"]) {
+  for (const f of ["LICENSE", "package.json", "pnpm-lock.yaml", "scripts/package/build.ts", "scripts/package/node.json", "native/windows/tray/build.sh", "packages/server/src/version.ts", "packages/server/src/builtin/windows-native-source.ts"]) {
     if (!names.includes(`${top}${f}`)) out.push(`源码包里没有 ${f}`);
   }
   return out;

@@ -23,6 +23,8 @@ export interface WindowsBackendOptions {
   odjobPath?: string;
   /** 平台自己的环境变量（编译和 odjob kill 用），默认 process.env。 */
   hostEnv?: NodeJS.ProcessEnv;
+  /** 仅内置 MXC 命令启用：可信清理和输出完成后绕过 PSEC 不兼容的 CLR 退出阶段。 */
+  nativeExit?: boolean;
 }
 
 /** odjob 启动子进程前要删掉的、只为 odjob 自己加的变量，以及传命令行用的变量。 */
@@ -190,7 +192,7 @@ export function createWindowsBackend(opts: WindowsBackendOptions): Backend {
 
   const killJob = async (name: string, root?: { pid: number; createdAt: string }): Promise<void> => {
     const exe = await odjob();
-    const r = await run(exe, killArgs(name, root), hostEnv, 120_000);
+    const r = await run(exe, [...(opts.nativeExit ? ["--native-exit"] : []), ...killArgs(name, root)], hostEnv, 120_000);
     if (r.code !== 0) throw new Error(`结束 Job ${name} 失败（退出码 ${r.code}）：${r.stderr.trim().slice(0, 500)}`);
   };
 
@@ -204,7 +206,7 @@ export function createWindowsBackend(opts: WindowsBackendOptions): Backend {
       const name = input.target.kind === "managed" ? jobName(K, input.target.processId) : platformJob;
       const shared = input.target.kind === "platform";
       const cmdline = windowsJoin(input.argv);
-      const child: ChildProcess = await spawnChild(exe, ["run", name, ...(shared ? ["--shared"] : [])], {
+      const child: ChildProcess = await spawnChild(exe, [...(opts.nativeExit ? ["--native-exit"] : []), "run", name, ...(shared ? ["--shared"] : [])], {
         cwd: input.cwd,
         env: odjobEnv(input.env, hostEnv, cmdline),
         stdio: ["pipe", "pipe", "pipe"],
@@ -212,6 +214,19 @@ export function createWindowsBackend(opts: WindowsBackendOptions): Backend {
       });
       // 标准错误输出的第一行是 odjob 的握手，之后的原样转给调用方。
       const stderr = new PassThrough();
+      let cleanupFailed = false, errorTail = "";
+      const observeCleanupFailure = (bytes: Buffer): void => {
+        const text = errorTail + bytes.toString("utf8");
+        // 命令本身也可能伪造此负向帧；只能导致安全停止，不能伪造清理成功。
+        if (/(?:^|\n)ODJOB1 cleanup_failed(?: |\r?$)/m.test(text)) cleanupFailed = true;
+        errorTail = text.slice(-64);
+      };
+      let stderrUnconfirmed = child.stderr!.destroyed && !child.stderr!.readableEnded;
+      const stderrEnded = child.stderr!.readableEnded || child.stderr!.destroyed ? Promise.resolve() : new Promise<void>(resolve => {
+        child.stderr!.once("end", resolve);
+        child.stderr!.once("error", () => { stderrUnconfirmed = true; resolve(); });
+        child.stderr!.once("close", () => { if (!child.stderr!.readableEnded) stderrUnconfirmed = true; resolve(); });
+      });
       const ready = (async (): Promise<ContainerHandle> => {
         const first = await readFirstLine(child.stderr!);
         const hs = first ? parseHandshake(first.line) : null;
@@ -221,8 +236,8 @@ export function createWindowsBackend(opts: WindowsBackendOptions): Backend {
           stderr.end();
           throw new Error(hs && !hs.ok ? `odjob 启动失败（${hs.code}）：${hs.message}` : "odjob 没有回应");
         }
-        if (first.rest.length) stderr.write(first.rest);
-        child.stderr!.on("data", (c: Buffer) => stderr.write(c));
+        if (first.rest.length) { observeCleanupFailure(first.rest); stderr.write(first.rest); }
+        child.stderr!.on("data", (c: Buffer) => { observeCleanupFailure(c); stderr.write(c); });
         child.stderr!.once("end", () => stderr.end());
         child.stderr!.resume();
         const childPid = hs.pid;
@@ -231,8 +246,7 @@ export function createWindowsBackend(opts: WindowsBackendOptions): Backend {
           container: `job:${name}`,
           startedAtOs: hs.createdAt,
           async ensureGone(rootExited) {
-            // 不带 --shared 时 odjob 自己在子进程结束后清理干净才退出。
-            if (rootExited && !shared) return;
+            // 退出码来自命令；即使宿主已退出，仍显式核实 Job 已消失或完成清理。
             if (shared) {
               // 公共 Job 不能整个结束，只结束这一条命令。
               if (!rootExited) {
@@ -246,6 +260,17 @@ export function createWindowsBackend(opts: WindowsBackendOptions): Backend {
             }
             // 带上根进程：它可能已经自己退出了（比如 ACP 关掉标准输入以后），odjob kill 照样从它找跳出 Job 的后代。
             await killJob(name, { pid: childPid, createdAt: hs.createdAt });
+            // helper 的负向清理证明必须读到流末尾才能判断。只查到 gone 不能覆盖它：
+            // helper 关闭 Job 后，仍未结束的 escaped 后代可能已经不在 Job 中。
+            let timer: NodeJS.Timeout | undefined;
+            try {
+              await Promise.race([
+                Promise.all([waitExit(child), stderrEnded]),
+                new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error("odjob 清理输出或退出未确认")), 2000); }),
+              ]);
+            } finally { clearTimeout(timer); }
+            if (stderrUnconfirmed) throw new Error("odjob 清理输出未完整接收，不能确认进程树已结束");
+            if (cleanupFailed) throw new Error("odjob 报告后代进程清理失败，不能确认进程树已结束");
           },
           release: async () => {},
         };

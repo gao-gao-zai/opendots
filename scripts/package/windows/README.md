@@ -7,13 +7,17 @@ Windows 包（`OpenDots-<版本>-win-x64.zip` 和安装程序 `OpenDots-<版本>
 
 两条路出的东西一样，选项和产物见 `scripts/package/build.ts` 文件开头的说明。Linux 包（`--target linux-x64`）只在 Linux 上出，不用下面这些。
 
+Windows 内置 Agent 另带独立的 `app/windows-mxc-broker.mjs` 和 `app/windows-mxc-sdk/`，SDK 固定为 `@microsoft/mxc-sdk` `1.2.0`。构建从锁文件中的依赖复制 Windows x64 所需的 SDK、Koffi addon、node-pty、semver 和 node-addon-api，保留许可证及微软原始 SBOM；不把 SDK 捆进 server 或 builtin-toolhost。`manifest.json` 覆盖闭包内全部文件的 SHA-256，组装自检和安装静态检查都会核对缺失、篡改及额外文件。`od-sandbox.exe` 协议版本为 2，承担资源与进程树 Job 控制；MXC 的系统隔离另由实际能力探测确认。
+
+`pnpm-workspace.yaml` 同时允许当前平台及 Windows x64 的可选依赖，使 Linux 交叉构建也能取得锁定的 `@koromix/koffi-win32-x64` 原生包；这不会启用依赖安装脚本。缺少 Windows addon 会明确拒绝构建，不会改带 Linux addon。开发态 broker 位于 `packages/server/dist/`，SDK 从仓库 `node_modules` 加载，并生成覆盖真实 pnpm 依赖路径的开发态清单。`@koromix/koffi-win32-x64` 发布包未附单独许可证文件，`scripts/package/licenses/@koromix/koffi-win32-x64@3.5.0.txt` 保留同版本 Koffi 发布包的原始 MIT 许可。
+
 ## 1. 在 Linux 上出
 
 ### 要装的东西
 
 | 东西 | 做什么用 | 参考装法（Debian、Ubuntu） |
 | --- | --- | --- |
-| mono：`mcs`、`mono`、`monodis` | 编 `odjob.exe` 和托盘 `OpenDots.exe`，查它们的引用表 | `apt install mono-devel`（要带 `/usr/lib/mono/4.8-api`） |
+| mono：`mcs`、`mono`、`monodis` | 编 `odjob.exe`、内置沙箱 `od-sandbox.exe` 和托盘 `OpenDots.exe`，查它们的引用表 | `apt install mono-devel`（要带 `/usr/lib/mono/4.8-api`） |
 | wine，64 位 | 跑 Inno 的编译器 ISCC | `apt install wine wine64`（不用 `wine32:i386`） |
 | Inno Setup 7.1.1 | 出安装程序 | 装进一个 64 位 wine 前缀的 `C:\Inno7`，见下面 |
 | Xvfb（可选） | 装 Inno 时它的安装程序要一个窗口 | `apt install xvfb` |
@@ -108,9 +112,10 @@ pnpm smoke:package --installer                         # 发版前：Linux 包�
 
 用 `scripts/package/build-windows.ps1`。它不要 mono、wine，也不要上面的环境文件：
 
-- 两个 exe 用 .NET Framework 自带的 `csc.exe` 编：
+- 三个 exe 用 .NET Framework 自带的 `csc.exe` 编：
   - 托盘：照 `native/windows/tray/build.sh` 的三步；
   - odjob：参数和服务在 Windows 上现编时一样（`packages/server/src/process/windows.ts` 的 `ODJOB_CSC_FLAGS`）。
+  - od-sandbox：内置 Agent 专用，源码和编译参数与 `packages/server/src/builtin/windows-native.ts` 一致；不改变外置 Agent 的启动方式。
 - 安装程序用本机装的 Inno Setup 7 的 `ISCC.exe` 出。
 - 其余步骤交给 `build.ts`。
 

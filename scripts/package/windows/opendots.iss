@@ -4,7 +4,7 @@
 ; 由 scripts/package/build.ts 第 8 步调 ISCC 编（参数由 scripts/package/lib/inno.ts 的 isccArgs 拼）：
 ;   ISCC /DOdVersion=<版本> /DOdCommit=<commit> /DOdStage=<组装好的目录> /DOdArch=x64 [/DOdIcon=<ico>]
 ;        /DOdManifest=<文件清单> /O<输出目录> /FOpenDots-<版本>-setup-win-x64 opendots.iss
-; OdStage 是组装好的安装版目录（2.1 的布局：OpenDots.exe、odjob.exe、node\、app\、licenses\、source\），原样装进 {app}。
+; OdStage 是组装好的安装版目录（2.1 的布局：OpenDots.exe、odjob.exe、od-sandbox.exe、node\、app\、licenses\、source\），原样装进 {app}。
 ; OdManifest 是 OdStage 的文件清单（lib/inno.ts 的 writeInstallManifest），装完照它删上一版留下的旧文件。
 ;
 ; 对照 spec 的位置：
@@ -498,7 +498,7 @@ begin
   if TrayWasOurs then Result := Result + #13#10#13#10 + 'OpenDots 会重新打开。';
 end;
 
-// 试着独占打开 OpenDots.exe、odjob.exe：打不开就是还有程序在用它（列进程看不到的，比如以管理员身份运行的托盘）。
+// 试着独占打开 OpenDots.exe、odjob.exe、od-sandbox.exe：打不开就是还有程序在用它（列进程看不到的，比如以管理员身份运行的托盘）。
 // 只打开、不写，打开了马上关
 function BusyExe(const App: String): String;
 var
@@ -508,9 +508,10 @@ var
   S: TFileStream;
 begin
   Result := '';
-  SetArrayLength(Names, 2);
+  SetArrayLength(Names, 3);
   Names[0] := 'OpenDots.exe';
   Names[1] := 'odjob.exe';
+  Names[2] := 'od-sandbox.exe';
   for I := 0 to GetArrayLength(Names) - 1 do begin
     P := AddBackslash(App) + Names[I];
     if FileExists(P) then begin

@@ -3,7 +3,7 @@
 # 在 wine 里实跑 opendots.iss 编出来的安装程序（m6-spec 7.1～7.4、6.4、11.2）：
 #   不能装进去的目录（别的项目、压缩包版、已经装在别处）、上次卸载留下的 node.exe 被占着、第一次安装、覆盖升级
 #   （删上一版留下的旧文件、拷到一半失败）、卸载（目录里有你自己的文件）、带中文、空格、'、[ ] 的目录、桌面图标、
-#   OpenDots.exe 不见了的那一份；托盘这一边（5.4 的 --quit --only-self、--after-cancel）：odjob.exe、OpenDots.exe 被占着时
+#   OpenDots.exe 不见了的那一份；托盘这一边（5.4 的 --quit --only-self、--after-cancel）：odjob.exe、od-sandbox.exe、OpenDots.exe 被占着时
 #   不装、把这一份重新打开，认不出的托盘（返回 4）、另一份（返回 3）不让它退。
 #   v1.0 补：以管理员身份运行的安装程序不装（wine 里的进程都是 TokenElevationTypeFull，所以除了专门看它被拦下的那一步，
 #   每次装都带 /ODALLOWELEVATED 跳过这项检查）；写不进去的安装目录不装（wine 不管 ACL，用 Z:\proc 模拟）。
@@ -224,7 +224,7 @@ check "日志：认出上次卸载留下的目录" haslog "$L" "只剩上次卸�
 check "日志：给留下的 node.exe 改名让路" haslog "$L" "node.exe 改名成 "
 check "日志：装完不拉起这一份" haslog "$L" "装完时会话里还有托盘在跑：不拉起这一份"
 check "日志：没有跑 [Run]（--after-install 没有转给另一份）" not haslog "$L" "--after-install"
-for f in OpenDots.exe odjob.exe node/node.exe app/server.mjs app/opendots-mcp.mjs app/build.json unins000.exe unins000.dat; do
+for f in OpenDots.exe odjob.exe od-sandbox.exe node/node.exe app/server.mjs app/opendots-mcp.mjs app/build.json unins000.exe unins000.dat; do
   check "装好了 $f" test -f "$APP/$f"
 done
 check "node.exe 换成了新的" not same "$APP/node/node.exe" 'old node'
@@ -321,6 +321,19 @@ check "放开 odjob.exe" unlockfile
 check "OpenDots 重新起来了" tool wait-tray 60
 check "托盘日志：这次是 --after-cancel 起的" traystart "（--after-cancel：安装取消了，重新拉起）"
 check "托盘日志：认得 --after-cancel（没有不认识的参数）" not traystart "忽略了不认识的参数"
+
+say "== 6c 升级时内置沙箱 od-sandbox.exe 被占着：拷文件之前拒绝升级"
+sha256sum "$APP/OpenDots.exe" "$APP/od-sandbox.exe" "$APP/node/node.exe" "$APP/app/server.mjs" >"$OUT/6c-before.txt"
+check "占住了 od-sandbox.exe" lockfile "$APPW\\od-sandbox.exe" sandbox
+setup "$OUT/6c-busy-sandbox.log"
+rc=$?
+L="$OUT/6c-busy-sandbox.log"
+check "退出码 7（实际 $rc）" test "$rc" -eq 7
+check "日志：独占打开 od-sandbox.exe 失败" haslog "$L" "独占打开 $APPW\\od-sandbox.exe 失败"
+check "日志：没给 node.exe 改名" not haslog "$L" "node.exe 改名成 "
+check "文件一个没动" sha256sum -c --quiet "$OUT/6c-before.txt"
+check "放开 od-sandbox.exe" unlockfile
+check "OpenDots 重新起来了" tool wait-tray 60
 
 say "== 7 升级时拷文件拷到一半失败（app\\server.mjs 被占着）：说实话，不删旧文件，不重新打开"
 printf 'stale\n' >"$APP/app/stale2.mjs"

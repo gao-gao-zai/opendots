@@ -5,7 +5,7 @@ import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { bundledNode, checkServerVersion, isNativeTarget } from "./self-check.ts";
+import { bundledNode, checkServerVersion, checkWindowsSandboxVersionOutput, isNativeTarget } from "./self-check.ts";
 
 const dirs: string[] = [];
 afterEach(() => {
@@ -48,6 +48,13 @@ describe("node app/server.mjs --version（3.2 第 7 步）", () => {
 });
 
 describe("只在构建机自己的平台上跑", () => {
+  it("Windows 沙箱 helper 必须准确报告当前协议版本，不能接受额外输出或其他版本", () => {
+    expect(() => checkWindowsSandboxVersionOutput("ODSANDBOX 2\r\n", 2)).not.toThrow();
+    for (const bad of ["ODSANDBOX 1\n", "ODSANDBOX 2", "ODSANDBOX 2\nextra\n", "2\n"]) {
+      expect(() => checkWindowsSandboxVersionOutput(bad, 2)).toThrow(/协议版本不匹配/);
+    }
+    expect(() => checkWindowsSandboxVersionOutput("ODSANDBOX 2\n", 1)).toThrow(/协议版本不匹配/);
+  });
   it("linux-x64 只在 Linux x64 上、win-x64 只在 Windows x64 上", () => {
     expect(isNativeTarget("linux-x64", "linux", "x64")).toBe(true);
     expect(isNativeTarget("linux-x64", "win32", "x64")).toBe(false);

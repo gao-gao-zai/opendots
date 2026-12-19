@@ -43,8 +43,14 @@ function fakeInstall(opts: { omit?: string[]; build?: unknown; odjob?: boolean }
   file("app/opendots-mcp.mjs");
   file("app/remote-helper.mjs");
   file("app/builtin-toolhost.mjs");
+  if (process.platform === "win32") {
+    file("app/windows-mxc-broker.mjs");
+    file("app/windows-mxc-sdk/manifest.json");
+    for (const asset of ["@microsoft/mxc-sdk/dist/v1/index.js", "@microsoft/mxc-sdk/bin/x64/mxc_ffi.dll", "@microsoft/mxc-sdk/bin/x64/wxc-exec.exe", "@koromix/koffi-win32-x64/win32_x64/koffi.node", "node-pty/prebuilds/win32-x64/conpty.node"]) file(`app/windows-mxc-sdk/node_modules/${asset}`);
+  }
   file("app/server.mjs");
   if (opts.odjob ?? process.platform === "win32") file("odjob.exe");
+  if (process.platform === "win32") file("od-sandbox.exe");
   return install;
 }
 
@@ -58,6 +64,7 @@ describe("layout 的开发版（m6-spec 4.1）", () => {
     expect(l.appDir).toBeNull();
     expect(l.build).toBeNull();
     expect(l.odjobExe).toBeNull();
+    expect(l.builtinSandboxExe).toBeNull();
     expect(l.nodeExe).toBe(process.execPath);
   });
 
@@ -106,6 +113,10 @@ describe("layout 的开发版（m6-spec 4.1）", () => {
       mcpShim: join("/repo", "packages", "server", "src", "cli", "mcp-shim-main.ts"),
       remoteHelper: join("/repo", "packages", "remote-helper", "dist", "remote-helper.mjs"),
       builtinToolHost: join("/repo", "packages", "builtin-toolhost", "src", "main.ts"),
+      builtinSandboxExe: null,
+      builtinSandboxBroker: process.platform === "win32" ? join("/repo", "packages", "server", "dist", "windows-mxc-broker.mjs") : null,
+      builtinSandboxSdk: process.platform === "win32" ? join("/repo", "node_modules", "@microsoft", "mxc-sdk", "dist", "v1", "index.js") : null,
+      builtinSandboxSdkManifest: process.platform === "win32" ? join("/repo", "packages", "server", "dist", "windows-mxc-sdk-manifest.json") : null,
       odjobExe: null,
       nodeExe: "/opt/node/bin/node",
       installDir: null,
@@ -151,6 +162,10 @@ describe("layout 的打包版（m6-spec 2.1、4.1）", () => {
       mcpShim: join(app, "opendots-mcp.mjs"),
       remoteHelper: join(app, "remote-helper.mjs"),
       builtinToolHost: join(app, "builtin-toolhost.mjs"),
+      builtinSandboxExe: process.platform === "win32" ? join(install, "od-sandbox.exe") : null,
+      builtinSandboxBroker: process.platform === "win32" ? join(app, "windows-mxc-broker.mjs") : null,
+      builtinSandboxSdk: process.platform === "win32" ? join(app, "windows-mxc-sdk", "node_modules", "@microsoft", "mxc-sdk", "dist", "v1", "index.js") : null,
+      builtinSandboxSdkManifest: process.platform === "win32" ? join(app, "windows-mxc-sdk", "manifest.json") : null,
       odjobExe: process.platform === "win32" ? join(install, "odjob.exe") : null,
       nodeExe: join(install, "node", "bin", "node"),
       installDir: install,
@@ -184,6 +199,23 @@ describe("layout 的打包版（m6-spec 2.1、4.1）", () => {
     expect(resolveLayout({ moduleDir: join(withOdjob, "app"), platform: process.platform }).odjobExe).toBe(join(withOdjob, "odjob.exe"));
     const without = fakeInstall();
     expect(resolveLayout({ moduleDir: join(without, "app"), platform: process.platform }).odjobExe).toBeNull();
+  });
+
+  it.each([false, true])("Linux 布局不依赖 Windows 沙箱 helper（文件存在：%s）", (haveHelper) => {
+    const install = "/opt/OpenDots";
+    const app = `${install}/app`;
+    const files = new Set(["build.json", "web/index.html", "info-worker.mjs", "claude-runner.mjs", "opendots-mcp.mjs", "remote-helper.mjs", "builtin-toolhost.mjs"].map(f => `${app}/${f}`));
+    if (haveHelper) files.add(`${install}/od-sandbox.exe`);
+    const fs: LayoutFs = {
+      isFile: p => files.has(p),
+      isDir: p => p === `${app}/web` || p === `${app}/migrations`,
+      readText: () => JSON.stringify({ ...BUILD, platform: "linux" }),
+      list: () => ["001_init.sql"],
+    };
+    const l = resolveLayout({ moduleDir: app, platform: "linux", fs });
+    expect(l.packaged).toBe(true);
+    expect(l.builtinSandboxExe).toBeNull();
+    expect(l.odjobExe).toBeNull();
   });
 
   it.each([
@@ -249,7 +281,8 @@ describe("layout 的 Windows 路径（m6-spec 11.1）", () => {
   const app = win32.join(install, "app");
   function winFs(omit: string[] = []): LayoutFs {
     const files = new Set(
-      ["app\\build.json", "app\\web\\index.html", "app\\migrations\\001_init.sql", "app\\info-worker.mjs", "app\\claude-runner.mjs", "app\\opendots-mcp.mjs", "app\\remote-helper.mjs", "app\\builtin-toolhost.mjs", "odjob.exe"]
+      ["app\\build.json", "app\\web\\index.html", "app\\migrations\\001_init.sql", "app\\info-worker.mjs", "app\\claude-runner.mjs", "app\\opendots-mcp.mjs", "app\\remote-helper.mjs", "app\\builtin-toolhost.mjs", "odjob.exe", "od-sandbox.exe"]
+        .concat(["app\\windows-mxc-broker.mjs", "app\\windows-mxc-sdk\\manifest.json"], ["@microsoft/mxc-sdk/dist/v1/index.js", "@microsoft/mxc-sdk/bin/x64/mxc_ffi.dll", "@microsoft/mxc-sdk/bin/x64/wxc-exec.exe", "@koromix/koffi-win32-x64/win32_x64/koffi.node", "node-pty/prebuilds/win32-x64/conpty.node"].map(asset => `app\\windows-mxc-sdk\\node_modules\\${asset.replaceAll("/", "\\")}`))
         .filter((f) => !omit.includes(f))
         .map((f) => win32.join(install, f)),
     );
@@ -279,6 +312,10 @@ describe("layout 的 Windows 路径（m6-spec 11.1）", () => {
       mcpShim: `${app}\\opendots-mcp.mjs`,
       remoteHelper: `${app}\\remote-helper.mjs`,
       builtinToolHost: `${app}\\builtin-toolhost.mjs`,
+      builtinSandboxExe: `${install}\\od-sandbox.exe`,
+      builtinSandboxBroker: `${app}\\windows-mxc-broker.mjs`,
+      builtinSandboxSdk: `${app}\\windows-mxc-sdk\\node_modules\\@microsoft\\mxc-sdk\\dist\\v1\\index.js`,
+      builtinSandboxSdkManifest: `${app}\\windows-mxc-sdk\\manifest.json`,
       odjobExe: `${install}\\odjob.exe`,
       nodeExe: `${install}\\node\\node.exe`,
     });
@@ -286,6 +323,7 @@ describe("layout 的 Windows 路径（m6-spec 11.1）", () => {
 
   it("Windows 上缺 odjob.exe 拒绝启动；缺的文件按反斜杠写", () => {
     expect(() => resolveLayout({ moduleDir: app, platform: "win32", fs: winFs(["odjob.exe"]) })).toThrow(new InstallIncompleteError("odjob.exe"));
+    expect(() => resolveLayout({ moduleDir: app, platform: "win32", fs: winFs(["od-sandbox.exe"]) })).toThrow(new InstallIncompleteError("od-sandbox.exe"));
     expect(() => resolveLayout({ moduleDir: app, platform: "win32", fs: winFs(["app\\claude-runner.mjs"]) })).toThrow(new InstallIncompleteError("app\\claude-runner.mjs"));
     expect(() => resolveLayout({ moduleDir: app, platform: "win32", fs: winFs(["app\\builtin-toolhost.mjs"]) })).toThrow(new InstallIncompleteError("app\\builtin-toolhost.mjs"));
     // 助手在 Linux 服务器上跑，Windows 包里也得带（m7-spec 21 B1）
@@ -299,6 +337,14 @@ describe("layout 的 Windows 路径（m6-spec 11.1）", () => {
     expect(l.claudeRunnerEntry).toBe("D:\\src\\opendots\\packages\\claude-runner\\src\\main.ts");
     expect(l.remoteHelper).toBe("D:\\src\\opendots\\packages\\remote-helper\\dist\\remote-helper.mjs");
     expect(l.webDir).toBe("D:\\src\\opendots\\packages\\web\\dist");
+    expect(l.builtinSandboxExe).toBeNull();
+    expect(l.builtinSandboxBroker).toBe("D:\\src\\opendots\\packages\\server\\dist\\windows-mxc-broker.mjs");
+    expect(l.builtinSandboxSdk).toBe("D:\\src\\opendots\\node_modules\\@microsoft\\mxc-sdk\\dist\\v1\\index.js");
+    expect(l.builtinSandboxSdkManifest).toBe("D:\\src\\opendots\\packages\\server\\dist\\windows-mxc-sdk-manifest.json");
     expect(posix.isAbsolute(l.webDir)).toBe(false);
+  });
+
+  it.each(["app\\windows-mxc-broker.mjs", "app\\windows-mxc-sdk\\manifest.json", "app\\windows-mxc-sdk\\node_modules\\@microsoft\\mxc-sdk\\dist\\v1\\index.js", "app\\windows-mxc-sdk\\node_modules\\@microsoft\\mxc-sdk\\bin\\x64\\mxc_ffi.dll", "app\\windows-mxc-sdk\\node_modules\\@koromix\\koffi-win32-x64\\win32_x64\\koffi.node"])("Windows 安装缺少 MXC 闭包资产 %s 时拒绝启动", asset => {
+    expect(() => resolveLayout({ moduleDir: app, platform: "win32", fs: winFs([asset]) })).toThrow(new InstallIncompleteError(asset));
   });
 });

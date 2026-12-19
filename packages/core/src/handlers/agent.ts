@@ -338,6 +338,9 @@ function checkModel(rt: AgentRuntime, model: string | null): void {
 function planSpawn(rt: AgentRuntime, requested: AgentPreset, network: boolean, model: string | null): SpawnPlan {
   const why = unusableReason(rt);
   if (why) reject("invalid_state", `${why}，不能派活`);
+  if (rt.kind === "builtin" && rt.status.sandbox?.mode === "windows_mxc" && network) {
+    reject("bad_request", "Windows 内置 Agent 的 MXC 沙箱当前仅支持离线，不能批准联网或降级执行");
+  }
   const supported = supportedLevels(rt);
   const level = downgradeLevel(supported, requested);
   if (!level) {

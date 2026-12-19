@@ -30,6 +30,14 @@ import {
   type BuiltinAgentDirs,
 } from "./env.ts";
 import { prepareBuiltinLaunch, type PrepareBuiltinLaunchInput } from "./sandbox.ts";
+import { launchWindowsManagedToolHost } from "./windows-sandbox.ts";
+
+/** Windows 私有工作副本只在命令树已结束后回写；失败时停止本代并保留副本。 */
+export interface ManagedToolHostHooks {
+  policyDigest: string;
+  afterTool(tool: ToolName): Promise<void>;
+  cleanup(exit: ManagedExit, preserveWorkspace: boolean): Promise<void>;
+}
 
 export class BuiltinHostLaunchError extends Error {
   readonly code: "reapproval_required" | "unprobed_sandbox" | "init_failed" | "spawn_failed";
@@ -54,7 +62,7 @@ export interface ManagedToolHostDeps {
   platform?: NodeJS.Platform;
   nodePath?: string;
   entryPath?: string;
-  layout?: Pick<Layout, "installDir" | "appDir" | "nodeExe" | "builtinToolHost"> | null;
+  layout?: Pick<Layout, "installDir" | "appDir" | "nodeExe" | "builtinToolHost"> & Partial<Pick<Layout, "builtinSandboxExe" | "builtinSandboxBroker" | "builtinSandboxSdk" | "builtinSandboxSdkManifest">> | null;
   codexHome?: string | null;
   claudeConfigDirs?: readonly string[];
   extraDenyRead?: readonly DenyReadEntry[];
@@ -120,6 +128,12 @@ export class ManagedToolHost {
   readonly #shutdownTimeoutMs: number;
   readonly #exitGraceMs: number;
   readonly #logger?: Logger;
+  readonly #hooks?: ManagedToolHostHooks;
+  readonly #completedExit: Promise<ManagedExit>;
+  #toolBusy = false;
+  #activeToolDone: Promise<void> | null = null;
+  #preserveWorkspace = false;
+  #exitCleanup: Promise<void> | null = null;
   #terminating: Promise<void> | null = null;
   #stopPromise: Promise<ManagedExit> | null = null;
 
@@ -140,6 +154,7 @@ export class ManagedToolHost {
     shutdownTimeoutMs: number;
     exitGraceMs: number;
     logger?: Logger;
+    hooks?: ManagedToolHostHooks;
   }) {
     this.agentId = args.agentId;
     this.generation = args.generation;
@@ -159,11 +174,14 @@ export class ManagedToolHost {
     this.#shutdownTimeoutMs = args.shutdownTimeoutMs;
     this.#exitGraceMs = args.exitGraceMs;
     this.#logger = args.logger;
+    this.#hooks = args.hooks;
 
     // 整代宿主进程退出后自动作废该代剩余未消费批准，防止旧批准残留。
-    void this.#child.exited.finally(() => {
-      this.approvals.invalidateGeneration(this.agentId, this.generation);
+    this.#completedExit = this.#child.exited.then(async (exit) => {
+      await this.beforeProcessExit(exit);
+      return exit;
     });
+    void this.#completedExit.catch((err: unknown) => this.#logger?.warn("内置沙箱清理失败", { error: String(err) }));
   }
 
   get state(): ToolHostClientState {
@@ -176,12 +194,32 @@ export class ManagedToolHost {
 
   /** 仅在 ProcessManager 确认整棵进程树（含后代）退出并提交 process.exited 后才会 resolve。 */
   get treeGone(): Promise<ManagedExit> {
-    return this.#child.exited;
+    return this.#completedExit;
+  }
+
+  /** Trusted ProcessManager barrier: complete writeback before publishing process.exited. */
+  beforeProcessExit(exit: ManagedExit): Promise<void> {
+    this.#exitCleanup ??= (async () => {
+      this.approvals.invalidateGeneration(this.agentId, this.generation);
+      // Pending RPC cannot wait for child.exited: that promise is deliberately
+      // held behind this barrier. The native tree and output are already gone.
+      this.#client.confirmTransportExit(exit);
+      await this.#activeToolDone;
+      await this.#hooks?.cleanup(exit, this.#preserveWorkspace || this.#toolBusy || exit.code !== 0);
+    })();
+    return this.#exitCleanup;
   }
 
   /** 判断某次工具调用在当前档位与实际沙箱状态下是否需要平台单次批准。 */
   needsApproval(tool: ToolName): boolean {
     return requiresApproval({ preset: this.preset, sandboxed: this.sandboxed }, tool);
+  }
+
+  /** Hard file policy is checked before prompting, then checked again at execution. */
+  async checkTool(tool: ToolName, args: Record<string, unknown>, opts: { signal?: AbortSignal } = {}): Promise<void> {
+    if (this.#preserveWorkspace) throw new ToolHostRpcError(-32000, "host_failed", "上一项沙箱操作失败，当前代已停止接受工具调用并保留工作副本");
+    if (this.#toolBusy) throw new ToolHostRpcError(-32000, "busy", "前一项工具调用或文件回写尚未结束");
+    if (tool === "write" || tool === "edit" || tool === "patch") await this.#client.checkTool(tool, args, { signal: opts.signal, timeoutMs: 15_000 });
   }
 
   /** 为本次工具调用签发绑定当前 Agent、代际、档位、沙箱与参数的待批记录。 */
@@ -193,6 +231,7 @@ export class ManagedToolHost {
         tool,
         preset: this.preset,
         sandboxed: this.sandboxed,
+        policyDigest: this.#hooks?.policyDigest,
         arguments: args,
       },
       opts,
@@ -204,6 +243,8 @@ export class ManagedToolHost {
    * 只有经过 ApprovalBinder.consume 原子校验通过后，平台才会向上游宿主下发外层 approved: true。
    */
   async callTool<T = unknown>(tool: ToolName, args: Record<string, unknown>, opts: CallManagedToolOptions = {}): Promise<T> {
+    if (this.#preserveWorkspace) throw new ToolHostRpcError(-32000, "host_failed", "上一项沙箱操作失败，当前代已停止接受工具调用并保留工作副本");
+    if (this.#hooks && this.#toolBusy) throw new ToolHostRpcError(-32000, "busy", "前一项沙箱工具调用或文件回写尚未结束");
     let approved = false;
     if (this.needsApproval(tool)) {
       if (!opts.approvalId) {
@@ -217,22 +258,42 @@ export class ManagedToolHost {
         tool,
         preset: this.preset,
         sandboxed: this.sandboxed,
+        policyDigest: this.#hooks?.policyDigest,
         arguments: args,
       });
       approved = true;
     }
 
+    this.#toolBusy = true;
+    let finishTool!: () => void;
+    this.#activeToolDone = new Promise<void>(resolve => { finishTool = resolve; });
     try {
-      return await this.#client.callTool<T>(tool, args, {
+      const result = await this.#client.callTool<T>(tool, args, {
         approved,
         timeoutMs: opts.timeoutMs,
         signal: opts.signal,
       });
+      await this.#hooks?.afterTool(tool);
+      return result;
     } catch (err) {
+      // Ordinary read/list/grep denials cannot dirty a private working copy.
+      // Mutating calls may have partially executed, so stop before another call can publish them.
+      if (this.#hooks && (tool === "write" || tool === "edit" || tool === "patch" || tool === "run" || !(err instanceof ToolHostRpcError) || this.#client.state === "broken" || err.code === "cleanup_failed")) {
+        this.#preserveWorkspace = true;
+        this.approvals.invalidateGeneration(this.agentId, this.generation);
+        // terminate waits for the pre-publish barrier, which in turn waits for
+        // this call. Release activeToolDone in finally before awaiting it.
+        void this.escalateTerminate("stop");
+      }
       if (err instanceof ToolHostRpcError && err.code === "cleanup_failed") {
         this.escalateTerminate("stop");
       }
       throw err;
+    } finally {
+      this.#toolBusy = false;
+      finishTool();
+      this.#activeToolDone = null;
+      if (this.#hooks && this.#terminating) await this.#terminating;
     }
   }
 
@@ -291,7 +352,7 @@ export class ManagedToolHost {
         await this.escalateTerminate(reason);
       }
 
-      return this.#child.exited;
+      return this.#completedExit;
     })();
     return this.#stopPromise;
   }
@@ -312,6 +373,7 @@ export async function launchManagedToolHost(
   input: LaunchManagedToolHostInput,
 ): Promise<ManagedToolHost> {
   const platform = deps.platform ?? process.platform;
+  if (platform === "win32" && !deps.buildLaunch && !deps.probeLaunch) return launchWindowsManagedToolHost(deps, input);
   const hostEnv = deps.hostEnv ?? process.env;
   const nodePath = deps.nodePath ?? deps.layout?.nodeExe ?? process.execPath;
   const entryPath = resolveToolHostEntry({ layout: deps.layout, override: deps.entryPath });

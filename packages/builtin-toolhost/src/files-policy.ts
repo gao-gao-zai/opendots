@@ -3,6 +3,7 @@ import { constants } from "node:fs";
 import { lstat, open, realpath, stat } from "node:fs/promises";
 import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import { ToolError, type ToolHostConfig } from "./protocol.ts";
+import { privateWindowsAbsolutePath, requestedPrivateWindowsPath, resolvePrivateWindowsPath } from "./private-windows-paths.ts";
 
 export interface FilePolicy {
   config: ToolHostConfig;
@@ -43,7 +44,22 @@ export async function canonicalPath(path: string): Promise<string> {
   }
 }
 
+/** Resolve only paths within the broker-bound Windows anchors. */
+export async function resolveConfigPath(config: ToolHostConfig, input: string): Promise<string> {
+  return config.privateWindowsPaths === true ? resolvePrivateWindowsPath(config, input) : canonicalPath(input);
+}
+
 export async function createPolicy(config: ToolHostConfig): Promise<FilePolicy> {
+  if (config.privateWindowsPaths === true) {
+    return {
+      config,
+      roots: await Promise.all([resolveConfigPath(config, config.root), resolveConfigPath(config, config.tmpDir)]),
+      // These policy paths can be outside anchors. Refuse lexically; never try
+      // to inspect broker control paths or their protected ancestors.
+      denyRead: config.denyRead.map(privateWindowsAbsolutePath),
+      denyWrite: config.denyWrite.map(privateWindowsAbsolutePath),
+    };
+  }
   const aliases = async (paths: string[]) => [...new Set((await Promise.all(paths.map(async (path) => [resolve(path), await canonicalPath(path)]))).flat())];
   return {
     config,
@@ -54,8 +70,9 @@ export async function createPolicy(config: ToolHostConfig): Promise<FilePolicy> 
 }
 
 export async function checkPath(input: string, policy: FilePolicy, writing = false): Promise<string> {
-  const requested = resolve(policy.config.root, input);
-  const path = await canonicalPath(requested);
+  const requested = policy.config.privateWindowsPaths === true ? requestedPrivateWindowsPath(policy.config.root, input) : resolve(policy.config.root, input);
+  if (policy.config.privateWindowsPaths === true && policy.denyRead.some(deny => contains(deny, requested))) throw new ToolError("permission_denied", "此路径不允许读取");
+  const path = await resolveConfigPath(policy.config, requested);
   const candidates = [requested, path];
   if (candidates.some((candidate) => policy.denyRead.some((deny) => contains(deny, candidate)))) {
     throw new ToolError("permission_denied", "此路径不允许读取");
@@ -90,9 +107,9 @@ export async function openTextCandidate(input: string, policy: FilePolicy, signa
   } catch (error) { await file.close(); throw error; }
 }
 
-export function decodeText(bytes: Uint8Array): string {
+export function decodeText(bytes: Uint8Array, preserveBOM = false): string {
   if (bytes.includes(0)) throw new ToolError("binary_file", "文件是二进制内容");
-  try { return new TextDecoder("utf-8", { fatal: true }).decode(bytes); }
+  try { return new TextDecoder("utf-8", { fatal: true, ignoreBOM: preserveBOM }).decode(bytes); }
   catch { throw new ToolError("binary_file", "文件不是有效的 UTF-8 文本"); }
 }
 

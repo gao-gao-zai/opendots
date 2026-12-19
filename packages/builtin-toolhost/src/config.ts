@@ -2,11 +2,14 @@
 import { realpath, stat, mkdir } from "node:fs/promises";
 import * as path from "node:path";
 import { isRecord, integerArg, stringArg, ToolError, TOOLHOST_PROTOCOL_VERSION, type Preset, type ToolHostConfig } from "./protocol.ts";
+import { assertPrivateWindowsMode, privateWindowsAbsolutePath, resolvePrivateWindowsPath } from "./private-windows-paths.ts";
 
 const ENV_NAMES = new Set([
   "PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "LC_ALL", "LC_CTYPE", "TZ",
-  "SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "USERPROFILE", "TEMP", "TMP", "TMPDIR",
+  "SYSTEMROOT", "SYSTEMDRIVE", "WINDIR", "COMSPEC", "PATHEXT", "USERPROFILE", "TEMP", "TMP", "TMPDIR",
   "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY",
+  "PSMODULEPATH", "GIT_EXEC_PATH", "GIT_CONFIG_NOSYSTEM", "GIT_CONFIG_GLOBAL", "GIT_CONFIG_SYSTEM", "GIT_TERMINAL_PROMPT",
+  "LOCALAPPDATA", "APPDATA",
 ]);
 
 function absolutePath(value: unknown, name: string): string {
@@ -29,9 +32,15 @@ export async function parseToolHostConfig(params: unknown): Promise<ToolHostConf
   const preset = stringArg(input, "preset");
   if (!["read_only", "ask", "workspace_write", "full_access"].includes(preset)) throw new ToolError("invalid_params", "未知权限档位");
   if (typeof input.sandboxed !== "boolean" || typeof input.network !== "boolean") throw new ToolError("invalid_params", "sandboxed、network 必须是布尔值");
-  const rootPath = absolutePath(input.root, "root");
-  const tmpPath = absolutePath(input.tmpDir, "tmpDir");
-  const requestedOutput = absolutePath(input.outputDir, "outputDir");
+  if (input.privateWindowsPaths !== undefined && typeof input.privateWindowsPaths !== "boolean") throw new ToolError("invalid_params", "privateWindowsPaths 必须是布尔值");
+  const privateMode = input.privateWindowsPaths === true;
+  const checkedPath = (value: unknown, name: string) => privateMode ? privateWindowsAbsolutePath(stringArg({ [name]: value }, name)) : absolutePath(value, name);
+  const rootPath = checkedPath(input.root, "root");
+  const tmpPath = checkedPath(input.tmpDir, "tmpDir");
+  const requestedOutput = checkedPath(input.outputDir, "outputDir");
+  const anchors = { root: rootPath, tmpDir: tmpPath, preset: preset as Preset, sandboxed: input.sandboxed, network: input.network };
+  if (privateMode) assertPrivateWindowsMode(anchors);
+  const resolvePath = privateMode ? (value: string) => resolvePrivateWindowsPath(anchors, value) : realpath;
   const denyRead = paths(input.denyRead, "denyRead");
   const denyWrite = paths(input.denyWrite, "denyWrite");
   const commandTimeoutMs = integerArg(input, "commandTimeoutMs", 600_000, 1, 600_000);
@@ -46,13 +55,13 @@ export async function parseToolHostConfig(params: unknown): Promise<ToolHostConf
     seenNames.add(upper);
     env[name] = value;
   }
-  const root = await realpath(rootPath);
-  const tmpDir = await realpath(tmpPath);
+  const root = await resolvePath(rootPath);
+  const tmpDir = await resolvePath(tmpPath);
   if (!(await stat(root)).isDirectory() || !(await stat(tmpDir)).isDirectory()) throw new ToolError("invalid_params", "root、tmpDir 必须是已存在的目录");
-  const outputParent = await realpath(path.dirname(requestedOutput));
+  const outputParent = await resolvePath(path.dirname(requestedOutput));
   if (!within(tmpDir, requestedOutput) || !within(tmpDir, outputParent)) throw new ToolError("invalid_params", "outputDir 必须位于私有 tmpDir 内");
   await mkdir(requestedOutput, { mode: 0o700 }).catch((e: NodeJS.ErrnoException) => { if (e.code !== "EEXIST") throw e; });
-  const outputDir = await realpath(requestedOutput);
+  const outputDir = await resolvePath(requestedOutput);
   if (!within(tmpDir, outputDir) || !(await stat(outputDir)).isDirectory()) throw new ToolError("invalid_params", "outputDir 不能指向私有 tmpDir 外面");
-  return { root, tmpDir, outputDir, preset: preset as Preset, sandboxed: input.sandboxed, network: input.network, denyRead, denyWrite, env, commandTimeoutMs, maxOutputBytes, ...(odjobPath ? { odjobPath } : {}) };
+  return { root, tmpDir, outputDir, preset: preset as Preset, sandboxed: input.sandboxed, network: input.network, denyRead, denyWrite, env, commandTimeoutMs, maxOutputBytes, ...(odjobPath ? { odjobPath } : {}), ...(privateMode ? { privateWindowsPaths: true } : {}) };
 }

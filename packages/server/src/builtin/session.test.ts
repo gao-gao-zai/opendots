@@ -31,10 +31,21 @@ import { createProcessManager } from "../process/manager.ts";
 import { createOdjobProvider } from "../process/windows.ts";
 import { EffectFatalError, type Paths } from "../types.ts";
 import { ApprovalError } from "./approvals.ts";
-import { createBuiltinDriver, type BuiltinDriverDeps } from "./driver.ts";
+import { createBuiltinDriver, probeBuiltinRuntime, type BuiltinDriverDeps } from "./driver.ts";
 import { loadBuiltinTranscript } from "./session.ts";
+import { launchManagedToolHost, BuiltinHostLaunchError } from "./host-manager.ts";
+import { buildSandboxLaunch } from "@opendots/builtin-toolhost/sandbox";
 
 const ENTRY_PATH = fileURLToPath(new URL("../../../builtin-toolhost/src/main.ts", import.meta.url));
+// OS integration is separately required on a supported Windows host. Ordinary
+// model-loop tests use an explicit fixture on older Windows build servers.
+const REQUIRE_WINDOWS_MXC = process.env.OPENDOTS_REQUIRE_WINDOWS_MXC === "1";
+const useWindowsFixture = process.platform === "win32" && !REQUIRE_WINDOWS_MXC;
+const fixtureProbe = async (): Promise<RuntimeSandboxStatus> => ({ mode: "windows_mxc", available: true, reason: "显式平台接线测试夹具，非原生隔离验证" });
+
+const fixtureLaunch: typeof launchManagedToolHost = (deps, input) => launchManagedToolHost({
+  ...deps, buildLaunch: (config, options) => buildSandboxLaunch(config, { ...options, platform: "darwin" }),
+}, { ...input, allowUnconfinedFallback: true });
 const cleanupDirs: string[] = [];
 const appsToStop: OpenDots[] = [];
 
@@ -210,6 +221,8 @@ function makeHarness(
     timers?: ManualTimers;
     store?: BuiltinDriverDeps["store"];
     usages?: { input: number; output: number; cacheRead?: number; cacheWrite?: number }[];
+    unconfinedFixture?: boolean;
+    failLaunch?: boolean;
   } = {},
 ) {
   const { faux, streamSimple: baseStream } = createFaux([
@@ -262,6 +275,10 @@ function makeHarness(
     resolveModel: async () => ({ model, apiKey: "synthetic-key" }),
     streamSimple,
     timers: opts.timers,
+    // This is test-only injection, never a product fallback. Required Windows
+    // OS tests run without it on the separately authorized native test host.
+    ...(opts.unconfinedFixture || useWindowsFixture ? { launchHost: fixtureLaunch } : {}),
+    ...(opts.failLaunch ? { launchHost: async () => { throw new BuiltinHostLaunchError("unprobed_sandbox", "测试沙箱探测失败，拒绝降级"); } } : {}),
   });
   return { faux, model, driver, submitted, clock, processes };
 }
@@ -403,7 +420,7 @@ describe("内置轻量助手 P0-C 模型循环与受管工具宿主", () => {
 
   it("无系统沙箱下 run 逐条审批：不提供 allow_session、拒绝 allow_session 响应、allow_once 执行、deny 阻止执行", async () => {
     const env = await makeTempEnv();
-    const { faux, driver } = makeHarness(env);
+    const { faux, driver } = makeHarness(env, { unconfinedFixture: true });
 
     faux.setResponses([
       fauxAssistantMessage([fauxToolCall("run", { command: "echo approved-run" }, { id: "tc_run_1" })], { stopReason: "toolUse" }),
@@ -532,11 +549,13 @@ describe("内置轻量助手 P0-C 模型循环与受管工具宿主", () => {
     expect(toolNamesSeen).toContain("read");
     expect(toolNamesSeen).toContain("list");
     expect(toolNamesSeen).toContain("grep");
+    expect(toolNamesSeen).toContain("find");
     expect(toolNamesSeen).toContain("run");
     expect(toolNamesSeen).toContain("opendots_status");
     expect(toolNamesSeen).toContain("submit_report");
     expect(toolNamesSeen).not.toContain("edit");
     expect(toolNamesSeen).not.toContain("write");
+    expect(toolNamesSeen).not.toContain("patch");
     expect(statusToolResult).toContain("OpenDots 版本");
     expect(statusToolResult).toContain("轻量助手");
     await session.close();
@@ -684,6 +703,7 @@ describe("内置轻量助手 P0-C 模型循环与受管工具宿主", () => {
     // 1. 探测认为有 bwrap 但启动时缺失，非 full_access 拒绝静默降级
     const strictHarness = makeHarness(env, {
       runtime: makeRuntime({ sandbox: { mode: "bwrap", available: true, reason: null } }),
+      failLaunch: true,
     });
     await expect(
       strictHarness.driver.openSession({
@@ -704,7 +724,7 @@ describe("内置轻量助手 P0-C 模型循环与受管工具宿主", () => {
     ).rejects.toBeInstanceOf(EffectFatalError);
 
     // 2. interrupt 作废待批批准卡并发出 interrupted；空闲时 steer 返回 no_active_turn
-    const h = makeHarness(env);
+    const h = makeHarness(env, { unconfinedFixture: true });
     h.faux.setResponses([
       fauxAssistantMessage([fauxToolCall("run", { command: "echo never" }, { id: "tc_int" })], { stopReason: "toolUse" }),
     ]);
@@ -790,6 +810,10 @@ describe("内置轻量助手 P0-C 模型循环与受管工具宿主", () => {
         bwrapPath: null,
         entryPath: ENTRY_PATH,
       },
+      ...(useWindowsFixture ? { runtimeBindings: { createBuiltinDriver: (deps: BuiltinDriverDeps) => createBuiltinDriver({
+        ...deps, launchHost: fixtureLaunch,
+        probeSandbox: fixtureProbe,
+      }), probeBuiltinRuntime: deps => probeBuiltinRuntime({ ...deps, probeSandbox: fixtureProbe }) } } : {}),
     });
     appsToStop.push(app);
     await app.start();

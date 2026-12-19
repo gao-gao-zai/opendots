@@ -70,6 +70,24 @@ async function fixture() {
   return { root, work, client };
 }
 describe("工具宿主单文件进程", () => {
+  it("独立产物包含搜索依赖、批量编辑和 patch，预检不写入", async () => {
+    const { client, work } = await fixture();
+    await writeFile(path.join(work, "source.txt"), Buffer.from("\uFEFFone\r\ntwo\r\n"));
+    await writeFile(path.join(work, ".gitignore"), "ignored.txt\n");
+    await writeFile(path.join(work, "ignored.txt"), "ONE\n");
+    const patch = "*** Begin Patch\n*** Add File: nested/added.txt\n+new\n*** End Patch";
+    expect(await client.send(2, "tool.check", { name: "patch", arguments: { patch } })).toMatchObject({ result: { allowed: true } });
+    await expect(access(path.join(work, "nested"))).rejects.toMatchObject({ code: "ENOENT" });
+    expect(await client.send(3, "tool.call", { name: "patch", arguments: { patch } })).toMatchObject({ result: { files: [{ kind: "add" }] } });
+    expect(await client.send(4, "tool.call", { name: "edit", arguments: { path: "source.txt", edits: [{ oldText: "one", newText: "ONE" }, { oldText: "two", newText: "TWO" }] } })).toMatchObject({ result: { diff: expect.any(String) } });
+    expect(await readFile(path.join(work, "source.txt"))).toEqual(Buffer.from("\uFEFFONE\r\nTWO\r\n"));
+    const found = await client.send(5, "tool.call", { name: "find", arguments: { pattern: "*.txt" } });
+    expect(found).toMatchObject({ result: { files: expect.arrayContaining([path.join(work, "source.txt"), path.join(work, "nested", "added.txt")]) } });
+    expect(JSON.stringify(found.result)).not.toContain("ignored.txt");
+    expect(await client.send(6, "tool.call", { name: "grep", arguments: { pattern: "ONE", literal: true, contextLines: 1 } })).toMatchObject({ result: { matches: [{ contextAfter: [{ text: "TWO\r" }] }] } });
+    client.child.stdin.end();
+    expect(await client.exited).toBe(0);
+  });
   it("独立产物通过 JSON-RPC 执行文件工具，stdout 无额外日志", async () => {
     const { client, work } = await fixture();
     const content = "你好\n" + "\\\"\t\n".repeat(4096);

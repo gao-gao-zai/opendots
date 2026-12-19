@@ -33,12 +33,13 @@ import {
   type ManagedToolHostDeps,
 } from "./host-manager.ts";
 import { probeBuiltinSandbox } from "./sandbox.ts";
+import { probeWindowsSandbox } from "./windows-native.ts";
 import { BuiltinSession, generateBuiltinThreadId, type BuiltinTimers } from "./session.ts";
 
 export interface BuiltinProbeDeps {
   runtime: AgentRuntime;
   paths: Pick<Paths, "tmpDir"> & Partial<Paths>;
-  layout?: Pick<Layout, "nodeExe" | "appDir" | "installDir" | "builtinToolHost"> | null;
+  layout?: Pick<Layout, "nodeExe" | "appDir" | "installDir" | "builtinToolHost"> & Partial<Pick<Layout, "builtinSandboxExe" | "builtinSandboxBroker" | "builtinSandboxSdk" | "builtinSandboxSdkManifest" | "odjobExe">> | null;
   hostEnv?: NodeJS.ProcessEnv;
   platform?: NodeJS.Platform;
   bwrapPath?: string | null;
@@ -131,7 +132,7 @@ export function buildPlatformStatusSummary(input: {
 /**
  * 探测内置轻量助手条目（不调用模型）：
  * 1. 校验 builtin 模型配置与密钥引用；
- * 2. 在本机执行 bwrap 沙箱探测（Linux）或返回明确的无系统沙箱说明（Windows/macOS）；
+ * 2. 在本机实际探测 bwrap（Linux）或 MXC（Windows），其他系统返回明确说明；
  * 3. 返回包含 sandbox 状态与能力的 RuntimeProbeOutcome。
  */
 export async function probeBuiltinRuntime(deps: BuiltinProbeDeps): Promise<RuntimeProbeOutcome> {
@@ -154,7 +155,17 @@ export async function probeBuiltinRuntime(deps: BuiltinProbeDeps): Promise<Runti
   const entryPath = resolveToolHostEntry({ layout: deps.layout, override: deps.entryPath });
   const sandbox = deps.probeSandbox
     ? await deps.probeSandbox()
-    : await probeBuiltinSandbox({
+    : (deps.platform ?? process.platform) === "win32"
+      ? await probeWindowsSandbox({
+          dataDir: deps.paths.dataDir ?? deps.paths.tmpDir,
+          nodePath, entryPath, helperPath: deps.layout?.builtinSandboxExe ?? undefined,
+          odjobPath: deps.layout?.odjobExe ?? undefined,
+          brokerPath: deps.layout?.builtinSandboxBroker ?? undefined,
+          sdkEntry: deps.layout?.builtinSandboxSdk ?? undefined,
+          sdkManifestPath: deps.layout?.builtinSandboxSdkManifest ?? undefined,
+          hostEnv: deps.hostEnv,
+        })
+      : await probeBuiltinSandbox({
         nodePath,
         entryPath,
         hostEnv: deps.hostEnv,
@@ -193,11 +204,11 @@ export async function probeBuiltinRuntime(deps: BuiltinProbeDeps): Promise<Runti
   }
 
   const sandboxNote = sandbox.available
-    ? "系统沙箱（bwrap）探测通过；仅建议用于配环境与轻量任务"
+    ? `系统沙箱（${sandbox.mode === "windows_mxc" ? "Windows MXC，离线私有工作副本" : sandbox.mode}）探测通过；仅建议用于配环境与轻量任务`
     : `${sandbox.reason ?? "当前系统没有可用沙箱，命令按档位逐条审批"}；仅建议用于配环境与轻量任务`;
 
   return {
-    state: "ready",
+    state: (deps.platform ?? process.platform) === "win32" && !sandbox.available ? "error" : "ready",
     version: VERSION,
     versionMessage: null,
     models: [model.modelId],
@@ -266,8 +277,8 @@ export function createBuiltinDriver(deps: BuiltinDriverDeps): AgentDriver {
       }
 
       // 防止静默放宽：若派发时按“有系统沙箱”免批放行（非 full_access），启动前 bwrap 探测失败时必须拒绝静默降级
-      const allowUnconfinedFallback = !currentRt.status.sandbox?.available || input.preset === "full_access";
       const platform = deps.platform ?? process.platform;
+      const allowUnconfinedFallback = platform !== "win32" && (!currentRt.status.sandbox?.available || input.preset === "full_access");
       const launchFn = deps.launchHost ?? launchManagedToolHost;
 
       let host;

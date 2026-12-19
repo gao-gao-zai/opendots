@@ -37,6 +37,12 @@ const acpRoWw: LevelRuntime = { id: "rt_0193", kind: "acp", launch: launch({ rea
 const acpAsk: LevelRuntime = { id: "rt_0194", kind: "acp", launch: launch({ ask: { ...lv, modeId: "ask" } }) };
 
 describe("supportedLevels（3.2、3.7）", () => {
+  it("Windows 内置沙箱公布三个隔离档位，外置 Agent 保持原有档位", () => {
+    const status = { sandbox: { mode: "windows_mxc" as const, available: true, reason: null } };
+    expect(supportedLevels({ id: "builtin", kind: "builtin", launch: null, status })).toEqual(["read_only", "ask", "workspace_write"]);
+    expect(supportedLevels({ ...claude, status })).toEqual(LEVELS);
+    expect(supportedLevels({ ...codex, status })).toEqual(["read_only", "workspace_write", "full_access"]);
+  });
   it.each([
     ["codex", codex, ["read_only", "workspace_write", "full_access"]],
     ["claude", claude, LEVELS],

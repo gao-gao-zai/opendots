@@ -10,6 +10,8 @@ import type { Readable } from "node:stream";
 import { collectTree, darwinProcTable, linuxProcTable, type ProcInfo, type ProcTable } from "../../server/src/process/proctable.ts";
 import { createWindowsBackend } from "../../server/src/process/windows.ts";
 import { RUN_MODEL_OUTPUT_BYTES, ToolError, integerArg, stringArg, type ToolHostConfig } from "./protocol.ts";
+import { resolveConfigPath } from "./files-policy.ts";
+import { requestedPrivateWindowsPath } from "./private-windows-paths.ts";
 
 const RUN_MARKER = "OPENDOTS_BUILTIN_RUN";
 const OUTPUT_MARKER = "\n… output truncated …\n";
@@ -39,28 +41,30 @@ function inside(root: string, target: string): boolean {
   return rel === "" || (!path.isAbsolute(rel) && rel !== ".." && !rel.startsWith(`..${path.sep}`));
 }
 
-async function canonicalCandidate(p: string): Promise<string> {
+async function canonicalCandidate(p: string, config: ToolHostConfig): Promise<string> {
+  if (config.privateWindowsPaths) return resolveConfigPath(config, p);
   try {
     return await realpath(p);
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
     const parent = path.dirname(p);
     if (parent === p) return p;
-    return path.join(await canonicalCandidate(parent), path.basename(p));
+    return path.join(await canonicalCandidate(parent, config), path.basename(p));
   }
 }
 
 async function commandCwd(config: ToolHostConfig, args: Record<string, unknown>): Promise<string> {
-  const requested = path.resolve(config.root, stringArg(args, "cwd", config.root));
-  const cwd = await realpath(requested);
+  const raw = stringArg(args, "cwd", config.root);
+  const requested = config.privateWindowsPaths ? requestedPrivateWindowsPath(config.root, raw) : path.resolve(config.root, raw);
+  const cwd = await resolveConfigPath(config, requested);
   if (!(await lstat(cwd)).isDirectory()) throw new ToolError("invalid_params", "cwd 不是目录");
-  const [root, tmp] = await Promise.all([realpath(config.root), realpath(config.tmpDir)]);
+  const [root, tmp] = await Promise.all([resolveConfigPath(config, config.root), resolveConfigPath(config, config.tmpDir)]);
   if (config.preset !== "full_access" && !inside(root, cwd) && !inside(tmp, cwd)) {
     throw new ToolError("path_denied", "命令目录必须在工作区或私有临时目录内");
   }
   for (const entry of [...config.denyRead, ...config.denyWrite]) {
     const denied = path.resolve(entry);
-    if (inside(denied, requested) || inside(await canonicalCandidate(denied), cwd)) {
+    if (inside(denied, requested) || inside(await canonicalCandidate(denied, config), cwd)) {
       throw new ToolError("path_denied", "命令目录位于保护路径内");
     }
   }
@@ -68,7 +72,7 @@ async function commandCwd(config: ToolHostConfig, args: Record<string, unknown>)
 }
 
 async function outputDirectory(config: ToolHostConfig): Promise<string> {
-  const [tmp, out, stat] = await Promise.all([realpath(config.tmpDir), realpath(config.outputDir), lstat(config.outputDir)]);
+  const [tmp, out, stat] = await Promise.all([resolveConfigPath(config, config.tmpDir), resolveConfigPath(config, config.outputDir), lstat(config.outputDir)]);
   // 宿主初始化负责创建私有目录；这里不递归创建，避免先跟随恶意父目录写入后才发现越界。
   if (!stat.isDirectory() || stat.isSymbolicLink() || !inside(tmp, out) || out === tmp) {
     throw new ToolError("path_denied", "outputDir 必须是私有临时目录里的真实子目录");
@@ -225,7 +229,10 @@ interface Launch {
 async function launch(config: ToolHostConfig, command: string, cwd: string, env: Record<string, string>, marker: string): Promise<Launch> {
   const argv = commandArgv(config, command);
   if (process.platform === "win32") {
-    const backend = createWindowsBackend({ dataDir: config.tmpDir, odjobPath: config.odjobPath!, hostEnv: env });
+    const backend = createWindowsBackend({
+      dataDir: config.tmpDir, odjobPath: config.odjobPath!, hostEnv: env,
+      ...(config.privateWindowsPaths ? { nativeExit: true } : {}),
+    });
     const launched = await backend.launch({ argv, cwd, env, target: { kind: "managed", processId: `builtin-${marker}` } });
     return {
       ...launched,
@@ -280,6 +287,7 @@ async function execute(config: ToolHostConfig, args: Record<string, unknown>, si
     if (signal.aborted) return { exitCode: null, signal: null, reason: "cancelled", output: "", outputFile, outputBytes: 0, truncated: false, treeCleaned: true };
     let proc: Launch;
     try { proc = await launch(config, command, cwd, env, marker); } catch (e) {
+      if (e instanceof ToolError && e.code === "cleanup_failed") throw e;
       throw new ToolError("spawn_failed", `命令没有启动：${(e as Error).message}`);
     }
     const child = proc.child;
@@ -331,6 +339,7 @@ async function execute(config: ToolHostConfig, args: Record<string, unknown>, si
     let executionFailure: unknown;
     try {
       await Promise.race([ready, stopped]);
+      if (readyError instanceof ToolError && readyError.code === "cleanup_failed") throw readyError;
       if (readyError && reason === "completed") throw new ToolError("spawn_failed", `命令宿主启动失败：${(readyError as Error).message}`);
       if (reason === "completed") await Promise.race([exited, stopped]);
     } catch (error) {
@@ -344,6 +353,7 @@ async function execute(config: ToolHostConfig, args: Record<string, unknown>, si
         child.kill();
         await within(ready, 2000, "命令宿主仍未确认启动或结束");
       }
+      if (readyError instanceof ToolError && readyError.code === "cleanup_failed") throw readyError;
       await state.handle?.ensureGone(child.exitCode !== null || child.signalCode !== null);
     } catch (e) {
       if (e instanceof ToolError && e.code === "cleanup_failed") throw e;

@@ -61,6 +61,24 @@ export async function checkServerVersion(o: ServerVersionCheck): Promise<void> {
   }
 }
 
+/** 只核对预编译 helper 协议版本；真实沙箱隔离另由 builtin probe 验证。 */
+export async function checkWindowsSandboxVersion(o: { executable: string; expected: number; timeoutMs?: number }): Promise<void> {
+  const scratch = mkdtempSync(join(tmpdir(), "od-sandbox-version-"));
+  try {
+    const env: NodeJS.ProcessEnv = { HOME: scratch, USERPROFILE: scratch, TEMP: scratch, TMP: scratch };
+    if (process.env.SystemRoot) env.SystemRoot = process.env.SystemRoot;
+    const r = await runWithTimeout(o.executable, ["--version"], env, o.timeoutMs ?? 10_000);
+    if (r.timedOut || r.code !== 0 || r.signal !== null) throw new Error(`od-sandbox.exe --version 没有成功退出：${r.code ?? r.signal ?? "timeout"}`);
+    checkWindowsSandboxVersionOutput(r.stdout, o.expected);
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+}
+
+export function checkWindowsSandboxVersionOutput(stdout: string, expected: number): void {
+  if (stdout.replaceAll("\r\n", "\n") !== `ODSANDBOX ${expected}\n`) throw new Error(`od-sandbox.exe 协议版本不匹配：${JSON.stringify(stdout)}`);
+}
+
 interface TimedRun {
   code: number | null;
   signal: NodeJS.Signals | null;

@@ -50,16 +50,24 @@ export class ToolHost {
       } else if (value.method === "shutdown") {
         await this.close();
         reply({ closed: true });
-      } else if (value.method === "tool.call") {
+      } else if (value.method === "tool.call" || value.method === "tool.check") {
         if (!validId(id)) throw new ToolError("invalid_request", "tool.call 必须带请求编号");
         if (this.#state !== "ready" || !this.#config || !this.#files || !this.#commands) throw new ToolError("not_ready", "工具宿主尚未初始化或已关闭");
         if (this.#active.size !== 0) throw new ToolError("busy", "前一项工具调用尚未结束");
         const call = parseToolCall(value.params);
-        if (requiresApproval(this.#config, call.name) && call.approved !== true) throw new ToolError("approval_required", "本次工具调用需要用户批准");
+        const checking = value.method === "tool.check";
+        if (checking && call.name === "run") throw new ToolError("invalid_params", "tool.check 仅用于文件工具预检");
+        if (!checking && requiresApproval(this.#config, call.name) && call.approved !== true) throw new ToolError("approval_required", "本次工具调用需要用户批准");
         const controller = new AbortController();
         const files = this.#files;
         const commands = this.#commands;
         const done = Promise.resolve().then(async () => {
+          if (checking) {
+            if (call.name === "run") throw new ToolError("invalid_params", "不支持命令预检");
+            await files.check(call.name, call.arguments, controller.signal);
+            reply({ allowed: true });
+            return;
+          }
           const result = call.name === "run" ? await commands.run(call.arguments, controller.signal) : await files.call(call.name, call.arguments, controller.signal);
           reply(result);
         }).catch((error: unknown) => this.#fail(id, error)).finally(() => { this.#active.delete(keyOf(id)); });

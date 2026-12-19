@@ -102,6 +102,12 @@ function approvalPromptFor(
       ].join("\n"),
     };
   }
+  if (tool === "patch") {
+    return {
+      title: "允许轻量助手应用多文件 patch",
+      body: [`工具：patch`, `根目录：${ctx.root}`, `档位：${presetText}`, sandboxNote, "修改内容：", typeof args.patch === "string" ? args.patch : ""].join("\n"),
+    };
+  }
   const targetPath = typeof args.path === "string" ? args.path : "";
   return {
     title: `允许轻量助手${tool === "write" ? "写入" : "编辑"}文件：${targetPath || "(未指定)"}`,
@@ -115,7 +121,7 @@ function approvalPromptFor(
   };
 }
 
-function formatToolHostOutput(tool: ToolName, result: unknown, redact: (s: string) => string): { text: string; itemOutput: string | null; exitCode: number | null; filePath: string | null } {
+function formatToolHostOutput(tool: ToolName, result: unknown, redact: (s: string) => string): { text: string; itemOutput: string | null; exitCode: number | null; filePath: string | null; files?: DriverItem["files"] } {
   if (tool === "read" && result && typeof result === "object") {
     const r = result as { path?: string; text?: string; startLine?: number; nextLine?: number | null; truncated?: boolean };
     const header = `文件：${r.path ?? ""}（从第 ${r.startLine ?? 1} 行起${r.truncated ? `，已截断，下一行 ${r.nextLine ?? "未知"}` : ""}）`;
@@ -143,13 +149,21 @@ function formatToolHostOutput(tool: ToolName, result: unknown, redact: (s: strin
     };
   }
   if ((tool === "write" || tool === "edit") && result && typeof result === "object") {
-    const r = result as { path?: string; bytes?: number };
+    const r = result as { path?: string; bytes?: number; diff?: string; diffTruncated?: boolean; kind?: "add" | "update" };
+    const text = redact(`文件：${r.path ?? ""}（${r.bytes ?? 0} 字节）${r.diffTruncated ? "，diff 已截断" : ""}\n${r.diff ?? ""}`);
     return {
-      text: redact(JSON.stringify(result, null, 2)),
-      itemOutput: null,
+      text,
+      itemOutput: text,
       exitCode: null,
       filePath: r.path ?? null,
+      files: r.path ? [{ path: r.path, kind: r.kind ?? (tool === "write" ? "add" : "update"), added: null, removed: null }] : null,
     };
+  }
+  if (tool === "patch" && result && typeof result === "object") {
+    const r = result as { files?: Array<{ path: string; kind: "add" | "update" | "delete"; diff?: string; diffTruncated?: boolean }> };
+    const files = r.files ?? [];
+    const text = redact(files.map(file => `文件：${file.path}（${file.kind}${file.diffTruncated ? "，diff 已截断" : ""}）\n${file.diff ?? ""}`).join("\n"));
+    return { text, itemOutput: text, exitCode: null, filePath: null, files: files.map(file => ({ path: file.path, kind: file.kind, added: null, removed: null })) };
   }
   return {
     text: redact(JSON.stringify(result, null, 2)),
@@ -183,7 +197,7 @@ export function createBuiltinTools(ctx: BuiltinToolsContext): AgentTool<any>[] {
 
     const { id: itemId, nativeId } = nextItemId(toolCallId);
     const isCommand = tool === "run";
-    const isFileChange = tool === "write" || tool === "edit";
+    const isFileChange = tool === "write" || tool === "edit" || tool === "patch";
     const commandStr = isCommand && typeof args.command === "string" ? args.command : null;
     const cwdStr = isCommand && typeof args.cwd === "string" ? args.cwd : isCommand ? ctx.root : null;
     const targetPath = typeof args.path === "string" ? args.path : null;
@@ -204,6 +218,15 @@ export function createBuiltinTools(ctx: BuiltinToolsContext): AgentTool<any>[] {
     });
 
     ctx.emitItem(baseItem());
+
+    try {
+      // Hard denies are resolved without asking a reviewer to override them.
+      await ctx.host.checkTool(tool, args, { signal });
+    } catch (err) {
+      const msg = redact(errMessage(err));
+      ctx.emitItem({ ...baseItem(), status: "failed", text: msg });
+      throw new Error(msg);
+    }
 
     let approvalId: string | undefined;
     if (ctx.host.needsApproval(tool)) {
@@ -239,10 +262,10 @@ export function createBuiltinTools(ctx: BuiltinToolsContext): AgentTool<any>[] {
         ...baseItem(),
         status: "completed",
         exitCode: formatted.exitCode,
-        output: isCommand ? formatted.itemOutput : null,
-        files: isFileChange && (formatted.filePath ?? targetPath)
+        output: isCommand || isFileChange ? formatted.itemOutput : null,
+        files: formatted.files ?? (isFileChange && (formatted.filePath ?? targetPath)
           ? [{ path: formatted.filePath ?? targetPath!, kind: tool === "write" ? "add" : "update", added: null, removed: null }]
-          : null,
+          : null),
       });
       return textResult(formatted.text, { tool, ok: true });
     } catch (err) {
@@ -289,6 +312,25 @@ export function createBuiltinTools(ctx: BuiltinToolsContext): AgentTool<any>[] {
         executeHostTool("list", id, params, signal),
     },
     {
+      name: "find",
+      label: "查找文件",
+      description: "按工作区相对 glob 查找文件，遵守禁读范围；跳过符号链接和 junction。默认排除隐藏文件并遵守 .gitignore。",
+      parameters: {
+        type: "object",
+        properties: {
+          pattern: { type: "string", description: "glob，例如 **/*.ts，默认 **/*" },
+          path: { type: "string", description: "搜索目录，默认 '.'" },
+          include: { type: "array", items: { type: "string" }, description: "允许的相对 glob" },
+          exclude: { type: "array", items: { type: "string" }, description: "排除的相对 glob" },
+          hidden: { type: "boolean", description: "包含隐藏文件，默认 false" },
+          gitignore: { type: "boolean", description: "遵守 .gitignore，默认 true" },
+          depth: { type: "integer", minimum: 1, maximum: 16 },
+          limit: { type: "integer", minimum: 1, maximum: 1000 },
+        },
+      },
+      execute: (id: string, params: Record<string, unknown>, signal?: AbortSignal) => executeHostTool("find", id, params, signal),
+    },
+    {
       name: "grep",
       label: "正则搜索",
       description: "在文件或目录中按 JavaScript 正则搜索匹配行（带文件数、命中数和超时上限）。",
@@ -301,6 +343,12 @@ export function createBuiltinTools(ctx: BuiltinToolsContext): AgentTool<any>[] {
           depth: { type: "integer", minimum: 1, maximum: 16, description: "目录遍历深度，默认 8" },
           maxFiles: { type: "integer", minimum: 1, maximum: 1000, description: "最多扫描文件数，默认 200" },
           maxMatches: { type: "integer", minimum: 1, maximum: 1000, description: "最多返回命中数，默认 100" },
+          literal: { type: "boolean", description: "将 pattern 作为普通文本，默认 false" },
+          contextLines: { type: "integer", minimum: 0, maximum: 5, description: "每条命中的前后上下文行数，默认 0" },
+          include: { type: "array", items: { type: "string" }, description: "允许的相对 glob" },
+          exclude: { type: "array", items: { type: "string" }, description: "排除的相对 glob" },
+          hidden: { type: "boolean", description: "包含隐藏文件，默认 false" },
+          gitignore: { type: "boolean", description: "遵守 .gitignore，默认 true" },
         },
         required: ["pattern"],
       },
@@ -314,18 +362,26 @@ export function createBuiltinTools(ctx: BuiltinToolsContext): AgentTool<any>[] {
       {
         name: "edit",
         label: "精确编辑",
-        description: "对已有文本文件做精确字符串替换：oldText 必须在文件中唯一命中。修改前应先 read 确认内容。",
+        description: "对已有文本文件做精确替换；支持 oldText/newText 或 edits 批量编辑。所有匹配基于原文且必须唯一、不重叠；保留 BOM 和原行尾，返回 diff。修改前先 read。",
         parameters: {
           type: "object",
           properties: {
             path: { type: "string", description: "目标文件路径" },
             oldText: { type: "string", description: "要替换的原始精确文本（必须非空且唯一命中）" },
             newText: { type: "string", description: "替换后的新文本" },
+            edits: { type: "array", minItems: 1, maxItems: 100, items: { type: "object", properties: { oldText: { type: "string" }, newText: { type: "string" } }, required: ["oldText", "newText"], additionalProperties: false }, description: "批量编辑，不能和顶层 oldText/newText 混用" },
           },
-          required: ["path", "oldText", "newText"],
+          required: ["path"],
         },
         execute: (id: string, params: Record<string, unknown>, signal?: AbortSignal) =>
           executeHostTool("edit", id, params, signal),
+      },
+      {
+        name: "patch",
+        label: "多文件修改",
+        description: "应用 *** Begin Patch / *** End Patch 格式的多文件 Add/Update/Delete（Update 可带 Move to）。先全量预检、每文件原子写；不保证跨文件原子性。最多32个文件；Windows 私有工作副本仅支持 Add/Update，删除或移动整批拒绝。",
+        parameters: { type: "object", properties: { patch: { type: "string", description: "完整 patch；路径必须相对工作区并用 / 分隔。Update 用 @@ 区块，原行以空格或 - 开头，新行以 + 开头。" } }, required: ["patch"] },
+        execute: (id: string, params: Record<string, unknown>, signal?: AbortSignal) => executeHostTool("patch", id, params, signal),
       },
       {
         name: "write",

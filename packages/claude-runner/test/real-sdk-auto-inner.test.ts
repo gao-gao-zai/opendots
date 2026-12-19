@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// SPDX-License-Identifier: MIT
 // 真 SDK + 自带 CLI + 仅回环假 Messages API；不访问真实模型。
 // 默认核对基线 0.3.326 / 2.1.326；更新组合必须显式给出两个预期版本。
 // OPENDOTS_CLAUDE_SDK_DIR 与其他 real-sdk 测试相同。不伪造 classifier 的放行响应：
@@ -11,7 +11,7 @@ import fs from "node:fs";
 import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
+import { pathToFileURL } from "node:url";
 import { describe, expect, it } from "vitest";
 import { LOCAL_SEARCH_TOOLS, localSearchToolName } from "../src/local-search-mcp.ts";
 import { nativeAutoVersionProblem } from "../src/native-auto-compat.ts";
@@ -22,62 +22,13 @@ import { RunnerSession } from "../src/session.ts";
 import { openParams } from "./replay.ts";
 import { startFakeApi, startFakeMcp } from "./real-sdk/fake-api.ts";
 import { realSdkEntry } from "./real-sdk/sdk-entry.ts";
-import { bounded, spawnTestTree } from "./real-sdk/process-tree.ts";
+import { bounded, isolatedEnv } from "./real-sdk/isolated-test.ts";
 
 const SDK_ENTRY = realSdkEntry();
-const SDK_OPT_IN = process.env.OPENDOTS_CLAUDE_SDK_DIR !== undefined;
 const TOKEN = "opendots-auto-local-fake-key";
 const ISOLATED = process.env.OPENDOTS_CLAUDE_AUTO_ISOLATED === "1";
 const EXPECTED_SDK = process.env.OPENDOTS_CLAUDE_EXPECTED_SDK_VERSION ?? "0.3.326";
 const EXPECTED_CLI = process.env.OPENDOTS_CLAUDE_EXPECTED_CLI_VERSION ?? "2.1.326";
-
-function isolatedEnv(home: string): Record<string, string> {
-  const temporary = path.join(home, "tmp");
-  fs.mkdirSync(temporary, { recursive: true });
-  const env: Record<string, string> = { HOME: home, USERPROFILE: home, LANG: "C.UTF-8", TMP: temporary, TEMP: temporary, TMPDIR: temporary,
-    XDG_CACHE_HOME: path.join(home, "cache"), APPDATA: path.join(home, "AppData", "Roaming"), LOCALAPPDATA: path.join(home, "AppData", "Local") };
-  if (process.platform === "win32") {
-    const systemRoot = process.env.SystemRoot ?? "C:\\Windows";
-    env.SystemRoot = systemRoot;
-    env.WINDIR = systemRoot;
-    env.ComSpec = path.join(systemRoot, "System32", "cmd.exe");
-    env.PATH = [path.dirname(process.execPath), path.join(systemRoot, "System32"), path.join(systemRoot, "System32", "WindowsPowerShell", "v1.0")].join(path.delimiter);
-  } else env.PATH = `${path.dirname(process.execPath)}:/usr/local/bin:/usr/bin:/bin`;
-  return env;
-}
-
-// SDK 自身也在这个新进程里加载；仅给 CLI options.env 不能隔离 SDK 宿主。
-describe.skipIf(!SDK_OPT_IN || ISOLATED)("真 SDK auto 隔离宿主", () => {
-  it("在无凭据、无代理的临时 HOME 子进程中执行全部兼容用例", async () => {
-    expect(SDK_ENTRY, "已显式设置 OPENDOTS_CLAUDE_SDK_DIR，但目录中未找到 Claude SDK sdk.mjs；不能以跳过冒充兼容成功").not.toBeNull();
-    expect(process.env.OPENDOTS_CLAUDE_EXPECTED_SDK_VERSION === undefined, "覆盖版本时必须同时指定预期 SDK 与 CLI 版本").toBe(process.env.OPENDOTS_CLAUDE_EXPECTED_CLI_VERSION === undefined);
-    expect(nativeAutoVersionProblem({ sdkVersion: EXPECTED_SDK, cliVersion: EXPECTED_CLI }), "预期组合必须处于生产兼容范围内").toBeNull();
-    const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "od-auto-host-")));
-    const repo = fileURLToPath(new URL("../../../", import.meta.url));
-    const test = fileURLToPath(import.meta.url);
-    const env = { ...isolatedEnv(home), OPENDOTS_CLAUDE_AUTO_ISOLATED: "1", OPENDOTS_CLAUDE_AUTO_ROOT: home, OPENDOTS_CLAUDE_SDK_DIR: path.dirname(SDK_ENTRY!),
-      OPENDOTS_CLAUDE_EXPECTED_SDK_VERSION: EXPECTED_SDK, OPENDOTS_CLAUDE_EXPECTED_CLI_VERSION: EXPECTED_CLI, NO_COLOR: "1", FORCE_COLOR: "0" };
-    let tree: Awaited<ReturnType<typeof spawnTestTree>> | undefined;
-    let output = "";
-    try {
-      // Windows 首次可编译既有 odjob；编译和启动失败也走本函数 finally 清理 HOME。
-      tree = await spawnTestTree({ argv: [process.execPath, path.join(repo, "node_modules", "vitest", "vitest.mjs"), "run", test, "--maxWorkers=1"], cwd: repo, env, dataDir: home });
-      tree.child.stdout.on("data", (chunk: Buffer) => { output = (output + chunk.toString("utf8")).slice(-40_000); });
-      tree.child.stderr.on("data", (chunk: Buffer) => { output = (output + chunk.toString("utf8")).slice(-40_000); });
-      // 明确的 watchdog 早于 vitest 的用例上限；超时会进入本函数 finally 收掉整个进程树。
-      const code = await bounded(tree.exited, 600_000, "真 SDK auto 兼容子进程");
-      process.stdout.write(output);
-      expect(code, output).toBe(0);
-      expect(output, "不能以整组跳过冒充真实兼容成功\n" + output).toMatch(/Tests\s+16 passed/);
-    } finally {
-      try { await tree?.terminate(); }
-      finally {
-        tree?.child.stdout.destroy(); tree?.child.stderr.destroy();
-        fs.rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
-      }
-    }
-  }, 900_000); // 包括 Windows 首次最多 180 秒的 odjob 编译；watchdog 仍是 600 秒。
-});
 
 async function until<T>(read: () => T | undefined, label: string, diagnostics: () => string = () => ""): Promise<T> {
   const end = Date.now() + 60_000;

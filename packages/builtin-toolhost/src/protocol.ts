@@ -6,7 +6,7 @@ export const MAX_READ_BYTES = 64 * 1024;
 export const MAX_WRITE_BYTES = 1024 * 1024;
 export const RUN_MODEL_OUTPUT_BYTES = 32 * 1024;
 export type Preset = "read_only" | "ask" | "workspace_write" | "full_access";
-export type FileToolName = "read" | "list" | "grep" | "edit" | "write";
+export type FileToolName = "read" | "list" | "find" | "grep" | "edit" | "write" | "patch";
 export type ToolName = FileToolName | "run";
 export interface ToolHostConfig {
   root: string;
@@ -22,6 +22,8 @@ export interface ToolHostConfig {
   commandTimeoutMs: number;
   maxOutputBytes: number;
   odjobPath?: string;
+  /** Trusted broker only: private Windows anchors; never inspect their ancestors. */
+  privateWindowsPaths?: boolean;
 }
 export interface ToolCall { name: ToolName; arguments: Record<string, unknown>; approved?: boolean }
 export class ToolError extends Error {
@@ -42,12 +44,12 @@ export function integerArg(args: Record<string, unknown>, name: string, fallback
   return value as number;
 }
 export function requiresApproval(config: Pick<ToolHostConfig, "preset" | "sandboxed">, tool: ToolName): boolean {
-  if (tool === "read" || tool === "list" || tool === "grep") return false;
+  if (tool === "read" || tool === "list" || tool === "find" || tool === "grep") return false;
   if (tool === "run") return config.preset === "ask" || (!config.sandboxed && config.preset !== "full_access");
   return config.preset === "ask";
 }
 export function parseToolCall(value: unknown): ToolCall {
-  const tools: readonly string[] = ["read", "list", "grep", "edit", "write", "run"];
+  const tools: readonly string[] = ["read", "list", "find", "grep", "edit", "write", "patch", "run"];
   if (!isRecord(value) || typeof value.name !== "string" || !tools.includes(value.name) || !isRecord(value.arguments)) throw new ToolError("invalid_params", "tool.call 需要已知的 name 和 arguments 对象");
   if (value.approved !== undefined && typeof value.approved !== "boolean") throw new ToolError("invalid_params", "approved 必须是布尔值");
   return { name: value.name as ToolName, arguments: value.arguments, ...(value.approved === undefined ? {} : { approved: value.approved }) };

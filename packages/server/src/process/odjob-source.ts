@@ -30,8 +30,9 @@
 // 现在查不了就退到类 3 的进程号列表，在标准错误输出写一行；两种都查不了就不等了。
 // odjob-source.test.ts 按 Windows SDK 的结构大小核对每一处传给 Query/SetInformationJobObject 的长度。
 //
-// ODJOB_VERSION：kill 的参数在 v2 加了根进程。开发版现编的 exe 文件名里带它和源码的哈希，源码一改就会重编。
-export const ODJOB_VERSION = 2;
+// ODJOB_VERSION：v2 给 kill 加根进程，v3 加内置 MXC 专用 native exit 与可信清理失败传播。
+// 开发版现编的 exe 文件名里带版本和源码的哈希，源码一改就会重编。
+export const ODJOB_VERSION = 3;
 
 export const ODJOB_SOURCE = String.raw`// SPDX-License-Identifier: GPL-3.0-or-later
 // OpenDots odjob（由 packages/server/src/process/odjob-source.ts 生成，不要手改）。
@@ -73,6 +74,7 @@ public static class OdJob {
   [DllImport("kernel32.dll", SetLastError = true)] static extern IntPtr GetStdHandle(int n);
   [DllImport("kernel32.dll", SetLastError = true)] static extern IntPtr OpenProcess(uint acc, bool inh, uint pid);
   [DllImport("kernel32.dll", SetLastError = true)] static extern bool TerminateProcess(IntPtr h, uint code);
+  [DllImport("kernel32.dll")] static extern IntPtr GetCurrentProcess();
   [DllImport("kernel32.dll", SetLastError = true)] static extern bool CloseHandle(IntPtr h);
   [DllImport("kernel32.dll", SetLastError = true)] static extern IntPtr CreateToolhelp32Snapshot(uint flags, uint pid);
   [DllImport("kernel32.dll", SetLastError = true)] static extern bool Process32FirstW(IntPtr snap, ref PROCESSENTRY32W e);
@@ -94,12 +96,32 @@ public static class OdJob {
   const uint TH32CS_SNAPPROCESS = 0x2;
   const int ERROR_FILE_NOT_FOUND = 2;
   const int ERROR_ALREADY_EXISTS = 183;
+  const int ERROR_INVALID_PARAMETER = 87;
+  const uint WAIT_OBJECT_0 = 0;
+  const uint WAIT_FAILED = 0xFFFFFFFF;
   // QueryInformationJobObject、SetInformationJobObject 的信息类
   const int JobObjectBasicAccountingInformation = 1;
   const int JobObjectBasicProcessIdList = 3;
   const int JobObjectExtendedLimitInformation = 9;
 
   public static int Main(string[] args) {
+    bool nativeExit = args.Length > 0 && args[0] == "--native-exit";
+    if (nativeExit) {
+      string[] rest = new string[args.Length - 1];
+      Array.Copy(args, 1, rest, 0, rest.Length);
+      args = rest;
+    }
+    int result = Entry(args);
+    // PSEC 中 CLR 正常关闭可在 ProcessExit 后不结束。仅显式的内置命令路径使用此方式；
+    // Entry 的所有 Win32 finally 已执行，并先同步 flush，不能据此跳过清理或改变退出结果。
+    if (nativeExit) {
+      try { Console.Out.Flush(); Console.Error.Flush(); } catch { result = 200; }
+      if (!TerminateProcess(GetCurrentProcess(), unchecked((uint)result))) return Fail(Marshal.GetLastWin32Error(), "native exit failed");
+    }
+    return result;
+  }
+
+  static int Entry(string[] args) {
     try {
       if (args.Length >= 2 && args[0] == "run") return Run(args[1], args.Length >= 3 && args[2] == "--shared");
       if ((args.Length == 2 || args.Length == 4) && args[0] == "kill") {
@@ -121,7 +143,15 @@ public static class OdJob {
     }
   }
 
+  static bool commandLaunched = false;
+  static void CleanupFailure(string message) {
+    // Child stderr may end without a newline. Keep this negative frame separate.
+    Console.Error.WriteLine("\nODJOB1 cleanup_failed " + message.Replace("\r", " ").Replace("\n", " "));
+    Console.Error.Flush();
+  }
+
   static int Fail(int code, string message) {
+    if (commandLaunched) CleanupFailure(code + " " + message);
     Console.Error.WriteLine("ODJOB1 err " + code + " " + message.Replace("\r", " ").Replace("\n", " "));
     Console.Error.Flush();
     return 200;
@@ -137,7 +167,11 @@ public static class OdJob {
       foreach (string n in unset.Split('\n')) { if (n.Length > 0) Environment.SetEnvironmentVariable(n, null); }
     }
 
-    IntPtr job = CreateJobObjectW(IntPtr.Zero, name);
+    IntPtr job = IntPtr.Zero, policy = IntPtr.Zero, attrList = IntPtr.Zero;
+    PROCINFO pi = new PROCINFO();
+    bool attrInitialized = false;
+    try {
+    job = CreateJobObjectW(IntPtr.Zero, name);
     if (job == IntPtr.Zero) return Fail(Marshal.GetLastWin32Error(), "CreateJobObject failed");
     if (Marshal.GetLastWin32Error() == ERROR_ALREADY_EXISTS && !shared) return Fail(ERROR_ALREADY_EXISTS, "job already exists: " + name);
     EXT_LIMIT info = new EXT_LIMIT();
@@ -149,16 +183,15 @@ public static class OdJob {
     six.si.hIn = GetStdHandle(-10);
     six.si.hOut = GetStdHandle(-11);
     six.si.hErr = GetStdHandle(-12);
-    IntPtr policy = Marshal.AllocHGlobal(4);
+    policy = Marshal.AllocHGlobal(4);
     Marshal.WriteInt32(policy, DESKTOP_APP_BREAKAWAY_DISABLE_PROCESS_TREE);
     IntPtr size = IntPtr.Zero;
     InitializeProcThreadAttributeList(IntPtr.Zero, 1, 0, ref size);
-    IntPtr attrList = Marshal.AllocHGlobal(size);
-    bool haveAttr = InitializeProcThreadAttributeList(attrList, 1, 0, ref size)
-      && UpdateProcThreadAttribute(attrList, 0, new IntPtr(PROC_THREAD_ATTRIBUTE_DESKTOP_APP_POLICY), policy, new IntPtr(4), IntPtr.Zero, IntPtr.Zero);
+    attrList = Marshal.AllocHGlobal(size);
+    attrInitialized = InitializeProcThreadAttributeList(attrList, 1, 0, ref size);
+    bool haveAttr = attrInitialized && UpdateProcThreadAttribute(attrList, 0, new IntPtr(PROC_THREAD_ATTRIBUTE_DESKTOP_APP_POLICY), policy, new IntPtr(4), IntPtr.Zero, IntPtr.Zero);
 
     uint baseFlags = CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT | CREATE_NO_WINDOW;
-    PROCINFO pi = new PROCINFO();
     bool ok = false;
     if (haveAttr) {
       six.si.cb = Marshal.SizeOf(typeof(STARTUPINFOEX));
@@ -172,29 +205,53 @@ public static class OdJob {
       ok = CreateProcessExW(null, new StringBuilder(cmdline), IntPtr.Zero, IntPtr.Zero, true, baseFlags, IntPtr.Zero, null, ref six, out pi);
     }
     if (!ok) return Fail(Marshal.GetLastWin32Error(), "CreateProcess failed");
-    if (haveAttr) DeleteProcThreadAttributeList(attrList);
     if (!AssignProcessToJobObject(job, pi.hProcess)) {
       int err = Marshal.GetLastWin32Error();
       TerminateProcess(pi.hProcess, 1);
       return Fail(err, "AssignProcessToJobObject failed");
     }
     long created, exited, kernel, user;
-    if (!GetProcessTimes(pi.hProcess, out created, out exited, out kernel, out user)) created = 0;
+    if (!GetProcessTimes(pi.hProcess, out created, out exited, out kernel, out user)) {
+      int err = Marshal.GetLastWin32Error();
+      TerminateJobObject(job, 1);
+      return Fail(err, "GetProcessTimes failed");
+    }
+    commandLaunched = true;
     Console.Error.WriteLine("ODJOB1 ok " + pi.pid + " " + DateTime.FromFileTimeUtc(created).ToString("o"));
     Console.Error.Flush();
-    ResumeThread(pi.hThread);
+    if (ResumeThread(pi.hThread) == WAIT_FAILED) {
+      int err = Marshal.GetLastWin32Error();
+      TerminateJobObject(job, 1);
+      return Fail(err, "ResumeThread failed");
+    }
     CloseHandle(pi.hThread);
-    WaitForSingleObject(pi.hProcess, INFINITE);
+    pi.hThread = IntPtr.Zero;
+    if (WaitForSingleObject(pi.hProcess, INFINITE) != WAIT_OBJECT_0) {
+      int err = Marshal.GetLastWin32Error();
+      TerminateJobObject(job, 1);
+      return Fail(err, "WaitForSingleObject failed");
+    }
     uint code;
-    GetExitCodeProcess(pi.hProcess, out code);
+    if (!GetExitCodeProcess(pi.hProcess, out code)) return Fail(Marshal.GetLastWin32Error(), "GetExitCodeProcess failed");
     // 根进程自己退出了，已经不在 Job 的进程列表里，拿它当找跳出 Job 的后代的起点（审查 odjob-escaped-after-root-exit、WIN-04）。
     // 它的句柄等 KillTree 做完再关：开着句柄进程号就不会被回收，父进程号是它、创建时间不早于它的，一定是它的子进程。
     if (!shared) {
       string why;
-      KillTree(job, (uint)pi.pid, created, out why);
+      if (!KillTree(job, (uint)pi.pid, created, out why)) {
+        CleanupFailure(why);
+        Console.Error.Flush();
+        return 203;
+      }
     }
-    CloseHandle(pi.hProcess);
     return unchecked((int)code);
+    } finally {
+      if (pi.hThread != IntPtr.Zero) CloseHandle(pi.hThread);
+      if (pi.hProcess != IntPtr.Zero) CloseHandle(pi.hProcess);
+      if (attrInitialized) DeleteProcThreadAttributeList(attrList);
+      if (attrList != IntPtr.Zero) Marshal.FreeHGlobal(attrList);
+      if (policy != IntPtr.Zero) Marshal.FreeHGlobal(policy);
+      if (job != IntPtr.Zero) CloseHandle(job);
+    }
   }
 
   static int Kill(string name, uint rootPid, long rootCreated) {
@@ -207,13 +264,14 @@ public static class OdJob {
     }
     // 根进程：按进程号打开、创建时间对得上才拿它当起点（它还活着，或者退出了但 odjob run 还拿着它的句柄）。
     // 打不开（进程对象已经没了，odjob run 自己的 KillTree 已经做完）或者对不上（进程号被复用了）就不用。
-    if (rootPid != 0 && (rootCreated == 0 || CreationTime(rootPid) != rootCreated)) rootPid = 0;
-    string why;
-    bool done = KillTree(job, rootPid, rootCreated, out why);
-    CloseHandle(job);
-    if (!done) { Console.Error.WriteLine("ODJOB1 err " + why); return 203; }
-    Console.Out.WriteLine("killed");
-    return 0;
+    try {
+      if (rootPid != 0 && (rootCreated == 0 || CreationTime(rootPid) != rootCreated)) rootPid = 0;
+      string why;
+      bool done = KillTree(job, rootPid, rootCreated, out why);
+      if (!done) { Console.Error.WriteLine("ODJOB1 err " + why); return 203; }
+      Console.Out.WriteLine("killed");
+      return 0;
+    } finally { CloseHandle(job); }
   }
 
   // 先结束跳出 Job 的后代，再结束 Job，等到 Job 里没有活着的进程（最多 60 秒）。
@@ -223,18 +281,33 @@ public static class OdJob {
   // 都结束了返回 true；否则 why 写原因（"<错误码> <说明>"）。
   static bool KillTree(IntPtr job, uint rootPid, long rootCreated, out string why) {
     List<IntPtr> escaped = new List<IntPtr>();
+    string escapedFailure = null;
+    try {
     foreach (uint pid in FindEscaped(job, rootPid, rootCreated)) {
       IntPtr h = OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE, false, pid);
-      if (h == IntPtr.Zero) continue;
-      TerminateProcess(h, 1);
+      if (h == IntPtr.Zero) {
+        int err = Marshal.GetLastWin32Error();
+        if (err != ERROR_INVALID_PARAMETER) escapedFailure = err + " cannot open escaped process";
+        continue;
+      }
       escaped.Add(h);
+      if (!TerminateProcess(h, 1)) {
+        int err = Marshal.GetLastWin32Error();
+        if (WaitForSingleObject(h, 0) != WAIT_OBJECT_0) escapedFailure = err + " cannot terminate escaped process";
+      }
     }
     TerminateJobObject(job, 1);
-    foreach (IntPtr h in escaped) { WaitForSingleObject(h, 10000); CloseHandle(h); }
+    // 所有 escaped 共用一个时限，不能按每个后代累加 10 秒。
+    uint started = unchecked((uint)Environment.TickCount);
+    foreach (IntPtr h in escaped) {
+      uint elapsed = unchecked((uint)Environment.TickCount - started);
+      uint remaining = elapsed >= 10000 ? 0 : 10000 - elapsed;
+      if (WaitForSingleObject(h, remaining) != WAIT_OBJECT_0) escapedFailure = "1460 escaped process still active";
+    }
     for (int i = 0; i < 3000; i++) {
       int err;
       int n = ActiveProcesses(job, out err);
-      if (n == 0) { why = null; return true; }
+      if (n == 0) { why = escapedFailure; return escapedFailure == null; }
       // 两种查法都不行：查不出来，空等 60 秒也没用。
       if (n < 0) { why = err + " cannot query job"; return false; }
       Thread.Sleep(20);
@@ -242,6 +315,7 @@ public static class OdJob {
     }
     why = "1460 job still has processes";
     return false;
+    } finally { foreach (IntPtr h in escaped) CloseHandle(h); }
   }
 
   static bool warnedAccounting = false;

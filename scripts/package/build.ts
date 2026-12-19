@@ -19,7 +19,7 @@
 //                          要装什么见 scripts/package/windows/README.md
 //   --wineprefix <目录>     跑 ISCC 用的 wine 前缀（默认环境文件里的 WINEPREFIX，也可用 OPENDOTS_WINEPREFIX；Inno 7 要装在它的 C:\Inno7）
 //   --inno-license <文件>   Inno 的 license.txt（默认 <wine 前缀>/drive_c/Inno7/license.txt，前缀照上一条；Windows 上要给）
-//   --prebuilt-exe <目录>   不用 mcs、build.sh 编，直接取这个目录里的 odjob.exe、OpenDots.exe、OpenDots.ico
+//   --prebuilt-exe <目录>   不用 mcs、build.sh 编，直接取这个目录里的 odjob.exe、od-sandbox.exe、OpenDots.exe、OpenDots.ico
 //                          （build-windows.ps1 用；PE 检查照做）
 //   --iscc <ISCC.exe>      Windows 上直接跑的 ISCC（build-windows.ps1 用）
 //
@@ -48,9 +48,10 @@ import { fileURLToPath } from "node:url";
 import { buildToolHost } from "../../packages/builtin-toolhost/scripts/build-lib.ts";
 import { bundleHelper, helperForeignFindings } from "../../packages/remote-helper/scripts/build-lib.ts";
 import { ODJOB_SOURCE } from "../../packages/server/src/process/odjob-source.ts";
+import { ODSANDBOX_SOURCE, ODSANDBOX_VERSION } from "../../packages/server/src/builtin/windows-native-source.ts";
 import { VERSION } from "../../packages/server/src/version.ts";
 import { extractStripTop, makeTarGz, makeZip } from "./lib/archive.ts";
-import { assemblyRefs, buildTrayWithScript, compileCs, trayCommit, writeOdjobSource } from "./lib/csharp.ts";
+import { assemblyRefs, buildTrayWithScript, compileCs, trayCommit, writeOdjobSource, writeWindowsSandboxSource } from "./lib/csharp.ts";
 import { requireToolchainEnv, run, toolchainEnvFromEnv, toolchainEnvProblem } from "./lib/exec.ts";
 import { innoSetupPlan, runIsccNative, runIsccWine, writeInstallManifest } from "./lib/inno.ts";
 import { linuxLauncher } from "./lib/launcher.ts";
@@ -59,8 +60,10 @@ import { bundledPackages, readManifest, type BundleManifest, type BundledPackage
 import { digestFile, ensureNodeArchive, nodeArchiveName, NODE_ARCHIVE_KEY, parseNodePin, type FetchLike, type NodePin, type Target } from "./lib/node-dist.ts";
 import { checkAssemblyRefs, checkPe, readPeInfo, SUBSYSTEM_CONSOLE, SUBSYSTEM_GUI } from "./lib/pe.ts";
 import { formatFindings, scanBundle, type Finding } from "./lib/scan.ts";
-import { bundledNode, checkServerVersion, isNativeTarget } from "./lib/self-check.ts";
+import { bundledNode, checkServerVersion, checkWindowsSandboxVersion, isNativeTarget } from "./lib/self-check.ts";
 import { buildWeb } from "./lib/web.ts";
+import { buildWindowsMxcBroker } from "./lib/windows-mxc-broker-build.ts";
+import { collectWindowsMxcSdk, stageWindowsMxcSdk, verifyPackagedWindowsMxcSdk, WINDOWS_MXC_REQUIRED_FILES, WINDOWS_MXC_SDK_DIRECTORY } from "./lib/windows-mxc-sdk.ts";
 
 const REPO = resolve(fileURLToPath(new URL("../../", import.meta.url)));
 const REPO_SLASH = REPO.replaceAll("\\", "/");
@@ -220,6 +223,7 @@ interface BuildContext {
   webDir: string;
   webLicenses: WebNotice[];
   licenses: PackageLicense[];
+  windowsSdkLicenses: PackageLicense[];
   sourceArchive: string;
 }
 
@@ -267,12 +271,15 @@ async function main(argv: string[]): Promise<number> {
   await bundleHelper(bundleDir);
   // 独立构建强制来源/外部依赖审计，禁止平台凭据及供应商代码进入工具宿主。
   await buildToolHost(bundleDir);
+  const haveWindows = opts.targets.includes("win-x64");
+  if (haveWindows) await buildWindowsMxcBroker(bundleDir, { sdkManifest: false });
+  const builtEntries = [...ENTRIES, ...(haveWindows ? ["windows-mxc-broker"] : [])];
   const produced = (await readdir(bundleDir)).sort();
-  const expected = ENTRIES.flatMap((e) => [`${e}.mjs`, `${e}.mjs.map`]).sort();
+  const expected = builtEntries.flatMap((e) => [`${e}.mjs`, `${e}.mjs.map`]).sort();
   if (produced.join(",") !== expected.join(",")) throw new Error(`tsdown 的产物不是预期的 ${expected.length} 个文件（是不是切出了共享块？）：${produced.join(", ")}`);
-  const manifests = ENTRIES.map((e) => readManifest(join(bundleDir, `${e}.mjs.map`), `${e}.mjs`));
+  const manifests = builtEntries.map((e) => readManifest(join(bundleDir, `${e}.mjs.map`), `${e}.mjs`));
   const packages = bundledPackages(manifests);
-  for (const e of ENTRIES) {
+  for (const e of builtEntries) {
     const sz = (await stat(join(bundleDir, `${e}.mjs`))).size;
     const m = manifests.find((x) => x.artifact === `${e}.mjs`) as BundleManifest;
     log(`  ${e}.mjs ${sz} 字节，${m.sources.length} 个源文件，${packages.filter((p) => p.artifacts.includes(`${e}.mjs`)).length} 个 npm 包`);
@@ -312,7 +319,8 @@ async function main(argv: string[]): Promise<number> {
   // ---- 6 许可证原文（先查，缺了早停） ----
   step("6 许可证");
   const licenses = collectPackageLicenses(packages, join(PKG_DIR, "licenses"));
-  const missing = licenses.filter((l) => l.from === "missing");
+  const windowsSdkLicenses = haveWindows ? collectPackageLicenses((await collectWindowsMxcSdk(REPO)).packages, join(PKG_DIR, "licenses")) : [];
+  const missing = [...licenses, ...windowsSdkLicenses].filter((l) => l.from === "missing");
   log(`  包自带 ${licenses.filter((l) => l.from === "package").length} 个，scripts/package/licenses/ 补的 ${licenses.filter((l) => l.from === "override").length} 个，缺 ${missing.length} 个`);
   if (missing.length > 0) {
     problem(opts, `缺许可证原文的包：${missing.map((l) => `${l.pkg.name}@${l.pkg.version}`).join("、")}（放进 scripts/package/licenses/<包名>@<版本>.txt）`);
@@ -347,6 +355,7 @@ async function main(argv: string[]): Promise<number> {
     webDir,
     webLicenses,
     licenses,
+    windowsSdkLicenses,
     sourceArchive,
   };
 
@@ -404,6 +413,10 @@ async function stageTarget(ctx: BuildContext, target: Target): Promise<{ target:
     await copyFile(join(ctx.bundleDir, `${e}.mjs`), join(app, `${e}.mjs`));
     await copyFile(join(ctx.bundleDir, `${e}.mjs.map`), join(app, `${e}.mjs.map`));
   }
+  if (win) {
+    for (const extension of ["mjs", "mjs.map"]) await copyFile(join(ctx.bundleDir, `windows-mxc-broker.${extension}`), join(app, `windows-mxc-broker.${extension}`));
+    await stageWindowsMxcSdk(REPO, join(app, WINDOWS_MXC_SDK_DIRECTORY));
+  }
   await copyFile(join(REPO, "packages", "claude-runner", "LICENSE"), join(app, "claude-runner.LICENSE"));
   // migrations/：S/db/migrate.ts 按目录读；拷完逐个核对和源码一字不差（m6-checks F2 第 2 条）
   const migSrc = join(REPO, "packages", "server", "src", "db", "migrations");
@@ -443,7 +456,7 @@ async function stageTarget(ctx: BuildContext, target: Target): Promise<{ target:
 
   let icon: string | null = null;
   if (win) {
-    step("5 两个 exe");
+    step("5 三个 exe");
     icon = await buildExes(ctx, root, parent);
   } else {
     // 启动脚本（2.3）
@@ -473,11 +486,17 @@ async function writeBuildJson(ctx: BuildContext, root: string, target: Target, c
 
 async function writeNotices(ctx: BuildContext, root: string, target: Target, innoLicense: string | null): Promise<void> {
   const nodeLicense = await readFile(join(root, "node", "LICENSE"), "utf8");
+  const packages = new Map<string, PackageLicense>();
+  for (const license of [...ctx.licenses, ...(target === "win-x64" ? ctx.windowsSdkLicenses : [])]) {
+    const key = `${license.pkg.name}@${license.pkg.version}`, seen = packages.get(key);
+    if (seen) seen.pkg.artifacts = [...new Set([...seen.pkg.artifacts, ...license.pkg.artifacts])];
+    else packages.set(key, { ...license, pkg: { ...license.pkg, artifacts: [...license.pkg.artifacts] } });
+  }
   const text = renderNotices({
     version: ctx.version,
     commit: ctx.commit,
     nodeVersion: ctx.pin.version,
-    packages: ctx.licenses,
+    packages: [...packages.values()],
     web: ctx.webLicenses,
     adaptedNotices: await readFile(join(REPO, "THIRD_PARTY_NOTICES.md"), "utf8"),
     nodeLicense,
@@ -488,18 +507,20 @@ async function writeNotices(ctx: BuildContext, root: string, target: Target, inn
 }
 
 /**
- * 第 5 步：odjob.exe、OpenDots.exe，编完查 PE 子系统和引用表。返回托盘图标 OpenDots.ico 的位置（放在组装目录旁边，不进 zip，
+ * 第 5 步：odjob.exe、od-sandbox.exe、OpenDots.exe，编完查 PE 子系统和引用表。返回托盘图标 OpenDots.ico 的位置（放在组装目录旁边，不进 zip，
  * 给 ISCC 的 OdIcon）；没有托盘时为 null。
  *   - odjob.exe：这里用 mcs 编 ODJOB_SOURCE。
+ *   - od-sandbox.exe：用 mcs 编内置 Windows 沙箱的 ODSANDBOX_SOURCE。
  *   - OpenDots.exe：调 D 块的 <tray-dir>/build.sh（它生成 BuildInfo.cs，用 tools/ResGen.cs 写出图标、版本信息、清单的 .res
  *     再 -win32res 嵌进去，自己查 PE 子系统和引用表），拿回 OpenDots.exe 和 OpenDots.ico；build.sh 失败时整个构建失败。
  *     这里不再拼托盘的源文件和 mcs 参数，也不生成程序集特性（会和 BuildInfo.cs 重复）。
- *   - --prebuilt-exe（build-windows.ps1）：直接取目录里的 odjob.exe、OpenDots.exe、OpenDots.ico。
+ *   - --prebuilt-exe（build-windows.ps1）：直接取目录里的 odjob.exe、od-sandbox.exe、OpenDots.exe、OpenDots.ico。
  * 下面的 PE 头、引用表检查对两条路都做（build.sh 自己也查，两道都留着）。
  */
 async function buildExes(ctx: BuildContext, root: string, parent: string): Promise<string | null> {
   const { opts } = ctx;
   const odjob = join(root, "odjob.exe");
+  const sandbox = join(root, "od-sandbox.exe");
   const tray = join(root, "OpenDots.exe");
   const icon = join(parent, "OpenDots.ico");
   let haveTray = false;
@@ -507,6 +528,7 @@ async function buildExes(ctx: BuildContext, root: string, parent: string): Promi
   if (opts.prebuiltExe !== undefined) {
     const pre = (f: string): string => join(opts.prebuiltExe as string, f);
     await copyFile(pre("odjob.exe"), odjob);
+    await copyFile(pre("od-sandbox.exe"), sandbox);
     if (existsSync(pre("OpenDots.exe"))) {
       if (!existsSync(pre("OpenDots.ico"))) throw new Error(`${opts.prebuiltExe} 里有 OpenDots.exe，没有 OpenDots.ico（build-windows.ps1 的 ResGen 那一步写它）`);
       await copyFile(pre("OpenDots.exe"), tray);
@@ -515,12 +537,14 @@ async function buildExes(ctx: BuildContext, root: string, parent: string): Promi
     }
     log(`  用 ${opts.prebuiltExe} 里预先编好的 exe`);
   } else {
-    const envSh = requireToolchainEnv(opts.toolchainEnv, "编 odjob.exe、OpenDots.exe（mcs）");
+    const envSh = requireToolchainEnv(opts.toolchainEnv, "编 odjob.exe、od-sandbox.exe、OpenDots.exe（mcs）");
     const csDir = join(STAGE, "csharp");
     await cleanStage(csDir);
     await mkdir(csDir, { recursive: true });
     const out1 = await compileCs(envSh, { out: odjob, sources: [writeOdjobSource(csDir, ODJOB_SOURCE)], target: "exe" });
     log(`  odjob.exe 编好${out1 ? `：${out1}` : ""}`);
+    const outSandbox = await compileCs(envSh, { out: sandbox, sources: [writeWindowsSandboxSource(csDir, ODSANDBOX_SOURCE)], target: "exe", refs: ["System.dll", "System.Core.dll", "System.Web.Extensions.dll"] });
+    log(`  od-sandbox.exe 编好${outSandbox ? `：${outSandbox}` : ""}`);
 
     const script = join(opts.trayDir, "build.sh");
     if (!existsSync(script)) {
@@ -540,7 +564,7 @@ async function buildExes(ctx: BuildContext, root: string, parent: string): Promi
     }
   }
 
-  const checks: [string, number][] = [[odjob, SUBSYSTEM_CONSOLE]];
+  const checks: [string, number][] = [[odjob, SUBSYSTEM_CONSOLE], [sandbox, SUBSYSTEM_CONSOLE]];
   if (haveTray) checks.push([tray, SUBSYSTEM_GUI]);
   const problems: string[] = [];
   for (const [exe, want] of checks) {
@@ -553,7 +577,7 @@ async function buildExes(ctx: BuildContext, root: string, parent: string): Promi
       log(`    引用：${refs.map((r) => `${r.name} ${r.version} ${r.publicKey}`).join("；")}`);
       problems.push(...checkAssemblyRefs(refs).map((p) => `${name}：${p}`));
     } else {
-      log("    （Windows 上没有 monodis，这里不查引用表；build-windows.ps1 编完已经用反射查过两个 exe 的引用表）");
+      log("    （Windows 上没有 monodis，这里不查引用表；build-windows.ps1 编完已经用反射查过三个 exe 的引用表）");
     }
   }
   if (problems.length > 0) throw new Error(`exe 检查不过：\n${problems.map((p) => `  ${p}`).join("\n")}`);
@@ -571,6 +595,7 @@ async function selfCheck(ctx: BuildContext, root: string, target: Target): Promi
     "app/opendots-mcp.mjs",
     "app/remote-helper.mjs",
     "app/builtin-toolhost.mjs",
+    ...(win ? ["app/windows-mxc-broker.mjs", "app/windows-mxc-sdk/manifest.json", ...WINDOWS_MXC_REQUIRED_FILES.map(file => `app/windows-mxc-sdk/${file}`)] : []),
     "app/claude-runner.LICENSE",
     "app/build.json",
     "app/web/index.html",
@@ -581,10 +606,14 @@ async function selfCheck(ctx: BuildContext, root: string, target: Target): Promi
     "licenses/SOURCE.txt",
     `source/${ctx.sourceArchive}`,
     "node/LICENSE",
-    ...(win ? ["node/node.exe", "node/node_modules/npm/bin/npm-cli.js", "odjob.exe"] : ["node/bin/node", "node/lib/node_modules/npm/bin/npm-cli.js", "opendots"]),
+    ...(win ? ["node/node.exe", "node/node_modules/npm/bin/npm-cli.js", "odjob.exe", "od-sandbox.exe"] : ["node/bin/node", "node/lib/node_modules/npm/bin/npm-cli.js", "opendots"]),
   ];
   const lacking = need.filter((p) => !existsSync(join(root, ...p.split("/"))));
   if (lacking.length > 0) throw new Error(`组装好的目录缺：${lacking.join("、")}`);
+  if (win) {
+    const problems = await verifyPackagedWindowsMxcSdk(join(root, "app", WINDOWS_MXC_SDK_DIRECTORY));
+    if (problems.length) throw new Error(problems.join("\n"));
+  }
   if (existsSync(join(root, "app", "web", ".vite"))) throw new Error("app/web/ 里有 .vite/");
   const migCount = (await readdir(join(root, "app", "migrations"))).filter((f) => f.endsWith(".sql")).length;
   log(`  layout 路径都在（迁移 ${migCount} 个）`);
@@ -597,6 +626,10 @@ async function selfCheck(ctx: BuildContext, root: string, target: Target): Promi
     // 3.2 第 7 步：stdout 恰好是 `<版本号>\n`、退出码 0，否则构建失败（临时主目录、数据目录、端口 0，见 lib/self-check.ts）
     await checkServerVersion({ node, serverMjs: join(root, "app", "server.mjs"), expected: VERSION });
     log(`  node app/server.mjs --version：${VERSION}`);
+    if (win) {
+      await checkWindowsSandboxVersion({ executable: join(root, "od-sandbox.exe"), expected: ODSANDBOX_VERSION });
+      log(`  od-sandbox.exe --version：ODSANDBOX ${ODSANDBOX_VERSION}（版本检查，不代替系统隔离探测）`);
+    }
   } else {
     log(`  不是这台机器的平台（${process.platform}-${process.arch}），不跑附带的 node 和 app/server.mjs --version`);
   }

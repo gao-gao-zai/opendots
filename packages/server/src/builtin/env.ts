@@ -8,7 +8,7 @@ import { layout, type Layout } from "../runtime/layout.ts";
 import { ensureDir, tmpName } from "../runtime/tmp.ts";
 import type { Paths } from "../types.ts";
 
-/** 与 packages/builtin-toolhost/src/config.ts 保持完全一致的白名单环境变量集合（全大写）。 */
+/** 可从平台环境继承的白名单（全大写）；Windows 沙箱另行生成私有目录和暂存工具链变量。 */
 export const BUILTIN_ENV_NAMES: readonly string[] = [
   "PATH",
   "HOME",

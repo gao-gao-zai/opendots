@@ -1,5 +1,14 @@
 packages:
   - packages/*
+supportedArchitectures:
+  os:
+    - current
+    - win32
+  cpu:
+    - current
+    - x64
 allowBuilds:
   "@google/genai": false
+  koffi: false
+  node-pty: false
   protobufjs: false

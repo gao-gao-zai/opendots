@@ -213,6 +213,8 @@ describe("工具审核的二元决定与拒绝投递", () => {
   it.each([
     { tool: "write", args: { path: "README.md", content: "完整写入内容\n第二行" }, changed: { path: "README.md", content: "不同的写入内容" } },
     { tool: "edit", args: { path: "README.md", oldText: "原文", newText: "替换文本" }, changed: { path: "README.md", oldText: "原文", newText: "不同的替换文本" } },
+    { tool: "edit", args: { path: "README.md", edits: [{ oldText: "原文", newText: "替换文本" }] }, changed: { path: "README.md", edits: [{ oldText: "原文", newText: "不同替换" }] } },
+    { tool: "patch", args: { patch: "*** Begin Patch\n*** Add File: a\n+one\n*** End Patch" }, changed: { patch: "*** Begin Patch\n*** Add File: a\n+two\n*** End Patch" } },
   ])("$tool 实际内容进入审核上下文与请求哈希，审核后变更内容不能批准", ({ tool, args, changed }) => {
     const nativeParams = { tool, arguments: args, argumentFingerprint: "a".repeat(64) };
     const { s, requestId } = toolFixture({}, undefined, { nativeParams });
@@ -236,15 +238,20 @@ describe("工具审核的二元决定与拒绝投递", () => {
     { tool: "edit", arguments: { path: "README.md", oldText: "原文" }, argumentFingerprint: "a".repeat(64) },
     { tool: "edit", arguments: { path: "README.md", oldText: "", newText: "replacement" }, argumentFingerprint: "a".repeat(64) },
     { tool: "edit", arguments: null, argumentFingerprint: "a".repeat(64) },
+    { tool: "edit", arguments: { path: "README.md", edits: [] }, argumentFingerprint: "a".repeat(64) },
+    { tool: "edit", arguments: { path: "README.md", edits: [{ oldText: "old" }] }, argumentFingerprint: "a".repeat(64) },
+    { tool: "edit", arguments: { path: "README.md", edits: [{ oldText: "old", newText: "new" }], oldText: "old", newText: "new" }, argumentFingerprint: "a".repeat(64) },
+    { tool: "patch", arguments: { patch: "content" } },
+    { tool: "patch", arguments: { patch: "" }, argumentFingerprint: "a".repeat(64) },
   ])("写入或编辑缺少完整执行证据时直接拒绝：%j", (nativeParams) => {
     const { s, requestId } = toolFixture({}, undefined, { nativeParams });
     expectDenied(s, requestId, "完整写入或编辑参数");
     expect(s.pending("approval.review")).toHaveLength(0);
   });
 
-  it.each(["write", "edit"])("%s 内容超出审核上下文上限时拒绝，不截断后交模型批准", (tool) => {
+  it.each(["write", "edit", "patch"])("%s 内容超出审核上下文上限时拒绝，不截断后交模型批准", (tool) => {
     const text = "x".repeat(96001);
-    const args = tool === "write" ? { path: "README.md", content: text } : { path: "README.md", oldText: "original", newText: text };
+    const args = tool === "patch" ? { patch: text } : tool === "write" ? { path: "README.md", content: text } : { path: "README.md", oldText: "original", newText: text };
     const { s, requestId } = toolFixture({}, undefined, { nativeParams: { tool, arguments: args, argumentFingerprint: "a".repeat(64) } });
     expectDenied(s, requestId, "上下文过大");
     expect(s.pending("approval.review")).toHaveLength(0);

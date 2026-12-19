@@ -49,7 +49,7 @@ import {
   checkWinLayout,
   checkZipEntries,
   diffHashes,
-  ENTRY_NAMES,
+  WINDOWS_ENTRY_NAMES,
   runnerForeignSources,
   sumFor,
   transientEntries,
@@ -57,6 +57,8 @@ import {
 } from "./lib/package-check.ts";
 import { checkAssemblyRefs, checkPe, parseMonodisAssemblyRefs, readPeInfo, SUBSYSTEM_CONSOLE, SUBSYSTEM_GUI, type AssemblyRef } from "./lib/pe.ts";
 import { formatFindings, scanBundle, type Finding } from "./lib/scan.ts";
+import { windowsMxcBrokerFindings } from "./lib/windows-mxc-broker-build.ts";
+import { collectWindowsMxcSdk, verifyPackagedWindowsMxcSdk, WINDOWS_MXC_SDK_DIRECTORY } from "./lib/windows-mxc-sdk.ts";
 
 const REPO = resolve(fileURLToPath(new URL("../../", import.meta.url)));
 const REPO_SLASH = REPO.replaceAll("\\", "/");
@@ -214,7 +216,7 @@ async function main(argv: string[]): Promise<number> {
     const migSrc = join(REPO, "packages", "server", "src", "db", "migrations");
     const migrations = (await listTree(migSrc)).filter((f) => f.endsWith(".sql"));
     report(
-      `顶层 OpenDots.exe、odjob.exe、node\\、app\\、licenses\\、source\\，${args.installed ? "安装版有 unins000.exe、unins000.dat" : "没有 unins000.*"}；app\\ 六个 .mjs 和 .map（含 SSH 服务器上的助手 remote-helper.mjs）、${migrations.length} 个迁移、web\\（没有 .vite\\）`,
+      `顶层 OpenDots.exe、odjob.exe、od-sandbox.exe、node\\、app\\、licenses\\、source\\，${args.installed ? "安装版有 unins000.exe、unins000.dat" : "没有 unins000.*"}；app\\ 六个 .mjs 和 .map（含 SSH 服务器上的助手 remote-helper.mjs）、${migrations.length} 个迁移、web\\（没有 .vite\\）`,
       checkWinLayout(entries, { version: VERSION, channel, migrations }),
     );
 
@@ -242,6 +244,7 @@ async function main(argv: string[]): Promise<number> {
     for (const [exe, want, label] of [
       ["OpenDots.exe", SUBSYSTEM_GUI, "托盘，GUI"],
       ["odjob.exe", SUBSYSTEM_CONSOLE, "Job 小程序，控制台"],
+      ["od-sandbox.exe", SUBSYSTEM_CONSOLE, "内置 Agent 沙箱启动器，控制台"],
     ] as const) {
       const buf = await readFile(join(root, exe));
       const info = readPeInfo(buf);
@@ -284,10 +287,12 @@ async function main(argv: string[]): Promise<number> {
     section("6 许可证（9.1、9.3）");
     report("licenses\\COPYING 是仓库的 LICENSE（GPL-3.0 全文）", (await sha256(join(root, "licenses", "COPYING"))) === (await sha256(join(REPO, "LICENSE"))) ? [] : ["内容不同"]);
     report("licenses\\claude-runner.LICENSE 是 packages/claude-runner/LICENSE", (await sha256(join(root, "licenses", "claude-runner.LICENSE"))) === runnerLicense ? [] : ["内容不同"]);
-    const manifests: BundleManifest[] = ENTRY_NAMES.map((e) => manifestFromMap(JSON.parse(readFileSync(join(root, "app", `${e}.mjs.map`), "utf8")) as SourceMapJson, MAP_BASE, `${e}.mjs`));
+    const manifests: BundleManifest[] = WINDOWS_ENTRY_NAMES.map((e) => manifestFromMap(JSON.parse(readFileSync(join(root, "app", `${e}.mjs.map`), "utf8")) as SourceMapJson, MAP_BASE, `${e}.mjs`));
     let packages: { name: string; version: string }[] | null = null;
     try {
-      packages = bundledPackages(manifests);
+      const sdkRoot = join(root, "app", WINDOWS_MXC_SDK_DIRECTORY);
+      report("Windows MXC SDK 全部 JS、DLL 与原生 addon 的清单及哈希", await verifyPackagedWindowsMxcSdk(sdkRoot));
+      packages = [...new Map([...bundledPackages(manifests), ...(await collectWindowsMxcSdk(sdkRoot)).packages].map(pkg => [`${pkg.name}@${pkg.version}`, pkg])).values()];
     } catch (e) {
       report("按模块清单找打进去的包", [`${(e as Error).message}（不是在这个仓库、这份依赖上出的包？）`]);
     }
@@ -338,6 +343,8 @@ async function main(argv: string[]): Promise<number> {
 
     const toolHost = manifests.find((m) => m.artifact === "builtin-toolhost.mjs") as BundleManifest;
     report("builtin-toolhost.mjs 仅含工具宿主及允许的进程模块，只 import Node 内置模块", formatFindings(toolHostForeignFindings(toolHost, readFileSync(join(root, "app", toolHost.artifact), "utf8"), REPO_SLASH)).map((l) => l.trim()));
+    const broker = manifests.find(m => m.artifact === "windows-mxc-broker.mjs")!;
+    report("Windows MXC broker 不捆 SDK 或其他平台模块", windowsMxcBrokerFindings(broker, readFileSync(join(root, "app", broker.artifact), "utf8")));
 
     // ---- 8 和 Linux 包对照 ----
     section("8 和 Linux 包对照");
@@ -350,7 +357,7 @@ async function main(argv: string[]): Promise<number> {
       const lcommit = (JSON.parse(readFileSync(join(lroot, "app", "build.json"), "utf8")) as { commit?: unknown }).commit;
       if (lcommit !== commit) skip("和 Linux 包逐字节对照", `两个包的 commit 不一样（Windows ${commit.slice(0, 12)}，Linux ${String(lcommit).slice(0, 12)}）`);
       else {
-        const appParts = (await listTree(join(root, "app"))).filter((r) => !r.includes("/") || r.endsWith("/")).map((r) => r.replace(/\/$/, "")).filter((r) => r !== "build.json");
+        const appParts = (await listTree(join(root, "app"))).filter((r) => !r.includes("/") || r.endsWith("/")).map((r) => r.replace(/\/$/, "")).filter((r) => r !== "build.json" && !r.startsWith("windows-mxc-"));
         const sub = [...appParts.map((r) => `app/${r}`), "licenses/COPYING", "licenses/claude-runner.LICENSE", `source/${sourceArchive}`];
         const [w, l] = await Promise.all([hashTree(root, sub), hashTree(lroot, sub)]);
         report(`commit 一样（${commit.slice(0, 12)}），app\\ 下除 build.json 以外的 ${w.size} 个文件、许可证、源码包和跑过冒烟的 Linux 包逐字节一样`, diffHashes(w, l, ["Windows 包", "Linux 包"]));

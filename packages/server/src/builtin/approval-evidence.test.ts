@@ -22,7 +22,7 @@ const AGENT_ID = "ag-evidence";
 const TURN_ID = "turn-evidence";
 type EvidenceArguments = Parameters<typeof fauxToolCall>[1];
 
-function makeEvidenceSession(tool: "write" | "edit", args: EvidenceArguments, redactText?: (text: string) => string) {
+function makeEvidenceSession(tool: "write" | "edit" | "patch", args: EvidenceArguments, redactText?: (text: string) => string) {
   const { faux, streamSimple } = createFaux();
   const approvals = new ApprovalBinder();
   const issued: { id: string; args: Record<string, unknown> }[] = [];
@@ -41,7 +41,7 @@ function makeEvidenceSession(tool: "write" | "edit", args: EvidenceArguments, re
       issued.push({ id: bound.approvalId, args: structuredClone(actualArgs) });
       return bound;
     },
-    callTool, async stop() {}, async cancelActive() { return { cancelled: false }; },
+    async checkTool() {}, callTool, async stop() {}, async cancelActive() { return { cancelled: false }; },
   } as unknown as ManagedToolHost;
   const session = new BuiltinSession({
     agentId: AGENT_ID, generation: 1, nativeThreadId: "builtin-evidence", preset: "workspace_write",
@@ -68,9 +68,11 @@ function makeEvidenceSession(tool: "write" | "edit", args: EvidenceArguments, re
   return { session, approvals, issued, callTool, requested, terminal, events };
 }
 
-const fullEvidenceCases: { tool: "write" | "edit"; args: EvidenceArguments }[] = [
+const fullEvidenceCases: { tool: "write" | "edit" | "patch"; args: EvidenceArguments }[] = [
   { tool: "write" as const, args: { path: "README.md", content: "完整内容：\"quoted\"\\path\n第二行" } },
   { tool: "edit" as const, args: { path: "README.md", oldText: "原文\n第二行", newText: "替换文本：\"quoted\"\\path\n" } },
+  { tool: "edit" as const, args: { path: "README.md", edits: [{ oldText: "原文", newText: "替换文本" }, { oldText: "另一行", newText: "另一处替换" }] } },
+  { tool: "patch" as const, args: { patch: "*** Begin Patch\n*** Add File: nested/new.md\n+新文件\n*** End Patch" } },
 ];
 it.each(fullEvidenceCases)("$tool 的完整审核实参与 binder 最终消费的参数一致", async ({ tool, args }) => {
   const { session, approvals, issued, callTool, requested, terminal } = makeEvidenceSession(tool, args);

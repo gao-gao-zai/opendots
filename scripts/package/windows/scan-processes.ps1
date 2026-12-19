@@ -31,9 +31,9 @@
 # 怎么分（7.2 第 3 步）：
 #   - MCP 桥：<安装目录>\node\node.exe（或者上次升级改名留下的 node\node.exe.old-*），命令行里带 opendots-mcp.mjs，
 #     或者命令行读不到（宁可不杀）。
-#   - 自己的程序（Known）：<安装目录>\OpenDots.exe、odjob.exe、node\node.exe、node\node.exe.old-*，不是桥的（没退干净的托盘、
+#   - 自己的程序（Known）：<安装目录>\OpenDots.exe、odjob.exe、od-sandbox.exe、node\node.exe、node\node.exe.old-*，不是桥的（没退干净的托盘、
 #     服务、runner、odjob）。和这个 PowerShell 在同一个会话里的才 Stop-Process -Force，最多再等 5 秒。
-#   - 安装目录下别的 exe：不是我们装的，不杀。只有落在要写、要删的位置（<安装目录> 下的 OpenDots.exe、odjob.exe、unins*.exe，
+#   - 安装目录下别的 exe：不是我们装的，不杀。只有落在要写、要删的位置（<安装目录> 下的 OpenDots.exe、odjob.exe、od-sandbox.exe、unins*.exe，
 #     node\、app\、licenses\、source\ 下面）才算挡路。
 #   - 跳过自己的祖先里不是 Known 的（卸载程序的第一段 {app}\unins000.exe 在等着；安装程序本身）；
 #     祖先里的 {app}\OpenDots.exe 不跳过（比如托盘打开的浏览器下载、运行了安装程序）。
@@ -43,7 +43,7 @@ try {
 $app = __OD_APP__
 $prefix = $app.TrimEnd('\') + '\'
 $nodeDir = $prefix + 'node\'
-$ours = @(($prefix + 'OpenDots.exe'), ($prefix + 'odjob.exe'))
+$ours = @(($prefix + 'OpenDots.exe'), ($prefix + 'odjob.exe'), ($prefix + 'od-sandbox.exe'))
 $areas = @($nodeDir, ($prefix + 'app\'), ($prefix + 'licenses\'), ($prefix + 'source\'))
 $ord = [System.StringComparison]::OrdinalIgnoreCase
 $mySession = [System.Diagnostics.Process]::GetCurrentProcess().SessionId

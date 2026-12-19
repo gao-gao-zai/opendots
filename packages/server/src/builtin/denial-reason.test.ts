@@ -24,7 +24,7 @@ it.each([
     sandboxStatus: { mode: "none", available: false, reason: "mock host" },
     treeGone: new Promise(() => {}), approvals, needsApproval: () => true,
     issueApproval: (tool: "write", args: Record<string, unknown>) => approvals.issue({ agentId: "ag-reason", generation: 1, tool, preset: "workspace_write", sandboxed: false, arguments: args }),
-    callTool, async stop() {}, async cancelActive() { return { cancelled: false }; },
+    async checkTool() {}, callTool, async stop() {}, async cancelActive() { return { cancelled: false }; },
   } as unknown as ManagedToolHost;
   let toolResult: ToolResultMessage | undefined;
   const streamSimple: StreamFn = (model, context, options) => {

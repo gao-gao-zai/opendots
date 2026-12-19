@@ -89,7 +89,7 @@ describe("read：根目录、分页和文本上限", () => {
 
 describe("写入边界与原子替换", () => {
   it("创建新文件，并允许写入自己的私有临时目录", async () => {
-    expect(await call("write", { path: "new.txt", content: "你好" })).toEqual({ path: join(config.root, "new.txt"), bytes: 6 });
+    expect(await call("write", { path: "new.txt", content: "你好" })).toMatchObject({ path: join(config.root, "new.txt"), bytes: 6, kind: "add", diff: expect.stringContaining("+你好"), diffTruncated: false, firstChangedLine: 1 });
     await call("write", { path: join(config.tmpDir, "scratch"), content: "temp" });
     expect(await readFile(join(config.root, "new.txt"), "utf8")).toBe("你好");
     expect(await readFile(join(config.tmpDir, "scratch"), "utf8")).toBe("temp");

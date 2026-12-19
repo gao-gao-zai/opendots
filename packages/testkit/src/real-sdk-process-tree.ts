@@ -3,15 +3,7 @@
 // the root cannot escape containment before assignment, and root exit does not orphan its children.
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-
-export async function bounded<T>(operation: Promise<T>, ms: number, label: string): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  try {
-    return await Promise.race([operation, new Promise<never>((_resolve, reject) => {
-      timer = setTimeout(() => reject(new Error(`${label} 超过 ${ms}ms`)), ms);
-    })]);
-  } finally { if (timer) clearTimeout(timer); }
-}
+import { bounded } from "../../claude-runner/test/real-sdk/isolated-test.ts";
 
 export async function spawnTestTree(input: {
   argv: [string, ...string[]]; cwd: string; env: Record<string, string>; dataDir: string; odjobPath?: string;
@@ -20,8 +12,8 @@ export async function spawnTestTree(input: {
   let env = input.env;
   if (process.platform === "win32") {
     const [{ createOdjobProvider, odjobEnv }, { windowsJoin }] = await Promise.all([
-      import("../../../server/src/process/windows.ts"),
-      import("../../../server/src/process/quote.ts"),
+      import("../../server/src/process/windows.ts"),
+      import("../../server/src/process/quote.ts"),
     ]);
     file = await createOdjobProvider({ dataDir: input.dataDir, hostEnv: input.env, odjobPath: input.odjobPath })();
     args = ["run", `Local\\opendots-test-tree-${randomUUID()}`];

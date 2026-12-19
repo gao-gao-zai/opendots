@@ -2,7 +2,7 @@
 // 内置轻量助手（P0-A & P0-B）：白名单 env、保护路径、单次批准绑定、私有 RPC 客户端、受管宿主启动与退出保锁、
 // RuntimeDriverRegistry 远端拒绝与重载、条目探测（不调模型）。
 import { mkdtemp, mkdir, readFile, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { release, tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -29,6 +29,7 @@ import { probeBuiltinRuntime } from "./driver.ts";
 import { buildBuiltinEnv, collectProtectedPaths, ensureBuiltinAgentDirs } from "./env.ts";
 import { BuiltinHostLaunchError, launchManagedToolHost } from "./host-manager.ts";
 import { prepareBuiltinLaunch, requiresDispatchApproval } from "./sandbox.ts";
+import { probeWindowsSandbox } from "./windows-native.ts";
 
 const cleanupDirs: string[] = [];
 afterEach(async () => {
@@ -431,7 +432,7 @@ describe("launchManagedToolHost 故障处理与真实受管宿主端到端", () 
 
     await expect(
       launchManagedToolHost(
-        { processes: fakePmInit, paths, home, entryPath, bwrapPath: null, platform: process.platform },
+        { processes: fakePmInit, paths, home, entryPath, bwrapPath: null, platform: "darwin" },
         { agentId: "ag_init_fail", generation: 1, root, preset: "read_only", network: false, allowUnconfinedFallback: true },
       ),
     ).rejects.toBeInstanceOf(BuiltinHostLaunchError);
@@ -472,7 +473,7 @@ describe("launchManagedToolHost 故障处理与真实受管宿主端到端", () 
     };
 
     const host = await launchManagedToolHost(
-      { processes: fakePmCleanup, paths, home, entryPath, bwrapPath: null, platform: process.platform },
+      { processes: fakePmCleanup, paths, home, entryPath, bwrapPath: null, platform: "darwin" },
       { agentId: "ag_cleanup_fail", generation: 1, root, preset: "workspace_write", network: false, allowUnconfinedFallback: true },
     );
 
@@ -497,7 +498,7 @@ describe("launchManagedToolHost 故障处理与真实受管宿主端到端", () 
     expect(treeGoneResolved).toBe(true);
   });
 
-  it("真实受管启动 builtin-toolhost：完成 initialize → write/read → 单次批准 run → 优雅停机并记录 process.started/exited", async () => {
+  it("真实受管启动 builtin-toolhost：支持平台完整执行；不支持的 Windows 明确拒绝", async () => {
     const { root, home, paths } = await makeTempPaths();
     const entryPath = fileURLToPath(new URL("../../../builtin-toolhost/src/main.ts", import.meta.url));
     const submitted: Command[] = [];
@@ -516,7 +517,7 @@ describe("launchManagedToolHost 故障处理与真实受管宿主端到端", () 
     });
     const odjobPath = process.platform === "win32" ? createOdjobProvider({ dataDir: paths.dataDir, hostEnv: process.env }) : undefined;
 
-    const host = await launchManagedToolHost(
+    const launching = launchManagedToolHost(
       {
         processes: pm,
         paths,
@@ -534,6 +535,20 @@ describe("launchManagedToolHost 故障处理与真实受管宿主端到端", () 
         allowUnconfinedFallback: true,
       },
     );
+    const host = await launching.catch(async (error: unknown) => {
+      if (process.platform !== "win32" || process.env.OPENDOTS_REQUIRE_WINDOWS_MXC === "1") throw error;
+      const status = await probeWindowsSandbox({ dataDir: paths.dataDir, probeBaseDir: paths.tmpDir, nodePath: process.execPath, entryPath, hostEnv: process.env });
+      expect(status.available).toBe(false);
+      // Missing artifacts, invalid policy or a broken compatible host are test
+      // failures. Only an actual unsupported OS capability is accepted here.
+      expect(Number(release().split(".")[2])).toBeLessThan(26100);
+      expect(status.reason).toContain("mxc-native-capabilities-unavailable");
+      expect(error).toBeInstanceOf(BuiltinHostLaunchError);
+      expect((error as BuiltinHostLaunchError).sandboxStatus?.available).toBe(false);
+      await expect(readFile(path.join(root, "hello.txt"))).rejects.toMatchObject({ code: "ENOENT" });
+      return null;
+    });
+    if (host === null) return;
 
     try {
       expect(host.state).toBe("ready");
@@ -545,26 +560,27 @@ describe("launchManagedToolHost 故障处理与真实受管宿主端到端", () 
       expect(readRes.text).toContain("hello builtin");
       expect(await readFile(path.join(root, "hello.txt"), "utf8")).toBe("hello builtin\n");
 
-      // 2. 无系统沙箱下 run 必须经平台单次批准（模型夹带 approved: true 无效）
+      // 2. 无系统沙箱逐次批准；Windows 实际沙箱的 workspace_write 可以直接执行。
       const runArgs = { command: "echo managed-ok" };
-      await expect(host.callTool("run", { ...runArgs, approved: true })).rejects.toBeInstanceOf(ApprovalError);
-
-      const issued = host.issueApproval("run", runArgs);
-      host.approvals.decide(issued.approvalId, "allow_once");
-
-      const runRes = await host.callTool<{ exitCode: number; output: string }>("run", runArgs, { approvalId: issued.approvalId });
-      expect(runRes.exitCode).toBe(0);
-      expect(runRes.output).toContain("managed-ok");
-
-      // 同一张批准卡不能重放
-      await expect(host.callTool("run", runArgs, { approvalId: issued.approvalId })).rejects.toThrow(/已被使用/);
+      if (host.needsApproval("run")) {
+        await expect(host.callTool("run", { ...runArgs, approved: true })).rejects.toBeInstanceOf(ApprovalError);
+        const issued = host.issueApproval("run", runArgs);
+        host.approvals.decide(issued.approvalId, "allow_once");
+        const runRes = await host.callTool<{ exitCode: number; output: string }>("run", runArgs, { approvalId: issued.approvalId });
+        expect(runRes.exitCode).toBe(0); expect(runRes.output).toContain("managed-ok");
+        await expect(host.callTool("run", runArgs, { approvalId: issued.approvalId })).rejects.toThrow(/已被使用/);
+      } else {
+        expect(host.sandboxStatus.mode).toBe("windows_mxc");
+        const runRes = await host.callTool<{ exitCode: number; output: string }>("run", runArgs);
+        expect(runRes.exitCode).toBe(0); expect(runRes.output).toContain("managed-ok");
+      }
     } finally {
       const exit = await host.stop("stop");
       expect(exit.code).toBe(0);
     }
 
     expect(submitted.some((c) => c.body.type === "process.exited")).toBe(true);
-  }, 30_000);
+  }, 180_000);
 });
 
 describe("P0-B RuntimeDriverRegistry 与条目探测", () => {

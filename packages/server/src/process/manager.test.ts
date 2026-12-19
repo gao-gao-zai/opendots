@@ -5,6 +5,10 @@ import { PassThrough } from "node:stream";
 import type { ChildProcess } from "node:child_process";
 import { describe, expect, it, vi } from "vitest";
 import type { Command, CommandOutcome, ManagedProcess, SpawnSpec } from "@opendots/contracts";
+import { Draft } from "../../../core/src/draft.ts";
+import { workspaceWriteLockHeld } from "../../../core/src/handlers/helpers.ts";
+import { processHandlers } from "../../../core/src/handlers/process.ts";
+import { MemoryState } from "../../../core/src/memory.ts";
 import { assertLocalRecord, type Backend, type ContainerHandle, type LaunchInput, type Launched } from "./backend.ts";
 import { createLinuxBackend } from "./linux.ts";
 import { createProcessManager, isRemoteRecord, type ProcessManagerDeps, type RemoteProcesses } from "./manager.ts";
@@ -110,6 +114,22 @@ async function launched(fb: ReturnType<typeof setup>, i: number) {
   return fb.launches[i]!;
 }
 
+/** Apply actual core process handlers so the barrier is tested against its lease. */
+function observeCoreLease(s: ReturnType<typeof setup>) {
+  const state = new MemoryState();
+  const context = { now: "2026-11-15T00:00:00.000Z", newId: () => "eff_fixture" };
+  const submit = s.sink.submit;
+  s.sink.submit = async (cmd): Promise<CommandOutcome> => {
+    const outcome = await submit(cmd);
+    const draft = new Draft(state, context);
+    if (cmd.body.type === "process.started") processHandlers["process.started"](draft, { ...cmd, body: cmd.body });
+    if (cmd.body.type === "process.exited") processHandlers["process.exited"](draft, { ...cmd, body: cmd.body });
+    state.apply(draft.output(), cmd.commandId, cmd.issuedAt);
+    return outcome;
+  };
+  return { state, held: () => workspaceWriteLockHeld(new Draft(state, context), "ws_fixture") };
+}
+
 describe("进程管理器的流程", () => {
   it("输出在注册监听前先存着；自己退出时结束原因为 null", async () => {
     const s = setup();
@@ -153,6 +173,64 @@ describe("进程管理器的流程", () => {
     expect(s.commands.at(-1)!.body).toMatchObject({ type: "process.exited", payload: { terminateReason: "idle_close" } });
     // 不认识的编号直接返回。
     await s.pm.terminate("prc_unknown", "stop");
+  });
+
+  it("可信退出屏障完成前不发布 process.exited，核心写锁保持占用", async () => {
+    const s = setup();
+    const lease = observeCoreLease(s);
+    let releaseBarrier!: () => void;
+    const barrier = new Promise<void>((resolve) => { releaseBarrier = resolve; });
+    const beforeExit = vi.fn(async () => { await barrier; });
+    const release = vi.fn(async () => {});
+    const pending = s.pm.spawn({ ...spec, owner: { kind: "workspace", id: "ws_fixture" }, agentId: null, beforeExit });
+    const l = await launched(s, 0);
+    l.ready({ release });
+    const child = await pending;
+    expect(lease.held()).toBe(true);
+    l.child.exit(0, null);
+    let stopped = false;
+    const stop = s.pm.terminate(child.processId, "stop").then(() => { stopped = true; });
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(beforeExit).toHaveBeenCalledExactlyOnceWith({ code: 0, signal: null });
+    expect(lease.state.get("processes", child.processId)?.status).toBe("running");
+    expect(lease.held()).toBe(true);
+    expect(stopped).toBe(false);
+    expect(release).not.toHaveBeenCalled();
+    expect(s.commands.map((cmd) => cmd.body.type)).toEqual(["process.started"]);
+    releaseBarrier();
+    await Promise.all([child.exited, stop]);
+    expect(lease.state.get("processes", child.processId)?.status).toBe("exited");
+    expect(lease.held()).toBe(false);
+    expect(release).toHaveBeenCalledOnce();
+    expect(s.commands.map((cmd) => cmd.body.type)).toEqual(["process.started", "process.exited"]);
+  });
+
+  it("可信退出屏障失败保留 running 记录和写锁，退出/停止均可观察失败", async () => {
+    const logger = { warn: vi.fn(), error: vi.fn() };
+    const s = setup(logger);
+    const lease = observeCoreLease(s);
+    const failure = new Error("fixture writeback cleanup failed");
+    const beforeExit = vi.fn(async () => { throw failure; });
+    const release = vi.fn(async () => {});
+    const pending = s.pm.spawn({ ...spec, owner: { kind: "workspace", id: "ws_fixture" }, agentId: null, beforeExit });
+    const l = await launched(s, 0);
+    l.ready({ release });
+    const child = await pending;
+    l.child.exit(0, null);
+    // Neither public waiter has a consumer yet: the manager must still handle
+    // its rejected promises internally without losing the observable failure.
+    await new Promise((resolve) => setImmediate(resolve));
+    await expect(child.exited).rejects.toBe(failure);
+    await expect(s.pm.terminate(child.processId, "stop")).rejects.toBe(failure);
+    await expect(s.pm.terminateOwner("workspace", "ws_fixture", "stop")).rejects.toBe(failure);
+    expect(beforeExit).toHaveBeenCalledOnce();
+    expect(release).not.toHaveBeenCalled();
+    expect(lease.state.get("processes", child.processId)?.status).toBe("running");
+    expect(lease.held()).toBe(true);
+    expect(s.commands.map((cmd) => cmd.body.type)).toEqual(["process.started"]);
+    expect(await s.pm.cleanupLeftovers([lease.state.get("processes", child.processId)!])).toEqual([]);
+    expect(s.cleaned).toEqual([]);
+    expect(logger.error).toHaveBeenCalledWith("受管进程可信收尾失败，保留运行记录与占用", expect.objectContaining({ processId: child.processId }));
   });
 
   it("树退出确认连续失败超过五次仍保留登记和容器，确认成功后才完成退出和停止", async () => {
@@ -377,6 +455,14 @@ const remoteSpec: SpawnSpec = {
 };
 
 describe("按机器分派（里程碑 7）", () => {
+  it("远端拒绝本机退出屏障，不能静默丢弃可信收尾", async () => {
+    const r = fakeRemote();
+    const s = setupWithRemote("win32", r.remote);
+    await expect(s.pm.spawn({ ...remoteSpec, beforeExit: async () => {} })).rejects.toThrow(/远端进程不支持.*beforeExit/);
+    expect(r.spawned).toEqual([]);
+    expect(s.launches).toEqual([]);
+    expect(s.commands).toEqual([]);
+  });
   for (const platform of ["linux", "win32"] as const) {
     it(`远端的在最外层交给远端：不经本机的 resolveArgv、windowsJoin、后端（${platform}）`, async () => {
       const r = fakeRemote();

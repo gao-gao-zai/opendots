@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// 两个 C# 小程序（m6-spec 3.2 第 5 步、3.3；m6-checks F6）。
+// Windows C# 小程序（m6-spec 3.2 第 5 步、3.3；m6-checks F6）。
 //   - odjob.exe：本文件用 mono 的 mcs 编，-target:exe（控制台子系统 3）。源码是 S/process/odjob-source.ts 的 ODJOB_SOURCE
 //     原样写成文件，和服务在 Windows 上现编的是同一份（3.1）。
 //       - -sdk:4.8：mcs 默认对照的是 mono 自己的 4.5 程序集，比 .NET Framework 4.8 多出一些接口（比如 Process.StandardInputEncoding），
 //         编得过，到 Windows 上一跑到就 MissingMethodException。-sdk:4.8 对照 /usr/lib/mono/4.8-api 的参考程序集，编不过就早发现。
 //       - -langversion:5：Windows 自带的 csc（build-windows.ps1 的退路）只支持 C# 5，源码按 C# 5 写（3.2 第 5 步）。
+//   - od-sandbox.exe：内置 Agent 沙箱启动器，和开发版共用 ODSANDBOX_SOURCE；控制台程序，需引用 System.Web.Extensions。
 //   - OpenDots.exe（托盘）：不在这里拼源文件和参数，直接调 D 块的 native/windows/tray/build.sh（buildTrayWithScript）：
 //     它自己生成 BuildInfo.cs（程序集特性、版本号），用 tools/ResGen.cs 写出图标、版本信息、清单的 .res 再 -win32res 嵌进去，
 //     编完查 PE 子系统和引用表。build.ts 拿回 OpenDots.exe、OpenDots.ico，自己再查一遍 PE 头和引用表（两道都留着）。
@@ -42,6 +43,13 @@ export async function assemblyRefs(envSh: string, exe: string): Promise<Assembly
 export function writeOdjobSource(outDir: string, odjobSource: string): string {
   const p = join(outDir, "odjob.cs");
   writeFileSync(p, odjobSource, "utf8");
+  return p;
+}
+
+/** 内置 Agent 沙箱启动器，两条构建路径都写入同一份 C# 源码。 */
+export function writeWindowsSandboxSource(outDir: string, source: string): string {
+  const p = join(outDir, "od-sandbox.cs");
+  writeFileSync(p, source, "utf8");
   return p;
 }
 

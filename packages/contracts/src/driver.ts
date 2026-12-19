@@ -299,6 +299,12 @@ export interface SpawnSpec {
    * Linux 包装器占用了 fd 3，因此 Linux 下 startFd 必须 >= 4；Windows 或远端不支持，传 count > 0 直接报错。
    */
   extraEmptyPipes?: { startFd: number; count: number };
+  /**
+   * 仅本机的可信生命周期屏障。整棵进程树及输出流结束后、发布 process.exited 前调用。
+   * 用于完成仍占用原工作区写锁的受信回写或清理；不得来自模型参数或发往远端。
+   * 拒绝时保留 running 记录，exited 与 terminate 均拒绝，等待显式恢复。
+   */
+  beforeExit?: (exit: ManagedExit) => Promise<void>;
 }
 
 export interface ManagedChild {
@@ -314,6 +320,8 @@ export interface ManagedChild {
    * 驱动和监工能马上收尾；这时进程树还没确认结束，库里的 process.exited 要等重连确认（4.4）后才提交。本机进程不带 lost。
    * 等 exited 拿结果、并按"进程树已经确认结束"往下做的调用方（记检查结果、删临时目录……）见到 lost 不能当成退出：
    * 抛 MachineUnavailableError（server 的 remote/errors.ts 的 throwIfLost），等连上再做。
+   * 本机 beforeExit 屏障失败时 reject；此时原生进程树已结束，但可信收尾未完成，
+   * process.exited 不发布，不能据此释放写锁或宣称生命周期已完成。
    */
   readonly exited: Promise<ManagedExit>;
 }

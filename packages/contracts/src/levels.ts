@@ -26,6 +26,7 @@ export function isDeepseekHarness(rt: Pick<AgentRuntime, "id" | "kind">): boolea
  * - 其他 ACP：完全访问，加上条目上按档位填了设置的那几档。
  */
 export function supportedLevels(rt: LevelRuntime): AgentPreset[] {
+  if (rt.kind === "builtin" && rt.status?.sandbox?.mode === "windows_mxc") return LEVELS_STRICT_TO_WIDE.filter((l) => l !== "full_access");
   if (rt.kind === "claude" || rt.kind === "builtin") return [...LEVELS_STRICT_TO_WIDE];
   if (rt.kind === "codex" || isDeepseekHarness(rt)) return LEVELS_STRICT_TO_WIDE.filter((l) => l !== "ask");
   const filled = rt.launch?.levels ?? {};

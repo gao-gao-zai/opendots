@@ -144,11 +144,13 @@ describe("opendots.iss 的安装部分", () => {
     for (const a of ["--after-install", "--after-upgrade", "--after-cancel", "--quit", "--only-self", "--wait"]) expect(args).toContain(`"${a}"`);
   });
 
-  it("往下装之前独占打开 OpenDots.exe、odjob.exe；没装成、文件没动时用 --after-cancel 重新打开（7.2 第 5、6 步）", () => {
+  it("往下装之前独占打开托盘、odjob 和沙箱 helper；没装成、文件没动时用 --after-cancel 重新打开（7.2 第 5、6 步）", () => {
     const busy = fn("BusyExe");
     expect(busy).toContain("TFileStream.Create(P, fmOpenReadWrite or fmShareExclusive);");
     expect(busy).toContain("Names[0] := 'OpenDots.exe';");
     expect(busy).toContain("Names[1] := 'odjob.exe';");
+    expect(busy).toContain("Names[2] := 'od-sandbox.exe';");
+    expect(busy).toContain("SetArrayLength(Names, 3);");
     const clear = fn("ClearInstallDir");
     // 不管列进程成不成功都试；在改名 node.exe（第一处改动）之前
     expect(clear).toMatch(/\n    Busy := BusyExe\(App\);/);

@@ -1055,7 +1055,7 @@ export type RuntimeBuiltin = z.infer<typeof RuntimeBuiltin>;
 
 /** 运行时探测出的系统沙箱状态（D-358、D-360）：轻量助手按实际 bwrap 探测结果决定派活批准。 */
 export const RuntimeSandboxStatus = z.object({
-  mode: z.enum(["bwrap", "none"]),
+  mode: z.enum(["bwrap", "windows_mxc", "none"]),
   available: z.boolean(),
   reason: z.string().nullable().default(null),
 });

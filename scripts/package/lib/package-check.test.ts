@@ -26,7 +26,14 @@ function goodLayout(): string[] {
   return [
     "OpenDots.exe",
     "app/",
-    ...["server", "info-worker", "claude-runner", "opendots-mcp", "remote-helper", "builtin-toolhost"].flatMap((e) => [`app/${e}.mjs`, `app/${e}.mjs.map`]),
+    ...["server", "info-worker", "claude-runner", "opendots-mcp", "remote-helper", "builtin-toolhost", "windows-mxc-broker"].flatMap((e) => [`app/${e}.mjs`, `app/${e}.mjs.map`]),
+    "app/windows-mxc-sdk/",
+    "app/windows-mxc-sdk/manifest.json",
+    "app/windows-mxc-sdk/node_modules/@microsoft/mxc-sdk/dist/v1/index.js",
+    "app/windows-mxc-sdk/node_modules/@microsoft/mxc-sdk/bin/x64/mxc_ffi.dll",
+    "app/windows-mxc-sdk/node_modules/@microsoft/mxc-sdk/bin/x64/wxc-exec.exe",
+    "app/windows-mxc-sdk/node_modules/@koromix/koffi-win32-x64/win32_x64/koffi.node",
+    "app/windows-mxc-sdk/node_modules/node-pty/prebuilds/win32-x64/conpty.node",
     "app/build.json",
     "app/claude-runner.LICENSE",
     "app/migrations/",
@@ -48,6 +55,7 @@ function goodLayout(): string[] {
     "node/node_modules/npm/bin/",
     "node/node_modules/npm/bin/npm-cli.js",
     "odjob.exe",
+    "od-sandbox.exe",
     "source/",
     "source/opendots-0.1.0-source.tar.gz",
   ];
@@ -56,7 +64,7 @@ const layout = (entries: string[], channel: "zip" | "installer" = "zip") => chec
 
 describe("目录结构（2.1、2.2）", () => {
   it("childrenOf 只取正下方一层", () => {
-    expect(childrenOf(goodLayout(), "")).toEqual(["OpenDots.exe", "app/", "licenses/", "node/", "odjob.exe", "source/"]);
+    expect(childrenOf(goodLayout(), "")).toEqual(["OpenDots.exe", "app/", "licenses/", "node/", "odjob.exe", "od-sandbox.exe", "source/"]);
     expect(childrenOf(goodLayout(), "app/web/")).toEqual(["app/web/assets/", "app/web/index.html"]);
   });
 
@@ -68,9 +76,12 @@ describe("目录结构（2.1、2.2）", () => {
     ["压缩包版有 unins000.exe", (e: string[]) => [...e, "unins000.exe"], /多了 unins000\.exe/],
     ["顶层多了托盘图标", (e: string[]) => [...e, "OpenDots.ico"], /顶层多了 OpenDots\.ico/],
     ["没有 odjob.exe", (e: string[]) => e.filter((x) => x !== "odjob.exe"), /顶层缺 odjob\.exe/],
+    ["没有内置沙箱启动器", (e: string[]) => e.filter((x) => x !== "od-sandbox.exe"), /顶层缺 od-sandbox\.exe/],
     ["少了一个 .map", (e: string[]) => e.filter((x) => x !== "app/info-worker.mjs.map"), /app\/ 缺 app\/info-worker\.mjs\.map/],
     ["没带服务器上的助手（m7-spec 21 B1）", (e: string[]) => e.filter((x) => x !== "app/remote-helper.mjs"), /app\/ 缺 app\/remote-helper\.mjs$/m],
     ["没带轻量助手宿主", (e: string[]) => e.filter((x) => x !== "app/builtin-toolhost.mjs"), /app\/ 缺 app\/builtin-toolhost\.mjs$/m],
+    ["没带 MXC broker", (e: string[]) => e.filter(x => x !== "app/windows-mxc-broker.mjs"), /app\/ 缺 app\/windows-mxc-broker\.mjs$/m],
+    ["没带 MXC 原生 DLL", (e: string[]) => e.filter(x => !x.endsWith("/mxc_ffi.dll")), /缺.*mxc_ffi\.dll/],
     ["app/ 里多了 node_modules", (e: string[]) => [...e, "app/node_modules/"], /app\/ 多了 app\/node_modules\//],
     ["少一个迁移", (e: string[]) => e.filter((x) => x !== "app/migrations/0002_more.sql"), /缺 app\/migrations\/0002_more\.sql/],
     ["多一个迁移", (e: string[]) => [...e, "app/migrations/0003_extra.sql"], /多了 app\/migrations\/0003_extra\.sql/],
@@ -229,9 +240,10 @@ describe("产物和源码包", () => {
   });
   it("源码包的条目", () => {
     const t = "opendots-0.1.0-source/";
-    const good = ["", "LICENSE", "package.json", "pnpm-lock.yaml", "scripts/package/build.ts", "scripts/package/node.json", "native/windows/tray/build.sh", "packages/server/src/version.ts"].map((f) => `${t}${f}`);
+    const good = ["", "LICENSE", "package.json", "pnpm-lock.yaml", "scripts/package/build.ts", "scripts/package/node.json", "native/windows/tray/build.sh", "packages/server/src/version.ts", "packages/server/src/builtin/windows-native-source.ts"].map((f) => `${t}${f}`);
     expect(checkSourceArchiveList(good, "0.1.0")).toEqual([]);
     expect(checkSourceArchiveList(good.filter((f) => !f.endsWith("pnpm-lock.yaml")), "0.1.0").join("\n")).toMatch(/没有 pnpm-lock\.yaml/);
+    expect(checkSourceArchiveList(good.filter((f) => !f.endsWith("windows-native-source.ts")), "0.1.0").join("\n")).toMatch(/没有 packages\/server\/src\/builtin\/windows-native-source\.ts/);
     expect(checkSourceArchiveList([...good, "other/x"], "0.1.0").join("\n")).toMatch(/不在 opendots-0\.1\.0-source\/ 下/);
   });
   it("托盘的版本：UTF-8 的 InformationalVersion 和 UTF-16LE 的 ProductVersion 都要有", () => {

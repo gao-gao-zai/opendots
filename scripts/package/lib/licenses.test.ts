@@ -123,6 +123,7 @@ describe("许可证原文", () => {
     for (const s of ["a@1.0.0（MIT）", "MIT a", "react@19.3.1（MIT）", "React MIT", "pi-coding-agent 1.5.2", "Node.js is licensed", "node\\LICENSE", "缺许可证原文"]) expect(zip).toContain(s);
     // OpenDots 自己的版权行（D-338）；第 3 节是 THIRD_PARTY_NOTICES.md 的原文（改编的代码、Codex 生成的类型等）
     expect(zip.split("\n").slice(0, 6)).toContain("OpenDots Copyright (C) 2026 gao-gao-zai");
+    expect(zip).toContain("OpenDots.exe、odjob.exe、od-sandbox.exe");
     expect(zip).toContain("3. OpenDots 源码里的第三方代码（仓库根目录 THIRD_PARTY_NOTICES.md 原文）");
     expect(zip).not.toContain("Inno Setup");
     const setup = renderNotices({ ...base, innoLicense: "Inno Setup License\n==\nCopyright (C) 1997-2026 Jordan Russell." });

@@ -17,6 +17,19 @@ import { ensureBuiltin, probeResult, putSecret, setupToolset } from "./m4-a-help
 import { boot, setup } from "./regress/helpers.ts";
 
 describe("内置轻量助手 P0-B 契约与核心规则", () => {
+  it("Windows MXC 在派活前拒绝联网请求并返回原因", () => {
+    const { s, rootWs: workspaceId } = setup();
+    ensureBuiltin(s);
+    s.run("user", { type: "runtime.update", payload: {
+      runtimeId: BUILTIN_RUNTIME_ID, enabled: true,
+      builtin: { model: { provider: "faux", modelId: "faux-1", reasoning: null, baseUrl: null, apiKeySecret: null, contextWindow: null }, maxModelRequests: 10, maxDurationMin: 10 },
+    } });
+    probeResult(s, BUILTIN_RUNTIME_ID, { state: "ready", capabilities: builtinCapabilities(), sandbox: { mode: "windows_mxc", available: true, reason: null } });
+    const outcome = s.try("user", { type: "agent.create", payload: { workspaceId, title: "offline limit", brief: "fixture", preset: "workspace_write", network: true, runtimeId: BUILTIN_RUNTIME_ID } });
+    expect(outcome).toMatchObject({ ok: false, code: "bad_request", message: expect.stringContaining("仅支持离线") });
+    expect(s.state.find("agents", {})).toHaveLength(0);
+  });
+
   it("levels.ts：D-358/D-360 有沙箱与无沙箱下的档位约束和派活批准", () => {
     const base = { id: BUILTIN_RUNTIME_ID, kind: "builtin" as const, launch: null };
     expect(runtimeKindLabel(base)).toBe("轻量助手");

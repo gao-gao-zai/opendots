@@ -292,6 +292,9 @@ export function builtinSandboxNotice(rt: Pick<AgentRuntime, "status">): { availa
   if (sb?.available) {
     return { available: true, text: rtText.builtinSandboxReady(sb.mode) };
   }
+  if (sb?.mode === "windows_mxc") {
+    return { available: false, text: rtText.builtinWindowsSandboxMissing(sb.reason) };
+  }
   return { available: false, text: rtText.builtinSandboxMissing(sb?.reason ?? null) };
 }
 

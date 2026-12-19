@@ -49,6 +49,14 @@ export interface Layout {
   remoteHelper: string;
   /** 内置轻量助手的私有工具宿主。 */
   builtinToolHost: string;
+  /** 内置 Agent 的 Windows 沙箱启动器；开发版和其他系统为 null。 */
+  builtinSandboxExe: string | null;
+  /** Windows MXC 的独立可信 broker；其他系统为 null。 */
+  builtinSandboxBroker: string | null;
+  /** 独立 SDK v1 入口，开发时从仓库 node_modules 解析。 */
+  builtinSandboxSdk: string | null;
+  /** 覆盖 SDK 全部 JS、DLL 与原生 addon 的 SHA-256 清单。 */
+  builtinSandboxSdkManifest: string | null;
   /** 预编译的 odjob.exe；没有（开发版，照旧在数据目录里现编；Linux 压缩包没有它）为 null。 */
   odjobExe: string | null;
   /** 跑服务的 Node（process.execPath）。 */
@@ -117,7 +125,7 @@ const realFs: LayoutFs = {
   list: (p) => readdirSync(p),
 };
 
-/** 安装后 app 目录里的文件名（m6-spec 2.1）。 */
+/** 安装后的文件名（m6-spec 2.1）；默认在 app 目录，例外单独标明。 */
 export const PACKAGED_FILES = {
   build: "build.json",
   web: "web",
@@ -128,6 +136,11 @@ export const PACKAGED_FILES = {
   /** 传到 SSH 服务器上的助手（m7-spec 3.5）。助手是 JS、在 Linux 服务器上跑，Windows 包里也带。 */
   remoteHelper: "remote-helper.mjs",
   builtinToolHost: "builtin-toolhost.mjs",
+  /** 在安装目录里，不在 app 里。 */
+  builtinSandbox: "od-sandbox.exe",
+  builtinSandboxBroker: "windows-mxc-broker.mjs",
+  builtinSandboxSdk: "windows-mxc-sdk/node_modules/@microsoft/mxc-sdk/dist/v1/index.js",
+  builtinSandboxSdkManifest: "windows-mxc-sdk/manifest.json",
   /** 在安装目录里，不在 app 里。 */
   odjob: "odjob.exe",
 } as const;
@@ -175,6 +188,10 @@ function devLayout(moduleDir: string, execPath: string, platform: NodeJS.Platfor
     mcpShim: p.join(serverSrc, "cli", "mcp-shim-main.ts"),
     remoteHelper: p.join(packagesDir, "remote-helper", "dist", "remote-helper.mjs"),
     builtinToolHost: p.join(packagesDir, "builtin-toolhost", "src", "main.ts"),
+    builtinSandboxExe: null,
+    builtinSandboxBroker: platform === "win32" ? p.join(serverSrc, "..", "dist", PACKAGED_FILES.builtinSandboxBroker) : null,
+    builtinSandboxSdk: platform === "win32" ? p.join(packagesDir, "..", "node_modules", "@microsoft", "mxc-sdk", "dist", "v1", "index.js") : null,
+    builtinSandboxSdkManifest: platform === "win32" ? p.join(serverSrc, "..", "dist", "windows-mxc-sdk-manifest.json") : null,
     odjobExe: null,
     nodeExe: execPath,
     installDir: null,
@@ -209,6 +226,15 @@ function packagedLayout(appDir: string, execPath: string, platform: NodeJS.Platf
   const mcpShim = file(PACKAGED_FILES.mcpShim);
   const remoteHelper = file(PACKAGED_FILES.remoteHelper);
   const builtinToolHost = file(PACKAGED_FILES.builtinToolHost);
+  const builtinSandbox = p.join(installDir, PACKAGED_FILES.builtinSandbox);
+  if (platform === "win32" && !fs.isFile(builtinSandbox)) throw missing(builtinSandbox);
+  const builtinSandboxBroker = platform === "win32" ? file(PACKAGED_FILES.builtinSandboxBroker) : null;
+  const builtinSandboxSdk = platform === "win32" ? file(PACKAGED_FILES.builtinSandboxSdk) : null;
+  const builtinSandboxSdkManifest = platform === "win32" ? file(PACKAGED_FILES.builtinSandboxSdkManifest) : null;
+  if (platform === "win32") {
+    // A lone JS entry cannot prove that the native dependency tree was installed.
+    for (const asset of ["@microsoft/mxc-sdk/bin/x64/mxc_ffi.dll", "@microsoft/mxc-sdk/bin/x64/wxc-exec.exe", "@koromix/koffi-win32-x64/win32_x64/koffi.node", "node-pty/prebuilds/win32-x64/conpty.node"]) file(`windows-mxc-sdk/node_modules/${asset}`);
+  }
   const odjob = p.join(installDir, PACKAGED_FILES.odjob);
   const hasOdjob = fs.isFile(odjob);
   if (platform === "win32" && !hasOdjob) throw missing(odjob);
@@ -221,6 +247,10 @@ function packagedLayout(appDir: string, execPath: string, platform: NodeJS.Platf
     mcpShim,
     remoteHelper,
     builtinToolHost,
+    builtinSandboxExe: platform === "win32" ? builtinSandbox : null,
+    builtinSandboxBroker,
+    builtinSandboxSdk,
+    builtinSandboxSdkManifest,
     odjobExe: hasOdjob ? odjob : null,
     nodeExe: execPath,
     installDir,

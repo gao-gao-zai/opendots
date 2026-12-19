@@ -245,6 +245,7 @@ export class BuiltinSession implements AgentSession {
   #activeTurn: ActiveTurn | null = null;
   #closed = false;
   #hostExited = false;
+  #hostCleanupFailure: string | null = null;
   #exitInfo: { code: number | null; signal: string | null } | null = null;
   #persistChain: Promise<void> = Promise.resolve();
   #closePromise: Promise<void> | null = null;
@@ -327,7 +328,10 @@ export class BuiltinSession implements AgentSession {
     });
 
     // 监听受管工具宿主退出：无论意外退出还是停机，都确保清理在途审批与通知退出
-    void deps.host.treeGone.then((exit) => this.#onHostExit(exit));
+    void deps.host.treeGone.then(
+      (exit) => this.#onHostExit(exit),
+      (error: unknown) => this.#onHostCleanupFailure(error),
+    );
   }
 
   static async create(deps: BuiltinSessionDeps): Promise<BuiltinSession> {
@@ -502,9 +506,13 @@ export class BuiltinSession implements AgentSession {
         turn.abort.abort();
         this.#agent.abort();
       }
-      await this.#deps.host.stop("stop").catch(() => {});
+      let stopError: unknown;
+      try { await this.#deps.host.stop("stop"); }
+      catch (error) { stopError = error; this.#onHostCleanupFailure(error); }
       if (turn) await turn.done.catch(() => {});
       await this.#persistChain.catch(() => {});
+      if (stopError !== undefined) throw stopError;
+      if (this.#hostCleanupFailure !== null) throw new Error(this.#hostCleanupFailure);
     })();
     return this.#closePromise;
   }
@@ -574,7 +582,7 @@ export class BuiltinSession implements AgentSession {
         turnId: turn.turnId,
         nativeTurnId: turn.turnId,
         status: "failed",
-        failure: { kind: "other", message: "内置工具宿主进程异常退出" },
+        failure: { kind: "other", message: this.#hostCleanupFailure ?? "内置工具宿主进程异常退出" },
       });
     } else if (turn.limitHit) {
       this.#emit({
@@ -982,6 +990,14 @@ export class BuiltinSession implements AgentSession {
 
   // ---------- 内部：退出与持久化 ----------
 
+  #onHostCleanupFailure(error: unknown): void {
+    this.#hostCleanupFailure ??= this.#redact(`沙箱清理未能确认完成，保留占用与工作副本：${errMessage(error)}`);
+    this.#deps.logger?.warn("内置沙箱清理失败", { agentId: this.#deps.agentId, error: this.#hostCleanupFailure });
+    // This closes the logical session only. ProcessManager keeps the running
+    // process record and workspace lock when its pre-publish barrier rejects.
+    this.#onHostExit({ code: null, signal: null });
+  }
+
   #onHostExit(exit: ManagedExit): void {
     if (this.#hostExited) return;
     this.#hostExited = true;
@@ -998,7 +1014,7 @@ export class BuiltinSession implements AgentSession {
       model: this.#deps.model.id,
       sandbox: this.#deps.host.sandboxStatus,
       sandboxMatches: true,
-      message: this.#closed ? null : "内置工具宿主进程已退出",
+      message: this.#hostCleanupFailure ?? (this.#closed ? null : "内置工具宿主进程已退出"),
     });
     const info = { code: exit.code, signal: exit.signal };
     this.#exitInfo = info;

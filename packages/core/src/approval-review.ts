@@ -8,13 +8,31 @@ import { sha256Hex } from "./sha256.ts";
 import { workOrderBudgetReached } from "./handlers/budget.ts";
 import { approvalReviewOption, settleApprovalReview } from "./approval-review-response.ts";
 
-export const APPROVAL_REVIEW_POLICY_VERSION = 4;
+export const APPROVAL_REVIEW_POLICY_VERSION = 5;
 
 function stable(value: unknown): string {
   if (value === null || typeof value !== "object") return JSON.stringify(value) ?? "null";
   if (Array.isArray(value)) return `[${value.map(stable).join(",")}]`;
   const object = value as Record<string, unknown>;
   return `{${Object.keys(object).sort().map((k) => `${JSON.stringify(k)}:${stable(object[k])}`).join(",")}}`;
+}
+
+function completeBuiltinMutation(raw: Record<string, unknown>): boolean {
+  const args = raw.arguments;
+  if (!args || typeof args !== "object" || Array.isArray(args)
+    || typeof raw.argumentFingerprint !== "string" || !/^[a-f0-9]{64}$/.test(raw.argumentFingerprint)) return false;
+  const input = args as Record<string, unknown>;
+  if (raw.tool === "patch") return typeof input.patch === "string" && input.patch.trim().length > 0;
+  if (typeof input.path !== "string" || !input.path.trim()) return false;
+  if (raw.tool === "write") return typeof input.content === "string";
+  const validEdit = (value: unknown): boolean => {
+    if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+    const edit = value as Record<string, unknown>;
+    return typeof edit.oldText === "string" && edit.oldText.length > 0 && typeof edit.newText === "string";
+  };
+  if (Object.hasOwn(input, "edits")) return !Object.hasOwn(input, "oldText") && !Object.hasOwn(input, "newText")
+    && Array.isArray(input.edits) && input.edits.length > 0 && input.edits.length <= 100 && input.edits.every(validEdit);
+  return validEdit(input);
 }
 
 export function approvalReviewPolicyHash(settings: Settings): string {
@@ -91,12 +109,8 @@ export function approvalReviewProblem(view: StateView, r: Request, now: string):
   if (!approvalReviewOption(r, "allow_once") || !approvalReviewOption(r, "deny")) return "此原生协议没有已核对的单次批准和拒绝选项";
   const raw = r.nativeParams as Record<string, unknown> | null;
   if (!spawn && (!raw || typeof raw !== "object" || Array.isArray(raw))) return "缺少结构化工具参数";
-  if (!spawn && r.nativeMethod === "builtin/tool_approval" && (raw!.tool === "write" || raw!.tool === "edit")) {
-    const args = raw!.arguments as Record<string, unknown> | null;
-    if (!args || typeof args !== "object" || Array.isArray(args)
-      || typeof args.path !== "string" || !args.path.trim()
-      || typeof raw!.argumentFingerprint !== "string" || !/^[a-f0-9]{64}$/.test(raw!.argumentFingerprint)
-      || (raw!.tool === "write" ? typeof args.content !== "string" : typeof args.oldText !== "string" || !args.oldText || typeof args.newText !== "string")) {
+  if (!spawn && r.nativeMethod === "builtin/tool_approval" && (raw!.tool === "write" || raw!.tool === "edit" || raw!.tool === "patch")) {
+    if (!completeBuiltinMutation(raw!)) {
       return "缺少与执行批准绑定的完整写入或编辑参数，拒绝本次请求";
     }
   }

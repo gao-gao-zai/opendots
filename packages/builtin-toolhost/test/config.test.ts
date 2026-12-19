@@ -28,6 +28,11 @@ describe("工具宿主初始化", () => {
     await expect(parseToolHostConfig(input)).rejects.toMatchObject({ code: "invalid_params" });
     await expect(access(input.config.outputDir)).rejects.toMatchObject({ code: "ENOENT" });
   });
+  it("接受 MXC 固定的 SystemDrive 和私有 AppData 环境", async () => {
+    const input = await fixture();
+    input.config.env = { SYSTEMROOT: "C:\\Windows", SYSTEMDRIVE: "C:", LOCALAPPDATA: input.config.tmpDir, APPDATA: input.config.tmpDir };
+    expect((await parseToolHostConfig(input)).env).toEqual(input.config.env);
+  });
   it("拒绝不同大小写的重复环境键", async () => {
     const input = await fixture(); input.config.env = { PATH: "/bin", Path: "/other" };
     await expect(parseToolHostConfig(input)).rejects.toMatchObject({ code: "invalid_params" });
@@ -56,7 +61,8 @@ describe("逐请求审批", () => {
     expect(requiresApproval({ preset: "full_access", sandboxed: false }, "run")).toBe(false);
   });
   it("有沙箱时 ask 的写工具和命令仍逐条批准", () => {
-    for (const name of ["write", "edit", "run"] as const) expect(requiresApproval({ preset: "ask", sandboxed: true }, name)).toBe(true);
+    for (const name of ["write", "edit", "patch", "run"] as const) expect(requiresApproval({ preset: "ask", sandboxed: true }, name)).toBe(true);
+    expect(requiresApproval({ preset: "ask", sandboxed: true }, "find")).toBe(false);
     expect(requiresApproval({ preset: "workspace_write", sandboxed: true }, "run")).toBe(false);
     expect(requiresApproval({ preset: "ask", sandboxed: false }, "read")).toBe(false);
   });

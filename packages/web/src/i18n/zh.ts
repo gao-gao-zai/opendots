@@ -849,9 +849,13 @@ export const rtText = {
   system: "系统",
   // 内置轻量助手（D-356～D-363）
   builtinRoleNotice: "轻量助手随 OpenDots 自带，仅用于配环境与轻量文件/脚本任务，不建议替代 Codex 或 Claude 从事正式开发。",
-  builtinSandboxReady: (mode: string) => `系统沙箱已启用（${mode}）：离线只读、每步审批与工作区可写免派活批准，文件写入与断网由沙箱强制限制。`,
+  builtinSandboxReady: (mode: string) => mode === "windows_mxc"
+    ? "Windows MXC 沙箱已启用：离线私有工作副本，平台敏感路径受保护；Windows 原生权限仍可能允许额外宿主文件读写和注册表读取。暂不支持联网、完全访问及删除回写。"
+    : `系统沙箱已启用（${mode}）：离线只读、每步审批与工作区可写免派活批准，文件写入与断网由沙箱强制限制。`,
   builtinSandboxMissing: (reason: string | null) =>
     `当前无系统沙箱（${reason || "Windows / macOS 或未检测到可用 bwrap"}）：派活需你批准，非完全访问档位的命令每条进收件箱确认，且不提供“本会话都允许”。`,
+  builtinWindowsSandboxMissing: (reason: string | null) =>
+    `Windows 内置沙箱不可用（${reason || "隔离能力尚未通过检测"}）：内置 Agent 已停止启动，不会降级为无沙箱执行。修复后请重新检测。`,
   builtinSandboxShortReady: (mode: string) => `沙箱：${mode}`,
   builtinSandboxShortNone: "无系统沙箱",
   builtinProvider: "供应商",

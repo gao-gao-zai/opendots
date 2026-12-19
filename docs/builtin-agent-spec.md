@@ -1,5 +1,7 @@
 # OpenDots 内置轻量 Agent 规格
 
+> Windows 沙箱方案已由 [Windows 内置 Agent 沙箱](./windows-builtin-sandbox.md) 取代。本文中 Windows 无系统沙箱、逐条批准后无沙箱执行的描述属于旧方案；Windows 的当前支持范围与限制以新文档为准。Linux、macOS 和外置 Agent 的行为不由该 Windows 增量变更。
+
 v0.2，2026-12-02。在 main `1d30faf`（M7 代码已完成、真服务器验收进行中）之上，只写增量。只写文档，不含实现代码，没有调真模型。
 
 **状态：** 2026-12-02 你对第 13 节的 12 个问题全部按推荐定了，第 12 节的决定（D-356～D-363）已写进 decisions.md 第四十节，以那里的写法为准。2026-12-06 在 `codex/builtin-toolhost` 开发工具执行基础；范围、验证和后续接入见 [实现记录](./builtin-agent-implementation.md)。尚未成为可派发的运行时。
@@ -92,8 +94,10 @@ v0.2，2026-12-02。在 main `1d30faf`（M7 代码已完成、真服务器验收
 | --- | --- | --- | --- | --- | --- |
 | `read` | 读文本文件，按行分页，单次上限 64 KB，二进制拒绝 | 有 | 有 | 有 | 有 |
 | `list` | 列目录，带深度和条数上限 | 有 | 有 | 有 | 有 |
-| `grep` | 在目录里按正则找，JS 实现，不依赖 ripgrep；文件数、命中数、单行长度都有上限 | 有 | 有 | 有 | 有 |
-| `edit` | 精确替换：旧文本必须唯一命中 | 无 | 每次批准 | 有 | 有 |
+| `find` | 按相对 glob 查找文件；过滤隐藏项、include/exclude 和 .gitignore，跳过链接 | 有 | 有 | 有 | 有 |
+| `grep` | 正则或 literal 搜索，支持过滤及最多 5 行上下文；保留 worker、扫描和输出上限 | 有 | 有 | 有 | 有 |
+| `edit` | 精确或批量替换：旧文本在原文件中唯一命中、不重叠；保留 BOM/换行并返回 diff | 无 | 每次批准 | 有 | 有 |
+| `patch` | 多文件 Add/Update/Delete/Move，整体预检、逐文件原子写；Windows 私有副本仅 Add/Update | 无 | 每次批准 | 有 | 有 |
 | `write` | 整个写入（新建或覆盖），单文件上限 1 MB | 无 | 每次批准 | 有 | 有 |
 | `run` | 跑一条命令（第 6.2 节） | 见第 5.3 节 | 每次批准 | 见第 5.3 节 | 见第 5.3 节 |
 | `opendots_status` | 读平台状态（第 7.2 节） | 有 | 有 | 有 | 有 |
@@ -102,7 +106,10 @@ v0.2，2026-12-02。在 main `1d30faf`（M7 代码已完成、真服务器验收
 
 - `edit` 的写法参考 pi-coding-agent 的 edit 工具，但自己写；如果照抄了它的匹配代码，照 D-237 的办法在文件头写 `GPL-3.0-or-later AND MIT` 和出处，`THIRD_PARTY_NOTICES.md` 补一条。
 - 路径一律先解析成真实路径（跟到软链接的终点）再查清单。写入用"写临时文件再改名"，改名前再查一次目标的真实路径。
-- 不做 `glob`、`find` 工具，`list` 加 `grep` 够用；不做网页工具。
+- 2026-12-12 工具升级增加 `find`、多文件 `patch` 和搜索过滤；不增加网页工具。文件修改先经私有 `tool.check` 做只读硬性策略预检，再发起原有审批；执行时重新核查，批准不能解除禁读、禁写和只读档位。
+- `edit` 支持旧的 `oldText/newText` 或 `edits: [{oldText,newText}]`（1～100 项），两种参数不能混用；不做模糊替换。`write/edit/patch` 返回有界 diff（最多 32 KiB），不把完整新文件额外回传给模型。
+- `patch` 使用 `*** Begin Patch` / `*** End Patch` 格式，相对路径用 `/`；最多 32 个文件、单文件 1 MiB、总处理量 4 MiB。新增父目录逐层检查后创建；多文件不保证整体原子性，运行中失败明确列出已完成文件。Windows Delete/Move 在任何写入前整批拒绝，成功 Add/Update 接入受控回写，失败停止本代并保留副本。
+- `find/grep` 默认 `hidden=false`、`gitignore=true`，支持 `include/exclude` 相对 glob（`*`、`**`、`?`、字符组；不支持花括号和扩展组）。可显式关闭过滤，但不能覆盖禁读范围或跟随符号链接/junction；不执行 Git/rg/fd，不会借搜索联网。`.gitignore` 的文件、字节和规则都有预算。
 
 ## 5. 沙箱
 

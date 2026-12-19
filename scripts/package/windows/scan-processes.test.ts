@@ -6,16 +6,19 @@
 //   - 先查脚本里没有能绕过替身的写法（模块限定名、别名、.NET 直接拿进程、Get-Command 等），有就失败。
 //   - pwsh 用 -NoProfile -NonInteractive -EncodedCommand（和安装程序一样传），关掉遥测和更新检查，不联网；
 //     pwsh 在 Linux 上往 XDG_CACHE_HOME、XDG_DATA_HOME 下写启动缓存，这两个指到临时目录，跑完删掉。HOME、XDG_CONFIG_HOME 不改。
-// 找不到 pwsh 就跳过。wine 里的 powershell.exe 是空壳，跑不了这份脚本（tests/smoke-wine.sh 末尾的说明）。
+// Windows 使用正式安装器调用的 Windows PowerShell 5.1；Linux 找不到 pwsh 就跳过。
+// wine 里的 powershell.exe 是空壳，跑不了这份脚本（tests/smoke-wine.sh 末尾的说明）。
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterAll, describe, expect, it } from "vitest";
 import { psQuote, scanScriptFor } from "./scan-script.ts";
 
-const PWSH = "/opt/tyy-build-tools/toolchains/pwsh-7.5.4/pwsh";
+const PWSH = process.platform === "win32"
+  ? join(process.env.SystemRoot ?? "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
+  : "/opt/tyy-build-tools/toolchains/pwsh-7.5.4/pwsh";
 const PS1 = readFileSync(fileURLToPath(new URL("./scan-processes.ps1", import.meta.url)), "utf8");
 const CODE = PS1.split("\n").filter((l) => l.trim() !== "" && !l.trim().startsWith("#"));
 
@@ -93,7 +96,12 @@ interface Result {
 
 /** 照安装程序的传法（-EncodedCommand，UTF-16LE 的 Base64）让 pwsh 跑一段脚本 */
 function pwsh(script: string) {
-  const r = spawnSync(PWSH, ["-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", Buffer.from(script, "utf16le").toString("base64")], {
+  // 替身和假进程表加上被测脚本会超过 Windows 的命令行长度上限。BOM 文件只存测试生成的代码，
+  // 仍经 EncodedCommand 调用；生产扫描脚本的直接编码另由 opendots-iss.test.ts 核对。
+  const file = join(tmp, "scan-test.ps1");
+  writeFileSync(file, `\uFEFF${script}`, "utf8");
+  const command = `$global:LASTEXITCODE = 0; & ${psQuote(file)}; exit $LASTEXITCODE`;
+  const r = spawnSync(PWSH, ["-NoLogo", "-NoProfile", "-NonInteractive", "-OutputFormat", "Text", "-EncodedCommand", Buffer.from(command, "utf16le").toString("base64")], {
     encoding: "utf8",
     timeout: 60_000,
     env: {
@@ -192,15 +200,17 @@ describe.skipIf(!existsSync(PWSH))("scan-processes.ps1 在 pwsh 里跑（假的�
     const upper: Proc = { id: B + 24, parent: B + 10, exe: `${app.toUpperCase()}\\ODJOB.EXE`, t: 24 };
     // node\ 下面别的 exe：不是我们的程序，但在要写要删的位置上
     const nestedNode: Proc = { id: B + 25, parent: B + 1, exe: p("node\\node_modules\\.bin\\node.exe"), t: 25 };
-    const procs = [explorer, setupTmp, self, tray, odjob, service, bridge, oldBridge, foreignInArea, foreignElsewhere, strayUnins, otherSession, denied, reused, outside, sibling, noPath, upper, nestedNode];
+    const sandbox: Proc = { id: B + 26, parent: B + 12, exe: p("od-sandbox.exe"), t: 26 };
+    const otherSandbox: Proc = { id: B + 27, parent: 777, exe: p("od-sandbox.exe"), session: 1, t: 27 };
+    const procs = [explorer, setupTmp, self, tray, odjob, service, bridge, oldBridge, foreignInArea, foreignElsewhere, strayUnins, otherSession, denied, reused, outside, sibling, noPath, upper, nestedNode, sandbox, otherSandbox];
 
     const r = run(app, procs);
     expect(r.code).toBe(0);
-    expect(r.ours).toEqual([p("OpenDots.exe"), p("odjob.exe")]);
+    expect(r.ours).toEqual([p("OpenDots.exe"), p("odjob.exe"), p("od-sandbox.exe")]);
     expect(r.areas).toEqual([p("node\\"), p("app\\"), p("licenses\\"), p("source\\")]);
     expect(r.cim).toBe(2);
     // 结束的：残留的托盘、odjob、服务（大小写不同的也算）；结束失败的也试过
-    expect(r.stops).toEqual([tray, odjob, service, denied, upper].map((x) => x.id as number).sort((a, b) => a - b));
+    expect(r.stops).toEqual([tray, odjob, service, denied, upper, sandbox].map((x) => x.id as number).sort((a, b) => a - b));
     inOrder(r.scan);
     expect(sorted(r.scan)).toEqual(
       sorted([
@@ -208,9 +218,11 @@ describe.skipIf(!existsSync(PWSH))("scan-processes.ps1 在 pwsh 里跑（假的�
         row("K", odjob),
         row("K", service),
         row("K", upper),
+        row("K", sandbox),
         row("F", denied, "Access is denied"),
         row("N", reused),
         row("O", otherSession),
+        row("O", otherSandbox),
         row("U", foreignInArea),
         row("U", foreignElsewhere),
         row("U", strayUnins),
@@ -223,6 +235,7 @@ describe.skipIf(!existsSync(PWSH))("scan-processes.ps1 在 pwsh 里跑（假的�
         row("S", strayUnins, "b"),
         row("S", nestedNode, "b"),
         row("S", otherSession, "bo"),
+        row("S", otherSandbox, "bo"),
         row("S", denied, "b"),
         row("S", reused, "b"),
         "OD-SCAN-OK",
@@ -241,7 +254,7 @@ describe.skipIf(!existsSync(PWSH))("scan-processes.ps1 在 pwsh 里跑（假的�
 
     const r = run(`${app}\\`, [explorer, tray, unins, second, self, bridge]);
     expect(r.code).toBe(0);
-    expect(r.ours).toEqual([p("OpenDots.exe"), p("odjob.exe")]);
+    expect(r.ours).toEqual([p("OpenDots.exe"), p("odjob.exe"), p("od-sandbox.exe")]);
     expect(r.areas).toEqual([p("node\\"), p("app\\"), p("licenses\\"), p("source\\")]);
     expect(r.stops).toEqual([B + 30]);
     inOrder(r.scan);

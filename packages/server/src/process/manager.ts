@@ -8,6 +8,7 @@ import type {
   CommandBody,
   CommandOutcome,
   ManagedChild,
+  ManagedExit,
   ManagedProcess,
   ProcessOwnerKind,
   SpawnSpec,
@@ -70,7 +71,7 @@ interface Entry {
   started: boolean;
   rootExited: boolean;
   terminateReason: TerminateReason | null;
-  /** 这一条彻底处理完（启动失败，或者确认结束并提交了 process.exited）。 */
+  /** 生命周期完成；可信退出屏障失败时拒绝，记录继续保留。 */
   settled: Promise<void>;
 }
 
@@ -82,8 +83,9 @@ function errText(e: unknown): string {
 
 function deferred<T>() {
   let resolve!: (v: T) => void;
-  const promise = new Promise<T>((r) => (resolve = r));
-  return { promise, resolve };
+  let reject!: (error: unknown) => void;
+  const promise = new Promise<T>((r, j) => { resolve = r; reject = j; });
+  return { promise, resolve, reject };
 }
 
 function selectBackend(deps: ProcessManagerDeps, logger: Logger): Backend {
@@ -158,11 +160,13 @@ export function createProcessManager(deps: ProcessManagerDeps): PlatformProcessM
     // 里程碑 7（m7-spec 3.2、12.4）：远端进程在这里就交给 RemoteProcessManager，
     // 绝不走下面本机的 resolveArgv、windowsJoin、selectBackend（它们用本机的 fs、PATH 和平台）。
     if (spec.machine.kind === "remote") {
+      if (spec.beforeExit !== undefined) throw new Error("远端进程不支持本机 beforeExit 生命周期屏障");
       const r = remote();
       if (r === null) throw new Error(`还没接上服务器的进程管理，起不了服务器上的进程（机器 ${spec.machine.machineId}）`);
       return r.spawn(spec);
     }
     if (spec.machine.kind !== "local") throw new Error("SpawnSpec.machine 不认识");
+    if (spec.beforeExit !== undefined && typeof spec.beforeExit !== "function") throw new Error("beforeExit 必须是可信生命周期回调");
     return spawnLocal(spec);
   };
 
@@ -171,6 +175,10 @@ export function createProcessManager(deps: ProcessManagerDeps): PlatformProcessM
     const argv = resolveArgv(spec.command, spec.args, spec.env, spec.cwd);
     const commandLine = win ? windowsJoin(argv) : posixJoin(argv);
     const settled = deferred<void>();
+    // The caller may observe only child.exited or only terminate(). Both waiters
+    // must preserve the error without producing an unhandled rejection.
+    void settled.promise.catch(() => {});
+    const beforeExit = spec.beforeExit;
     const entry: Entry = {
       processId,
       ownerKind: spec.owner.kind,
@@ -252,25 +260,38 @@ export function createProcessManager(deps: ProcessManagerDeps): PlatformProcessM
     }
     entry.started = true;
 
-    const exited = deferred<{ code: number | null; signal: string | null }>();
+    const exited = deferred<ManagedExit>();
+    void exited.promise.catch(() => {});
     void (async () => {
-      const st = await exitP;
-      entry.rootExited = true;
-      await ensureGoneAfterExit(handle, { processId });
-      await waitStreamsClosed(launched, closed);
-      await handle.release().catch((e) => logger.warn("收尾失败", { processId, error: errText(e) }));
       try {
-        const r = await submit(cmdIds.processExited(processId), {
-          type: "process.exited",
-          payload: { processId, exitCode: st.code, signal: st.signal, terminateReason: entry.terminateReason },
-        });
-        if (r.status !== "accepted") logger.warn("process.exited 被拒绝", { processId, message: r.message });
+        const st = await exitP;
+        entry.rootExited = true;
+        await ensureGoneAfterExit(handle, { processId });
+        await waitStreamsClosed(launched, closed);
+        // Keep the running record (and therefore the core write lease) until
+        // trusted work such as private-workspace writeback has also completed.
+        await beforeExit?.(st);
+        await handle.release().catch((e) => logger.warn("收尾失败", { processId, error: errText(e) }));
+        try {
+          const r = await submit(cmdIds.processExited(processId), {
+            type: "process.exited",
+            payload: { processId, exitCode: st.code, signal: st.signal, terminateReason: entry.terminateReason },
+          });
+          if (r.status !== "accepted") logger.warn("process.exited 被拒绝", { processId, message: r.message });
+        } catch (e) {
+          logger.error("提交 process.exited 失败", { processId, error: errText(e) });
+        }
+        entries.delete(processId);
+        exited.resolve(st);
+        settled.resolve();
       } catch (e) {
-        logger.error("提交 process.exited 失败", { processId, error: errText(e) });
+        // Never publish a successful lifecycle completion after a trusted
+        // barrier failure. Retain the entry so cleanupLeftovers cannot silently
+        // clear the running record; later terminate calls observe this error.
+        logger.error("受管进程可信收尾失败，保留运行记录与占用", { processId, error: errText(e) });
+        exited.reject(e);
+        settled.reject(e);
       }
-      entries.delete(processId);
-      exited.resolve(st);
-      settled.resolve();
     })();
 
     let stdinClosed = false;

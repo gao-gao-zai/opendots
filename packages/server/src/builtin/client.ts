@@ -88,7 +88,7 @@ export class ToolHostClient {
       this.#onStdoutChunk(chunk);
     });
     void this.#transport.exited.then(
-      (exit) => this.#onTransportExit(exit),
+      (exit) => this.confirmTransportExit(exit),
       (err) => {
         const rpcErr = new ToolHostRpcError(-32000, "transport_error", `工具宿主进程退出等待异常：${err instanceof Error ? err.message : String(err)}`);
         this.#failAll(rpcErr, "broken");
@@ -110,6 +110,12 @@ export class ToolHostClient {
 
   get exited(): Promise<ManagedExit> {
     return this.#transport.exited;
+  }
+
+  /** Trusted pre-publish notification; closes RPC before lifecycle cleanup waits for active calls. */
+  confirmTransportExit(exit: ManagedExit): void {
+    if (this.#exited !== null) return;
+    this.#onTransportExit(exit);
   }
 
   /** 发送 initialize 并核对协议版本 1。未初始化完成前不允许发送 tool.call。 */
@@ -152,6 +158,21 @@ export class ToolHostClient {
     args: Record<string, unknown>,
     opts: { approved?: boolean; timeoutMs?: number; signal?: AbortSignal } = {},
   ): Promise<T> {
+    return this.#invokeTool<T>("tool.call", name, args, opts);
+  }
+
+  /** Non-mutating policy preflight; never carries or grants approval. */
+  async checkTool(name: ToolName, args: Record<string, unknown>, opts: { timeoutMs?: number; signal?: AbortSignal } = {}): Promise<void> {
+    const result = await this.#invokeTool<{ allowed?: boolean }>("tool.check", name, args, opts);
+    if (!result || result.allowed !== true) throw new ToolHostRpcError(-32000, "invalid_preflight", "文件工具预检未明确通过");
+  }
+
+  async #invokeTool<T>(
+    method: "tool.call" | "tool.check",
+    name: ToolName,
+    args: Record<string, unknown>,
+    opts: { approved?: boolean; timeoutMs?: number; signal?: AbortSignal },
+  ): Promise<T> {
     if (this.#state === "cleanup_failed") {
       throw this.#fatalError ?? new ToolHostRpcError(-32000, "cleanup_failed", "工具宿主清理失败，已拒绝后续调用");
     }
@@ -169,7 +190,7 @@ export class ToolHostClient {
     const params: Record<string, unknown> = {
       name,
       arguments: sanitizedArgs,
-      ...(opts.approved === true ? { approved: true } : {}),
+      ...(method === "tool.call" && opts.approved === true ? { approved: true } : {}),
     };
 
     const reqId = this.#nextId;
@@ -181,7 +202,7 @@ export class ToolHostClient {
     opts.signal?.addEventListener("abort", onAbort, { once: true });
 
     try {
-      return (await this.#request("tool.call", params, opts.timeoutMs)) as T;
+      return (await this.#request(method, params, opts.timeoutMs)) as T;
     } finally {
       opts.signal?.removeEventListener("abort", onAbort);
       if (this.#activeToolRequestId === reqId) this.#activeToolRequestId = null;

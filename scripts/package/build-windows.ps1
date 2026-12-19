@@ -2,10 +2,11 @@
 # 文件带 UTF-8 BOM：Windows PowerShell 5.1 读没有 BOM 的脚本时按系统代码页解，中文会乱、引号会错位。
 # OpenDots 在 Windows 上出包的退路（m6-spec 3.3）：Linux 构建机（mono、wine 加 Inno）用不了的时候，
 # 或者以后上 GitHub Actions（windows-latest）时用。和 Linux 上的 scripts/package/build.ts 只差两处：
-#   - 两个 exe 用 .NET Framework 自带的编译器 csc.exe 编（只认 C# 5，3.2 第 5 步），不用 mono：
+#   - 三个 exe 用 .NET Framework 自带的编译器 csc.exe 编（只认 C# 5，3.2 第 5 步），不用 mono：
 #       odjob.exe     csc /target:exe，参数 $odjobCscFlags 和服务在 Windows 上现编 odjob 的一样（S/process/windows.ts 的 ODJOB_CSC_FLAGS，
 #                     单测对照），源码是 emit-csharp.ts 写出的 odjob.cs（ODJOB_SOURCE 原样）。原来用 Add-Type，路径里有 [ 或 ]
 #                     时 -OutputAssembly 直接报错（审查 add-type-path-wildcard）。
+#       od-sandbox.exe 内置 Agent 的沙箱启动器，和开发版 provider 使用相同源码、参数及 Framework 引用。
 #       OpenDots.exe  照 native/windows/tray/build.sh 的三步，直接调 csc.exe（为什么不用 Add-Type 见下面"托盘"一节）：
 #                     1 编 tools/ResGen.cs 并跑它，写出 OpenDots.res（图标、版本信息、清单）和 OpenDots.ico；
 #                     2 /target:winexe /win32res:OpenDots.res 编 src\*.cs 加 BuildInfo.cs；
@@ -13,7 +14,7 @@
 #                     BuildInfo.cs 由 emit-csharp.ts 写，和 build.sh 生成的逐字节一样（版本号、4 段数字版本、commit 前 12 位）。
 #   - Inno 直接跑本机装的 ISCC.exe，不经 wine。
 # 其余（Node 下载校验、tsdown、产物扫描、网页、组装、许可证、源码包、自检、zip、安装程序、SHA256SUMS.txt）都交给 build.ts
-# （带 --prebuilt-exe、--iscc、--skip-install）；build.ts 照样查两个 exe 的 PE 子系统（托盘 2、odjob 3）。
+# （带 --prebuilt-exe、--iscc、--skip-install）；build.ts 照样查三个 exe 的 PE 子系统（托盘 2、odjob 和沙箱 3）。
 #
 # 这台 Linux 开发机上测不了这个脚本，只有 scripts/package/lib/tray-build.test.ts 对照 build.sh 查列表和参数；
 # 第一次在 Windows 上跑时对照 build.sh 和 build.ts 的输出看一遍。
@@ -43,7 +44,7 @@ $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 3
 
 if ($PSVersionTable.PSVersion.Major -ne 5) {
-  throw "要用 Windows PowerShell 5.1 跑（现在是 $($PSVersionTable.PSVersion)）：两个 exe 要用 .NET Framework 自带的 C# 5 编译器编"
+  throw "要用 Windows PowerShell 5.1 跑（现在是 $($PSVersionTable.PSVersion)）：三个 exe 要用 .NET Framework 自带的 C# 5 编译器编"
 }
 # -LiteralPath：-Path 会把 [ ] 当通配符，仓库路径里有它们就找不到（审查 add-type-path-wildcard）
 $repo = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
@@ -60,8 +61,8 @@ $installArgs = @('install', '--frozen-lockfile')
 if ($Offline) { $installArgs += '--offline' }
 Invoke-Checked 'pnpm' $installArgs
 
-# ---- 5 两个 exe ----
-Write-Host '== 5 两个 exe'
+# ---- 5 三个 exe ----
+Write-Host '== 5 三个 exe'
 $csDir = Join-Path $repo 'release\.stage\csharp-win'
 $exeDir = Join-Path $repo 'release\.stage\exe-win'
 foreach ($d in @($csDir, $exeDir)) {
@@ -70,11 +71,11 @@ foreach ($d in @($csDir, $exeDir)) {
 }
 $objDir = Join-Path $csDir 'obj'
 New-Item -ItemType Directory -Path $objDir | Out-Null
-# 写出 odjob.cs、BuildInfo.cs、buildinfo.json（版本号来自 S/version.ts，commit 是 HEAD 的前 12 位）
+# 写出 odjob.cs、od-sandbox.cs、BuildInfo.cs、buildinfo.json（版本号来自 S/version.ts，commit 是 HEAD 的前 12 位）
 Invoke-Checked 'node' @('scripts/package/emit-csharp.ts', $csDir)
 $buildInfo = Get-Content -LiteralPath (Join-Path $csDir 'buildinfo.json') -Raw -Encoding UTF8 | ConvertFrom-Json
 
-# 两个 exe 都用 .NET Framework 4 自带的 csc.exe 编
+# 三个 exe 都用 .NET Framework 4 自带的 csc.exe 编
 $csc = @(
   (Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'),
   (Join-Path $env:WINDIR 'Microsoft.NET\Framework\v4.0.30319\csc.exe')
@@ -85,6 +86,11 @@ if ($null -eq $csc) { throw '找不到 .NET Framework 4 自带的 csc.exe（%WIN
 $odjobCscFlags = @('/nologo', '/noconfig', '/langversion:5', '/target:exe', '/platform:anycpu', '/optimize+', '/codepage:65001', '/utf8output')
 Invoke-Checked $csc ($odjobCscFlags + @("/out:$(Join-Path $exeDir 'odjob.exe')", (Join-Path $csDir 'odjob.cs')))
 Write-Host '  odjob.exe 编好'
+
+# 内置 Agent 沙箱启动器：和开发版 provider 使用同一份 C# 源码及编译参数。
+$sandboxCscFlags = @('/nologo', '/noconfig', '/langversion:5', '/target:exe', '/platform:anycpu', '/optimize+', '/codepage:65001', '/utf8output', '/r:System.dll', '/r:System.Core.dll', '/r:System.Web.Extensions.dll')
+Invoke-Checked $csc ($sandboxCscFlags + @("/out:$(Join-Path $exeDir 'od-sandbox.exe')", (Join-Path $csDir 'od-sandbox.cs')))
+Write-Host '  od-sandbox.exe 编好'
 
 # ---- 托盘 OpenDots.exe：照 native/windows/tray/build.sh 的三步 ----
 # 直接调 csc.exe，不用 Add-Type（CodeDom 的 CompilerParameters）：
@@ -160,9 +166,10 @@ function Assert-FrameworkRefs([string]$exe, [string[]]$allowed) {
   Write-Host "  $(Split-Path -Leaf $exe) 的引用：$($names -join '；')"
 }
 Assert-FrameworkRefs (Join-Path $exeDir 'odjob.exe') $allowedRefs
+Assert-FrameworkRefs (Join-Path $exeDir 'od-sandbox.exe') @('mscorlib', 'System', 'System.Core', 'System.Web.Extensions')
 if (Test-Path -LiteralPath (Join-Path $exeDir 'OpenDots.exe')) { Assert-FrameworkRefs (Join-Path $exeDir 'OpenDots.exe') $allowedRefs }
 
-# ---- 其余交给 build.ts（PE 子系统照样查：托盘 2、odjob 3） ----
+# ---- 其余交给 build.ts（PE 子系统照样查：托盘 2、odjob 和沙箱 3） ----
 $buildArgs = @('scripts/package/build.ts', '--target', 'win-x64', '--skip-install', '--prebuilt-exe', $exeDir)
 if ($Dirty) { $buildArgs += '--dirty' }
 if ($Offline) { $buildArgs += '--offline' }

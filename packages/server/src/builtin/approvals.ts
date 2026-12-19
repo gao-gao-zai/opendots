@@ -30,6 +30,8 @@ export interface ApprovalBindingInput {
   tool: ToolName;
   preset: Preset;
   sandboxed: boolean;
+  /** 系统沙箱策略变更后旧批准不能继续使用。 */
+  policyDigest?: string;
   /** 经平台归一化后的实际调用参数（模型传进来的 arguments，不含外层 approved）。 */
   arguments: Record<string, unknown>;
 }
@@ -52,6 +54,7 @@ interface Entry {
   tool: ToolName;
   preset: Preset;
   sandboxed: boolean;
+  policyDigest?: string;
   fingerprint: string;
   issuedAtMs: number;
   expiresAtMs: number;
@@ -115,6 +118,7 @@ export class ApprovalBinder {
       tool: spec.tool,
       preset: spec.preset,
       sandboxed: spec.sandboxed,
+      policyDigest: spec.policyDigest,
       fingerprint,
       issuedAtMs: now,
       expiresAtMs: now + ttl,
@@ -174,6 +178,7 @@ export class ApprovalBinder {
       entry.tool !== check.tool ||
       entry.preset !== check.preset ||
       entry.sandboxed !== check.sandboxed ||
+      entry.policyDigest !== check.policyDigest ||
       entry.fingerprint !== actualFp
     ) {
       throw new ApprovalError("mismatch", "工具调用目标、档位、沙箱状态或参数与已批准内容不一致，必须重新批准");

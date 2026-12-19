@@ -178,3 +178,9 @@ SDK 兼容验证实际执行 **9 项通过、0 失败，退出码 0**：三个�
 24 个关键源码、测试和项目依赖元数据的本地/远端 SHA-256 全部一致；相较上一节冻结的 21 个文件，仅真实 SDK 测试发生上述版本泛化改动，其余 20 个未变。测试结束后两个 SDK 安装目录下均无遗留 CLI 进程。本轮仅调整测试夹具、临时验证脚本和验证记录，没有重跑上一节的整仓根配置及网页回归，其历史结果不冒充本轮新结果。
 
 回传日志、安装锁文件、公开包完整性清单、实际版本、退出码及哈希回执保存在 `tmp/new-sdk-validation/results/`；回传归档 `collected-20261210-233747.zip` 的 SHA-256 为 `86cbaa20c2685c268ebcfd90cfd0b851cdc686d804e6dfdf392d56eb03f69b12`。本轮没有调用真实模型；实测的是这两个具体组合的控制协议与权限边界，不据此推断范围内所有版本、真实分类器允许决定、审核质量或账单。
+
+### 真实 SDK 测试的许可证进程边界（2026-12-12）
+
+真实 SDK auto 的外层宿主入口现为 `packages/testkit/test/real-sdk-auto.test.ts`，`pnpm vitest run real-sdk-auto.test.ts --maxWorkers=1` 仍会选中该入口。设定 `OPENDOTS_CLAUDE_SDK_DIR` 后，外层在新建的无凭据 HOME 中启动独立 Vitest 子进程，执行 `packages/claude-runner/test/real-sdk-auto-inner.test.ts`。覆盖版本时仍须同时给出 `OPENDOTS_CLAUDE_EXPECTED_SDK_VERSION` 与 `OPENDOTS_CLAUDE_EXPECTED_CLI_VERSION`；未设置 SDK 目录时保留显式跳过行为，设置了但找不到 SDK 时直接失败。
+
+外层宿主与进程树容器位于 GPL 的 testkit；进程内加载 SDK 的内层测试及共享的纯工具函数位于 MIT 的 claude-runner，不能 import GPL 平台代码。Windows 仍通过原有 odjob 在恢复根进程前绑定 Job，watchdog 及 finally 清理规则不变，外层仍要求内层实际完成 16 项测试。只运行内层文件而未经过隔离宿主不会执行 SDK 用例；需要兼容验证时应使用上述外层入口。本次移动保持用例和断言，不把普通回归中的 SDK 跳过记作实际兼容验证。

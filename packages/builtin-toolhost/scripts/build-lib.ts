@@ -19,7 +19,9 @@ export function toolHostForeignFindings(manifest: BundleManifest, code: string, 
   const serverFiles = new Set(["api", "backend", "pgroup", "proctable", "quote", "windows", "odjob-source"].map((name) => `${repoRoot}/packages/server/src/process/${name}.ts`));
   const findings: Finding[] = [];
   for (const source of manifest.sources) {
-    if (source !== null && !source.startsWith(`${repoRoot}/packages/builtin-toolhost/src/`) && !serverFiles.has(source)) {
+    // The sole bundled third-party runtime dependency is the fixed gitignore parser.
+    const ignoreSource = source !== null && source.startsWith(`${repoRoot}/node_modules/`) && /^\/(?:\.pnpm\/ignore@5\.3\.2\/node_modules\/)?ignore\/(?:index|legacy)\.js$/.test(source.slice(`${repoRoot}/node_modules`.length));
+    if (source !== null && !source.startsWith(`${repoRoot}/packages/builtin-toolhost/src/`) && !serverFiles.has(source) && !ignoreSource) {
       findings.push({ rule: "sdk-module", artifact: manifest.artifact, line: null, text: `不允许的工具宿主来源：${source}`, sources: [source] });
     }
   }

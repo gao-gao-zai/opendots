@@ -680,6 +680,11 @@ describe("页面", () => {
     expect(builtinConfigOf(builtinNoModel)).toEqual({ model: null, maxModelRequests: 60, maxDurationMin: 30 });
     expect(builtinSandboxNotice(builtinNoModel)).toMatchObject({ available: false });
     expect(builtinSandboxNotice(builtinReady)).toMatchObject({ available: true });
+    const windowsReady = runtime({ ...builtinReady, status: status({ sandbox: { mode: "windows_mxc", available: true, reason: null } }) });
+    expect(builtinSandboxNotice(windowsReady)).toMatchObject({ available: true, text: expect.stringContaining("离线私有工作副本") });
+    const windowsUnavailable = runtime({ ...builtinReady, status: status({ sandbox: { mode: "windows_mxc", available: false, reason: "fixture 缺少能力" } }) });
+    expect(builtinSandboxNotice(windowsUnavailable)).toMatchObject({ available: false, text: expect.stringContaining("fixture 缺少能力") });
+    expect(builtinSandboxNotice(windowsUnavailable).text).toContain("不会降级为无沙箱执行");
     expect(builtinPositiveIntProblem("0", 1, 500, "请求上限")).not.toBeNull();
     expect(builtinPositiveIntProblem("abc", 1, 500, "请求上限")).not.toBeNull();
     expect(builtinPositiveIntProblem("60", 1, 500, "请求上限")).toBeNull();

@@ -1,5 +1,7 @@
 # 内置轻量助手实现记录
 
+> 2026-12-12 工具升级：批量编辑、diff、多文件 patch、find/过滤及审批预检已补代码与测试；windows-build-host 离线，运行验证未启动。当前状态与后续验证步骤见 [工具升级记录](./builtin-tools-upgrade.md)。
+
 > 2026-12-06 续开发更新：后续平台接入已实现，最新代码范围、测试和验收边界见 [续开发与离线验收](./builtin-agent-validation.md)。下文是工具宿主基础批次的历史记录。
 
 2026-12-06。依据 `builtin-agent-spec.md` 和已确认的 D-356～D-363。当前分支 `codex/builtin-toolhost`，基于 main `f2bae9a`，只摘取已确认的两笔设计提交；原设计工作区未提交的待议内容不并入本批。工具宿主代码提交为 `bf00105`。接手后续开发请读 [剩余工作交接](./builtin-agent-handoff.md)。

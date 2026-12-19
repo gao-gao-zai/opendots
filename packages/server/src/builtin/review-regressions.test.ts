@@ -25,6 +25,7 @@ async function harness(opts: { brokenState?: boolean; failSpend?: boolean } = {}
     sandboxStatus: { mode: "none", available: false, reason: "test" },
     treeGone: new Promise(() => {}),
     needsApproval: () => false,
+    async checkTool() {},
     async callTool() {
       calls++;
       const saved = JSON.parse(await readFile(path.join(stateDir, "transcript.json"), "utf8"));

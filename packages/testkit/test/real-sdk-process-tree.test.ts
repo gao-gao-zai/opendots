@@ -4,8 +4,9 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { createOdjobProvider } from "../../../server/src/process/windows.ts";
-import { bounded, spawnTestTree } from "./process-tree.ts";
+import { createOdjobProvider } from "../../server/src/process/windows.ts";
+import { bounded } from "../../claude-runner/test/real-sdk/isolated-test.ts";
+import { spawnTestTree } from "../src/real-sdk-process-tree.ts";
 
 async function until(check: () => boolean): Promise<void> {
   const deadline = Date.now() + 10_000;
