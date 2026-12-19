@@ -56,7 +56,12 @@ export function parseSearchMounts(text: string): Mount[] {
     const right = line.slice(separator + 3).split(" ");
     const id = Number(left[0]);
     if (left.length < 6 || right.length < 3 || !Number.isSafeInteger(id) || id < 1 || !/^\d+:\d+$/.test(left[2]!)) throw new Error(UNSAFE);
-    result.push({ id, device: left[2]!, root: mountPath(left[3]!), point: mountPath(left[4]!), type: right[0]! });
+    const type = right[0]!;
+    const rawRoot = left[3]!;
+    // nsfs reports namespace roots such as mnt:[1234]. Keep these mounts in the
+    // table for boundary checks; verifiedSearchMount still refuses the filesystem.
+    const root = type === "nsfs" && /^[a-z_]+:\[\d+\]$/.test(rawRoot) ? rawRoot : mountPath(rawRoot);
+    result.push({ id, device: left[2]!, root, point: mountPath(left[4]!), type });
   }
   if (!result.some((entry) => entry.point === "/")) throw new Error(UNSAFE);
   return result;

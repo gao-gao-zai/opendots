@@ -20,6 +20,15 @@ describe("Linux 挂载信息校验（仅字符串，不访问目标）", () => {
     expect(() => verifiedSearchMount(parseSearchMounts(`${root}\n11 10 8:1 /secret /workspace rw - ext4 /dev/sda1 rw`), "/workspace")).toThrow();
     expect(() => verifiedSearchMount(parseSearchMounts(`${root}\n11 10 8:2 / /workspace rw - ext4 /dev/sdb1 rw\n12 10 8:3 / /workspace rw - ext4 /dev/sdc1 rw`), "/workspace")).toThrow();
   });
+  it("保留 nsfs 特殊根记录并拒绝搜索该挂载，其他挂载仍可验证", () => {
+    const root = "10 1 8:1 / / rw - ext4 /dev/sda1 rw";
+    const namespace = "11 10 0:4 mnt:[1234] /run/snapd/ns/test.mnt rw - nsfs nsfs rw";
+    const mounts = parseSearchMounts(`${root}\n${namespace}`);
+    expect(verifiedSearchMount(mounts, "/workspace").id).toBe(10);
+    expect(() => verifiedSearchMount(mounts, "/run/snapd/ns/test.mnt")).toThrow();
+    expect(() => parseSearchMounts(`${root}\n${namespace.replace(" - nsfs ", " - ext4 ")}`)).toThrow();
+    expect(() => parseSearchMounts(`${root}\n${namespace.replace("/run/snapd/ns/test.mnt", "mnt:[1234]")}`)).toThrow();
+  });
 });
 async function fixture(): Promise<string> {
   const root = await mkdtemp(path.join(os.tmpdir(), "opendots-search-posix-"));
