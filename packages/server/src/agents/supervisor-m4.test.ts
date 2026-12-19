@@ -7,6 +7,7 @@ import { basename, join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   AgentRuntime,
+  ANTIGRAVITY_RUNTIME_ID,
   CLAUDE_RUNTIME_ID,
   DEEPSEEK_HARNESS_RUNTIME_ID,
   codexCapabilities,
@@ -99,6 +100,12 @@ const DSH = runtime({
   launch: { command: "dsh", args: ["--profile", "acp"], env: {}, secretEnv: {}, registryId: null, registryVersion: null, levels: {} },
   modelApi: { upstreamUrl: "https://api.deepseek.com/anthropic", secretName: "deepseek", useProxy: true, extraPaths: ["/v1/files"] },
 });
+const ANTIGRAVITY = runtime({
+  id: ANTIGRAVITY_RUNTIME_ID,
+  kind: "antigravity",
+  antigravity: { auth: "api_key", configDir: null, executable: null, sandbox: true },
+  modelApi: { upstreamUrl: "https://generativelanguage.googleapis.com", secretName: "gemini", useProxy: true },
+});
 
 function setup(rt: AgentRuntime, agentOver: Partial<Agent> = {}, opts: { secrets?: Record<string, string>; openError?: Error } = {}) {
   const sim = new CoreSim(NOW);
@@ -108,8 +115,9 @@ function setup(rt: AgentRuntime, agentOver: Partial<Agent> = {}, opts: { secrets
   const agentId = (sim.run("dot", { type: "agent.spawn", payload: { dotId, workspaceId: prj.workspaceId, title: "t", brief: "做事", preset: "workspace_write" } }).result as { agentId: string }).agentId;
   // 核心的派活改动归 A 块：这里直接把 Agent 改成用这个条目
   sim.state.applyEvent({ type: "runtime.updated", payload: rt });
-  // 状态目录照核心的规则（runtime-records.ts 的 needsStateDir）：ACP、用 API 密钥的 Claude 有，订阅登录的 Claude 没有
-  const stateDir = rt.kind === "acp" || (rt.kind === "claude" && rt.claude?.auth !== "subscription") ? tmpName(agentId) : null;
+  // 状态目录照核心的规则（runtime-records.ts 的 needsStateDir）。
+  const stateDir = rt.kind === "acp" || rt.kind === "builtin" || rt.kind === "antigravity" ||
+    (rt.kind === "claude" && rt.claude?.auth !== "subscription") ? tmpName(agentId) : null;
   sim.state.applyEvent({ type: "agent.updated", payload: { ...sim.get("agents", agentId)!, runtimeId: rt.id, driver: rt.kind, stateDir, ...agentOver } as Agent });
   const submitted: Command[] = [];
   const sink = {
@@ -131,7 +139,7 @@ function setup(rt: AgentRuntime, agentOver: Partial<Agent> = {}, opts: { secrets
   const opened: OpenSessionInput[] = [];
   const sessions: FakeSession[] = [];
   const built: string[] = [];
-  const makeDriver = (kind: "codex" | "claude" | "acp" | "builtin"): AgentDriver => ({
+  const makeDriver = (kind: AgentDriver["kind"]): AgentDriver => ({
     kind,
     capabilities: codexCapabilities(),
     async probe() {
@@ -261,6 +269,33 @@ describe("外部智能体开会话", () => {
     expect(input.modelApi?.baseUrl).toBe(`http://127.0.0.1:4242/p/${DEEPSEEK_HARNESS_RUNTIME_ID}`);
     // ACP 不用会话编号
     expect(input.sessionId).toBeUndefined();
+  });
+
+  it("Antigravity API 密钥只经代理，错误配置和缺少密钥时停止开会话", async () => {
+    const t = setup(ANTIGRAVITY, {}, { secrets: { gemini: "secret-gemini" } });
+    await t.start();
+    const input = t.opened[0]!;
+    expect(input.stateDir).toBe(agentStateDir(t.dataDir, t.agentId));
+    expect(input.modelApi?.baseUrl).toBe(`http://127.0.0.1:4242/p/${ANTIGRAVITY_RUNTIME_ID}`);
+    expect(t.tokens.lookup(input.modelApi!.token)).toMatchObject({ agentId: t.agentId, generation: 1, runtimeId: ANTIGRAVITY_RUNTIME_ID });
+    expect(JSON.stringify(input)).not.toContain("secret-gemini");
+
+    const direct = setup({ ...ANTIGRAVITY, modelApi: { ...ANTIGRAVITY.modelApi!, useProxy: false } });
+    await expect(direct.start()).rejects.toMatchObject({ failureKind: "config_mismatch" });
+    expect(direct.opened).toHaveLength(0);
+    expect(direct.tokens.size).toBe(0);
+
+    const missing = setup(ANTIGRAVITY);
+    await expect(missing.start()).rejects.toMatchObject({ failureKind: "auth" });
+    expect(missing.opened).toHaveLength(0);
+    expect(missing.tokens.size).toBe(0);
+  });
+
+  it("Antigravity OAuth 使用原生登录，不发模型代理令牌", async () => {
+    const t = setup({ ...ANTIGRAVITY, antigravity: { ...ANTIGRAVITY.antigravity!, auth: "oauth" }, modelApi: null });
+    await t.start();
+    expect(t.opened[0]!.modelApi).toBeNull();
+    expect(t.tokens.size).toBe(0);
   });
 
   it("令牌：进程退出时作废这一代的；新的一代换新令牌；停止、归档、关闭空闲进程作废全部", async () => {

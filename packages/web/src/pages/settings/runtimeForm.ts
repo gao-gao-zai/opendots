@@ -101,11 +101,12 @@ export function showModelRow(rt: Pick<AgentRuntime, "enabled" | "status"> & Part
 }
 
 /** 要选模型密钥（或轻量助手还没选模型），启用前要选好（m4-spec 9.2、D-356）。 */
-export function needsSecret(rt: Pick<AgentRuntime, "kind" | "modelApi" | "claude"> & Partial<Pick<AgentRuntime, "machineId" | "builtin">>): boolean {
+export function needsSecret(rt: Pick<AgentRuntime, "kind" | "modelApi" | "claude"> & Partial<Pick<AgentRuntime, "machineId" | "builtin" | "antigravity">>): boolean {
   // 服务器上的条目没有密钥（m7-spec 8.1：登录由你在服务器上管）
   if (rt.kind === "codex" || rt.machineId) return false;
   if (rt.kind === "builtin") return !rt.builtin?.model?.provider.trim() || !rt.builtin?.model?.modelId.trim();
   if (rt.kind === "claude") return rt.claude?.auth !== "subscription" && !rt.modelApi?.secretName;
+  if (rt.kind === "antigravity") return rt.antigravity?.auth === "api_key" && !rt.modelApi?.secretName;
   return !!rt.modelApi && !rt.modelApi.secretName;
 }
 
@@ -213,9 +214,10 @@ export function secretNameOk(name: string): boolean {
  * 真密钥会进智能体进程的环境变量（m4-spec 9.2 末段）：关了代理；或者没经 OpenDots 的模型接口、又填了放进环境变量的密钥。
  * 经代理时放进环境变量的密钥用不上（后台只在没经代理时放，agents/supervisor.ts）。
  */
-export function realKeyInEnv(rt: Pick<AgentRuntime, "kind" | "modelApi" | "launch" | "claude">): boolean {
+export function realKeyInEnv(rt: Pick<AgentRuntime, "kind" | "modelApi" | "launch" | "claude"> & Partial<Pick<AgentRuntime, "antigravity">>): boolean {
   if (rt.kind === "codex") return false;
   if (rt.kind === "claude" && rt.claude?.auth === "subscription") return false;
+  if (rt.kind === "antigravity" && rt.antigravity?.auth !== "api_key") return false;
   if (rt.modelApi) return !rt.modelApi.useProxy;
   return Object.keys(rt.launch?.secretEnv ?? {}).length > 0;
 }
@@ -468,6 +470,7 @@ export function registryCreateBody(entry: Pick<AcpRegistryEntry, "id" | "version
     launch: { command: entry.id, args: [], env: {}, secretEnv: {}, registryId: entry.id, registryVersion: entry.version, levels: {} },
     modelApi: null,
     claude: null,
+    antigravity: null,
   };
 }
 
@@ -568,5 +571,5 @@ export function launchFromForm(f: LaunchForm, base: RuntimeLaunch | null): Runti
 
 /** 填本地命令（runtime.create，来源 local）。不带模型接口：要的话添加后在"更多设置"里配。 */
 export function localCreateBody(f: LaunchForm): InputOf<"runtime.create"> {
-  return { kind: "acp", source: "local", name: f.name.trim(), defaultModel: null, launch: launchFromForm(f, null), modelApi: null, claude: null };
+  return { kind: "acp", source: "local", name: f.name.trim(), defaultModel: null, launch: launchFromForm(f, null), modelApi: null, claude: null, antigravity: null };
 }

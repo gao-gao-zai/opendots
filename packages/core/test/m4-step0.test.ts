@@ -44,8 +44,8 @@ describe("条目的投影", () => {
     const mem = new MemoryState();
     const rt = { id: "rt:acp:x", kind: "acp", name: "x", source: "local", enabled: true, accountId: "acc:acp:x", status: { state: "unknown" } } as unknown as AgentRuntime;
     mem.applyEvent({ type: "runtime.updated", payload: rt });
-    // 老事件投影时补 machineId、remote，以及内置轻量助手的 builtin 设置。
-    expect(mem.get("agentRuntimes", "rt:acp:x")).toEqual({ ...rt, machineId: null, remote: null, builtin: null });
+    // 老事件投影时补 machineId、remote 和两种新运行时的设置。
+    expect(mem.get("agentRuntimes", "rt:acp:x")).toEqual({ ...rt, machineId: null, remote: null, builtin: null, antigravity: null });
     mem.applyEvent({ type: "runtime.deleted", payload: { id: "rt:acp:x" } });
     expect(mem.get("agentRuntimes", "rt:acp:x")).toBeNull();
   });

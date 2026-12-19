@@ -131,7 +131,7 @@ export function continuationText(d: Draft, a: Agent): string {
 /**
  * 开新会话的 agent.start（m4-spec 5.4）。Claude 的会话编号由决策函数在这里生成（d.newId，重放时不变），随效果下发，
  * 同时记成 nativeThreadId：进程起来之前编号就已经落库；开成功之前记为 nativeThreadPending，开失败了下一轮不恢复它。
- * ACP 的新会话由智能体给编号，先清掉旧的。Codex 照旧。
+ * ACP 和 Antigravity 的新会话由智能体给编号，先清掉旧的。Codex 照旧。
  * 新会话一律用新的汇报服务名 opendots_agent（m5-spec 5.10 第 1 点）；M5 之前开始的会话恢复时保留原名。
  * 返回要并进 Agent 的字段。
  */
@@ -144,7 +144,7 @@ function startSessionEffect(d: Draft, a: Agent, generation: number, turnId: stri
     return { nativeThreadId: sessionId, nativeThreadPending: true, reportServerName };
   }
   d.effect({ type: "agent.start", payload: { agentId: a.id, generation, turnId, text } });
-  return a.driver === "acp" ? { nativeThreadId: null, reportServerName } : { reportServerName };
+  return a.driver === "acp" || a.driver === "antigravity" ? { nativeThreadId: null, reportServerName } : { reportServerName };
 }
 
 export function isPlatformWorktree(d: Draft, workspaceId: string | null): boolean {

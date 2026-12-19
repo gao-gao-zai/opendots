@@ -100,6 +100,17 @@ describe("迁移", () => {
     db.run("INSERT INTO schema_migrations VALUES (7, '007_future.sql', 'T')");
     expect(() => runMigrations(db, { dir: dir2 })).toThrow(/比程序新/);
   });
+
+  it("已执行的迁移文件名与程序记录不同，在执行后续迁移前报错", () => {
+    const dir = tmp();
+    writeFileSync(join(dir, "016_builtin_runtime.sql"), "SELECT 1;");
+    writeFileSync(join(dir, "017_next.sql"), "SELECT 1;");
+    const db = open(":memory:", { migrate: false });
+    db.exec("CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at TEXT NOT NULL) STRICT");
+    db.run("INSERT INTO schema_migrations VALUES (16, '016_antigravity_runtime.sql', 'T')");
+    expect(() => runMigrations(db, { dir })).toThrow(/016_antigravity_runtime\.sql.*016_builtin_runtime\.sql/);
+    expect(db.all("SELECT version FROM schema_migrations")).toEqual([{ version: 16 }]);
+  });
 });
 
 describe("002_command_config_run_on（6.4）", () => {

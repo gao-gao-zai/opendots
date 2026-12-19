@@ -11,7 +11,7 @@ import { BuiltinSuggestionDraft } from "./BuiltinSuggestionDraft.tsx";
 import { Fragment, useEffect, useId, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { PRESET_LABEL, isDeepseekHarness } from "@opendots/contracts";
-import type { AgentRuntime, ClaudeAuth, RuntimeClaude, RuntimeModelApi, Settings, SystemInfo, SystemStatus, WindowsSandboxMode } from "@opendots/contracts";
+import type { AgentRuntime, AntigravityAuth, ClaudeAuth, RuntimeAntigravity, RuntimeClaude, RuntimeModelApi, Settings, SystemInfo, SystemStatus, WindowsSandboxMode } from "@opendots/contracts";
 import { commands, useCommand } from "../../api/commands.ts";
 import type { InputOf } from "../../api/commands.ts";
 import { qk } from "../../api/keys.ts";
@@ -499,6 +499,8 @@ function ModelApiRows({ rt, api, env, probe }: { rt: AgentRuntime; api: RuntimeM
 
 const NO_CLAUDE: RuntimeClaude = { auth: "api_key", configDir: null, executable: null };
 const ANTHROPIC_API: RuntimeModelApi = { upstreamUrl: "https://api.anthropic.com", secretName: null, useProxy: true };
+const NO_ANTIGRAVITY: RuntimeAntigravity = { auth: "oauth", executable: null, configDir: null, sandbox: true };
+const GEMINI_API: RuntimeModelApi = { upstreamUrl: "https://generativelanguage.googleapis.com", secretName: null, useProxy: true };
 
 /** 订阅登录：在你自己的终端里跑的命令；条目上还没记配置目录的，给一个"用这个配置目录"。 */
 function LoginRow({ rt, env, probe }: { rt: AgentRuntime; env: RuntimeCardEnv; probe: ProbeMark }) {
@@ -591,6 +593,82 @@ function ClaudeConfig({ rt, env, probe }: { rt: AgentRuntime; env: RuntimeCardEn
         mono
         toBody={(v) => ({ claude: { ...claude, executable: v || null } })}
       />
+    </>
+  );
+}
+
+function AntigravityConfig({ rt, env, probe }: { rt: AgentRuntime; env: RuntimeCardEnv; probe: ProbeMark }) {
+  const auth = useRuntimeUpdate(rt, probe);
+  const ag = rt.antigravity ?? NO_ANTIGRAVITY;
+  const api = rt.modelApi;
+  const sb = rt.status.antigravitySandbox;
+  return (
+    <>
+      <FieldRow label={withSaved(rtText.auth, auth.saved)} error={auth.error ? errorMessage(auth.error) : undefined}>
+        <Segmented<AntigravityAuth>
+          label={rtText.auth}
+          value={ag.auth}
+          onChange={(v) => {
+            if (v === ag.auth) return;
+            auth.reset();
+            auth.send({ antigravity: { ...ag, auth: v } });
+          }}
+          options={[
+            { value: "oauth", label: "本机 OAuth / Keyring", disabled: auth.isPending },
+            { value: "api_key", label: rtText.authApiKey, disabled: auth.isPending },
+          ]}
+        />
+      </FieldRow>
+      {ag.auth === "api_key" ? (
+        <>
+          <SecretRow rt={rt} probe={probe} env={env} value={api?.secretName ?? null} toBody={(secretName) => ({ modelApi: { ...(api ?? GEMINI_API), secretName } })} />
+          <NoteRow>API 密钥由 OpenDots 代理保管。费用按用量和模型单价估算。</NoteRow>
+          {api && (
+            <RtTextRow
+              rt={rt}
+              probe={probe}
+              label={rtText.upstream}
+              hint={rtText.upstreamHint}
+              value={api.upstreamUrl}
+              mono
+              validate={(v) => (v ? null : rtText.needUpstream)}
+              toBody={(upstreamUrl) => ({ modelApi: { ...api, upstreamUrl } })}
+            />
+          )}
+        </>
+      ) : (
+        <NoteRow>使用本机 Google 登录状态。不同的 Agent 可能共用同一个系统账户的凭据。</NoteRow>
+      )}
+      <RtTextRow
+        rt={rt}
+        probe={probe}
+        label="CLI 路径（agy）"
+        hint="留空时自动在默认安装目录与 PATH 中查找"
+        value={ag.executable ?? ""}
+        mono
+        toBody={(v) => ({ antigravity: { ...ag, executable: v.trim() || null } })}
+      />
+      <RtTextRow
+        rt={rt}
+        probe={probe}
+        label="Agent 配置父目录"
+        hint="各 Agent 使用独立子目录。留空时由 OpenDots 管理。"
+        value={ag.configDir ?? ""}
+        mono
+        toBody={(v) => ({ antigravity: { ...ag, configDir: v.trim() || null } })}
+      />
+      <FieldRow label="系统沙箱（--sandbox）" hint="仅检测终端隔离能力。受限档禁用任意命令，文件操作按权限规则处理。">
+        <Switch
+          checked={ag.sandbox}
+          label="启用 Antigravity --sandbox"
+          disabled={auth.isPending}
+          onChange={(on) => {
+            auth.reset();
+            auth.send({ antigravity: { ...ag, sandbox: on } });
+          }}
+        />
+      </FieldRow>
+      {sb && <NoteRow>{sb.available ? "终端自检通过" : sb.message ?? "终端沙箱不可用"}</NoteRow>}
     </>
   );
 }
@@ -1178,6 +1256,7 @@ function ConfigRows({ rt, env, probe }: { rt: AgentRuntime; env: RuntimeCardEnv;
   if (rt.kind === "codex") return <CodexConfig env={env} />;
   if (rt.kind === "builtin") return <BuiltinConfig rt={rt} env={env} probe={probe} />;
   if (rt.kind === "claude") return <ClaudeConfig rt={rt} env={env} probe={probe} />;
+  if (rt.kind === "antigravity") return <AntigravityConfig rt={rt} env={env} probe={probe} />;
   if (isDeepseekHarness(rt)) return <DshConfig rt={rt} env={env} probe={probe} />;
   return <AcpConfig rt={rt} env={env} probe={probe} />;
 }

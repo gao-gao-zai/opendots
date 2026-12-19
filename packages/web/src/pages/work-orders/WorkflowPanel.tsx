@@ -27,7 +27,7 @@ export function WorkflowRole({ label, binding, snapshot, frozen }: { label: stri
   const rt = runtimes.data?.items.find((r) => r.id === binding.runtimeId);
   const actual = rt ? enforcement(rt, binding.preset, binding.network) : null;
   return <div className="wf-role">
-    <strong>{label}</strong><span>{snapshot ? snapshot.kind === "codex" ? "Codex" : snapshot.kind === "claude" ? "Claude" : "ACP" : rt?.name ?? "所选智能体"} · <code>{binding.model}</code> · {presetLabel[binding.preset]} · {binding.network ? "请求联网" : "请求关闭联网"}</span>
+    <strong>{label}</strong><span>{snapshot ? snapshot.kind === "codex" ? "Codex" : snapshot.kind === "claude" ? "Claude" : snapshot.kind === "antigravity" ? "Antigravity" : "ACP" : rt?.name ?? "所选智能体"} · <code>{binding.model}</code> · {presetLabel[binding.preset]} · {binding.network ? "请求联网" : "请求关闭联网"}</span>
     {frozen ? <p className="muted small">申请时的实际限制：{enforcementText({ id: frozen.runtimeId, kind: frozen.driver }, frozen.enforcement)} · {frozen.effectiveNetwork ? "实际可联网" : "实际断网"}</p> : rt && actual && <p className="muted small">当前条目能力：{enforcementText(rt, actual)}</p>}
     {(snapshot?.accountId ?? frozen?.accountId ?? rt?.accountId) && <p className="muted small">绑定账号：{snapshot?.accountId ?? frozen?.accountId ?? rt?.accountId}</p>}
   </div>;

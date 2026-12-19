@@ -261,9 +261,9 @@ const M7_FIELDS: Partial<Record<Collection, { schema: ObjectSchema; keys: readon
   dots: { schema: Dot, keys: ["hostMachineIds"] },
 };
 
-/** 内置轻量助手（D-356～D-363）：迁移 016 给 agent_runtimes 加 builtin_json，PROJECTION_SCHEMA_VERSION 升到 12。 */
-const BUILTIN_RUNTIME_FIELDS: Partial<Record<Collection, { schema: ObjectSchema; keys: readonly string[] }>> = {
-  agentRuntimes: { schema: AgentRuntime, keys: ["builtin"] },
+/** 新运行时设置向前兼容，重放未携带字段的旧事件时填 null。 */
+const RUNTIME_CONFIG_FIELDS: Partial<Record<Collection, { schema: ObjectSchema; keys: readonly string[] }>> = {
+  agentRuntimes: { schema: AgentRuntime, keys: ["builtin", "antigravity"] },
 };
 
 /** 默认值要从同一个实体的别的字段推出来的新字段（zod 的默认值做不到）。 */
@@ -280,7 +280,7 @@ const LEGACY_CODEX: LevelRuntime = { id: CODEX_RUNTIME_ID, kind: "codex", launch
 export function upcastEntity<C extends Collection>(c: C, e: Entities[C]): Entities[C] {
   const row = e as Record<string, unknown>;
   let out: Record<string, unknown> | null = null;
-  for (const spec of [M2_FIELDS[c], M3_FIELDS[c], M4_FIELDS[c], M5_FIELDS[c], HOST_FIELDS[c], SKILL_WORKFLOW_FIELDS[c], M7_FIELDS[c], BUILTIN_RUNTIME_FIELDS[c]]) {
+  for (const spec of [M2_FIELDS[c], M3_FIELDS[c], M4_FIELDS[c], M5_FIELDS[c], HOST_FIELDS[c], SKILL_WORKFLOW_FIELDS[c], M7_FIELDS[c], RUNTIME_CONFIG_FIELDS[c]]) {
     if (!spec) continue;
     for (const k of spec.keys) {
       if ((out ?? row)[k] !== undefined) continue;

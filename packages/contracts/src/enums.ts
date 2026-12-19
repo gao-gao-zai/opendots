@@ -127,7 +127,7 @@ export const LegacyAgentPreset = z.enum(["read_only", "workspace_write", "full_a
 export type LegacyAgentPreset = z.infer<typeof LegacyAgentPreset>;
 
 /** 智能体运行时的种类（m4-spec 2.2，D-356）。Agent.driver、Account.driver、AgentDriver.kind 都用它。 */
-export const RuntimeKind = z.enum(["codex", "claude", "acp", "builtin"]);
+export const RuntimeKind = z.enum(["codex", "claude", "acp", "builtin", "antigravity"]);
 export type RuntimeKind = z.infer<typeof RuntimeKind>;
 /**
  * 外部智能体条目从哪来（m4-spec 2.3）：内置、ACP 官方注册表、你填的本地命令。
@@ -141,6 +141,9 @@ export type RuntimeState = z.infer<typeof RuntimeState>;
 /** Claude 条目的认证方式（m4-spec 5.6，D-261）。 */
 export const ClaudeAuth = z.enum(["api_key", "subscription"]);
 export type ClaudeAuth = z.infer<typeof ClaudeAuth>;
+/** Antigravity 条目的认证方式：本机 OAuth 或 API 密钥。 */
+export const AntigravityAuth = z.enum(["oauth", "api_key"]);
+export type AntigravityAuth = z.infer<typeof AntigravityAuth>;
 
 export const AgentTurnStatus = z.enum(["running", "completed", "interrupted", "failed"]);
 export type AgentTurnStatus = z.infer<typeof AgentTurnStatus>;

@@ -307,7 +307,7 @@ export function runtimeForMachine(d: Draft, rt: AgentRuntime, machineId: string 
     if (rt.machineId) reject("bad_request", `「${rt.name}」在服务器 ${machineLabel(d, rt.machineId)} 上，只能派到那台服务器上的项目`);
     return rt;
   }
-  if (rt.machineId === machineId) return rt;
+  if (rt.machineId === machineId && rt.kind !== "antigravity") return rt;
   const label = machineLabel(d, machineId);
   let kind: RemoteRuntimeKind | null = null;
   if (!explicit) kind = rt.kind === "claude" ? "claude" : "codex";
@@ -389,6 +389,9 @@ function planResult(d: Draft, plan: SpawnPlan, workspaceId: string | null): { ag
 export function staleSpawnReason(d: Draft, a: Agent): string | null {
   const rt = runtimeOf(d, a.runtimeId);
   if (!rt) return `外部智能体 ${a.runtimeId} 已经删了`;
+  if (rt.kind === "antigravity" && (a.executionKind !== "workspace" || !a.workspaceId || a.machineId !== null)) {
+    return "Antigravity 只支持本机项目任务";
+  }
   const why = unusableReason(rt);
   if (why) return why;
   if (!supportedLevels(rt).includes(a.preset)) return `「${rt.name}」现在不支持"${PRESET_LABEL[a.preset]}"`;
@@ -642,6 +645,7 @@ export function holdNoSandboxSpawns(d: Draft): void {
 }
 
 function requireHostPlan(plan: SpawnPlan): void {
+  if (plan.rt.kind === "antigravity") reject("invalid_state", "Antigravity 只支持本机项目任务");
   if (!hostLevelSupported(plan.capabilities, plan.level)) reject("invalid_state", `「${plan.rt.name}」尚不支持这个档位的电脑任务`);
 }
 
@@ -871,7 +875,7 @@ export const agentHandlers: H = {
     }
     // 归档时删掉了 Agent 自己的状态目录（第 15 节第 16 条）：ACP 的会话文件、API 密钥模式下 Claude 的配置目录都没了。
     // 清掉 nativeThreadId，下一轮开新会话、附接续说明（m4-spec 4.2、5.3、6.2、13.1）。
-    if (a.driver === "acp" || a.driver === "builtin") patch.nativeThreadId = null;
+    if (a.driver === "acp" || a.driver === "builtin" || a.driver === "antigravity") patch.nativeThreadId = null;
     if (a.driver === "claude") {
       const rt = runtimeOf(d, a.runtimeId);
       const subscription = rt?.claude?.auth === "subscription";

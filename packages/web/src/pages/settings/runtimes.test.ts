@@ -107,6 +107,7 @@ function runtime(over: Partial<AgentRuntime> = {}): AgentRuntime {
     modelApi: null,
     claude: null,
     builtin: null,
+    antigravity: null,
     status: status({ state: "unknown", probedAt: null }),
     createdAt: AT,
     updatedAt: AT,
@@ -214,6 +215,9 @@ describe("状态和安装", () => {
     expect(showModelRow({ ...codex, status: status({ state: "unknown" }) })).toBe(false);
     expect(showModelRow({ ...codex, status: status({ state: "not_installed" }) })).toBe(false);
     expect(showModelRow({ ...codex, status: status({ state: "error" }) })).toBe(true);
+    const ag = { auth: "api_key" as const, configDir: null, executable: null, sandbox: true };
+    expect(needsSecret(runtime({ kind: "antigravity", antigravity: ag }))).toBe(true);
+    expect(needsSecret(runtime({ kind: "antigravity", antigravity: { ...ag, auth: "oauth" } }))).toBe(false);
     expect(needsSecret(claude)).toBe(true);
     expect(needsSecret({ ...claude, modelApi: null, claude: { auth: "subscription", configDir: "/x", executable: null } })).toBe(false);
     expect(needsSecret(dsh)).toBe(false);

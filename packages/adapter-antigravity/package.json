@@ -1,0 +1,19 @@
+{
+  "name": "@opendots/adapter-antigravity",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "license": "GPL-3.0-or-later",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit -p ."
+  },
+  "dependencies": {
+    "@agentclientprotocol/sdk": "2.7.0",
+    "@opendots/adapter-acp": "workspace:*",
+    "@opendots/contracts": "workspace:*",
+    "zod": "4.6.7"
+  }
+}

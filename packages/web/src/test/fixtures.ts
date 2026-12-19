@@ -288,6 +288,7 @@ export function runtime(over: Partial<AgentRuntime> = {}): AgentRuntime {
     modelApi: null,
     claude: null,
     builtin: null,
+    antigravity: null,
     status: {
       state: "ready",
       version: "0.169.0",

@@ -9,7 +9,7 @@ export interface RuntimeDriverRegistryDeps {
   codex: AgentDriver;
   /** 从读模型取条目（停用的照样取得到）。 */
   runtime: (id: string) => AgentRuntime | null;
-  /** 给一个 Claude 或 ACP 条目建驱动。 */
+  /** 给本机条目建驱动（Codex 除外）。 */
   build: (runtime: AgentRuntime) => AgentDriver;
   /**
    * 里程碑 7（m7-spec 3.2、12.3）：给服务器上的条目（machineId 不为 null）建驱动。Codex 的按 Linux 建、不包 Windows 沙箱的
@@ -55,6 +55,9 @@ export class RuntimeDriverRegistry implements DriverRegistry {
     if (rt.kind === "builtin" && rtMachine !== null) {
       throw new EffectFatalError("config_mismatch", `内置轻量助手首版只支持本机，不能在服务器 ${rtMachine} 上运行`);
     }
+    if (rt.kind === "antigravity" && rtMachine !== null) {
+      throw new EffectFatalError("config_mismatch", `Antigravity 只支持本机，不能在服务器 ${rtMachine} 上运行`);
+    }
     if (rt.kind === "codex" && rtMachine === null) return this.#deps.codex;
     const hit = this.#cache.get(runtimeId);
     if (hit && sameConfig(hit.runtime, rt)) return hit.driver;
@@ -71,7 +74,7 @@ export class RuntimeDriverRegistry implements DriverRegistry {
 
   /**
    * 条目更新了（runtime.updated）：影响驱动的配置变了才扔掉缓存的驱动，下次开会话时按新的建；
-   * 只是检测结果、名字、启用开关变了的，留着原来的驱动。
+   * 名字、启用开关及与驱动无关的检测结果变了，留着原来的驱动。
    */
   reload(runtime: AgentRuntime): void {
     const hit = this.#cache.get(runtime.id);
@@ -89,11 +92,18 @@ export class RuntimeDriverRegistry implements DriverRegistry {
   }
 }
 
-/** 影响驱动的配置（检测结果、名字、时间不算）。 */
+/** Antigravity 驱动在创建时读取沙箱探测结果与能力。 */
+function antigravityProbeConfig(rt: AgentRuntime) {
+  if (rt.kind !== "antigravity") return null;
+  const sandbox = rt.status.antigravitySandbox;
+  return [sandbox?.available === true && sandbox.mode === "os", rt.status.capabilities];
+}
+
+/** 影响驱动的配置。 */
 function sameConfig(a: AgentRuntime, b: AgentRuntime): boolean {
   return (
     a.kind === b.kind &&
-    JSON.stringify([a.launch, a.modelApi, a.claude, a.builtin ?? null, a.defaultModel, a.machineId ?? null, a.remote ?? null]) ===
-      JSON.stringify([b.launch, b.modelApi, b.claude, b.builtin ?? null, b.defaultModel, b.machineId ?? null, b.remote ?? null])
+    JSON.stringify([a.launch, a.modelApi, a.claude, a.builtin ?? null, a.antigravity ?? null, a.defaultModel, a.machineId ?? null, a.remote ?? null, antigravityProbeConfig(a)]) ===
+      JSON.stringify([b.launch, b.modelApi, b.claude, b.builtin ?? null, b.antigravity ?? null, b.defaultModel, b.machineId ?? null, b.remote ?? null, antigravityProbeConfig(b)])
   );
 }

@@ -3,6 +3,7 @@
 // 后台接线（D 块）只通过这一份 RuntimeBindings 调它们：测试换成假的，app.ts 用 defaultRuntimeBindings。
 // ACP：@opendots/adapter-acp、./acp-install.ts、./acp-registry.ts；Claude：@opendots/adapter-claude、./claude-install.ts。
 import { createAcpDriver, probeAcpRuntime, type AcpDriverDeps, type AcpProbeDeps } from "@opendots/adapter-acp";
+import { createAntigravityDriver, probeAntigravityRuntime, type AntigravityDriverDeps, type AntigravityProbeDeps } from "@opendots/adapter-antigravity";
 import { createClaudeDriver, probeClaudeRuntime, type ClaudeDriverDeps, type ClaudeProbeDeps } from "@opendots/adapter-claude";
 import type { AgentDriver, AgentRuntime, RuntimeStatus } from "@opendots/contracts";
 import { createBuiltinDriver, probeBuiltinRuntime, type BuiltinDriverDeps, type BuiltinProbeDeps } from "../builtin/driver.ts";
@@ -11,7 +12,7 @@ import { fetchAcpRegistry, type FetchLike } from "./acp-registry.ts";
 import { findClaudeSdk, installClaudeSdk, type ClaudeInstallDeps, type ClaudeInstallResult, type ClaudeNpmCommand } from "./claude-install.ts";
 import { layout } from "../runtime/layout.ts";
 
-export type { AcpDriverDeps, AcpInstallDeps, AcpInstallResult, AcpProbeDeps, BuiltinDriverDeps, BuiltinProbeDeps, ClaudeDriverDeps, ClaudeInstallDeps, ClaudeInstallResult, ClaudeProbeDeps, FetchLike, SpawnInstall };
+export type { AcpDriverDeps, AcpInstallDeps, AcpInstallResult, AcpProbeDeps, AntigravityDriverDeps, AntigravityProbeDeps, BuiltinDriverDeps, BuiltinProbeDeps, ClaudeDriverDeps, ClaudeInstallDeps, ClaudeInstallResult, ClaudeProbeDeps, FetchLike, SpawnInstall };
 
 /** 跑 npm 的命令（node 加 npm-cli.js，或者 PATH 里的 npm）：ACP、Claude 的安装共用。 */
 export type NpmCommand = ClaudeNpmCommand;
@@ -23,6 +24,8 @@ export interface RuntimeBindings {
   createAcpDriver(deps: AcpDriverDeps): AgentDriver;
   /** 检测（m4-spec 7.1）：deps.signal 中止时立刻结束检测进程。 */
   probeAcpRuntime(deps: AcpProbeDeps): Promise<RuntimeProbeOutcome>;
+  createAntigravityDriver(deps: AntigravityDriverDeps): AgentDriver;
+  probeAntigravityRuntime(deps: AntigravityProbeDeps): Promise<RuntimeProbeOutcome>;
   createClaudeDriver(deps: ClaudeDriverDeps): AgentDriver;
   probeClaudeRuntime(deps: ClaudeProbeDeps): Promise<RuntimeProbeOutcome>;
   createBuiltinDriver?(deps: BuiltinDriverDeps): AgentDriver;
@@ -44,6 +47,8 @@ export interface RuntimeBindings {
 export const defaultRuntimeBindings: RuntimeBindings = {
   createAcpDriver,
   probeAcpRuntime,
+  createAntigravityDriver,
+  probeAntigravityRuntime: async (deps) => (await probeAntigravityRuntime(deps)).outcome,
   createClaudeDriver,
   probeClaudeRuntime,
   createBuiltinDriver,

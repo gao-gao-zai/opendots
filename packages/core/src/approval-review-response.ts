@@ -17,7 +17,7 @@ export function approvalReviewOption(r: Request, decision: "allow_once" | "deny"
     "applyPatchApproval": ["approved", "denied"],
   };
   let id = r.kind === "spawn_approval" ? (decision === "allow_once" ? "approve" : "reject") : methods[r.nativeMethod ?? ""]?.[decision === "allow_once" ? 0 : 1];
-  if (decision === "deny" && r.nativeMethod === "session/request_permission") {
+  if (decision === "deny" && (r.nativeMethod === "session/request_permission" || r.nativeMethod === "antigravity/tool_approval")) {
     const raw = r.nativeParams as { options?: { optionId?: unknown; kind?: unknown }[] } | null;
     const option = Array.isArray(raw?.options) ? raw.options.find((o) => o?.kind === "reject_once" && typeof o.optionId === "string" && r.options.some((actual) => actual.id === o.optionId)) : null;
     id = typeof option?.optionId === "string" ? option.optionId : undefined;

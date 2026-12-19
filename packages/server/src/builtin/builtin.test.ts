@@ -607,6 +607,7 @@ describe("P0-B RuntimeDriverRegistry 与条目探测", () => {
       launch: null,
       modelApi: null,
       claude: null,
+      antigravity: null,
       builtin: {
         model: { provider: "openai", modelId: "gpt-4o-mini", reasoning: null, baseUrl: null, apiKeySecret: "k1", contextWindow: null },
         maxModelRequests: 60,
@@ -667,6 +668,7 @@ describe("P0-B RuntimeDriverRegistry 与条目探测", () => {
       launch: null,
       modelApi: null,
       claude: null,
+      antigravity: null,
       builtin: { model: null, maxModelRequests: 60, maxDurationMin: 30 },
       status: {
         state: "unknown",

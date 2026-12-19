@@ -3,11 +3,16 @@
 // even short gitignore rules and globs can cause exponential regex backtracking.
 import { isAbsolute, posix, relative, sep } from "node:path";
 import { isMainThread, parentPort, workerData } from "node:worker_threads";
-import ignore from "ignore";
+import ignoreModule, { type Ignore, type Options } from "ignore";
 import type { WalkEntry } from "./files-walk.ts";
 
 export const SEARCH_WORKER_KIND = "opendots-search";
 export const isSearchWorker = !isMainThread && workerData?.kind === SEARCH_WORKER_KIND;
+
+// ignore 5 exposes its factory via module.exports and .default. NodeNext
+// resolves its declaration as a module namespace, unlike Node's CJS loader.
+const ignore: (options?: Options) => Ignore =
+  typeof ignoreModule === "function" ? ignoreModule : ignoreModule.default;
 
 interface SearchOptions {
   base: string;
@@ -55,7 +60,7 @@ export function startSearchWorker(): void {
   if (!isSearchWorker || !parentPort || started) return;
   started = true;
   let options: SearchOptions | undefined;
-  const scopes = new Map<string, ReturnType<typeof ignore>>();
+  const scopes = new Map<string, Ignore>();
   parentPort.on("message", (request: SearchWorkerRequest & { id: number }) => {
     try {
       let result = true;

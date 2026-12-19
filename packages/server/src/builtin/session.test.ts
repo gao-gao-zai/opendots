@@ -111,6 +111,7 @@ function makeRuntime(over: {
     launch: null,
     modelApi: null,
     claude: null,
+    antigravity: null,
     builtin: {
       model: {
         provider: "faux",

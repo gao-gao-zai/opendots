@@ -86,7 +86,7 @@ function ImportSkill() {
       <Fold summary="依赖要求（可选）">
         <FormRows>
           <TextAreaRow label="需要的平台工具" hint="一行一个工具名；声明依赖不会授予工具" rows={2} mono value={form.requiredTools} onChange={(v) => set("requiredTools", v)} />
-          {(["codex", "claude", "acp"] as const).map((kind) => <PickRow key={kind} label={`需要 ${kind === "codex" ? "Codex" : kind === "claude" ? "Claude" : "ACP"} Agent`} checked={form.requiredAgentKinds.includes(kind)} onChange={(on) => set("requiredAgentKinds", on ? [...form.requiredAgentKinds, kind] : form.requiredAgentKinds.filter((v) => v !== kind))} />)}
+          {(["codex", "claude", "antigravity", "acp"] as const).map((kind) => <PickRow key={kind} label={`需要 ${kind === "codex" ? "Codex" : kind === "claude" ? "Claude" : kind === "antigravity" ? "Antigravity" : "ACP"} Agent`} checked={form.requiredAgentKinds.includes(kind)} onChange={(on) => set("requiredAgentKinds", on ? [...form.requiredAgentKinds, kind] : form.requiredAgentKinds.filter((v) => v !== kind))} />)}
         </FormRows>
       </Fold>
       {attempted && problems.length > 0 && <div className="notice danger" role="alert">{problems.join("；")}</div>}

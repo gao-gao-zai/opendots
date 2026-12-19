@@ -22,7 +22,7 @@ interface Seen {
   closedEarly: boolean;
 }
 
-function runtime(id: string, kind: "claude" | "acp", upstreamUrl: string, secretName: string, extra: Partial<AgentRuntime["modelApi"] & object> = {}): AgentRuntime {
+function runtime(id: string, kind: "claude" | "acp" | "antigravity", upstreamUrl: string, secretName: string, extra: Partial<AgentRuntime["modelApi"] & object> = {}): AgentRuntime {
   return AgentRuntime.parse({
     id,
     kind,
@@ -30,6 +30,7 @@ function runtime(id: string, kind: "claude" | "acp", upstreamUrl: string, secret
     source: "builtin",
     enabled: true,
     accountId: `acc:${id}`,
+    antigravity: kind === "antigravity" ? { auth: "api_key" } : null,
     modelApi: { upstreamUrl, secretName, useProxy: true, ...extra },
     status: { state: "ready" },
     createdAt: NOW,
@@ -153,6 +154,58 @@ beforeEach(async () => {
 afterEach(async () => {
   await proxy.stop();
   await closeServer(upstream);
+});
+
+describe("Antigravity 的 Gemini 代理", () => {
+  const id = "rt:antigravity";
+  const path = "/p/rt:antigravity/v1beta/models/gemini-test:";
+  const first = { modelVersion: "gemini-test", usageMetadata: { promptTokenCount: 20, cachedContentTokenCount: 7, candidatesTokenCount: 2 } };
+  const last = { usageMetadata: { candidatesTokenCount: 5, thoughtsTokenCount: 6, toolUsePromptTokenCount: 1 } };
+  const expected = { inputTokens: 14, outputTokens: 11, cacheReadInputTokens: 7, model: "gemini-test" };
+
+  beforeEach(() => {
+    runtimes.set(id, runtime(id, "antigravity", `http://127.0.0.1:${upPort}`, "google"));
+    secrets.set("google", "fake-upstream-key");
+  });
+
+  it("代理替换令牌，按最后一份累计用量记录一次，查询字符串不传密钥", async () => {
+    const headers = { "x-goog-api-key": tokens.issue("agt_1", 1, id) };
+    handler = (_, res) => {
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      for (const frame of [first, last, last]) res.write("data: " + JSON.stringify(frame) + "\n\n");
+      res.end();
+    };
+    expect((await send(path + "streamGenerateContent?alt=sse", { headers })).status).toBe(200);
+    expect(seen[0]?.headers["x-goog-api-key"]).toBe("fake-upstream-key");
+    expect(seen[0]?.url).toBe("/v1beta/models/gemini-test:streamGenerateContent?alt=sse");
+    expect(usages).toHaveLength(1);
+    expect(usages[0]?.usage).toMatchObject(expected);
+    expect((await send(path + "generateContent?%6bey=test", { headers })).status).toBe(400);
+    expect((await send(path + "generateContent", { headers, method: "GET" })).status).toBe(404);
+    expect((await send("/p/rt:antigravity/v1/messages", { headers })).status).toBe(404);
+    expect(seen).toHaveLength(1);
+  });
+
+  it("非流式请求可从 URL 补模型名，countTokens 不记账", async () => {
+    const headers = { "x-goog-api-key": tokens.issue("agt_1", 1, id) };
+    handler = (_, res) => {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ usageMetadata: { promptTokenCount: 8, cachedContentTokenCount: 10 } }));
+    };
+    expect((await send(path + "countTokens", { headers })).status).toBe(200);
+    expect((await send(path + "generateContent", { headers })).status).toBe(200);
+    expect(usages).toHaveLength(1);
+    expect(usages[0]?.usage).toMatchObject({ model: "gemini-test", inputTokens: 0, cacheReadInputTokens: 8 });
+  });
+
+  it("流式数组与断流都只保留已收到的用量", () => {
+    const json = new UsageReader("application/json");
+    json.feed(Buffer.from(JSON.stringify([first, last])));
+    expect(json.end()).toMatchObject(expected);
+    const sse = new UsageReader("text/event-stream");
+    sse.feed(Buffer.from("data: " + JSON.stringify(first) + "\n\ndata: {"));
+    expect(sse.end()).toMatchObject({ inputTokens: 13, outputTokens: 2, cacheReadInputTokens: 7 });
+  });
 });
 
 describe("监听", () => {

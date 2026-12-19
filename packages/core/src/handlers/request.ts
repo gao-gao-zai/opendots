@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 请求的回复和撤销（2.3 请求、4.9、D-44、D-45、D-155）。
-import { BuiltinSuggestionAction, accountIdFor, type Agent, type Request } from "@opendots/contracts";
+import { AGENT_HOLDS_WRITE_LOCK, BuiltinSuggestionAction, accountIdFor, type Agent, type Request } from "@opendots/contracts";
 import { queueProbe } from "./runtime.ts";
 import { respondWorkflowApproval } from "./workflow.ts";
 import type { HandlerMap } from "../decide.ts";
 import type { Draft } from "../draft.ts";
 import { escapeEnvelope } from "../envelope.ts";
 import { staleSpawnReason, userActedOnAgent } from "./agent.ts";
-import { newRequest, accountLimited, callerDot, clip, deliver, deliverToAgentDot, must, oneLine, reject, requireOwnedBy, requireRole, setAgent } from "./helpers.ts";
+import { newRequest, accountLimited, callerDot, clip, deliver, deliverToAgentDot, must, oneLine, reject, requireOwnedBy, requireRole, setAgent, writeLockFree } from "./helpers.ts";
 import { respondInfoApproval } from "./info.ts";
 import { respondScheduleRequest } from "./scheduled-task.ts";
 import { answerFormatText, formatAnswers, parseAnswers, questionsOf } from "./questions.ts";
@@ -15,6 +15,7 @@ import { stopAgent } from "./lifecycle.ts";
 import { markUserActedInPause } from "./platform.ts";
 import { reinitWorkspace } from "./workspace.ts";
 import { projectMachineId } from "./machine.ts";
+import { hostWriteBlockers } from "../host-write.ts";
 
 type H = Pick<HandlerMap, "request.respond" | "request.cancel" | "builtin.suggest">;
 
@@ -22,8 +23,7 @@ function record(v: unknown): Record<string, unknown> | null {
   return v !== null && typeof v === "object" && !Array.isArray(v) ? v as Record<string, unknown> : null;
 }
 
-/** A native tool permission is safe only when the structured protocol identifies
- * a read-only operation (or our own report MCP), without changing permissions.
+/** Check that the native tool approval stays within the agent's existing permissions.
  * Shell command text is deliberately never used as a safety classifier. */
 function safeRestrictedPermission(d: Draft, a: Agent, r: Request, optionId: string): boolean {
   const raw = record(r.nativeParams);
@@ -36,11 +36,26 @@ function safeRestrictedPermission(d: Draft, a: Agent, r: Request, optionId: stri
   if (["grantRoot", "grantRoots", "writeRoots", "writableRoots", "additionalWriteRoots", "sandboxPolicy", "permissionMode", "permissions"].some((k) => raw[k] !== undefined && raw[k] !== null)) return false;
   if (typeof raw.blockedPath === "string" && raw.blockedPath.trim()) return false;
   const reportTool = `mcp__${a.reportServerName}__submit_report`;
-  const itemNativeId = record(r.data)?.itemNativeId;
-  const item = typeof itemNativeId === "string" ? d.find("items", { agentId: a.id, nativeId: itemNativeId })[0] : null;
-  if (item?.type === "command" || item?.type === "file_change") return false;
+  const data = record(r.data);
+  const itemNativeId = data?.itemNativeId;
+  const item = typeof itemNativeId === "string" ? d.find("items", { agentId: a.id, nativeId: itemNativeId }).find((it) => it.turnId === r.turnId) : null;
+  if (item?.type === "command") return false;
+  if (item?.type === "file_change") {
+    // The Antigravity adapter stamps this only after classifying the file operation
+    // and checking all canonical targets against the workspace write roots.
+    return a.driver === "antigravity" && r.nativeMethod === "antigravity/tool_approval" && selected?.kind === "allow_once" &&
+      raw.opendotsWorkspaceWrite === true && data?.grantsNetwork === false &&
+      a.executionKind === "workspace" && a.machineId === null && a.workspaceId !== null && a.preset === "ask" &&
+      a.sessionLoaded && a.currentTurnId === r.turnId && a.generation === r.generation &&
+      AGENT_HOLDS_WRITE_LOCK.includes(a.status) && writeLockFree(d, a) && hostWriteBlockers(d, a).length === 0;
+  }
   if (raw.toolName === reportTool) return true;
   if (item?.tool?.server === a.reportServerName && item.tool.name === "submit_report") return true;
+  if (r.nativeMethod === "antigravity/tool_approval") {
+    const call = record(raw.toolCall);
+    return a.driver === "antigravity" && selected?.kind === "allow_once" && data?.grantsNetwork === false &&
+      ["read", "search", "think"].includes(typeof call?.kind === "string" ? call.kind : "");
+  }
   if (r.nativeMethod === "session/request_permission") {
     const call = record(raw.toolCall);
     return ["read", "search", "think"].includes(typeof call?.kind === "string" ? call.kind : "");

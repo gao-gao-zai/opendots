@@ -1061,6 +1061,25 @@ export const RuntimeSandboxStatus = z.object({
 });
 export type RuntimeSandboxStatus = z.infer<typeof RuntimeSandboxStatus>;
 
+/** Antigravity CLI 沙箱自检的诊断结果。历史 mode=os 只表示启动自检成功，不证明文件写入隔离。 */
+export const RuntimeAntigravitySandboxStatus = z.object({
+  mode: z.enum(["os", "none"]),
+  available: z.boolean(),
+  lastTestedAt: Iso.nullable().default(null),
+  exitCode: z.number().int().nullable().default(null),
+  message: z.string().nullable().default(null),
+});
+export type RuntimeAntigravitySandboxStatus = z.infer<typeof RuntimeAntigravitySandboxStatus>;
+
+/** Antigravity (`agy acp`) 条目的设置。 */
+export const RuntimeAntigravity = z.object({
+  auth: E.AntigravityAuth.default("oauth"),
+  executable: absPath().nullable().default(null),
+  configDir: absPath().nullable().default(null),
+  sandbox: z.boolean().default(true),
+});
+export type RuntimeAntigravity = z.infer<typeof RuntimeAntigravity>;
+
 /**
  * dotToolCheck 没通过的种类（A 块收尾，网页审查 F-04）：结论和下一步按它写。
  * - extra_tools：核对跑完了，请求里多出了自带工具，也就是"自带工具关不干净"。D-308 的退路只放行这一种。
@@ -1154,6 +1173,8 @@ export const RuntimeStatus = z.object({
   dotToolCheck: DotToolCheck.nullable().optional(),
   /** 内置轻量助手的系统沙箱探测结果（D-358）。没探测过或非 builtin 为空，按无沙箱（保守）处理。 */
   sandbox: RuntimeSandboxStatus.nullable().optional(),
+  /** Antigravity 条目的系统沙箱自检结果。 */
+  antigravitySandbox: RuntimeAntigravitySandboxStatus.nullable().optional(),
 });
 export type RuntimeStatus = z.infer<typeof RuntimeStatus>;
 
@@ -1189,6 +1210,7 @@ export const AgentRuntime = z.object({
   modelApi: RuntimeModelApi.nullable().default(null),
   claude: RuntimeClaude.nullable().default(null),
   builtin: RuntimeBuiltin.nullable().default(null),
+  antigravity: RuntimeAntigravity.nullable().default(null),
   status: RuntimeStatus,
   createdAt: Iso,
   updatedAt: Iso,

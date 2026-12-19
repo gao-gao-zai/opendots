@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 按条目取驱动（m4-spec 2.5）：Codex 只有一个；Claude、ACP 按条目缓存，配置变了重建；停用的照样给；不存在的抛"配置不可用"。
-import { CLAUDE_RUNTIME_ID, CODEX_RUNTIME_ID, codexCapabilities, type AgentDriver, type AgentRuntime } from "@opendots/contracts";
+import { ANTIGRAVITY_RUNTIME_ID, CLAUDE_RUNTIME_ID, CODEX_RUNTIME_ID, codexCapabilities, type AgentDriver, type AgentRuntime } from "@opendots/contracts";
 import { describe, expect, it } from "vitest";
 import { fx } from "../store/fixtures.ts";
 import { EffectFatalError } from "../types.ts";
@@ -25,7 +25,7 @@ function setup() {
     runtime: (id) => runtimes.get(id) ?? null,
     build: (rt) => {
       built.push(rt.id);
-      return fakeDriver(rt.kind === "claude" ? "claude" : "acp", `${rt.id}#${built.length}`);
+      return fakeDriver(rt.kind, `${rt.id}#${built.length}`);
     },
   });
   const put = (o: Parameters<typeof fx.agentRuntime>[0]) => {
@@ -75,6 +75,23 @@ describe("RuntimeDriverRegistry（m4-spec 2.5）", () => {
     const { registry, put } = setup();
     put({ id: "rt:acp:off", enabled: false });
     expect(registry.driverFor("rt:acp:off", null).kind).toBe("acp");
+  });
+
+  it("Antigravity 沙箱探测变更后重建驱动，不在远端机器上建驱动", () => {
+    const { registry, put, built } = setup();
+    const id = ANTIGRAVITY_RUNTIME_ID;
+    const runtime = put({ id, kind: "antigravity", launch: null });
+    const before = registry.driverFor(id, null);
+    registry.reload(put({ ...runtime, status: { state: "ready", antigravitySandbox: { mode: "os", available: true } } }));
+    const after = registry.driverFor(id, null);
+    expect(after).not.toBe(before);
+    expect(after.kind).toBe("antigravity");
+    registry.reload(put({ ...runtime, status: { state: "ready", antigravitySandbox: { mode: "os", available: true, message: "重新探测成功" } } }));
+    expect(registry.driverFor(id, null)).toBe(after);
+    const machineId = "mch_00000000-0000-7000-8000-000000000001";
+    put({ ...runtime, machineId });
+    expect(() => registry.driverFor(id, machineId)).toThrow(/Antigravity 只支持本机/);
+    expect(built).toEqual([id, id]);
   });
 
   it("不存在的条目抛 config_mismatch，缓存一并扔掉", () => {

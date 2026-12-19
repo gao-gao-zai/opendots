@@ -190,11 +190,11 @@ function respondResult(d: Draft, x: Ctx<"agent.respond">): void {
     d.put("requests", { ...r, status: "expired", responseCapability: "not_resumable", notResumableReason: `回复没有送到：${failText(x)}`, resolvedAt: d.now });
   }
   if (r.agentId) afterRequestSettled(d, r.agentId);
-  // Codex/ACP 的原生拒绝没有理由字段；确认拒绝已送达且仍是同一会话后再反馈理由。
+  // Codex 和基于 ACP 的原生拒绝没有理由字段；确认拒绝已送达且仍是同一会话后再反馈理由。
   const a = r.agentId ? d.get("agents", r.agentId) : null;
   if (x.outcome === "succeeded" && r.answeredBy === "auto_review" && r.autoReview?.status === "denied"
     && !d.effects({ effectId: x.effectId, status: ["succeeded", "failed"] }).length
-    && a && (a.driver === "codex" || a.driver === "acp") && a.sessionLoaded && !a.interruptRequested
+    && a && (a.driver === "codex" || a.driver === "acp" || a.driver === "antigravity") && a.sessionLoaded && !a.interruptRequested
     && a.generation === r.generation && a.currentTurnId === r.turnId && ["waiting", "running"].includes(a.status)) {
     setAgent(d, a.id, { outbox: [...a.outbox, { id: d.newId("outbox"), from: "platform", mode: "steer", createdAt: d.now,
       text: `【平台自动审核拒绝】\n请求：${escapeEnvelope(r.title)}（${r.id}）\n理由：${escapeEnvelope(r.autoReview.reason)}` }] });

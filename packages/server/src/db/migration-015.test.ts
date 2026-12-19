@@ -119,7 +119,7 @@ describe("投影版本 11：老事件补里程碑 7 的字段", () => {
       { type: "dot.created", payload: legacy(fx.dot(), "hostMachineIds") },
       { type: "agent.updated", payload: legacy(fx.agent(), "machineId") },
       { type: "process.updated", payload: legacy(fx.process(), "machineId") },
-      { type: "runtime.updated", payload: legacy(fx.agentRuntime(), "machineId", "remote") },
+      { type: "runtime.updated", payload: legacy(fx.agentRuntime(), "machineId", "remote", "antigravity") },
     );
     const before = db.all("SELECT payload_json FROM events ORDER BY sequence");
     // 模拟里程碑 6 的投影：版本记成 10，启动时重建
@@ -133,7 +133,7 @@ describe("投影版本 11：老事件补里程碑 7 的字段", () => {
       ["dots", "dot_1", { hostMachineIds: [] }],
       ["agents", "ag_1", { machineId: null }],
       ["processes", "prc_1", { machineId: null }],
-      ["agentRuntimes", "rt:acp:local-1", { machineId: null, remote: null }],
+      ["agentRuntimes", "rt:acp:local-1", { machineId: null, remote: null, antigravity: null }],
     ];
     for (const [c, id, want] of checks) {
       expect(store.get(c, id), c).toMatchObject(want);

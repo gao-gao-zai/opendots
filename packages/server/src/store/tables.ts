@@ -383,6 +383,7 @@ export const TABLES: { [C in Collection]: TableSpec } = {
       model_api_json: "modelApi",
       claude_json: "claude",
       builtin_json: "builtin",
+      antigravity_json: "antigravity",
       status_json: "status",
       created_at: "createdAt",
       updated_at: "updatedAt",

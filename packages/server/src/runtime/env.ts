@@ -109,6 +109,8 @@ type DenyReadInput = {
   codexHome: string | null;
   /** 各 Claude 条目自己的配置目录（订阅登录时里面有凭据，m4-spec 9.4）。 */
   claudeConfigDirs?: readonly string[];
+  /** 各 Antigravity 条目自己的配置目录。 */
+  antigravityConfigDirs?: readonly string[];
   env?: Readonly<Record<string, string | undefined>>;
   platform?: NodeJS.Platform;
   /**
@@ -212,9 +214,12 @@ export function denyReadEntries(input: DenyReadInput): DenyReadEntry[] {
     file(join(h, ".pypirc")),
     dir(join(h, ".gnupg")),
     file(join(h, ".claude", ".credentials.json")),
+    dir(join(h, ".gemini", "antigravity")),
+    dir(join(h, ".gemini", "antigravity-cli")),
     ...(win ? windowsCredentialEntries(h, input.env ?? process.env) : []),
     ...masterKeyDirs(p.masterKeyFile, h, input.env, input.platform).map(dir),
     ...(input.claudeConfigDirs ?? []).filter((d) => d.trim() !== "").map(dir),
+    ...(input.antigravityConfigDirs ?? []).filter((d) => d.trim() !== "").map(dir),
   ];
   const linux = (input.platform ?? process.platform) === "linux";
   // 控制套接字排在固定清单后面、调用方另加的前面（另加的照旧排最后）

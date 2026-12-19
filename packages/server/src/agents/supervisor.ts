@@ -489,7 +489,7 @@ export class AgentSupervisor {
   }
 
   /**
-   * Claude、ACP（m4-spec 4.2、5.3、9.2、9.3）：建好私有临时目录和按 Agent 分的状态目录，环境变量从白名单拼；
+   * 外部智能体（m4-spec 4.2、5.3、9.2、9.3）：建好私有临时目录和按 Agent 分的状态目录，环境变量从白名单拼；
    * 条目走代理时给这代进程发令牌，关了代理时才把真密钥按 launch.secretEnv 放进环境变量。
    */
   private async externalInput(
@@ -503,6 +503,11 @@ export class AgentSupervisor {
     const rt = this.deps.store.get("agentRuntimes", runtimeId);
     if (!rt) throw new EffectFatalError("config_mismatch", `外部智能体条目 ${runtimeId} 不存在`);
     const machineId = a.machineId ?? null;
+    const api = rt.modelApi;
+    const antigravityAuth = rt.kind === "antigravity" ? rt.antigravity?.auth ?? "oauth" : null;
+    if (antigravityAuth === "api_key" && api?.useProxy !== true) {
+      throw new EffectFatalError("config_mismatch", "Antigravity API 密钥模式必须通过 OpenDots 本机代理");
+    }
     let tmpDir: string | null;
     let stateDir: string | null;
     if (machineId !== null) {
@@ -530,8 +535,7 @@ export class AgentSupervisor {
       return { env: {}, tmpDir, runtimeId, stateDir, modelApi: null };
     }
     const env = ext.env({ network, tmpDir });
-    const api = rt.modelApi;
-    const subscription = rt.kind === "claude" && rt.claude?.auth === "subscription";
+    const nativeAuth = (rt.kind === "claude" && rt.claude?.auth === "subscription") || antigravityAuth === "oauth";
     const secretName = (api?.secretName as string | null | undefined) || null;
     const reveal = (name: string | null, what: string): string => {
       const v = name ? ext.secret(name) : null;
@@ -539,11 +543,11 @@ export class AgentSupervisor {
       return v;
     };
     let modelApi: { baseUrl: string; token: string } | null = null;
-    if (api && api.useProxy && !subscription) {
+    if (api && api.useProxy && !nativeAuth) {
       // 先确认密钥在，免得智能体起来以后每个请求都 401。
       reveal(secretName, "模型接口");
       modelApi = { baseUrl: ext.modelApi.baseUrl(runtimeId), token: ext.modelApi.issue(a.id, generation, runtimeId) };
-    } else if (!subscription) {
+    } else if (!nativeAuth) {
       // 关了代理（m4-spec 9.2 末段，第 15 节第 1 条唯一的例外）：真密钥进智能体进程的环境变量。
       for (const [name, ref] of Object.entries(rt.launch?.secretEnv ?? {})) env[name] = reveal(ref, ` ${name} `);
       if (rt.kind === "claude" && api) {

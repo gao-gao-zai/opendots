@@ -4,7 +4,7 @@
 import { z } from "zod";
 import * as E from "./enums.ts";
 import type { AgentCapabilities } from "./capabilities.ts";
-import { FileChange, ItemTool, type AgentRuntime, type RuntimeSandboxStatus } from "./entities.ts";
+import { FileChange, ItemTool, type AgentRuntime, type RuntimeAntigravitySandboxStatus, type RuntimeSandboxStatus } from "./entities.ts";
 
 // ---------- 统一事件（4.3） ----------
 
@@ -159,6 +159,8 @@ export interface DriverProbe {
   capabilities?: AgentCapabilities;
   /** 内置轻量助手探测出的系统沙箱状态（D-358）。 */
   sandbox?: RuntimeSandboxStatus | null;
+  /** Antigravity 条目的沙箱自检结果。 */
+  antigravitySandbox?: RuntimeAntigravitySandboxStatus | null;
 }
 
 export interface OpenSessionInput {
@@ -252,6 +254,7 @@ export interface DriverFactories {
   claude?: (processes: ProcessManager, runtime: AgentRuntime) => AgentDriver;
   acp?: (processes: ProcessManager, runtime: AgentRuntime) => AgentDriver;
   builtin?: (processes: ProcessManager, runtime: AgentRuntime) => AgentDriver;
+  antigravity?: (processes: ProcessManager, runtime: AgentRuntime) => AgentDriver;
 }
 
 // ---------- 进程管理器（4.5） ----------

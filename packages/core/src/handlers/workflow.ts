@@ -32,11 +32,13 @@ function validatePlan(d: Draft, w: Workflow): void {
       const api =
         rt.kind === "claude"
           ? rt.claude?.auth === "api_key"
-          : rt.kind === "acp"
-            ? rt.modelApi !== null
-            : rt.kind === "builtin"
-              ? true
-              : previous && !["unmetered", "unknown_auth"].includes(previous.source);
+          : rt.kind === "antigravity"
+            ? rt.antigravity?.auth === "api_key" && rt.modelApi?.useProxy === true
+            : rt.kind === "acp"
+              ? rt.modelApi !== null
+              : rt.kind === "builtin"
+                ? true
+                : previous && !["unmetered", "unknown_auth"].includes(previous.source);
       if (!api || !rt.price) reject("invalid_state", "订阅、未知计费或未配置实际单价时不能承诺美元上限；请留空预算并使用阶段/次数限制");
     }
   }

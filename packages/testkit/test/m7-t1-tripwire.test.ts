@@ -439,7 +439,7 @@ describe.skipIf(process.platform === "win32")("四个调用点里 P1 的两条",
         async terminate() {},
       };
       const recorder = new SpawnRecorder(inner);
-      const driver = (k: "codex" | "claude" | "acp" | "builtin"): AgentDriver => ({
+      const driver = (k: AgentDriver["kind"]): AgentDriver => ({
         kind: k,
         capabilities: codexCapabilities(),
         async probe() {

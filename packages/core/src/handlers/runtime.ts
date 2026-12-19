@@ -6,8 +6,10 @@ import {
   CODEX_RUNTIME_ID,
   PRESET_LABEL,
   accountIdFor,
+  antigravityCapabilities,
   supportedLevels,
   type AgentRuntime,
+  type RuntimeAntigravity,
   type RuntimeClaude,
   type RuntimeLaunch,
   type RuntimeModelApi,
@@ -17,7 +19,7 @@ import type { HandlerMap } from "../decide.ts";
 import type { Draft } from "../draft.ts";
 import { clip, must, notify, reject } from "./helpers.ts";
 import { RUNTIME_NAME_MAX, RUNTIME_NAME_RE, builtinRuntime, runtimeByName, unknownStatus } from "./runtime-records.ts";
-import { missingRuntimeSecret } from "./vault.ts";
+import { missingRuntimeSecret, runtimeSecretNames } from "./vault.ts";
 
 type H = Pick<
   HandlerMap,
@@ -33,6 +35,8 @@ type H = Pick<
 
 /** Claude 用 API 密钥时的默认模型接口（interfaces.md 的内置条目）。 */
 const ANTHROPIC_MODEL_API: RuntimeModelApi = { upstreamUrl: "https://api.anthropic.com", secretName: null, useProxy: true };
+/** Antigravity 用 API 密钥时的默认 Gemini 模型接口。 */
+const GEMINI_MODEL_API: RuntimeModelApi = { upstreamUrl: "https://generativelanguage.googleapis.com", secretName: null, useProxy: true };
 
 function isBuiltin(id: string): boolean {
   return BUILTIN_RUNTIME_IDS.includes(id);
@@ -80,6 +84,7 @@ function checkConfig(d: Draft, rt: AgentRuntime): void {
   if (rt.machineId !== null || rt.source === "machine") return checkRemoteConfig(rt);
   if (rt.remote !== null) reject("bad_request", "只有服务器上的条目有 remote 设置");
   if (rt.kind !== "builtin" && rt.builtin !== null) reject("bad_request", "只有内置轻量助手条目有 builtin 设置");
+  if (rt.kind !== "antigravity" && rt.antigravity !== null) reject("bad_request", "只有 Antigravity 条目有 antigravity 设置");
   if (rt.kind === "codex") {
     if (rt.launch || rt.modelApi || rt.claude) reject("bad_request", "Codex 的配置在设置里（settings.codex），条目上只能改名字和启用开关");
     if (rt.defaultModel !== null) reject("bad_request", "Codex 的默认模型在设置里（settings.codex）");
@@ -101,6 +106,13 @@ function checkConfig(d: Draft, rt: AgentRuntime): void {
     if (rt.launch) reject("bad_request", "Claude 条目没有启动命令，要改 claude 程序的路径请用 claude.executable");
     if (rt.claude.auth === "subscription" && rt.modelApi) reject("bad_request", "订阅登录的 Claude 条目不用模型接口");
     if (rt.claude.auth === "api_key" && !rt.modelApi) reject("bad_request", "用 API 密钥的 Claude 条目要有模型接口");
+  } else if (rt.kind === "antigravity") {
+    if (rt.source !== "builtin" && rt.source !== "local") reject("bad_request", "Antigravity 只支持本机条目");
+    if (!rt.antigravity) reject("bad_request", "Antigravity 条目要填设置");
+    if (rt.launch || rt.claude) reject("bad_request", "Antigravity 条目不用启动命令或 Claude 设置");
+    if (rt.antigravity.auth === "oauth" && rt.modelApi) reject("bad_request", "OAuth 登录的 Antigravity 条目不用模型接口");
+    if (rt.antigravity.auth === "api_key" && !rt.modelApi) reject("bad_request", "用 API 密钥的 Antigravity 条目要有模型接口");
+    if (rt.antigravity.auth === "api_key" && rt.modelApi?.useProxy !== true) reject("bad_request", "Antigravity API 密钥模式必须通过 OpenDots 本机代理");
   } else {
     if (!rt.launch || !rt.launch.command.trim()) reject("bad_request", "ACP 条目要填启动命令");
     if (rt.claude) reject("bad_request", "ACP 条目没有 Claude 设置");
@@ -122,7 +134,7 @@ function checkConfig(d: Draft, rt: AgentRuntime): void {
 function checkRemoteConfig(rt: AgentRuntime): void {
   if (rt.source !== "machine" || rt.machineId === null) reject("bad_request", "服务器上的条目要由机器连上后自动建");
   if (rt.kind !== "codex" && rt.kind !== "claude") reject("bad_request", "服务器上只有 Codex、Claude 的条目");
-  if (rt.launch || rt.modelApi || rt.claude || rt.builtin) reject("bad_request", "服务器上的条目没有启动命令、模型接口、Claude 或 builtin 设置：程序路径、配置目录在 remote 里改");
+  if (rt.launch || rt.modelApi || rt.claude || rt.builtin || rt.antigravity) reject("bad_request", "服务器上的条目没有启动命令、模型接口、Claude、builtin 或 Antigravity 设置：程序路径、配置目录在 remote 里改");
   if (!rt.remote) reject("bad_request", "服务器上的条目要有 remote 设置");
   if (rt.kind === "codex") {
     if (rt.defaultModel !== null) reject("bad_request", "Codex 的默认模型在设置里（settings.codex）");
@@ -215,10 +227,14 @@ export const runtimeHandlers: H = {
     const name = checkName(d, p.name, null);
     const id = d.newId("runtime");
     let claude: RuntimeClaude | null = p.claude;
+    let antigravity: RuntimeAntigravity | null = p.antigravity ?? null;
     let modelApi: RuntimeModelApi | null = p.modelApi;
     if (p.kind === "claude") {
       claude ??= { auth: "api_key", configDir: null, executable: null };
       if (claude.auth === "api_key") modelApi ??= { ...ANTHROPIC_MODEL_API };
+    } else if (p.kind === "antigravity") {
+      antigravity ??= { auth: "oauth", executable: null, configDir: null, sandbox: true };
+      if (antigravity.auth === "api_key") modelApi ??= { ...GEMINI_MODEL_API };
     }
     const base = {
       id,
@@ -232,6 +248,7 @@ export const runtimeHandlers: H = {
       modelApi,
       claude,
       builtin: null,
+      antigravity,
       // 你建的条目一律是本机的；远端条目由机器连上后自动建（m7-spec 8.1）。
       machineId: null,
       remote: null,
@@ -266,6 +283,7 @@ export const runtimeHandlers: H = {
     if (p.modelApi !== undefined) next.modelApi = p.modelApi;
     if (p.claude !== undefined) next.claude = p.claude;
     if (p.builtin !== undefined) next.builtin = p.builtin;
+    if (p.antigravity !== undefined) next.antigravity = p.antigravity;
     // 单价（m5-spec 6.1）：null 清掉，回到按目录查。不算配置改动，不重新检测。
     if (p.price !== undefined) next.price = p.price;
     if (cur.kind === "claude" && next.claude && cur.claude && next.claude.auth !== cur.claude.auth) {
@@ -276,6 +294,13 @@ export const runtimeHandlers: H = {
       // 换成订阅登录就不用模型接口；换回 API 密钥、又没给模型接口的，用默认的 Anthropic 接口。
       if (p.modelApi === undefined) next.modelApi = next.claude.auth === "subscription" ? null : (cur.modelApi ?? { ...ANTHROPIC_MODEL_API });
     }
+    if (cur.kind === "antigravity" && next.antigravity && cur.antigravity && next.antigravity.auth !== cur.antigravity.auth) {
+      const using = d.find("agents", { runtimeId: cur.id }).filter((a) => a.status !== "archived");
+      if (using.length > 0) {
+        reject("invalid_state", `还有 ${using.length} 个没归档的 Agent 在用「${cur.name}」，不能改认证方式。先归档它们`);
+      }
+      if (p.modelApi === undefined) next.modelApi = next.antigravity.auth === "oauth" ? null : (cur.modelApi ?? { ...GEMINI_MODEL_API });
+    }
     checkConfig(d, next);
     if (next.enabled) checkEnable(next);
     checkLevelsInUse(d, cur, next);
@@ -284,9 +309,11 @@ export const runtimeHandlers: H = {
       !same(cur.modelApi, next.modelApi) ||
       !same(cur.claude, next.claude) ||
       !same(cur.builtin, next.builtin) ||
+      !same(cur.antigravity, next.antigravity) ||
       !same(cur.remote, next.remote);
     const enabledNow = next.enabled && !cur.enabled;
-    const saved = d.put("agentRuntimes", withLevels({ ...next, updatedAt: d.now }));
+    const status = next.kind === "antigravity" && configChanged ? unknownStatus(next) : next.status;
+    const saved = d.put("agentRuntimes", withLevels({ ...next, status, updatedAt: d.now }));
     const probing = configChanged || enabledNow ? queueProbe(d, saved.id) : false;
     d.result = { runtimeId: saved.id, probing };
   },
@@ -321,6 +348,7 @@ export const runtimeHandlers: H = {
     const rt = must(d, "agentRuntimes", p.runtimeId, "外部智能体");
     if (rt.kind === "codex") reject("bad_request", "Codex 请自己安装，平台不装");
     if (rt.kind === "builtin") reject("bad_request", "内置轻量助手随 OpenDots 自带，不用安装");
+    if (rt.kind === "antigravity") reject("bad_request", "Antigravity CLI 请使用官方安装脚本安装，平台不代装");
     // 服务器上的 Claude SDK 由机器页的"让服务器装 SDK"装（machine.install_claude_sdk，m7-spec 8.2），不在本机装
     if (rt.machineId !== null) reject("bad_request", `「${rt.name}」在服务器上：SDK 请在机器页让服务器装`);
     if (d.effects({ queueKey: `runtime:${rt.id}`, type: ["runtime.install"], status: ["pending", "running"] }).length > 0) {
@@ -331,7 +359,7 @@ export const runtimeHandlers: H = {
     d.result = { runtimeId: rt.id };
   },
 
-  /** 平台启动时补齐三个内置条目，已经有的不动（m4-spec 13.1）。 */
+  /** 平台启动时补齐内置条目，已经有的不动（m4-spec 13.1）。 */
   "runtime.ensure_builtin"(d) {
     const created: string[] = [];
     for (const id of BUILTIN_RUNTIME_IDS) {
@@ -354,11 +382,14 @@ export const runtimeHandlers: H = {
     if (!rt) return skip(d, "runtime.probe_result", p.runtimeId, "外部智能体已经删了");
     let status: RuntimeStatus;
     if (p.reason === "upstream_auth") {
-      const hasSecret = rt.modelApi !== null || (rt.kind === "builtin" && rt.builtin?.model?.apiKeySecret !== null);
+      const hasSecret = runtimeSecretNames(rt).length > 0;
       if (!hasSecret) return skip(d, "runtime.probe_result", rt.id, "这个条目不用密钥");
       status = { ...rt.status, state: "needs_auth", message: p.status.message ?? "上游模型接口拒绝了密钥（401 或 403）：请检查这个条目用的密钥" };
     } else {
       status = { ...p.status, probedAt: d.now };
+      if (rt.kind === "antigravity" && status.capabilities) {
+        status.capabilities = { ...status.capabilities, execution: antigravityCapabilities().execution };
+      }
       // 检测不调模型、看不出密钥（m4-spec 5.6）：条目要用的密钥密钥库里没有时（比如忘了口令重置后，m5-spec 9.11），不报 ready
       const missing = status.state === "ready" ? missingRuntimeSecret(rt, d.secretNames()) : null;
       if (missing) status = { ...status, state: "needs_auth", message: `密钥库里没有密钥「${missing}」：录入后重新检测` };

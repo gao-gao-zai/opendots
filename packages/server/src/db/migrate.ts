@@ -49,10 +49,12 @@ export function runMigrations(db: Db, opts: MigrateOptions = {}): string[] {
     "CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at TEXT NOT NULL) STRICT",
   );
   const files = listMigrations(opts.dir);
-  const applied = new Set(db.all<{ version: number }>("SELECT version FROM schema_migrations").map((r) => Number(r.version)));
-  const known = new Set(files.map((f) => f.version));
-  for (const v of applied) {
-    if (!known.has(v)) throw new Error(`数据库里有程序不认识的迁移 ${v}：数据库比程序新`);
+  const applied = new Map(db.all<{ version: number; name: string }>("SELECT version, name FROM schema_migrations").map((r) => [Number(r.version), r.name]));
+  const known = new Map(files.map((f) => [f.version, f.name]));
+  for (const [version, name] of applied) {
+    const expected = known.get(version);
+    if (expected === undefined) throw new Error(`数据库里有程序不认识的迁移 ${version}：数据库比程序新`);
+    if (name !== expected) throw new Error(`数据库迁移 ${version} 名称不一致：已执行 ${name}，当前程序需要 ${expected}`);
   }
   const done: string[] = [];
   for (const f of files) {

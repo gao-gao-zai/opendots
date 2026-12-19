@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 从模型接口的响应里顺手读出用量（m4-spec 9.2 第 6 条）：流式响应读 SSE 的 message_start、message_delta，
-// 非流式的读 JSON 顶层的 usage。只是旁听，读不出不影响转发；一行太长、JSON 太大就放弃。
+// 非流式的读 JSON 顶层的 usage。Gemini 的 JSON、流式数组和 SSE 读 usageMetadata 的累计值。
 // 里程碑 5（m5-spec 6.2）多读两样：模型名（message.model，非流式的是顶层的 model），以及
 // usage.cache_creation.ephemeral_1h_input_tokens（1 小时缓存写入，有就读；它包含在 cache_creation_input_tokens 里）。
 import { StringDecoder } from "node:string_decoder";
@@ -72,7 +72,10 @@ export class UsageReader {
         this.#feedSse(`${this.#decoder.end()}\n\n`);
       } else {
         const body = JSON.parse(Buffer.concat(this.#json).toString("utf8")) as { usage?: UsageJson; model?: unknown };
-        if (body && typeof body === "object" && body.usage) this.#apply(body.usage, true, modelName(body.model));
+        if (Array.isArray(body)) {
+          for (const event of body) this.#gemini(event);
+        } else if (body && typeof body === "object" && body.usage) this.#apply(body.usage, true, modelName(body.model));
+        else this.#gemini(body);
       }
     } catch {
       // 读不出就算了
@@ -114,7 +117,43 @@ export class UsageReader {
     }
     if (msg?.type === "message_start" && msg.message?.usage) this.#apply(msg.message.usage, true, modelName(msg.message.model));
     else if (msg?.type === "message_delta" && msg.usage) this.#apply(msg.usage, false, null);
+    else this.#gemini(msg);
   }
+
+  #gemini(event: unknown): void {
+    if (!event || typeof event !== "object" || !("usageMetadata" in event)) return;
+    const meta = event.usageMetadata;
+    if (!meta || typeof meta !== "object") return;
+    const u = meta as Record<string, unknown>;
+    const prompt = num(u.promptTokenCount);
+    const cached = num(u.cachedContentTokenCount);
+    const candidates = num(u.candidatesTokenCount);
+    const thoughts = num(u.thoughtsTokenCount);
+    const tool = num(u.toolUsePromptTokenCount);
+    if ([prompt, cached, candidates, thoughts, tool].every(value => value === null)) return;
+    // 各项均为截至当前帧的值。缓存包含在 prompt 中，思考用量另计。
+    const total = prompt ?? this.#geminiPrompt;
+    this.#geminiPrompt = total;
+    this.#geminiCached = cached ?? this.#geminiCached;
+    this.#geminiCandidates = candidates ?? this.#geminiCandidates;
+    this.#geminiThoughts = thoughts ?? this.#geminiThoughts;
+    this.#geminiTool = tool ?? this.#geminiTool;
+    const cacheReadInputTokens = Math.min(total, this.#geminiCached);
+    this.#usage = {
+      inputTokens: total - cacheReadInputTokens + this.#geminiTool,
+      outputTokens: this.#geminiCandidates + this.#geminiThoughts,
+      cacheReadInputTokens,
+      cacheCreationInputTokens: 0,
+      cacheCreation1hInputTokens: 0,
+      model: modelName("modelVersion" in event ? event.modelVersion : null) ?? this.#usage?.model ?? null,
+    };
+  }
+
+  #geminiPrompt = 0;
+  #geminiCached = 0;
+  #geminiCandidates = 0;
+  #geminiThoughts = 0;
+  #geminiTool = 0;
 
   /** message_start 给出整份；message_delta 里的是累计值，有哪项就更新哪项（output_tokens 取最新的）。模型名只在 message_start 里。 */
   #apply(u: UsageJson, initial: boolean, model: string | null): void {

@@ -21,7 +21,7 @@ export function workflowRuntime(view: StateView, id: string, now: string): Agent
 }
 export function runtimeConfigurationHash(rt: AgentRuntime, view: Pick<StateView, "settings">): string {
   return sha256Hex(canonical({ id: rt.id, accountId: rt.accountId, kind: rt.kind, enabled: rt.enabled, defaultModel: rt.defaultModel,
-    codexSettings: rt.kind === "codex" ? view.settings().codex : null, launch: rt.launch, modelApi: rt.modelApi, claude: rt.claude, ...(rt.builtin !== null ? { builtin: rt.builtin } : {}), version: rt.status.version,
+    codexSettings: rt.kind === "codex" ? view.settings().codex : null, launch: rt.launch, modelApi: rt.modelApi, claude: rt.claude, ...(rt.builtin != null ? { builtin: rt.builtin } : {}), ...(rt.antigravity != null ? { antigravity: rt.antigravity } : {}), version: rt.status.version,
     capabilities: rt.status.capabilities ?? fallbackCapabilities(rt.kind), supportedLevels: supportedLevels(rt), permissionMappings: supportedLevels(rt).map((preset) => ({ preset, offline: { effectiveNetwork: effectiveNetwork(rt, preset, false), enforcement: enforcement(rt, preset, false) }, online: { effectiveNetwork: effectiveNetwork(rt, preset, true), enforcement: enforcement(rt, preset, true) } })), price: rt.price ?? null }));
 }
 export function validateWorkflowBinding(d: Draft, binding: WorkflowBinding): AgentRuntime {

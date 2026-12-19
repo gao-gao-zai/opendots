@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 外部智能体条目的接口（m4-spec 11.1）：列表、详情、加改删、重新检测、安装都转成命令；/system 带条目摘要；
 // 官方 ACP 注册表后台缓存 10 分钟（注入假的拉取函数，不连网）；OpenAPI 里有这些路由。
-import { BUILTIN_RUNTIME_ID, CLAUDE_RUNTIME_ID, CODEX_RUNTIME_ID, DEEPSEEK_HARNESS_RUNTIME_ID, type AgentRuntime, type DotToolCheck } from "@opendots/contracts";
+import { ANTIGRAVITY_RUNTIME_ID, BUILTIN_RUNTIME_ID, CLAUDE_RUNTIME_ID, CODEX_RUNTIME_ID, DEEPSEEK_HARNESS_RUNTIME_ID, type AgentRuntime, type DotToolCheck } from "@opendots/contracts";
 import { describe, expect, it } from "vitest";
 import { fx } from "../store/fixtures.ts";
 import { BrainCheckUnavailable } from "../dot/brain-hooks.ts";
@@ -30,7 +30,7 @@ describe("外部智能体条目的读接口", () => {
     const list = await h.request("GET", "/api/v1/runtimes");
     expect(list.status).toBe(200);
     const body = (await list.json()) as { items: { id: string; status: { state: string } }[]; nextCursor: null };
-    expect(body.items.map((r) => r.id)).toEqual([CODEX_RUNTIME_ID, CLAUDE_RUNTIME_ID, DEEPSEEK_HARNESS_RUNTIME_ID, BUILTIN_RUNTIME_ID, "rt:acp:local-1"]);
+    expect(body.items.map((r) => r.id)).toEqual([CODEX_RUNTIME_ID, CLAUDE_RUNTIME_ID, DEEPSEEK_HARNESS_RUNTIME_ID, BUILTIN_RUNTIME_ID, ANTIGRAVITY_RUNTIME_ID, "rt:acp:local-1"]);
     expect(body.nextCursor).toBeNull();
 
     const one = await h.request("GET", `/api/v1/runtimes/${encodeURIComponent(CLAUDE_RUNTIME_ID)}`);
@@ -60,6 +60,7 @@ describe("外部智能体条目的读接口", () => {
       [CLAUDE_RUNTIME_ID, "claude", false, "unknown", null],
       [DEEPSEEK_HARNESS_RUNTIME_ID, "acp", false, "unknown", null],
       [BUILTIN_RUNTIME_ID, "builtin", false, "unknown", null],
+      [ANTIGRAVITY_RUNTIME_ID, "antigravity", false, "unknown", null],
       ["rt:acp:local-1", "acp", true, "unknown", null],
     ]);
   });

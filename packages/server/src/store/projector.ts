@@ -30,7 +30,8 @@ export const PROJECTION_NAME = "read_model";
 // 11：里程碑 7（m7-spec 12.5）。015_machines.sql 的 machines 表、各表的 machine_id 列靠重建写上；老事件由 upcastEntity 补
 // machineId: null、hostMachineIds: []、remote: null（M7_FIELDS）。实例编号（platform_state 的 remote_instance）按 remote.instance_created 重放，不变。
 // 12：内置轻量助手（D-356～D-363）。016_builtin_runtime.sql 给 agent_runtimes 放开 kind='builtin' 并加 builtin_json；老事件由 upcastEntity 补 builtin: null。
-export const PROJECTION_SCHEMA_VERSION = 12;
+// 13：Antigravity（018_antigravity_runtime.sql）；老 runtime 事件补 antigravity: null。
+export const PROJECTION_SCHEMA_VERSION = 13;
 
 export type ProjectableEvent = Pick<StoredEvent, "sequence" | "occurredAt" | "body">;
 

@@ -5,7 +5,7 @@
 import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { RuntimeLaunch, type AgentRuntime, type DriverProbe, type EffectBody, type RuntimeStatus } from "@opendots/contracts";
-import type { AcpDriverDeps, BuiltinProbeDeps, ClaudeDriverDeps, NpmCommand, RuntimeBindings, RuntimeProbeOutcome, SpawnInstall } from "../runtimes/bindings.ts";
+import type { AcpDriverDeps, AntigravityProbeDeps, BuiltinProbeDeps, ClaudeDriverDeps, NpmCommand, RuntimeBindings, RuntimeProbeOutcome, SpawnInstall } from "../runtimes/bindings.ts";
 import { probeBuiltinRuntime } from "../builtin/driver.ts";
 import { ensureDir, removeDir, tmpName } from "../runtime/tmp.ts";
 import type { Clock, CommandSink, EffectHandlers, Paths, ReadStore } from "../types.ts";
@@ -26,6 +26,7 @@ export interface RuntimeEffectDeps {
   claudeDeps: (runtime: AgentRuntime) => ClaudeDriverDeps;
   acpDeps: (runtime: AgentRuntime) => AcpDriverDeps;
   builtinDeps?: (runtime: AgentRuntime) => BuiltinProbeDeps;
+  antigravityDeps?: (runtime: AgentRuntime) => AntigravityProbeDeps;
   npm: () => NpmCommand;
   fetch: typeof globalThis.fetch;
   spawnInstall: SpawnInstall;
@@ -92,6 +93,7 @@ export function probeFailureStatus(prev: RuntimeStatus | null | undefined, messa
     capabilities: prev?.capabilities ?? null,
     state: "error",
     message,
+    ...(prev?.antigravitySandbox !== undefined ? { antigravitySandbox: prev.antigravitySandbox } : {}),
   };
 }
 
@@ -227,6 +229,10 @@ export function createRuntimeEffectHandlers(deps: RuntimeEffectDeps): Pick<Effec
       const tmpRoot = join(paths.tmpDir, "runs", tmpName(`runtime-probe:${rt.id}:${effectId}`));
       await ensureDir(tmpRoot);
       try {
+        if (rt.kind === "antigravity") {
+          const base = deps.antigravityDeps?.(rt) ?? { runtime: rt };
+          return await untilAborted(bindings.probeAntigravityRuntime({ ...base, tmpRoot, ...(signal ? { signal } : {}) }), signal, "检测");
+        }
         return await untilAborted(bindings.probeAcpRuntime({ ...deps.acpDeps(rt), tmpRoot, ...(signal ? { signal } : {}) }), signal, "检测");
       } finally {
         await removeDir(tmpRoot).catch(() => {});
@@ -298,6 +304,8 @@ export function createRuntimeEffectHandlers(deps: RuntimeEffectDeps): Pick<Effec
           if (r.ok && r.launch) launch = RuntimeLaunch.parse({ ...rt.launch, ...r.launch });
         } else if (rt.kind === "builtin") {
           message = "内置轻量助手随 OpenDots 自带，不用安装";
+        } else if (rt.kind === "antigravity") {
+          message = "Antigravity CLI 请使用官方安装脚本安装，平台不代装";
         } else {
           message = "Codex 不经 OpenDots 安装，请照说明自己装";
         }

@@ -245,11 +245,14 @@ export function createSpendService(deps: BlockDeps): SpendService {
     // 服务器上的 Claude（m7-spec 8.2）：条目的 claude 为 null，看驱动从初始化消息读出的认证来源（随 session.updated 来）：
     // 订阅 unmetered、API 密钥 agent_reported、读不出来（或者老驱动没给）unknown_auth。不经 /p/（D-355）。
     const remoteSource: SpendSource | null = rt.kind === "claude" && rt.machineId ? (agentSources.get(turn.agentId)?.source ?? "unknown_auth") : null;
-    const subscription = remoteSource !== null ? remoteSource !== "agent_reported" : rt.kind === "claude" && rt.claude?.auth === "subscription";
+    const subscription =
+      remoteSource !== null
+        ? remoteSource !== "agent_reported"
+        : (rt.kind === "claude" && rt.claude?.auth === "subscription") || (rt.kind === "antigravity" && rt.antigravity?.auth === "oauth");
     const proxied = remoteSource === null && !!rt.modelApi?.useProxy && !subscription;
     // 走代理的以代理读到的为准；代理没读到（没请求、读不出）的不拿自报的补，免得两份都算。
     // 内置轻量助手（D-357）在平台内按 pi-ai 用量直接记 measured，不从 a.costUsd 差值推。
-    if (proxied || rt.kind === "codex" || rt.kind === "builtin") return null;
+    if (proxied || rt.kind === "codex" || rt.kind === "builtin" || rt.kind === "antigravity") return null;
     // 会话重开后累计值从零算：比开始时小的，整个当作这一轮的。
     const delta = start === null || a.costUsd < start ? a.costUsd : a.costUsd - start;
     if (!(delta > 0)) return null;
@@ -302,7 +305,7 @@ export function createSpendService(deps: BlockDeps): SpendService {
     if (!info) return null;
     const a = store.get("agents", turn.agentId);
     const rt = a ? store.get("agentRuntimes", a.runtimeId) : null;
-    if (!a || !rt || rt.kind !== "codex") return null;
+    if (!a || !rt || (rt.kind !== "codex" && rt.kind !== "antigravity")) return null;
     const s = samples.get(turn.id);
     const tokens = {
       inputTokens: s?.inputTokens ?? 0,

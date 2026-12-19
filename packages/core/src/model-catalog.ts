@@ -56,22 +56,22 @@ const USER_PROFILES: ProfileData[] = [
 
 const CLAUDE_PROFILES: ProfileData[] = [
   {
-    id: "model:claude-fable-5-2", name: "Claude Fable 5.2", provider: "Anthropic", modelIds: ["claude-fable-5-2"], runtimeKinds: ["claude", "acp"], preferredRoles: ["design", "research"], requiresSupervision: true,
+    id: "model:claude-fable-5-2", name: "Claude Fable 5.2", provider: "Anthropic", modelIds: ["claude-fable-5-2"], runtimeKinds: ["claude", "acp", "antigravity"], preferredRoles: ["design", "research"], requiresSupervision: true,
     claims: [claim("官方 SDK/Claude Code 2.1.321 列出该型号、1M 上下文与 8/40 基础价；极困难推理和长程 Agent 的高成本专家候选，不默认升级所有设计任务。", "official_claim", ANTHROPIC_RELEASES), claim("型号身份可查官方 SDK；定位不是独立跨模型评测，具体工具和执行器能力仍须实际检测。", "official_claim", ANTHROPIC_SDK), claim("社区记录 5 分钟/1 小时缓存写 10/16；供应商价格页本轮未直核。", "community_observation", ANTHROPIC_COMMUNITY)],
     price: price(8, 40, "official_claim", ANTHROPIC_RELEASES, { cacheReadPerM: 0.2, conditions: [{ description: "标准 API 服务参考价；订阅、第三方网关、区域及 Fast/Priority/Batch 等口径不能直接套用。", serviceTier: "standard" }, { description: "社区目录的缓存写价格：5 分钟 10、1 小时 16 USD/M，未直核官方价格页。", serviceTier: "cache_write_5m", cacheWritePerM: 10 }, { description: "社区缓存写 1 小时；不是普通输入价格。", serviceTier: "cache_write_1h", cacheWritePerM: 16 }] }),
   },
   {
-    id: "model:claude-opus-5-5", name: "Claude Opus 5.5", provider: "Anthropic", modelIds: ["claude-opus-5-5"], runtimeKinds: ["claude", "acp"], preferredRoles: ["design", "research"],
+    id: "model:claude-opus-5-5", name: "Claude Opus 5.5", provider: "Anthropic", modelIds: ["claude-opus-5-5"], runtimeKinds: ["claude", "acp", "antigravity"], preferredRoles: ["design", "research"],
     claims: [claim("官方 SDK/Claude Code 2.1.280 列出 Opus 5.5、1M 上下文与 4/20 基础价；复杂架构、疑难问题和重要审阅候选。", "official_claim", ANTHROPIC_RELEASES), claim("正面个案：用户称记忆和多 Agent 衔接改善，但主要诉求为周额度重置，缺可比日志，不能证明设计最强。", "community_observation", "https://github.com/anthropics/claude-code/issues/108008"), claim("反例：1M 上下文调查任务被转为角色扮演/检查表并预设子 Agent 结论；应要求事实、证据和未知项。", "community_observation", "https://github.com/anthropics/claude-code/issues/109753"), claim("缓存写 5 分钟/1 小时 5/8 来自社区目录，未直核官方价格页。", "community_observation", ANTHROPIC_COMMUNITY)],
     price: price(4, 20, "official_claim", ANTHROPIC_RELEASES, { cacheReadPerM: 0.2, conditions: [{ description: "标准 API 参考价；订阅和第三方服务不能直接计为该单价。", serviceTier: "standard" }, { description: "社区缓存写 5 分钟价格，非普通输入价。", serviceTier: "cache_write_5m", cacheWritePerM: 5 }, { description: "社区缓存写 1 小时价格。", serviceTier: "cache_write_1h", cacheWritePerM: 8 }] }),
   },
   {
-    id: "model:claude-sonnet-5-5", name: "Claude Sonnet 5.5", provider: "Anthropic", modelIds: ["claude-sonnet-5-5"], runtimeKinds: ["claude", "acp"], preferredRoles: ["implementation", "design"],
+    id: "model:claude-sonnet-5-5", name: "Claude Sonnet 5.5", provider: "Anthropic", modelIds: ["claude-sonnet-5-5"], runtimeKinds: ["claude", "acp", "antigravity"], preferredRoles: ["implementation", "design"],
     claims: [claim("官方 Claude Code 2.1.284 列出 1M 上下文与 2/10 基础价；日常编码、常规设计和工具 Agent 的均衡候选，不限于设计。", "official_claim", ANTHROPIC_RELEASES), claim("2.1.296 将缓存读取更正为 0.10，而非早期发布说明的 0.20；资料不能只摘首次发布。", "official_claim", ANTHROPIC_RELEASES), claim("社区目录记录 5 分钟/1 小时缓存写 2.50/4，未直核供应商价格页。", "community_observation", ANTHROPIC_COMMUNITY), claim("窄任务自动 Skill 对照报告出现分数下降/增益消失，且有噪声与 CLI 版本差异；支持绑定版本和无 Skill 对照，不证明 Skills 普遍有害。", "community_observation", "https://github.com/Adam-S-Daniel/skills-evals/issues/997")],
     price: price(2, 10, "official_claim", ANTHROPIC_RELEASES, { cacheReadPerM: 0.1, conditions: [{ description: "标准 API 参考价，缓存折扣只适用于实际命中的部分。", serviceTier: "standard" }, { description: "社区缓存写 5 分钟价格。", serviceTier: "cache_write_5m", cacheWritePerM: 2.5 }, { description: "社区缓存写 1 小时价格。", serviceTier: "cache_write_1h", cacheWritePerM: 4 }] }),
   },
   {
-    id: "model:claude-haiku-5-5", name: "Claude Haiku 5.5", provider: "Anthropic", modelIds: ["claude-haiku-5-5"], runtimeKinds: ["claude", "acp"], preferredRoles: ["mechanical"],
+    id: "model:claude-haiku-5-5", name: "Claude Haiku 5.5", provider: "Anthropic", modelIds: ["claude-haiku-5-5"], runtimeKinds: ["claude", "acp", "antigravity"], preferredRoles: ["mechanical"],
     claims: [claim("Claude Code 2.1.293 给出短提示 0.10/0.50、提示超过 100K 的 0.50/2.50，1M 上下文；提取、分类、转换和可核验轻量任务候选。", "official_claim", ANTHROPIC_RELEASES), claim("社区缓存：短提示读 0.01、写 5 分钟/1 小时 0.125/0.20；长提示读 0.05、写 0.625/1。不能把缓存价套到全部输入。", "community_observation", ANTHROPIC_COMMUNITY)],
     price: price(0.1, 0.5, "official_claim", ANTHROPIC_RELEASES, { conditions: [{ description: "提示超过 100000 token 后输入/输出均进入五倍价格档。", contextTokensGt: 100_000, inputPerM: 0.5, outputPerM: 2.5 }, { description: "社区短提示缓存读取，供应商价格页未直核。", serviceTier: "cache_read_short_prompt", cacheReadPerM: 0.01 }, { description: "社区长提示缓存读取；不是全部输入价格。", serviceTier: "cache_read_long_prompt", contextTokensGt: 100_000, cacheReadPerM: 0.05 }, { description: "社区短提示缓存写 5 分钟/1 小时分别 0.125/0.20，长提示分别 0.625/1；需核对写入时长和提示长度。" }] }),
   },
@@ -88,22 +88,22 @@ const ARGON_PATH_CLAIMS = [
 
 const GEMINI_PROFILES: ProfileData[] = [
   ...(["carbon", "argon"] as const).map((variant): ProfileData => ({
-    id: `model:gemini-4-${variant}`, name: `Gemini 4 ${variant === "carbon" ? "Carbon" : "Argon"}`, provider: "Google", modelIds: [`gemini-4-${variant}`], runtimeKinds: ["acp"], preferredRoles: variant === "carbon" ? ["design", "research"] : ["implementation", "research"],
+    id: `model:gemini-4-${variant}`, name: `Gemini 4 ${variant === "carbon" ? "Carbon" : "Argon"}`, provider: "Google", modelIds: [`gemini-4-${variant}`], runtimeKinds: ["acp", "antigravity"], preferredRoles: variant === "carbon" ? ["design", "research"] : ["implementation", "research"],
     claims: [claim(variant === "carbon" ? "官方定位为复杂系统架构、科学、安全及密集多模态推理的高难候选；厂商最强推理自述不是独立排名。" : "官方定位为快速、节省 token 的前沿推理，交互式软件工程和执行循环候选。", "official_claim", GEMINI), GEMINI_WINDOW, claim("Thinking 默认 medium、最高 high；不能把其他型号默认档位直接套入。", "official_claim", GEMINI_THINKING), claim("社区目录介绍价 2/10 截至 2026-11-30，2026-12-01 起 4/20；本轮未直核官方价格页，临界日期需复核。", "community_observation", GEMINI_COMMUNITY), ...(variant === "argon" ? ARGON_PATH_CLAIMS : [])],
     price: price(2, 10, "community_observation", GEMINI_COMMUNITY, { expiresAt: "2026-12-01T00:00:00.000Z", conditions: [{ description: "社区记录的介绍价至 2026-11-30；时区/提供方当期条款需复核。", endsAt: "2026-12-01T00:00:00.000Z", serviceTier: "introductory" }, { description: "社区记录的未来基础价，未直核官方价格页，不自动刷新当前报价。", startsAt: "2026-12-01T00:00:00.000Z", inputPerM: 4, outputPerM: 20 }, GEMINI_CACHE] }),
   })),
   {
-    id: "model:gemini-4-hydrogen", name: "Gemini 4 Hydrogen", provider: "Google", modelIds: ["gemini-4-hydrogen"], runtimeKinds: ["acp"], preferredRoles: ["implementation", "research"],
+    id: "model:gemini-4-hydrogen", name: "Gemini 4 Hydrogen", provider: "Google", modelIds: ["gemini-4-hydrogen"], runtimeKinds: ["acp", "antigravity"], preferredRoles: ["implementation", "research"],
     claims: [claim("官方 Cookbook 默认日常型号，基础输入/输出 1.50/7.50；日常编码、多模态和工具 Agent 候选，不代表 OpenDots 已安装相应 Agent 驱动。", "official_claim", GEMINI), GEMINI_WINDOW, claim("Thinking 默认 high，另支持 xhigh；迁移时需核对驱动和默认档变化。", "official_claim", GEMINI_THINKING), claim("材料未统一标为 preview/experimental，但没有后缀也不能单凭名称承诺 GA/SLA。", "official_claim", GEMINI_CONTEXT)],
     price: price(1.5, 7.5, "official_claim", GEMINI, { conditions: [GEMINI_CACHE, { description: "标准服务口径参考；Priority/Flex/Batch、搜索工具、区域和其他服务可能另计。", serviceTier: "standard" }] }),
   },
   {
-    id: "model:gemini-3.8-flash", name: "Gemini 3.8 Flash", provider: "Google", modelIds: ["gemini-3.8-flash"], runtimeKinds: ["acp"], preferredRoles: ["implementation"],
+    id: "model:gemini-3.8-flash", name: "Gemini 3.8 Flash", provider: "Google", modelIds: ["gemini-3.8-flash"], runtimeKinds: ["acp", "antigravity"], preferredRoles: ["implementation"],
     claims: [claim("官方材料面向长程软件工程、Agent 与企业流程；作为继续支持的旧代候选，不能因代号旧就假定实际不可用。", "official_claim", GEMINI_CONTEXT), claim("社区目录为 0.75/3.75，记录 2027-01-01 起翻倍至 1.50/7.50；官方价格页本轮未直核。", "community_observation", GEMINI_COMMUNITY)],
     price: price(0.75, 3.75, "community_observation", GEMINI_COMMUNITY, { expiresAt: "2027-01-01T00:00:00.000Z", conditions: [{ description: "社区记录未来调价；到期前需复核。", startsAt: "2027-01-01T00:00:00.000Z", inputPerM: 1.5, outputPerM: 7.5 }] }),
   },
   {
-    id: "model:gemini-3.5-flash-lite", name: "Gemini 3.5 Flash Lite", provider: "Google", modelIds: ["gemini-3.5-flash-lite"], runtimeKinds: ["acp"], preferredRoles: ["mechanical"],
+    id: "model:gemini-3.5-flash-lite", name: "Gemini 3.5 Flash Lite", provider: "Google", modelIds: ["gemini-3.5-flash-lite"], runtimeKinds: ["acp", "antigravity"], preferredRoles: ["mechanical"],
     claims: [claim("官方低延迟、低成本高吞吐定位；分类、抽取、路由和规则明确的重复工作候选。", "official_claim", GEMINI_CONTEXT), claim("0.30/2.50 来自社区目录，本轮未直核官方价格页；仍需考虑实际输出、提示量和执行器。", "community_observation", GEMINI_COMMUNITY)],
     price: price(0.3, 2.5, "community_observation", GEMINI_COMMUNITY),
   },
@@ -187,7 +187,9 @@ export interface ModelCandidatesResult {
 }
 
 function candidatePrice(runtime: AgentRuntime, profile: ModelProfile | null, now: number): ModelCandidatePrice {
-  if (runtime.kind === "claude" && runtime.claude?.auth === "subscription") return { status: "subscription", snapshot: null, conditional: false, reason: "走订阅额度，不能据 API 参考价准确估算本任务美元费用。" };
+  if ((runtime.kind === "claude" && runtime.claude?.auth === "subscription") || (runtime.kind === "antigravity" && runtime.antigravity?.auth === "oauth")) {
+    return { status: "subscription", snapshot: null, conditional: false, reason: "走订阅或 OAuth 额度，不能据 API 参考价准确估算本任务美元费用。" };
+  }
   if (runtime.price) return { status: "configured", snapshot: { ...runtime.price, currency: "USD", unit: "million_tokens", sourceKind: "user_preference", sourceUrl: null, checkedAt: runtime.updatedAt, expiresAt: null, conditions: [] }, conditional: false, reason: "使用该实际执行器上用户配置的提供方单价；这是计价依据，不是本次任务总价或硬封顶。" };
   const snapshot = profile?.price ?? null;
   if (!snapshot || snapshot.inputPerM === null || snapshot.outputPerM === null) return { status: "unknown", snapshot: copy(snapshot), conditional: false, reason: "缺少当前提供方可用单价，费用未知；未知不是零。" };
@@ -215,6 +217,7 @@ function runtimeProblem(runtime: AgentRuntime, input: ModelCandidatesInput): str
   if (constraints.requiresMcp && !capabilities.reports.supportsMcp) return "执行器不支持本次所需 MCP 工具";
   if (constraints.requiresResume && !capabilities.sessions.resumable) return "执行器不支持本次所需会话恢复";
   if (input.targetKind === "host") {
+    if (runtime.kind === "antigravity") return "Antigravity 只支持本机项目任务";
     const preset = constraints.preset ?? "read_only";
     const supported = preset === "workspace_write" ? capabilities.execution.hostWorkspaceWrite : preset === "full_access" ? capabilities.execution.hostFullAccess : capabilities.execution.hostReadOnly;
     if (!supported) return "执行器未验证本次电脑任务权限能力";

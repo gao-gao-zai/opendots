@@ -45,7 +45,7 @@ describe("016_builtin_runtime.sql", () => {
       T,
     );
 
-    expect(runMigrations(db)).toEqual(["016_builtin_runtime.sql", "017_approval_review_cost.sql"]);
+    expect(runMigrations(db)).toEqual(["016_builtin_runtime.sql", "017_approval_review_cost.sql", "018_antigravity_runtime.sql"]);
     expect(cols(db, "agent_runtimes")).toContain("builtin_json");
     expect(indexes(db, "agent_runtimes")).toEqual(expect.arrayContaining(["agent_runtimes_by_name", "agent_runtimes_by_machine"]));
 
@@ -92,7 +92,7 @@ describe("016_builtin_runtime.sql", () => {
   });
 
   it("投影版本 12 重建时为旧 runtime.updated 事件补 builtin: null", () => {
-    expect(PROJECTION_SCHEMA_VERSION).toBe(12);
+    expect(PROJECTION_SCHEMA_VERSION).toBeGreaterThanOrEqual(12);
     const db = openDatabase(":memory:");
     dbs.push(db);
     const store = new SqliteStore(db);
@@ -110,7 +110,7 @@ describe("016_builtin_runtime.sql", () => {
 
     db.run("UPDATE projection_meta SET schema_version = 11");
     expect(ensureProjections(db)).toBe(true);
-    expect(projectionMeta(db)?.schemaVersion).toBe(12);
+    expect(projectionMeta(db)?.schemaVersion).toBe(PROJECTION_SCHEMA_VERSION);
     expect(store.get("agentRuntimes", "rt:acp:local-1")?.builtin).toBeNull();
     expect(store.get("agentRuntimes", "rt:acp:local-1")).toEqual(mem.get("agentRuntimes", "rt:acp:local-1"));
 

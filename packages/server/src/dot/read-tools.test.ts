@@ -227,7 +227,7 @@ describe("查询类工具（3.5）", () => {
     // 默认停用的 DeepSeek Harness、轻量助手，以及要登录的 broken：不给派，只在末尾各写一行原因
     expect(c).not.toContain("- deepseek-harness：");
     expect(c).not.toContain("- broken：");
-    expect(c).toContain("另有 3 个条目不可用");
+    expect(c).toContain("另有 4 个条目不可用");
     expect(c).toContain("外部智能体「deepseek-harness」已停用");
     expect(c).toContain("外部智能体「轻量助手」已停用");
     expect(c).toContain("外部智能体「broken」需要登录或配置密钥");

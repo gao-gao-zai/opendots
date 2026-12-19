@@ -42,7 +42,7 @@ describe("有来源的模型资料", () => {
     expect(profile(NEXT_SOL).requiresSupervision).toBe(true);
     expect(profile(NEXT_ASTRA).avoidRoles).toContain("design");
     expect(profile("claude-fable-5-2").modelIds).toContain("claude-fable-5-2");
-    expect(profile("gemini-4-argon").runtimeKinds).toEqual(["acp"]);
+    expect(profile("gemini-4-argon").runtimeKinds).toEqual(["acp", "antigravity"]);
     expect(profile("deepseek-flash").claims[0]!.text).toContain("DeepSeek-V4.1-Flash-1017");
     expect(profiles.some((item) => item.modelIds.includes("deepseek-v4-flash"))).toBe(false);
   });

@@ -15,6 +15,7 @@ export {
   ProbeAbortedError,
   defaultProbeEnv,
   defaultProbeSpawn,
+  probeIo,
   compareVersions,
   parseVersion,
   dshVersionMessage,
@@ -38,9 +39,29 @@ export {
   isDshRuntime,
 } from "./dsh.ts";
 export { AcpLevelError, planLaunch, resolveCommand, type LaunchPlan } from "./launch.ts";
-export { AcpOpenError, AcpProtocolVersionError, InvalidResponseError, RequestNotLiveError } from "./errors.ts";
+export { AcpOpenError, AcpProtocolVersionError, InvalidResponseError, RequestNotLiveError, describeError } from "./errors.ts";
 export { AcpSession, CLIENT_CAPABILITIES, CLIENT_INFO } from "./session.ts";
 export { checkReportServer, type ReportCheck } from "./report-check.ts";
-export { classifyError, stopReasonOutcome } from "./translate.ts";
-export type { AcpIo } from "./wire.ts";
-export type { AdapterLogger } from "./logger.ts";
+export {
+  blockText,
+  classifyError,
+  clip,
+  currentName,
+  emptyTool,
+  findCategory,
+  isToolDone,
+  matchEffort,
+  matchModel,
+  mergeTool,
+  rpcErrorText,
+  selectOptions,
+  stopReasonOutcome,
+  toolOutput,
+  toolShape,
+  toolStatus,
+  toolText,
+  type ToolShape,
+  type ToolState,
+} from "./translate.ts";
+export { AcpWire, type AcpIo, type RpcErrorBody, type WireFrame, type WireHooks } from "./wire.ts";
+export { errorMessage, silentAdapterLogger, type AdapterLogger } from "./logger.ts";

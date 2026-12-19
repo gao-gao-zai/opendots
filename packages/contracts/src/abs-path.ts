@@ -69,6 +69,8 @@ export const ABS_PATH_REWRITE: readonly string[] = [
   "InfoTask.scope.roots[]",
   "AgentRuntime.claude.configDir",
   "AgentRuntime.claude.executable",
+  "AgentRuntime.antigravity.executable",
+  "AgentRuntime.antigravity.configDir",
   "AgentRuntime.launch.command",
   "AgentRuntime.launch.args[]",
   "AgentRuntime.launch.env{}",

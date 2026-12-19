@@ -2,12 +2,14 @@
 // 外部智能体条目的读法（m4-spec 2.2、2.3、6.1）：内置条目的样子、按编号或名字取条目、派活时抄到 Agent 上的能力和状态目录名。
 // 处理函数（runtime.ts 的命令、agent.ts 的派活、helpers.ts 的账号）共用，不 import 任何处理函数，免得循环引用。
 import {
+  ANTIGRAVITY_RUNTIME_ID,
   BUILTIN_RUNTIME_ID,
   BUILTIN_RUNTIME_IDS,
   CLAUDE_RUNTIME_ID,
   CODEX_RUNTIME_ID,
   DEEPSEEK_HARNESS_RUNTIME_ID,
   accountIdFor,
+  antigravityCapabilities,
   builtinCapabilities,
   codexCapabilities,
   remoteRuntimeId,
@@ -38,11 +40,24 @@ export function unknownStatus(rt: Pick<AgentRuntime, "id" | "kind" | "launch">):
 }
 
 /**
- * 四个内置条目（m4-spec 2.3，D-356）。不是内置编号的返回 null。
+ * 内置条目（m4-spec 2.3，D-356）。不是内置编号的返回 null。
  * Codex 的配置仍在 settings.codex，条目只记启用开关、名字和检测结果（2.2）。
  */
 export function builtinRuntime(id: string, now: string): AgentRuntime | null {
-  const base = { source: "builtin" as const, accountId: accountIdFor(id), defaultModel: null, launch: null, modelApi: null, claude: null, builtin: null, machineId: null, remote: null, createdAt: now, updatedAt: now };
+  const base = {
+    source: "builtin" as const,
+    accountId: accountIdFor(id),
+    defaultModel: null,
+    launch: null,
+    modelApi: null,
+    claude: null,
+    builtin: null,
+    antigravity: null,
+    machineId: null,
+    remote: null,
+    createdAt: now,
+    updatedAt: now,
+  };
   let rt: Omit<AgentRuntime, "status">;
   switch (id) {
     case CODEX_RUNTIME_ID:
@@ -80,6 +95,16 @@ export function builtinRuntime(id: string, now: string): AgentRuntime | null {
         builtin: { model: null, maxModelRequests: 60, maxDurationMin: 30 },
       };
       break;
+    case ANTIGRAVITY_RUNTIME_ID:
+      rt = {
+        ...base,
+        id,
+        kind: "antigravity",
+        name: "antigravity",
+        enabled: false,
+        antigravity: { auth: "oauth", executable: null, configDir: null, sandbox: true },
+      };
+      break;
     default:
       return null;
   }
@@ -105,6 +130,7 @@ export function remoteRuntimeRecord(kind: RemoteRuntimeKind, machine: { id: stri
     modelApi: null,
     claude: null,
     builtin: null,
+    antigravity: null,
     machineId: machine.id,
     // "读服务器上的用户设置"默认关（m7-spec 8.2）：开了以后 settings.json 里的 permissions.allow、PreToolUse hook 先于 OpenDots 的
     // 档位和拒绝读取放行，X10 核实盖得住之前不默认开（A2 复核第 3 条）
@@ -150,6 +176,7 @@ export function fallbackCapabilities(kind: AgentRuntime["kind"]): AgentCapabilit
   const c = codexCapabilities();
   if (kind === "codex") return c;
   if (kind === "builtin") return builtinCapabilities();
+  if (kind === "antigravity") return antigravityCapabilities();
   if (kind === "claude") {
     return {
       ...c,
@@ -178,11 +205,11 @@ export function stateDirName(agentId: string): string {
 }
 
 /**
- * 这个 Agent 要不要自己的状态目录（m4-spec 4.2、5.3）：ACP 都要（dsh 的 home、启动目录）；Claude 用 API 密钥时要
+ * 这个 Agent 要不要自己的状态目录（m4-spec 4.2、5.3）：ACP、Antigravity、内置轻量助手都要；Claude 用 API 密钥时要
  * （按 Agent 分开的配置目录），订阅登录时用条目的配置目录，不要。Codex 不要。
  */
 export function needsStateDir(rt: Pick<AgentRuntime, "kind" | "claude">): boolean {
-  if (rt.kind === "acp" || rt.kind === "builtin") return true;
+  if (rt.kind === "acp" || rt.kind === "builtin" || rt.kind === "antigravity") return true;
   if (rt.kind === "claude") return rt.claude?.auth !== "subscription";
   return false;
 }
@@ -190,6 +217,14 @@ export function needsStateDir(rt: Pick<AgentRuntime, "kind" | "claude">): boolea
 /** 不能派活的状态（m4-spec 8.1）：unknown 不挡。 */
 export function unusableReason(rt: AgentRuntime): string | null {
   if (!rt.enabled) return `外部智能体「${rt.name}」已停用`;
+  if (rt.kind === "antigravity") {
+    if (rt.machineId !== null || rt.source === "machine") return "Antigravity 只支持本机项目任务";
+    if (!rt.antigravity) return `「${rt.name}」未配置 Antigravity 认证`;
+    if (rt.antigravity.auth === "api_key" && (!rt.modelApi?.useProxy || !rt.modelApi.secretName)) {
+      return `「${rt.name}」的 Antigravity API 密钥模式必须配置密钥，并通过 OpenDots 本机代理`;
+    }
+    if (rt.antigravity.auth === "oauth" && rt.modelApi !== null) return `「${rt.name}」的 Antigravity OAuth 模式必须使用 CLI 原生登录`;
+  }
   const why = rt.status.message ? `：${rt.status.message}` : "";
   switch (rt.status.state) {
     case "not_installed":

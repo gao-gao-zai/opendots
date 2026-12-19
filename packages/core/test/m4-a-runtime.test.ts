@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 外部智能体条目的命令（m4-spec 第 2、7 节、13.1）：补齐内置条目、建、改、删、检测、安装、记结果，以及谁能发。
-import { BUILTIN_RUNTIME_ID, CLAUDE_RUNTIME_ID, CODEX_RUNTIME_ID, DEEPSEEK_HARNESS_RUNTIME_ID, type CommandBodyInput } from "@opendots/contracts";
+import { ANTIGRAVITY_RUNTIME_ID, BUILTIN_RUNTIME_ID, CLAUDE_RUNTIME_ID, CODEX_RUNTIME_ID, DEEPSEEK_HARNESS_RUNTIME_ID, type CommandBodyInput } from "@opendots/contracts";
 import { describe, expect, it } from "vitest";
 import { addAcp, archiveAgent, caps, enableClaude, ensureBuiltin, probeResult, putSecret } from "./m4-a-helpers.ts";
 import { boot, setup, spawn } from "./regress/helpers.ts";
@@ -9,9 +9,9 @@ const acpBody = (name: string, extra: Record<string, unknown> = {}) =>
   ({ type: "runtime.create", payload: { kind: "acp", source: "local", name, launch: { command: "/usr/bin/agent" }, ...extra } }) as CommandBodyInput;
 
 describe("runtime.ensure_builtin（13.1）", () => {
-  it("补齐四个内置条目，照 interfaces.md 和 D-356 的样子", () => {
+  it("补齐五个内置条目", () => {
     const { s } = setup();
-    expect(ensureBuiltin(s).result).toEqual({ created: [CODEX_RUNTIME_ID, CLAUDE_RUNTIME_ID, DEEPSEEK_HARNESS_RUNTIME_ID, BUILTIN_RUNTIME_ID] });
+    expect(ensureBuiltin(s).result).toEqual({ created: [CODEX_RUNTIME_ID, CLAUDE_RUNTIME_ID, DEEPSEEK_HARNESS_RUNTIME_ID, BUILTIN_RUNTIME_ID, ANTIGRAVITY_RUNTIME_ID] });
     expect(s.get("agentRuntimes", CODEX_RUNTIME_ID)).toMatchObject({ kind: "codex", name: "codex", source: "builtin", enabled: true, accountId: "acc:codex:default" });
     expect(s.get("agentRuntimes", CLAUDE_RUNTIME_ID)).toMatchObject({
       kind: "claude",
