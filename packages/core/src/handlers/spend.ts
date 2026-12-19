@@ -2,13 +2,13 @@
 // Agent 的花费落盘（m5-spec 6.1、6.2）：agent.spend.record 把这一轮的累计用量和花费写进 AgentTurn.spend（替换，不累加；seq 只增），
 // 跨过上限时打断有计量的 Agent（budget.interruptMetered）、任务单到 80%、100% 时提醒；"暂停 Dot 并通知你"由服务端补上
 // （proxy/spend.ts，Dot 空闲时提交 dot.pause），和调度里的 cost_cap 挡住成对。C 块的文件。
-import type { AgentSpend } from "@opendots/contracts";
-import { anyCapConfigured, capStatus, periodKey, totalCapStatus } from "../cost.ts";
+import type { AgentSpend, AgentTurn } from "@opendots/contracts";
+import { anyCapConfigured, capStatus, dotMetered, periodKey, totalCapStatus } from "../cost.ts";
 import { workflowBudgetProblem, updateWorkflow } from "./workflow-state.ts";
 import { setAgent } from "./helpers.ts";
 import type { HandlerMap } from "../decide.ts";
 import type { Draft } from "../draft.ts";
-import { checkWorkOrderBudget, interruptMeteredAgent, interruptMeteredAgents } from "./budget.ts";
+import { budgetOnPause, checkWorkOrderBudget, interruptMeteredAgent, interruptMeteredAgents } from "./budget.ts";
 import { must, notify, oneLine, reject } from "./helpers.ts";
 
 type H = Pick<HandlerMap, "agent.spend.record">;
@@ -66,6 +66,95 @@ function noteUntracked(d: Draft, runtimeId: string, dotId: string | null, spend:
   }
 }
 
+/** 没走代理的 Agent 一轮结束时：按自报的累计花费的差值记（m5-spec 6.1、6.2）。 */
+export function reportedSpend(turn: AgentTurn): AgentSpend | null {
+  const r = turn.reportedCost;
+  if (turn.status === "running" || !r || r.lastUsd === null || r.lastUsd <= r.startUsd || turn.spend) return null;
+  return {
+    seq: 1,
+    requests: 0,
+    inputTokens: 0,
+    outputTokens: 0,
+    cacheReadTokens: 0,
+    cacheWriteTokens: 0,
+    cacheWrite1hTokens: 0,
+    model: r.model,
+    costUsd: r.source === "agent_reported" ? r.lastUsd - r.startUsd : null,
+    source: r.source,
+    priceRef: null,
+    // 中断或失败时最后一次读数可能在轮次结束之前，只计已知差额，保留页面上的不完整提示。
+    complete: turn.status === "completed",
+  };
+}
+
+function writeSpend(d: Draft, turn: AgentTurn, spend: AgentSpend): void {
+  const recorded = { ...turn, spend };
+  delete recorded.reportedCost;
+  d.put("agentTurns", recorded);
+}
+
+function applySpendLimits(d: Draft, turn: AgentTurn, spend: AgentSpend): void {
+  const prev = turn.spend;
+  const a = d.get("agents", turn.agentId);
+  if (a) noteUntracked(d, a.runtimeId, turn.dotId, spend);
+  if (a?.workflowId) {
+    const workflow = d.get("workflows", a.workflowId);
+    const budget = workflow ? workflowBudgetProblem(d, workflow) : null;
+    if (workflow && budget) {
+      updateWorkflow(d, workflow.id, { state: "blocked", error: budget });
+      if (["running", "waiting"].includes(a.status) && a.currentTurnId && !a.interruptRequested) {
+        d.effect({ type: "agent.interrupt", payload: { agentId: a.id, turnId: a.currentTurnId } });
+        setAgent(d, a.id, { interruptRequested: true });
+      }
+    }
+  }
+  const grew = (spend.costUsd ?? 0) > (prev?.costUsd ?? 0);
+  if (grew) {
+    // 跨过上限：打断这个 Dot（平台总上限时是所有）正在跑的有计量的 Agent（m5-spec 6.5）。已经要求打断的不再发。
+    const nowMs = Date.parse(d.now);
+    if (turn.dotId && capStatus(d, turn.dotId, nowMs)) interruptMeteredAgents(d, turn.dotId);
+    if (totalCapStatus(d, nowMs)) interruptMeteredAgents(d, null);
+    // 这一轮在上一个周期（午夜、月底之前）开始的：花费记在开始的那个周期（6.2），那个周期的上限也要查，
+    // 到了就打断这个 Agent，哪怕那个周期已经过去了（spec 没写清"按开始时间记"和"本周期"怎么配合，这里按记在哪个周期就查哪个周期补上）。
+    const startMs = Date.parse(turn.startedAt);
+    if (Number.isFinite(startMs) && periodKey("daily", startMs) !== periodKey("daily", nowMs) && a?.currentTurnId === turn.id) {
+      const past = turn.dotId ? capStatus(d, turn.dotId, startMs) : null;
+      if (past || totalCapStatus(d, startMs)) interruptMeteredAgent(d, d.get("agents", a.id)!);
+    }
+    // 任务单预算（m5-spec 6.7）：按这一轮开始时的归属。
+    const wo = turn.workOrderId ? d.get("workOrders", turn.workOrderId) : null;
+    if (wo) checkWorkOrderBudget(d, wo);
+  }
+}
+
+/**
+ * 重启时在 runtime.reconcile 的同一事务里补记自报花费。先写齐各轮，再核对预算，
+ * 这样工作流不会因为另一轮还没补记就误判费用未知，调度也不会在两笔费用之间启动 Agent。
+ */
+export function reconcileReportedSpend(d: Draft): void {
+  const pending: { turn: AgentTurn; spend: AgentSpend }[] = [];
+  for (const turn of d.find("agentTurns", { "reportedCost.lastUsd": { gte: 0 } })) {
+    const spend = reportedSpend(turn);
+    if (!spend) continue;
+    writeSpend(d, turn, spend);
+    pending.push({ turn, spend });
+  }
+  const charged = new Set<string>();
+  for (const { turn, spend } of pending) {
+    applySpendLimits(d, turn, spend);
+    if (turn.dotId && spend.costUsd !== null) charged.add(turn.dotId);
+  }
+  // 重启对账时服务端还没订阅事件。按平时已记账触发的同一条件暂停空闲 Dot。
+  const result = d.result;
+  for (const dotId of charged) {
+    const dot = d.get("dots", dotId);
+    if (dot?.status !== "idle" || !dotMetered(d, dot)) continue;
+    const hit = capStatus(d, dotId, Date.parse(d.now));
+    if (hit) budgetOnPause(d, dot, { dotId, dotTurnId: null, reason: hit.reason, period: hit.period });
+  }
+  d.result = result;
+}
+
 export const spendHandlers: H = {
   "agent.spend.record"(d, cmd) {
     if (cmd.actor !== "runtime") reject("forbidden", "只有平台能记花费");
@@ -80,39 +169,8 @@ export const spendHandlers: H = {
       return;
     }
     const spend: AgentSpend = UNMETERED.has(p.spend.source) ? { ...p.spend, costUsd: null } : p.spend;
-    const recorded = { ...turn, spend };
-    delete recorded.reportedCost;
-    d.put("agentTurns", recorded);
-    const a = d.get("agents", turn.agentId);
-    if (a) noteUntracked(d, a.runtimeId, turn.dotId, spend);
-    if (a?.workflowId) {
-      const workflow = d.get("workflows", a.workflowId);
-      const budget = workflow ? workflowBudgetProblem(d, workflow) : null;
-      if (workflow && budget) {
-        updateWorkflow(d, workflow.id, { state: "blocked", error: budget });
-        if (["running", "waiting"].includes(a.status) && a.currentTurnId && !a.interruptRequested) {
-          d.effect({ type: "agent.interrupt", payload: { agentId: a.id, turnId: a.currentTurnId } });
-          setAgent(d, a.id, { interruptRequested: true });
-        }
-      }
-    }
-    const grew = (spend.costUsd ?? 0) > (prev?.costUsd ?? 0);
-    if (grew) {
-      // 跨过上限：打断这个 Dot（平台总上限时是所有）正在跑的有计量的 Agent（m5-spec 6.5）。已经要求打断的不再发。
-      const nowMs = Date.parse(d.now);
-      if (turn.dotId && capStatus(d, turn.dotId, nowMs)) interruptMeteredAgents(d, turn.dotId);
-      if (totalCapStatus(d, nowMs)) interruptMeteredAgents(d, null);
-      // 这一轮在上一个周期（午夜、月底之前）开始的：花费记在开始的那个周期（6.2），那个周期的上限也要查，
-      // 到了就打断这个 Agent，哪怕那个周期已经过去了（spec 没写清"按开始时间记"和"本周期"怎么配合，这里按记在哪个周期就查哪个周期补上）。
-      const startMs = Date.parse(turn.startedAt);
-      if (Number.isFinite(startMs) && periodKey("daily", startMs) !== periodKey("daily", nowMs) && a?.currentTurnId === turn.id) {
-        const past = turn.dotId ? capStatus(d, turn.dotId, startMs) : null;
-        if (past || totalCapStatus(d, startMs)) interruptMeteredAgent(d, d.get("agents", a.id)!);
-      }
-      // 任务单预算（m5-spec 6.7）：按这一轮开始时的归属。
-      const wo = turn.workOrderId ? d.get("workOrders", turn.workOrderId) : null;
-      if (wo) checkWorkOrderBudget(d, wo);
-    }
+    writeSpend(d, turn, spend);
+    applySpendLimits(d, turn, spend);
     d.result = { turnId: turn.id, seq: spend.seq };
   },
 };

@@ -3,7 +3,7 @@
 import { CLAUDE_RUNTIME_ID } from "@opendots/contracts";
 import { afterEach, expect, test } from "vitest";
 import type { Scenario } from "../src/index.ts";
-import { ANTHROPIC_KEY, ANTHROPIC_SECRET, claudeScenario, settleAll, spawnClaude, untilAll } from "./m4-claude-helpers.ts";
+import { ANTHROPIC_KEY, ANTHROPIC_SECRET, claudeScenario, settleAll, spawnClaude, untilAll, type SpawnResult } from "./m4-claude-helpers.ts";
 
 let current: Scenario | null = null;
 afterEach(async () => {
@@ -79,11 +79,23 @@ test("终态已落盘但记账命令尚未提交：按各轮自己的终值补�
   await sc.run("user", { type: "agent.message.send", payload: { agentId, text: "继续", mode: "queue", from: "user" } });
   await settleAll(sc, fake);
   const second = sess.turns[1]!.turnId;
+  // 两笔单独看都低于上限，合在一起才超。重启会释放第一名 Agent 占用的名额。
+  await sc.run("user", { type: "settings.update", payload: { patch: { maxConcurrentAgents: 1 } } });
+  await sc.run("user", { type: "dot.update", payload: { dotId: sc.dotId, budget: { daily: { kind: "usd", usd: 0.6 } } } });
+  const waiting = await sc.dotTool<SpawnResult>("agent_spawn", {
+    title: "排队等待", brief: "等名额空出来后看一下项目", agent: "claude", preset: "read_only",
+    workspaceId: sc.find("workspaces", { kind: "project_root" })[0]!.id,
+  });
+  await sc.run("user", { type: "request.respond", payload: { requestId: waiting.approvalRequestId!, by: "user", optionId: "approve" } });
+  expect(sc.get("agents", waiting.agentId)).toMatchObject({ status: "queued", queuedReason: "concurrency" });
   sess.usage({ costUsd: 0.625 });
   await settleAll(sc, fake);
   const next = await restart(sc);
   expect(next.get("agentTurns", first).spend?.costUsd).toBe(0.125);
   expect(next.get("agentTurns", second).spend?.costUsd).toBe(0.5);
+  expect(next.get("agents", waiting.agentId)).toMatchObject({ status: "queued", queuedReason: "cost_cap", currentTurnId: null });
+  expect(next.find("agentTurns", { agentId: waiting.agentId })).toHaveLength(0);
+  expect(fake.session(waiting.agentId)).toBeNull();
 });
 
 test.each([false, true])("重启不推算没有读数的轮次，也不拿自报补代理的用量（useProxy=%s）", async (useProxy) => {

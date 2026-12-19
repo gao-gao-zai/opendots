@@ -22,6 +22,7 @@ import {
 } from "../src/index.ts";
 import type { CoreSim } from "../src/testing.ts";
 import { openOrder } from "./m2-a-helpers.ts";
+import { mutate } from "./m2-d-helpers.ts";
 import { DAY_MS, claudeAgent, codexAgent, fire, interrupts, lastTurn, notes, record, run, setBudgetSettings, setDotBudget, world } from "./m5-c-helpers.ts";
 import { endTurn } from "./regress/helpers.ts";
 
@@ -410,6 +411,51 @@ describe("提醒线（budget_period 的 Dot 范围）", () => {
     fire(s, "budget_period", dotId, budgetPeriodVersion(nowMs), 4);
     expect(notes(s, "budget_reached")).toHaveLength(1);
     expect(budgetNeeds(s.state, dotId, nowMs)).toEqual([]);
+  });
+});
+
+describe("重启补账先于首次调度", () => {
+  it.each(["dot", "platform", "order"])("两笔自报花费合计才达到 %s 预算，不在中间启动排队的 Agent", (scope) => {
+    const { s, dotId, rootWs } = world({ maxAgents: 2 });
+    mutate(s, (d) => {
+      const rt = s.get("agentRuntimes", CLAUDE_RUNTIME_ID);
+      d.put("agentRuntimes", { ...rt, modelApi: { ...rt.modelApi!, useProxy: false } });
+    });
+    const workOrderId = openOrder(s, dotId);
+    if (scope === "order") s.run("user", { type: "work_order.set_budget", payload: { workOrderId, costUsd: 1 } });
+    if (scope === "dot") setDotBudget(s, dotId, { daily: { kind: "usd", usd: 1 } });
+    if (scope === "platform") setBudgetSettings(s, { totalDailyUsd: 1 });
+    const start = () => claudeAgent(s, dotId, rootWs, { workOrderId });
+    const first = start();
+    run(s, first);
+    const second = start();
+    run(s, second);
+    const waiting = start();
+    expect(s.get("agents", waiting)).toMatchObject({ status: "queued", queuedReason: "concurrency" });
+    for (const id of [first, second]) {
+      s.ingest(id, { type: "usage.updated", costUsd: 0.5, contextTokens: null, isEstimate: true, totalTokens: null, window: null });
+    }
+    expect(spentToday(s, dotId)).toBe(0);
+    for (let attempt = 0; attempt < 2; attempt++) {
+      s.advance(1000);
+      const rec = s.run("runtime", { type: "runtime.reconcile", payload: { startedAt: s.now } });
+      expect(rec.effects.some((e) => e.body.type === "agent.start")).toBe(false);
+      expect(s.get("agents", waiting)).toMatchObject({
+        status: "queued", queuedReason: scope === "order" ? "work_order_budget" : "cost_cap", currentTurnId: null,
+      });
+      expect(spentToday(s, dotId)).toBe(1);
+      for (const id of [first, second]) {
+        expect(lastTurn(s, id)).toMatchObject({ status: "interrupted", spend: { seq: 1, complete: false, costUsd: 0.5 } });
+        expect(lastTurn(s, id).reportedCost).toBeUndefined();
+      }
+      expect(notes(s, scope === "order" ? "work_order_budget_reached" : "budget_reached")).toHaveLength(1);
+    }
+    // 服务端旧记账命令晚到仍然按 seq 忽略。调高预算后可以正常启动。
+    expect(record(s, first, 1, 3)).toMatchObject({ ok: true, result: { ignored: true } });
+    expect(spentToday(s, dotId)).toBe(1);
+    if (scope === "order") s.run("user", { type: "work_order.set_budget", payload: { workOrderId, costUsd: 2 } });
+    else s.run("user", { type: "dot.resume", payload: { dotId, overCap: "daily" } });
+    expect(s.get("agents", waiting).status).toBe("starting");
   });
 });
 
