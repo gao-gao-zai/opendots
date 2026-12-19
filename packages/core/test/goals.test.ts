@@ -84,3 +84,17 @@ it("does not accept an unreported execution", () => {
   endTurn(s, agentId);
   expect(s.try("user", review(id))).toMatchObject({ ok: false });
 });
+
+it("rebinding the same project never revives an old Agent or its permission", () => {
+  const { s, dotId, project, projectId, open } = fixture();
+  const id = open(project)[0]!;
+  s.run("user", dispatch(id));
+  const agent = s.get("agents", s.get("workOrders", id).managed!.agentId!);
+  expect(managedAgentProblem(s.state, agent, agent.createdAt)).toBeNull();
+  for (const projectIds of [[], [projectId]]) {
+    s.run("user", CommandBody.parse({ type: "dot.update", payload: { dotId, projectIds } }));
+    expect(managedAgentProblem(s.state, agent, agent.createdAt)).toBeTruthy();
+  }
+  expect(s.get("agents", agent.id).archivePending || s.get("agents", agent.id).status === "archived").toBeTruthy();
+  expect(s.try("user", review(id))).toMatchObject({ ok: false });
+});

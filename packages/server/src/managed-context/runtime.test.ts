@@ -6,6 +6,8 @@ import { afterEach, describe, expect, it } from "vitest";
 import { CommandBus } from "../bus/command-bus.ts";
 import { openDatabase, type Db } from "../db/database.ts";
 import { Gate, createFaux, gated } from "../dot/testing/faux.ts";
+import { API, tokenHarness } from "../http/m5-d-harness.ts";
+import { makeHarness } from "../http/test-helpers.ts";
 import { purgeLeak } from "../secrets/purge.ts";
 import { fx } from "../store/fixtures.ts";
 import { Projector } from "../store/projector.ts";
@@ -135,4 +137,49 @@ describe("受管会话", () => {
     expect(contexts.read(dotId, b).memories).toEqual([]);
     await runtime.stop();
   });
+});
+
+it("owner HTTP reads and sends only within the selected order and revision", async () => {
+  const { contexts, runtime, store, bus, faux } = setup();
+  const h = await makeHarness({ managedContexts: contexts, store, sink: bus });
+  const path = API + "/dots/" + dotId + "/managed-context";
+  const get = (id: string) => h.request("GET", path + "?workOrderId=" + id + "&revision=1");
+  expect((await h.request("POST", path, { body: { ...a, action: save, commandId: "x" } })).status).toBe(200);
+  faux.setResponses([fauxAssistantMessage("answer-A")]);
+  expect((await h.request("POST", API + "/dots/" + dotId + "/messages", {
+    body: { managed: a, text: needle, commandId: "y" },
+  })).status).toBe(200);
+  await runtime.drain();
+  const first = await get(a.workOrderId);
+  expect(first.headers.get("cache-control")).toContain("no-store");
+  expect(await first.text()).toContain("answer-A");
+  expect(await (await get(b.workOrderId)).text()).not.toContain(needle);
+  expect((await get("missing")).status).toBe(404);
+  expect(await (await h.request("GET", API + "/dots/" + dotId + "/deliveries")).text()).not.toContain(needle);
+  expect(await (await h.request("GET", API + "/work-orders")).text()).not.toContain("private-A");
+  expect(await (await h.request("GET", API + "/work-orders?managed=1")).text()).toContain("private-A");
+  await runtime.stop();
+});
+
+it("an admin API token cannot recover managed data via known IDs, list, hierarchy or MCP", async () => {
+  const { store, contexts, runtime } = setup();
+  const h = await tokenHarness({ managedContexts: contexts });
+  h.store.append({ type: "dot.created", payload: fx.dot() });
+  h.store.append({ type: "work_order.updated", payload: store.get("workOrders", a.workOrderId)! });
+  h.store.append({ type: "agent.updated", payload: fx.agent({ title: needle, workOrderId: a.workOrderId }) });
+  const { token } = await h.activeToken("admin");
+  for (const path of ["/work-orders?managed=1", "/agents", "/dots/hierarchy"]) {
+    const response = await h.bearer("GET", API + path, token);
+    expect(response.status).toBe(200);
+    expect(await response.text()).not.toMatch(/only-A|private-A/);
+  }
+  for (const path of ["/work-orders/wo_A?managed=1", "/agents/ag_1", "/dots/dot_1/managed-context?workOrderId=wo_A&revision=1"]) {
+    const response = await h.bearer("GET", API + path, token);
+    expect([403, 404]).toContain(response.status);
+    expect(await response.text()).not.toMatch(/only-A|private-A/);
+  }
+  const response = await h.mcp(token, { jsonrpc: "2.0", id: 1, method: "tools/call",
+    params: { name: "work_orders", arguments: { action: "list" } } });
+  expect(await response.text()).not.toContain("private-A");
+  await runtime.stop();
 });
