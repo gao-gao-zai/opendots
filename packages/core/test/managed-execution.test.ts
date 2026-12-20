@@ -23,6 +23,18 @@ it("strict and missing reservations fail before creating an agent", () => {
   }
 });
 
+it("T14 rounding tolerance does not authorize a second reservation on a fully reserved goal", () => {
+  const { s, a, b, dispatch, ledger } = fixture();
+  s.run("user", dispatch(a, 1));
+  expect(ledger().reservedUsd).toBe(1);
+  const id = s.get("workOrders", a).managed!.agentId!;
+  for (const amount of [1e-10, Number.EPSILON]) {
+    expect(s.try("user", dispatch(b, amount))).toMatchObject({ ok: false, code: "limit_exceeded" });
+  }
+  expect(s.state.find("agents", {})).toHaveLength(1);
+  expect(boot(s, id).status).toBe("running");
+});
+
 it("holds a shared reservation through missing receipts and replaces a manual bill with newer cumulative spend", () => {
   const { s, a, b, dispatch, ledger } = fixture();
   s.run("user", dispatch(a, 0.65));

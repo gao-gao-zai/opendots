@@ -58,7 +58,11 @@ export function goalBudgetProblem(view: StateView, order: WorkOrder, reserveUsd?
   const own = workOrderCost(view, order.id);
   if (order.budget.costUsd !== null && (reachedUsd(own, order.budget.costUsd) ||
       exceeds(own + (reserveUsd ?? 0), order.budget.costUsd))) return "本单剩余预算不足";
+  // Rounding tolerance can reconcile a sum with the limit, but cannot
+  // authorize new work when no capacity remains. A queued Agent revalidating
+  // its own existing reservation must still be able to consume it.
   if (limit !== undefined && (reachedUsd(ledger.totalUsd, limit) ||
+      (!alreadyReserved && reachedUsd(ledger.totalUsd + ledger.reservedUsd, limit)) ||
       exceeds(ledger.totalUsd + ledger.reservedUsd + (alreadyReserved ? 0 : reserveUsd ?? 0), limit)))
     return "同一目标的剩余预算不足，请核对已花费用和其他任务的预留";
   return null;

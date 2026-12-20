@@ -550,8 +550,10 @@ describe("独立的私网控制台", () => {
       expect(cards.at(-1)?.title).toContain("不可派发");
       expect(await snapshot()).toMatchObject({ orders: expect.arrayContaining([
         expect.objectContaining({ id: second.id, canDispatch: false })]) });
-      expect((await env.post("/act", { id: randomUUID(), action: { op: "request", id: second.id,
-        revision: 1, runtime: rt.id, reserveUsd: 0.5 } }, device.cookie)).status).toBe(403);
+      for (const reserveUsd of [0.5, 1e-10]) {
+        expect((await env.post("/act", { id: randomUUID(), action: { op: "request", id: second.id,
+          revision: 1, runtime: rt.id, reserveUsd } }, device.cookie)).status).toBe(403);
+      }
       expect(bot.pending()).toBeUndefined();
     } finally { mode.mockRestore(); close(); }
   });
@@ -592,7 +594,7 @@ describe("独立的私网控制台", () => {
     } finally { close(); }
   });
 
-  it("T39/T43 普通步骤按序明确选择，私聊核验本次轮次，审查不能写，修订保留步骤", async () => {
+  it.each(["telegram", "qq"] as const)("T39/T43 %s 普通步骤按序明确选择，私聊核验本次轮次，审查不能写，修订保留步骤", async platform => {
     const env = await setup();
     const { access, post, store, close } = env;
     try {
@@ -608,10 +610,10 @@ describe("独立的私网控制台", () => {
       await access.verify(approval.id, "test", () => true);
       const execution = await startOnce(env);
       await execution.finish();
-      const channel = privateChat(env, "telegram", dot.id);
+      const channel = privateChat(env, platform, dot.id);
       await channel.send("/step " + w.id + " s1 通过");
       await channel.click("发起验证");
-      const action = "telegram." + channel.bot.pending()!.challenge;
+      const action = platform + "." + channel.bot.pending()!.challenge;
       expect((await post("/challenge", { action }, limited.cookie)).status).toBe(403);
       const proof = await owner.sign(action);
       expect(await (await post("/confirm", { action, proof }, owner.cookie)).json()).toMatchObject({ state: "accepted" });
