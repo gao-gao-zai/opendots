@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { useState } from "react";
 import type { ManagedOrder, WorkOrderDetail } from "@opendots/contracts";
-import { selectChecks, evidenceCleared, OrderControl, OrderDispatch, OrderReview, satisfied } from "@opendots/contracts";
+import { selectChecks, evidenceCleared, OrderControl, OrderDispatch, OrderReview, runtimeDefaultModel, satisfied } from "@opendots/contracts";
 import { PlanFields, PlanSummary, type PlanDraft } from "./ManagedPlan.tsx";
 import { useCommand } from "../../api/commands.ts";
 import { qk } from "../../api/keys.ts";
@@ -115,7 +115,11 @@ function Dispatch({ wo, m, d, step }: Props & { d: Directory; step?: WorkOrderDe
   const choices = executors(d, s, preset);
   const rt = choices.find((x) => x.id === runtimeId);
   const reserveUsd = Number(reserve);
-  const valid = !m.strictBudget && (!m.goalBudgetUsd || (Number.isFinite(reserveUsd) && reserveUsd > 0)) && !!rt && (!model || rt.status.models.includes(model)) && (canWrite || preset === "read_only");
+  const defaultModel = rt ? runtimeDefaultModel(rt, d.codexDefaultModel) : null;
+  const defaultIssue = rt?.kind === "codex" && d.codexDefaultModel === undefined ? "尚未读到 Codex 默认设置" :
+    defaultModel && rt?.status.models.length && !rt.status.models.includes(defaultModel) ? "默认模型不在可用列表中" : null;
+  const valid = !m.strictBudget && (!m.goalBudgetUsd || (Number.isFinite(reserveUsd) && reserveUsd > 0)) && !!rt &&
+    (model ? rt.status.models.includes(model) : !defaultIssue) && (canWrite || preset === "read_only");
   const canDefer = !step && s.kind === "project" && d.projects.some(p => p.id === s.projectId && p.machineId === null)
     && preset === "read_only" && !m.inputs?.length && !!wo.budget.costUsd && wo.budget.costUsd <= 1;
   const requireApproval = canDefer && defer;
@@ -128,7 +132,7 @@ function Dispatch({ wo, m, d, step }: Props & { d: Directory; step?: WorkOrderDe
   const canRepair = offer && check && !configs.error && m.criteria.some(c => c.rule?.checkName === check.name && !c.rule.applicableWhen);
   const repair = canRepair && check && repairMode ? { strategy: repairMode, expectedExit: 1,
     budgetUsd: wo.budget.costUsd, checkId: check.id, checkVersion: check.updatedAt } : undefined;
-  const fingerprint = JSON.stringify([repair, requireApproval, m.revision, m.goalBudgetUsd, reserve, owner.updatedAt, rt?.id, rt?.updatedAt, rt?.accountId, preset, model, rt?.defaultModel, executionTarget(d, s).version]);
+  const fingerprint = JSON.stringify([repair, requireApproval, m.revision, m.goalBudgetUsd, reserve, owner.updatedAt, rt?.id, rt?.updatedAt, rt?.accountId, preset, model, defaultModel, executionTarget(d, s).version]);
   return <details className="fold">
     <summary>{step?.managed?.kind === "review" ? "选择审查执行器并只读派发" : "选择执行器并派发"}</summary>
     <div className="fold-body">
@@ -139,8 +143,9 @@ function Dispatch({ wo, m, d, step }: Props & { d: Directory; step?: WorkOrderDe
         <SelectRow label="执行器" value={runtimeId} onChange={(v) => { setRuntimeId(v); setModel(""); setRepairMode(""); }}
           options={[{ value: "", label: choices.length ? "请选择" : "没有就绪的执行器" }, ...choices.map((x) => ({ value: x.id, label: x.name + " · " + x.id }))]} />
         {rt && <SelectRow label="模型" value={model} onChange={setModel}
-          options={[{ value: "", label: rt.defaultModel ?? "使用条目默认值" }, ...rt.status.models.map((v) => ({ value: v, label: v }))]} />}
+          options={[{ value: "", label: defaultIssue ?? (defaultModel ? "默认 · " + defaultModel : "使用驱动默认模型") }, ...rt.status.models.map((v) => ({ value: v, label: v }))]} />}
       </FormRows>
+      {!model && defaultIssue && <p className="notice">{defaultIssue}，请明确选择可用模型或核对设置。</p>}
       {!choices.length && <p className="notice">当前目标没有同时满足所选权限、已就绪和禁止联网条件的执行器。</p>}
       {rt && <p>已在指定机器就绪，支持所选权限并可阻止联网。使用 {rt.name} · {rt.accountId}，费用以实际计量为准。</p>}
       {canDefer && <PickRow label="先放入待办，等本人另行批准再派发" checked={defer} onChange={setDefer} />}
@@ -160,7 +165,7 @@ function Dispatch({ wo, m, d, step }: Props & { d: Directory; step?: WorkOrderDe
           if (!valid || confirm !== fingerprint || !rt) return;
           const { workOrderId: _id, ...body } = OrderDispatch.parse({ workOrderId: wo.id, revision: m.revision, runtimeId, preset,
             ...(requireApproval && { requireApproval: true }), ...(repair && { repair }),
-            runtimeVersion: { accountId: rt.accountId, updatedAt: rt.updatedAt }, stepId: step?.id,
+            runtimeVersion: { accountId: rt.accountId, updatedAt: rt.updatedAt, ...(!model && { defaultModel }) }, stepId: step?.id,
             ...(m.goalBudgetUsd && { reserveUsd }), ...(model && { model }) });
           action.send(body);
         }}>
@@ -168,7 +173,7 @@ function Dispatch({ wo, m, d, step }: Props & { d: Directory; step?: WorkOrderDe
         {step && <p>{step.title} · {step.managed?.kind === "review" ? "独立会话，只读审查原始产物" : "仅派发此步骤"}</p>}
         <p>账号 · {rt?.accountId}</p>
         {m.goalBudgetUsd && <p>本次预留 {reserveUsd} 美元，目标共享预算 {m.goalBudgetUsd} 美元。实际费用可能超出预留。</p>}
-        <p>{rt?.name} · {model || rt?.defaultModel || "默认模型"} · {preset === "read_only" ? "只读" : "允许写入此工作区"} · 禁止联网</p>
+        <p>{rt?.name} · {model || defaultModel || "驱动默认模型"} · {preset === "read_only" ? "只读" : "允许写入此工作区"} · 禁止联网</p>
         {m.inputs?.map(i => <p className="msg-text" key={i.workOrderId}>同时发送获准摘要 · {i.workOrderId} 第 {i.revision} 版 · {i.summary}</p>)}
         {repair && <p>授权 30 分钟 · {check?.name} 退出码 1 时允许一次{repair.strategy === "compatibility" ? "兼容修复" : "实现修正"}。单项预算 {repair.budgetUsd} 美元，在途费用可能超出。超时、余额不足、计量不明或执行环境变化时不返工。</p>}
         {requireApproval && <p>本次只生成待办，不启动执行器。可在主控或获准的私网设备核对。</p>}

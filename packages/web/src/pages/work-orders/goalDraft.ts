@@ -10,6 +10,7 @@ export interface Directory {
   runtimes: readonly AgentRuntime[];
   workspaces: readonly Workspace[];
   preferredRuntime?: string;
+  codexDefaultModel?: string | null;
   queued?: ReadonlyMap<string, number>;
 }
 
@@ -82,7 +83,7 @@ export function executors(d: Directory, scope: GoalScope, level: "read_only" | "
   const id = scope.kind === "host" ? scope.machineId : d.projects.find((p) => p.id === scope.projectId)?.machineId;
   if (id === undefined || executionTarget(d, scope).blocked) return [];
   const available = d.runtimes.filter(rt => rt.machineId === id && supportsGoalExecution(rt, scope.kind === "host", level));
-  return rankGoalExecutors(available, d.preferredRuntime, d.queued);
+  return rankGoalExecutors(available, d.preferredRuntime, d.queued, d.codexDefaultModel);
 }
 
 // 只计算建议。提案中的编号必须在已授权候选中，指定或续办对象不可用时不换人。

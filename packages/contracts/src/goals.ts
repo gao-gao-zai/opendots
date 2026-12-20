@@ -107,7 +107,8 @@ export const OrderDispatch = z.strictObject({
   repair: RepairPermit.optional(),
   requireApproval: z.literal(true).optional(),
   stepId: id.optional(),
-  runtimeVersion: z.strictObject({ accountId: id, updatedAt: id }).optional(),
+  // 省略 defaultModel 兼容旧客户端。null 表示用户核对的是驱动默认模型。
+  runtimeVersion: z.strictObject({ accountId: id, updatedAt: id, defaultModel: z.string().nullable().optional() }).optional(),
   reserveUsd: z.number().positive().optional(),
   ...address, runtimeId: id, preset: z.enum(["read_only", "workspace_write"]), model: id.optional(),
 });

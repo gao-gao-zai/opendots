@@ -68,6 +68,27 @@ it("T24 语义建议、付费、非唯一、越权和无法强制只读都回到
   fallback("runtime", previewGoalRouting({ ...d, runtimes: [{ ...runtime, kind: "claude" }] }, goal, input));
 });
 
+it("T24 默认模型更换后旧预演和旧派发确认都失效，重选后按已核对的模型排队", () => {
+  const { s, create, runtime, d, goal } = fixture();
+  const setDefault = (defaultModel: string) => s.run("user", {
+    type: "settings.update", payload: { patch: { codex: { defaultModel } } },
+  });
+  setDefault("reader-1");
+  expect(s.try("user", create)).toMatchObject({ ok: false, code: "conflict" });
+  const routing = previewGoalRouting({ ...d, codexDefaultModel: "reader-1" }, goal, input).routing!;
+  const created = s.run("user", { type: "goal.create", payload: { ...goal, routing } });
+  const id = (created.result as { workOrderIds: string[] }).workOrderIds[0]!;
+  const dispatch = (defaultModel: string | null) => ({ type: "work_order.dispatch" as const, payload: {
+    workOrderId: id, revision: 1, runtimeId: runtime.id, preset: "read_only" as const,
+    runtimeVersion: { accountId: runtime.accountId, updatedAt: runtime.updatedAt, defaultModel },
+  } });
+  setDefault("reader-2");
+  for (const stale of ["reader-1", null]) expect(s.try("user", dispatch(stale))).toMatchObject({ ok: false, code: "conflict" });
+  expect(s.state.find("agents", { workOrderId: id })).toEqual([]);
+  s.run("user", dispatch("reader-2"));
+  expect(s.state.find("agents", { workOrderId: id })).toMatchObject([{ model: "reader-2" }]);
+});
+
 it("T24 主控事务复核预演指纹，不接受远程复用、替换内容或失效资格，不改变普通建单和待审批", () => {
   const { s, owner, goal, create, runtime } = fixture();
   for (const channel of ["bot", "console"])

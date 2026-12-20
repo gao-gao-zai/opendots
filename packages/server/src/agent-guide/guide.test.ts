@@ -16,6 +16,9 @@ describe("离线 Agent 手册", () => {
     for (const field of ConfigField.options) {
       expect(readGuide({ chapter: "settings", query: field })).toContain(field);
     }
+    const pages = readGuide({ chapter: "settings", query: "info.maxPages" });
+    expect(pages).toContain("fetch_url");
+    expect(pages).toContain("MCP");
     const examples = [...body.matchAll(/\x60{3}json\s*([\s\S]*?)\x60{3}/g)];
     expect(examples.length).toBeGreaterThanOrEqual(5);
     for (const sample of examples) {

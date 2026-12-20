@@ -7,7 +7,7 @@ import { goalBudgetProblem, unresolvedCost } from "../goal-cost.ts";
 import { acceptance, rememberVersion, revokeInput, shareInput } from "./managed-delivery.ts";
 import { dependenciesReady, executionHead, executionProofCurrent, managedBinding, remoteTarget } from "../managed-context.ts";
 import {
-  AGENT_HOLDS_SLOT, Command, PRESET_RANK, WORK_ORDER_TERMINAL, previewGoalRouting, satisfied,
+  AGENT_HOLDS_SLOT, Command, PRESET_RANK, WORK_ORDER_TERMINAL, previewGoalRouting, runtimeDefaultModel, satisfied,
   type CommandOf, type CriterionRule, type ManagedStep, type PlanStep,
   type Agent, type GoalScope, type ManagedOrder, type Request, type WorkOrder,
 } from "@opendots/contracts";
@@ -337,6 +337,7 @@ export const goalHandlers: H = {
       const current = previewGoalRouting({
         dots: d.find("dots", {}), projects: project ? [project] : [],
         workspaces: workspace ? [workspace] : [], runtimes: d.find("agentRuntimes", {}),
+        codexDefaultModel: d.settings().codex.defaultModel,
       }, cmd.body.payload, { enabled: true, intent: "read_only", source: "owner" });
       if (current.routing?.fingerprint !== routing.fingerprint)
         reject("conflict", "只读预演不再适用，负责人、范围或执行资格已变化，请重新核对");
@@ -496,7 +497,7 @@ export const goalHandlers: H = {
       return;
     }
     if (p.action === "revoke") return revokeInput(d, p);
-    const { wo, m } = active(d, p.workOrderId, p.revision, p.action === "pause");
+    const { wo, m } = active(d, p.workOrderId, p.revision, p.action === "pause" || p.action === "confirm_recovery");
     if (p.action === "confirm_recovery") {
       const turn = must(d, "agentTurns", p.turnId, "原轮次");
       const recovery = m.recovery;
@@ -506,7 +507,8 @@ export const goalHandlers: H = {
           turn.spend?.seq !== p.expectedSeq || !p.checked)
         reject("conflict", "请在主控核对原轮次和最新账单后再确认");
       requireSettled(d, wo);
-      if (d.count("processes", { agentId: turn.agentId, status: "running" }) ||
+      if (d.effects({ effectId: recovery.effectId, status: ["pending", "running"] }).length ||
+          d.count("processes", { agentId: turn.agentId, status: "running" }) ||
           d.effects({ queueKey: "agent:" + turn.agentId, status: ["pending", "running"], type: ["checkpoint.commit"] }).length)
         reject("conflict", "原执行器或检查点尚未收尾");
       d.update("workOrders", wo.id, { managed: { ...m, recovery: { ...recovery, confirmedAt: d.now } }, updatedAt: d.now });
@@ -695,9 +697,15 @@ export const goalHandlers: H = {
       JSON.stringify(m.inputs.map(i => i.summary)) : "";
     const executionSessionId = dispatchSession(d, wo, m);
     if (!executionSessionId) reject("forbidden", "无法验证当前机器身份或资源绑定");
+    const expectedDefault = p.runtimeVersion?.defaultModel;
+    if (expectedDefault !== undefined) {
+      const rt = workflowRuntime(d, p.runtimeId, d.now);
+      if (p.model !== undefined || runtimeDefaultModel(rt, d.settings().codex.defaultModel) !== expectedDefault)
+        reject("conflict", "默认模型已变化或与指定模型冲突，请重新核对");
+    }
     const start = Command.parse({ ...cmd, body: { type: "agent.spawn", payload: {
       dotId: wo.dotId, workOrderId: wo.id, target, title: wo.title, preset: p.preset, runtimeId: p.runtimeId,
-      model: p.model ?? null, network: false, brief: `${wo.description}${instruction}\n\n验收要求\n${wo.acceptanceCriteria}${summaries}`,
+      model: p.model ?? expectedDefault ?? null, network: false, brief: `${wo.description}${instruction}\n\n验收要求\n${wo.acceptanceCriteria}${summaries}`,
     } } });
     if (start.body.type !== "agent.spawn") throw new Error("invalid dispatch");
     if (p.requireApproval && (d.viaClient || /^cmd:(?:bot|console):/.test(cmd.commandId) ||
@@ -713,6 +721,8 @@ export const goalHandlers: H = {
       reject("forbidden", "执行器实际权限、网络或身份与本次授权不符");
     if (p.reserveUsd) d.update("agents", a.id, { managedReserveUsd: p.reserveUsd });
     const rt = workflowRuntime(d, a.runtimeId, d.now);
+    if (expectedDefault !== undefined && (rt.status.state !== "ready" || a.model !== expectedDefault))
+      reject("conflict", "执行器或默认模型不再可用，请重新核对");
     if (p.model && (rt.status.state !== "ready" || !rt.status.models.includes(p.model) || a.model !== p.model))
       reject("invalid_state", "未核实指定模型当前可用，不会改用其他模型");
     if (p.runtimeVersion && (rt.accountId !== p.runtimeVersion.accountId || rt.updatedAt !== p.runtimeVersion.updatedAt))

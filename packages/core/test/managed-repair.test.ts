@@ -62,6 +62,50 @@ it("T13 a restart with a claimed repair remembers the uncertain action across re
   }
 });
 
+it.each(["cancelled", "failed"])("T13 pausing while a native request is awaiting acknowledgement keeps its evidence (%s)", outcome => {
+  const { s, address, dispatch, managed } = fixture();
+  s.run("user", dispatch());
+  const a = s.get("agents", managed().agentId!);
+  if (a.spawnApprovalRequestId)
+    s.run("user", { type: "request.respond", payload: { requestId: a.spawnApprovalRequestId, by: "user", optionId: "approve" } });
+  const effect = s.one("agent.start");
+  const turnId = s.get("agents", a.id).currentTurnId!;
+  s.state.setEffectStatus(effect.effectId, "running", s.now);
+  s.run("user", { type: "work_order.control", payload: { ...address, action: "pause" } });
+  expect(managed()).toMatchObject({ paused: true, revision: 2, recovery: { turnId, effectId: effect.effectId } });
+  expect(managed().repair).toBeUndefined();
+  if (outcome === "failed") {
+    s.fail(effect, "lost", { failureKind: "workflow_outcome_unknown", message: "lost" });
+    expect(s.get("agents", a.id).status).toBe("stopping");
+  }
+  s.succeed(s.one("process.terminate"), { terminated: [] });
+  const head = "a".repeat(40);
+  s.succeed(s.one("checkpoint.commit"), { commit: head, head, skipped: null, excludedLarge: [], excludedArtifacts: [] });
+  expect(s.get("agents", a.id).status).toBe("archived");
+  const bound = { ...address, revision: 2 };
+  s.run("user", { type: "work_order.reconcile_cost", payload: { ...bound, turnId, expectedSeq: null, costUsd: 0.3, evidence: "已核对" } });
+  const confirm = { type: "work_order.control", payload: { ...bound, action: "confirm_recovery",
+    turnId, effectId: effect.effectId, checked: true, expectedSeq: 0 } } as const;
+  if (outcome === "cancelled") {
+    expect(s.try("user", confirm).ok).toBe(false);
+    s.run("executor", { type: "effect.result", payload: { effectId: effect.effectId, effectType: "agent.start",
+      outcome: "cancelled", result: null, error: "stopped" } });
+    s.state.setEffectStatus(effect.effectId, "cancelled", s.now);
+  }
+  s.run("user", { type: "dot.update", payload: { dotId: a.dotId!, projectIds: [] } });
+  const { dotId } = s.run("user", { type: "dot.create", payload: { name: "接替", model: { provider: "faux", modelId: "m" },
+    projectIds: [s.get("workspaces", a.workspaceId!).projectId] } }).result as { dotId: string };
+  const next = { type: "work_order.reassign" as const, payload: { ...bound, item: {
+    dotId, title: "接替", description: "重新核对结果", scope: managed().scope, criteria: ["检查通过"],
+  } } };
+  expect(s.try("user", next).ok).toBe(false);
+  s.run("user", confirm);
+  expect(s.try("user", { type: "work_order.control", payload: { ...bound, action: "resume" } }).ok).toBe(false);
+  s.run("user", next);
+  expect(managed().supersededBy).toBeTruthy();
+  expect(s.pending("agent.start")).toHaveLength(0);
+});
+
 it("T13 lost replies freeze the original turn until the owner reconciles it, without resending", () => {
   const { s, address, dispatch, managed } = fixture();
   s.run("user", dispatch());

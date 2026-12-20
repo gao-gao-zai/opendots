@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { createElement } from "react";
 import { expect, it } from "vitest";
-import { codexCapabilities, previewGoalRouting, type AgentRuntime, type GoalScope } from "@opendots/contracts";
+import { codexCapabilities, ModelRef, previewGoalRouting, type AgentRuntime, type GoalScope } from "@opendots/contracts";
 import { qk } from "../../api/keys.ts";
 import { dot, runtime } from "../../test/fixtures.ts";
 import { emptyPage, ssr } from "../../test/ssr.ts";
@@ -47,6 +47,23 @@ it("T24 本机电脑仅按已授权的唯一资源绑定预演，关闭即返回
     expect(previewGoalRouting(noBinding, fallback, opt).code).toBe("missing");
   }
   expect(previewGoalRouting({ ...d, dots: [{ ...owner, allowHostAgents: false }] }, goal, opt).code).toBe("permission");
+});
+
+it("按全局 Codex 设置和内置助手的模型配置匹配默认模型，变更后重算预演", () => {
+  const codex = { ...reader("rt:codex", 1), defaultModel: null };
+  const other = reader("rt:builtin", 2);
+  const builtin: AgentRuntime = { ...other, kind: "builtin", defaultModel: null,
+    builtin: { model: ModelRef.parse({ provider: "faux", modelId: "tiny" }), maxModelRequests: 10, maxDurationMin: 10 },
+    status: { ...other.status, models: ["tiny"], sandbox: { mode: "bwrap", available: true, reason: null } } };
+  const directory = { ...d, runtimes: [codex, builtin], codexDefaultModel: "gpt-5.5-mini" };
+  const changed = { ...directory, codexDefaultModel: "unlisted" };
+  expect(executors(directory, scope, "read_only").map(r => r.id)).toEqual([codex.id, builtin.id]);
+  expect(executors(changed, scope, "read_only").map(r => r.id)).toEqual([builtin.id, codex.id]);
+  const goal = goalPreview(directory, "盘点", [{ ...blankItem("", scope), description: "统计文件", criteria: "总数" }]);
+  const opt = { enabled: true, intent: "read_only", source: "owner" } as const;
+  const before = previewGoalRouting(directory, goal, opt).routing;
+  expect(before).toBeDefined();
+  expect(previewGoalRouting(changed, goal, opt).routing).not.toEqual(before);
 });
 
 it("先按机器、强制隔离和就绪情况过滤，再按偏好、模型、单价、排队和固定编号排序", () => {

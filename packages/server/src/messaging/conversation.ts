@@ -7,7 +7,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { noSecrets, remoteQuestion, sensitiveAnswer, pages as splitPages } from "./render.ts";
 import { HttpError } from "../http/errors.ts";
 import { remoteCancellation } from "../managed-context/cancel.ts";
-import { executionState, shortCode as code } from "../console/order-summary.ts";
+import { executionState, recoveryPending, shortCode as code } from "../console/order-summary.ts";
 import type { Binding, BotDeps } from "./service.ts";
 import type { Proposal } from "../http/goal-preview.ts";
 
@@ -42,6 +42,16 @@ function quotedQuery(text: string) {
       /^(?:到哪一步了|做完了吗|完成了吗|怎么样了|花了多少钱)$/.test(query)) return "status";
   if (/^(?:验收依据|验收证据|验收结果|证据)$/.test(query)) return "evidence";
   return "";
+}
+
+// 分步任务和工作流只能回主控修订。对引用原卡的明确停写分句仍单独请求暂停。
+function quotedStop(text: string) {
+  const stop = /^(?:暂停(?:一下)?|停一下|停下|停写|停止(?:写入|执行)?)(?:吧)?$/u;
+  const hold = /^(?:别|不要)(?:再)?(?:继续|(?:改|改动|改写|修改)(?:文件|代码)?|写入)(?:吧)?$/u;
+  return text.split(/[，,。！!；;\n]|(?<=[？?])/u).some(part => {
+    const clause = part.trim().replace(/^请?先?/u, "");
+    return stop.test(clause) || hold.test(clause);
+  });
 }
 
 // 只渲染已完成的字段。分片先合并再做密钥匹配，拒绝从模型或日志直接转发流。
@@ -402,7 +412,8 @@ export class Conversation {
     const key = code(w.id);
     const actions: Action[] = [];
     const state = this.execution(w);
-    const lines = [dot.name + " · " + w.title, state.location, "版本 " + m.revision + " · " + (m.paused ? "暂停" : w.status),
+    const terminal = WORK_ORDER_TERMINAL.includes(w.status);
+    const lines = [dot.name + " · " + w.title, state.location, "版本 " + m.revision + " · " + (m.paused && !terminal ? "暂停" : w.status),
       "验收通过 " + m.criteria.filter(c => c.status === "passed").length + "/" + m.criteria.length];
     if (state.agentLabel && !state.offline && !state.needsCheck) lines.push("执行器 · " + state.agentLabel);
     if (state.offline || state.needsCheck) lines.push("执行机或收尾状态待核实，请在主控核对进程和检查点，不能据此认定已停止。");
@@ -418,12 +429,14 @@ export class Conversation {
       if (c.evidence) lines.push(c.evidence);
       if (c.checkRunId) lines.push("检查编号 " + c.checkRunId);
       if (c.checkpointCommit) lines.push("提交 " + c.checkpointCommit);
+      if (c.proofHead && c.proofHead !== c.checkpointCommit) lines.push("核验 HEAD " + c.proofHead);
       if (c.checkTree) lines.push("检查树 " + c.checkTree);
     }
     else actions.push({ label: "查看验收证据", run: c => this.status(c, w, prefix, true) });
     if ((m.members?.length ?? 0) > 1) actions.push({ label: "交付汇总", run: c => this.goal(c, w) });
-    if (!WORK_ORDER_TERMINAL.includes(w.status)) {
+    if (!terminal) {
       const onController = w.plan.length > 0 || w.executionPolicy.strategy === "workflow";
+      if (state.recoveryPending) lines.push("请先在主控核实原轮次，再修订或验收。");
       if (onController) lines.push("请在主控逐步核对计划、修订和派发。");
       const op = m.paused ? "resume" : "pause";
       if (!m.paused || (!m.blockedBy && !state.uncertain)) actions.push({ label: m.paused ? "恢复" : "暂停", run: c => this.control(c, w, op, "") });
@@ -436,13 +449,13 @@ export class Conversation {
         else if (m.goalBudgetUsd !== undefined) lines.push("需预留美元金额 · /dispatch " + key + " 金额");
         else actions.push({ label: "选择执行器", run: c => this.dispatch(c, w) });
       }
-      if (!onController) lines.push("修改 /revise " + key + " 新需求 | 验收条件");
+      if (!onController && !state.recoveryPending) lines.push("修改 /revise " + key + " 新需求 | 验收条件");
       lines.push("取消 /cancel " + key);
       if (!m.paused && dot.brain.kind === "api" && dot.model) {
         lines.push("提问 /ask " + key + " 问题", "查看私聊回复 /reply " + key);
         actions.push({ label: "私聊回复", run: c => this.ask(c, w, "") });
       }
-      if (evidence && !onController) lines.push("核对 /review " + key + " 验收项编号 通过或失败 核对依据");
+      if (evidence && !onController && !state.recoveryPending && !m.paused) lines.push("核对 /review " + key + " 验收项编号 通过或失败 核对依据");
     }
     this.say(ctx, prefix + " " + key, lines, actions, this.guard(w), w, edit);
   }
@@ -530,6 +543,7 @@ export class Conversation {
   private review(ctx: Context, w: WorkOrder, args: string[]) {
     if (w.plan.length || w.executionPolicy.strategy === "workflow")
       return this.say(ctx, "请在主控逐步核对计划与验收");
+    if (recoveryPending(w)) return this.say(ctx, "请先在主控核实原轮次，再验收");
     const [criterionId, verdict, ...rest] = args;
     const evidence = rest.join(" ").trim();
     const m = w.managed!;
@@ -600,6 +614,7 @@ export class Conversation {
     if (op === "resume" && !valid()) return this.say(ctx, "请先在主控核对执行机、收尾和费用");
     const m = w.managed!;
     const address = { workOrderId: w.id, revision: m.revision };
+    if (op === "revise" && m.paused && recoveryPending(w)) return this.say(ctx, "请先在主控核实原轮次，再修订");
     if (op === "revise" && (w.plan.length || w.executionPolicy.strategy === "workflow"))
       return this.say(ctx, "请在主控逐步核对计划与修订");
     if (op === "accept") {
@@ -626,6 +641,7 @@ export class Conversation {
     }
     const [description, ...rest] = text.split("|").map(x => x.trim());
     if (!description) return this.say(ctx, "请填写新的任务要求");
+    if (!m.paused && recoveryPending(w)) return this.control(ctx, w, "pause", "");
     if (!m.paused) {
       const result = await this.deps.bus.submitGuarded({ actor: "user", commandId: "cmd:bot:" + ctx.key,
         issuedAt: this.deps.clock.now(), body: { type: "work_order.control", payload: { ...address, action: "pause" } } }, valid);
@@ -731,7 +747,7 @@ export class Conversation {
       const d = this.dot(w.dotId);
       return d?.brain.kind === "api" && !!d.model;
     };
-    const simple = (w: WorkOrder) => !w.plan.length && w.executionPolicy.strategy !== "workflow";
+    const simple = (w: WorkOrder) => !w.plan.length && w.executionPolicy.strategy !== "workflow" && !recoveryPending(w);
     const allowed: Record<keyof typeof BOT_MENU, boolean> = {
       help: true, settings: true, verification: !!this.pending() && (!this.verification || thread === undefined || this.verification.ctx.e.thread === thread),
       dots: !!dots.length, use: !!dots.length, default: !!dots.length,
@@ -812,6 +828,10 @@ export class Conversation {
       "已配对的私网浏览器可搜索短号 " + code(w.id) + "，核对名称和执行机后再操作。"], [], this.guard(w), w);
     const query = !cmd && quoted && quotedQuery(text);
     if (query) return this.status(ctx, w, "任务", query === "evidence");
+    if (!cmd && quoted && (w.plan.length || w.executionPolicy.strategy === "workflow") && quotedStop(text)) {
+      if (w.managed!.paused || WORK_ORDER_TERMINAL.includes(w.status)) return this.status(ctx, w);
+      return this.control(ctx, w, "pause", "");
+    }
     if (cmd === "dispatch") return this.dispatch(ctx, w, args);
     if (cmd === "goal") return this.goal(ctx, w);
     if (cmd === "review") return this.review(ctx, w, args);

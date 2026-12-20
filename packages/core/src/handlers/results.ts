@@ -15,7 +15,7 @@ import {
   type EffectType,
 } from "@opendots/contracts";
 import { observeDeliveryHead, recordFailedChecks } from "./managed-delivery.ts";
-import { markUnconfirmed } from "../managed-repair.ts";
+import { markUnconfirmed, requestedTurn } from "../managed-repair.ts";
 import { managedCheckpointProblem } from "./goals.ts";
 import { workflowCaptureResult } from "./workflow.ts";
 import { applyApprovalReview } from "./approval-review.ts";
@@ -771,11 +771,13 @@ export const resultHandlers: H = {
       note: (s: string) => notes.push(s),
     };
     const unknownAgent = failure?.failureKind === "workflow_outcome_unknown" && body.type.startsWith("agent.") && "agentId" in body.payload && typeof body.payload.agentId === "string" ? d.get("agents", body.payload.agentId) : null;
-    const lostTurn = body.type === "agent.start" || body.type === "agent.send" || body.type === "agent.followup_report" ?
-      body.payload.turnId : body.type === "agent.ensure_session" ? body.payload.turn?.turnId : undefined;
+    const lostTurn = requestedTurn(body);
     const managed = !!unknownAgent?.workOrderId && !!d.get("workOrders", unknownAgent.workOrderId)?.managed;
     if (managed && lostTurn && unknownAgent?.currentTurnId !== lostTurn) {
       notes.push("忽略其他轮次的迟到异常");
+    } else if (managed && lostTurn && unknownAgent && ["stopping", "stopped", "archived"].includes(unknownAgent.status)) {
+      markUnconfirmed(d, unknownAgent, lostTurn, rec.effectId);
+      notes.push("保留原停止和归档流程，轮次待核实");
     } else if (unknownAgent && ((unknownAgent.workflowId && unknownAgent.workflowOperationId) || (managed && lostTurn))) {
       if (managed && lostTurn) markUnconfirmed(d, unknownAgent, lostTurn, rec.effectId);
       const turn = unknownAgent.currentTurnId ? d.get("agentTurns", unknownAgent.currentTurnId) : null;

@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { useServices } from "../../api/services.ts";
 import { useReadOnly } from "../../lib/readOnly.ts";
-import { GoalScope, previewGoalRouting, type GoalOrigin } from "@opendots/contracts";
+import { GoalScope, previewGoalRouting, runtimeDefaultModel, type GoalOrigin } from "@opendots/contracts";
 import { useCommand } from "../../api/commands.ts";
 import { qk } from "../../api/keys.ts";
 import { useMachines } from "../../api/machines.ts";
@@ -39,6 +39,7 @@ export function useDirectory() {
     machines: machines.data?.items ?? [],
     runtimes: runtimes.data?.items ?? [],
     preferredRuntime: preferences.data?.agents?.defaultRuntime,
+    codexDefaultModel: preferences.data?.codex?.defaultModel,
     queued: waiting.data ? queued : undefined,
     workspaces: workspaces.data?.items ?? [],
   };
@@ -172,10 +173,12 @@ export function GoalEditor({ owner, scope, close, origin, request = "", onSaved 
   const [routingEnabled, setRoutingEnabled] = useState(false);
   const [readOnlyFor, setReadOnlyFor] = useState<string | null>(null);
   const resource = JSON.stringify(proposalScope);
-  const routing = previewGoalRouting(d, registration, {
-    enabled: routingEnabled, intent: readOnlyFor === resource ? "read_only" : "manual",
-    source: origin ? "conversation" : draftGeneration ? "proposal" : "owner",
-  });
+  const routing = routingEnabled && d.codexDefaultModel === undefined && d.runtimes.some(rt => rt.kind === "codex" && rt.enabled)
+    ? { routing: undefined, message: "尚未读到 Codex 默认模型设置，可继续人工建单。" }
+    : previewGoalRouting(d, registration, {
+      enabled: routingEnabled, intent: readOnlyFor === resource ? "read_only" : "manual",
+      source: origin ? "conversation" : draftGeneration ? "proposal" : "owner",
+    });
   const preview = registration && routing.routing ? { ...registration, routing: routing.routing } : registration;
   const ranked = routing.routing && proposalScope ? executors(d, proposalScope, "read_only") : [];
   const [confirmation, setConfirmation] = useState<typeof preview>(null);
@@ -237,6 +240,7 @@ export function GoalEditor({ owner, scope, close, origin, request = "", onSaved 
           {!!ranked.length && <>
             <p>只读执行器按默认偏好、默认模型匹配、等量输入输出单价和排队数排序。未自动选定执行器。</p>
             <ol>{ranked.map(rt => <li key={rt.id}>{rt.name}{rt.id === d.preferredRuntime && " · 默认"}
+              {" · "}{runtimeDefaultModel(rt, d.codexDefaultModel) ?? "驱动默认模型"}
               {" · "}{rt.price ? "每百万输入 / 输出 " + rt.price.inputPerM + " / " + rt.price.outputPerM + " 美元" : "单价未知"}
               {" · "}{d.queued ? "排队 " + (d.queued.get(rt.id) ?? 0) : "排队数未知"}</li>)}</ol>
           </>}

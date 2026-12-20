@@ -11,7 +11,7 @@ import { CSS, HTML, JS } from "./page.ts";
 
 const fixtures = `
 const sample={label:"主控",instance:"one",device:"离线页",deviceId:"dev",maxUsd:5,
-  at:1000,expires:3601000,permissions:["ask","control"],canPlan:false,
+  at:1000,expires:3601000,permissions:["ask","control","revise"],canPlan:false,
   targets:[{id:"fixed",label:"目标"+"x".repeat(180),ready:true,runtimes:[]}],
   orders:[{title:"测试",id:"wo",code:"ABCDEF01",revision:1,target:"fixed",budget:1,spent:0,ready:true,
     status:"working",canAsk:true,criteria:[{status:"passed",title:"检查",id:"item",evidence:"本版依据"}]}]};
@@ -56,9 +56,18 @@ const exercise = `
   await sync();
   assert(!visible()&&!el("empty").hidden,"stale accounting filter");
   el("filter").value="paused";el("filter").onchange();
-  assert(visible()==="wo2","pause filter");
+  assert(visible()==="wo2"&&find("修改计划"),"pause filter");
+  other.needsCheck=other.recoveryPending=true;
+  other.criteria=[{id:"item",title:"检查",status:"passed",proofHead:"abc123"}];
+  await sync();
+  assert(!find("修改计划")&&!find("恢复")&&find("取消任务"),"pending recovery actions");
+  assert(el("orders").textContent.includes("核验 HEAD abc123"),"missing unchanged head");
+  other.closed=true;other.status="canceled";
+  await sync();
+  assert(!visible(),"closed task remained in paused filter");
   el("reset").click();
   assert(visible()==="wo2,wo"&&!sent.length,"reset search");
+  assert(el("orders").firstElementChild.innerText.includes("版本 1 · canceled"),"pause masked final state");
   sample.orders.shift();
   await sync();
   assert(!el("orders").textContent.includes("另一项")&&details.isConnected,"stale card after revocation");

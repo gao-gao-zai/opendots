@@ -173,7 +173,7 @@ describe("独立的私网控制台", () => {
       const targets = access.info(origin).targets;
       const target = targets.find(t => t.label.includes("ws_remote"))!.id;
       const local = targets.find(t => t.label.includes("ws_local"))!.id;
-      const phone = await pair(["create", "control"], target);
+      const phone = await pair(["create", "control", "revise"], target);
       const send = (action: object) => post("/act", { id: randomUUID(), action }, phone.cookie);
       expect((await send({ ...action, target: local })).status).toBe(403);
       expect(await (await send({ ...action, target })).json()).toMatchObject({ state: "accepted" });
@@ -190,11 +190,11 @@ describe("独立的私网控制台", () => {
       const bot = new Conversation(deps, { platform: "telegram", account: "owner", botId: "1", epoch: randomUUID(),
         features: { buttons: false, markdown: false, stream: false, template: "" },
         enabled: true, since: 0, secretName: "", defaultDot: dot.id, allow: [dot.id] }, () => true, () => {});
-      const read = async (command = "/status") => {
+      const read = async (command = "/status", suffix = "") => {
         const cards: BotCard[] = [];
         bot.onSend = (_event, _key, output) => { if (output.visible()) cards.push(output.card); };
         await bot.run({ kind: "message", eventId: randomUUID(), account: "owner", thread: "", at: Date.now(),
-          text: command + " " + code }, randomUUID());
+          text: command + " " + code + suffix }, randomUUID());
         expect(cards).toHaveLength(1);
         return cards[0]!;
       };
@@ -225,17 +225,31 @@ describe("独立的私网控制台", () => {
       expect((await send(resume)).status).toBe(403);
       const paused = store.get("workOrders", order.id)!;
       const managed = paused.managed!;
+      const recovery = { turnId: "turn-1", effectId: "effect-1", detectedAt: new Date().toISOString() };
+      projector.upsert("workOrders", { ...paused, managed: { ...managed, recovery } });
+      expect(await snapshot()).toMatchObject({ orders: [{ recoveryPending: true, needsCheck: true }] });
+      expect((await read("/evidence")).lines.join(" ")).not.toMatch(/\/review|\/revise/);
+      expect((await read("/review", " " + managed.criteria[0]!.id + " 通过 已检查")).title).toContain("核实原轮次");
+      expect((await read("/revise", " 新要求")).title).toContain("核实原轮次");
+      expect(bot.menu()).not.toHaveProperty("revise");
+      expect((await send({ op: "revise", id: order.id, revision: 2, description: "新要求", criteria: ["列出依据"] })).status).toBe(403);
       const proof = { ...managed.criteria[0]!, source: "check" as const, status: "passed" as const,
         evidence: "已核对 SECRET", checkRunId: "check-demo", checkpointCommit: "commit-demo", checkTree: "tree-demo" };
       projector.upsert("workOrders", { ...paused, managed: { ...managed, criteria: [proof] } });
       const evidence = (await read("/evidence")).lines.join(" ");
       expect(evidence).toMatch(/自动检查.*已核对 隐藏.*检查编号 check-demo.*提交 commit-demo.*检查树 tree-demo/);
       expect(evidence).not.toMatch(/SECRET|不可见日志/);
+      const unchanged = { ...proof, checkpointCommit: undefined, proofHead: "head-demo" };
+      projector.upsert("workOrders", { ...paused, managed: { ...managed, criteria: [unchanged] } });
+      expect(await snapshot()).toMatchObject({ orders: [{ recoveryPending: false, criteria: [{ proofHead: "head-demo" }] }] });
+      const checked = (await read("/evidence")).lines.join(" ");
+      expect(checked).toContain("核验 HEAD head-demo");
+      expect(checked).not.toContain("提交 head-demo");
       projector.upsert("workOrders", { ...paused, managed: { ...managed,
-        criteria: [{ ...proof, evidenceClearedAt: new Date().toISOString() }] } });
+        criteria: [{ ...proof, proofHead: "head-demo", evidenceClearedAt: new Date().toISOString() }] } });
       for (const view of [await snapshot(), await read("/evidence")]) {
         expect(JSON.stringify(view)).toContain("证据已清除");
-        expect(JSON.stringify(view)).not.toMatch(/SECRET|check-demo|commit-demo|tree-demo/);
+        expect(JSON.stringify(view)).not.toMatch(/SECRET|check-demo|commit-demo|head-demo|tree-demo/);
       }
       projector.upsert("machines", { ...machine, identity: { machineIdHash: "b".repeat(64), uid: 1000 } });
       expect(await snapshot()).toMatchObject({ targets: [], orders: [] });

@@ -140,8 +140,42 @@ function setup(host = false, opts: { headCommit?: (ws: { path: string }) => Prom
   return { sim, agentId, sup, session, submitted, submitWaiters, opened, touched, dataDir, heads, workspaceState, driverFor };
 }
 
+async function expectMissingAck(t: ReturnType<typeof setup>, agentId: string, send: () => Promise<unknown>) {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    let accepted!: () => void;
+    const sent = new Promise<void>(resolve => { accepted = resolve; });
+    let reply!: () => void;
+    const native = vi.spyOn(t.session, "startTurn").mockImplementationOnce(() => {
+      accepted();
+      return new Promise<void>(resolve => { reply = resolve; });
+    });
+    const close = vi.spyOn(t.session, "close").mockImplementation(() => new Promise<void>(() => {}));
+    const result = send();
+    const failed = expect(result).rejects.toMatchObject({ name: "EffectFatalError", failureKind: "workflow_outcome_unknown" });
+    await sent;
+    await vi.advanceTimersByTimeAsync(59_999);
+    expect(t.sup.isLive(agentId)).toBe(true);
+    await vi.advanceTimersByTimeAsync(1);
+    await failed;
+    expect(t.sup.isLive(agentId)).toBe(false);
+    expect(close).toHaveBeenCalledTimes(1);
+    // 模拟原生回执迟到，旧连接又上报运行及完成。不能重新激活或发起第二次付费调用。
+    reply();
+    const turnId = t.sim.get("agents", agentId).currentTurnId!;
+    t.session.emit({ type: "turn.updated", status: "running", turnId, nativeTurnId: "late" }, 1);
+    t.session.emit({ type: "turn.terminal", status: "completed", turnId, nativeTurnId: "late", failure: null }, 2);
+    await t.sup.idle();
+    expect(t.submitted).toHaveLength(0);
+    expect(native).toHaveBeenCalledTimes(1);
+    expect(t.sup.isLive(agentId)).toBe(false);
+  } finally {
+    vi.useRealTimers();
+  }
+}
+
 describe("AgentSupervisor", () => {
-  it.each(["stable", "moved", "dirty", "unknown", "expired"])("T12 发出返工前重新核实同一会话、工作区与授权 (%s)", async variant => {
+  it.each(["stable", "moved", "dirty", "unknown", "expired", "timeout"])("T12 发出返工前重新核实同一会话、工作区与授权 (%s)", async variant => {
     const t = setup();
     const { sim, sup, session } = t;
     try {
@@ -189,6 +223,11 @@ describe("AgentSupervisor", () => {
       t.workspaceState.head = variant === "moved" ? "b".repeat(40) : head;
       t.workspaceState.trackedDirty = variant === "dirty";
       if (variant === "expired") sim.advance(1_900_000);
+      if (variant === "timeout") {
+        await expectMissingAck(t, agentId, async () => sup.handlers()["agent.send"](send as never, ctx));
+        expect(t.opened).toHaveLength(1);
+        return;
+      }
       const native = vi.spyOn(session, "startTurn");
       if (variant === "unknown") native.mockRejectedValueOnce(new Error("lost reply"));
       const sending = sup.handlers()["agent.send"](send as never, ctx);
@@ -199,7 +238,7 @@ describe("AgentSupervisor", () => {
       expect(t.opened).toHaveLength(1);
     } finally { rmSync(t.dataDir, { recursive: true, force: true }); }
   });
-  it("T13 未收到受管首轮回执时不重发", async () => {
+  it.each(["reject", "timeout"])("T13 未收到受管首轮回执时不重发 (%s)", async variant => {
     const t = setup();
     try {
       const { sim, sup, session } = t;
@@ -213,6 +252,10 @@ describe("AgentSupervisor", () => {
       sim.run("user", { type: "work_order.dispatch", payload: { workOrderId: id, revision: 1, runtimeId: "rt:codex", preset: "read_only" } });
       const agentId = sim.get("workOrders", id).managed!.agentId!;
       const effect = sim.one("agent.start", e => "agentId" in e.body.payload && e.body.payload.agentId === agentId);
+      if (variant === "timeout") {
+        await expectMissingAck(t, agentId, async () => sup.handlers()["agent.start"](effect as never, { attempt: 1, signal: new AbortController().signal }));
+        return;
+      }
       const start = vi.spyOn(session, "startTurn").mockRejectedValue(new Error("after acceptance"));
       await expect(sup.handlers()["agent.start"](effect as never, { attempt: 1, signal: new AbortController().signal }))
         .rejects.toMatchObject({ name: "EffectFatalError", failureKind: "workflow_outcome_unknown" });

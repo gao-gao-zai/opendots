@@ -276,7 +276,8 @@ it.each(["telegram", "qq"])("private %s through real authenticated HTTP, vault, 
     }] } });
     expect(withSteps.status, JSON.stringify(withSteps)).toBe("accepted");
     const plannedId = app.store.find("workOrders", { title: "分步核对" })[0]!.id;
-    const stepsCard = (await send("/status " + plannedId)).card;
+    const stepsMessage = await send("/status " + plannedId);
+    const stepsCard = stepsMessage.card;
     expect(stepsCard.lines.join(" ")).toMatch(/离线样本.*工作区.*主控本机/);
     expect(stepsCard.lines.join(" ")).not.toContain(root);
     expect(stepsCard.lines.join(" ")).toContain("主控逐步核对");
@@ -284,7 +285,16 @@ it.each(["telegram", "qq"])("private %s through real authenticated HTTP, vault, 
     expect((await send("/dis")).card.lines).toEqual(["/help"]);
     expect((await send("/dispatch " + plannedId)).card.title).toContain("主控逐步核对");
     expect((await send("/revise " + plannedId + " 调整")).card.title).toContain("主控逐步核对");
+    await send({ ...event("进度如何？"), replyTo: stepsMessage.id });
+    await send({ ...event("不要暂停"), replyTo: stepsMessage.id });
     expect(app.store.get("workOrders", plannedId)?.managed?.paused).toBe(false);
+    const stopped = await send({ ...event("进度如何？只排查，别改文件"), replyTo: stepsMessage.id });
+    expect(stopped.card.lines.join(" ")).toMatch(/暂停.*主控逐步核对/);
+    expect(stopped.card.buttons.some(b => b.label.includes("保存修订"))).toBe(false);
+    expect(app.store.get("workOrders", plannedId)).toMatchObject({
+      description: "依次确认", managed: { revision: 2, paused: true },
+    });
+    expect((await send({ ...event("先别继续"), replyTo: stepsMessage.id })).card.title).toContain("版本不一致");
     const extra = await app.run("user", { type: "goal.create", payload: { title: "分页",
       items: Array.from({ length: 5 }, (_, i) => ({ title: "旧记录" + i, description: "测试", dotId: original,
         scope: { kind: "materials" as const }, criteria: ["检查"] })) } });
@@ -295,8 +305,11 @@ it.each(["telegram", "qq"])("private %s through real authenticated HTTP, vault, 
     await app.run("user", { type: "work_order.control", payload: { workOrderId: stale.id, revision: 1, action: "pause" } });
     expect((await send(page)).card.title).toContain("失效");
     const independent = app.store.find("workOrders", { title: "旧记录1" })[0]!;
+    await send("/pause " + independent.id);
     await send("/cancel " + independent.id);
-    await send(button("取消任务"));
+    const canceled = await send(button("取消任务"));
+    expect(canceled.card.lines.join(" ")).toContain("版本 2 · canceled");
+    expect((await send("/status " + independent.id)).card.lines.join(" ")).toContain("版本 2 · canceled");
     expect(app.store.get("workOrders", independent.id)?.status).toBe("canceled");
     expect(app.store.get("workOrders", stale.id)?.status).toBe("working");
     const redirect = app.store.find("workOrders", { title: "旧记录2" })[0]!;

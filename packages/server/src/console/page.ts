@@ -138,12 +138,13 @@ el("ask").onclick=guard(async()=>{
 function card(w,d){
   const target=d.targets.find(t=>t.id===w.target);
   const p=document.createElement("section");
-  ui("small","短号 "+w.code+" · 版本 "+w.revision+" · "+(w.paused?"暂停":w.status)+" · "+(target.ready?"目标就绪":"目标离线，状态待核对"),p);
+  ui("small","短号 "+w.code+" · 版本 "+w.revision+" · "+(w.paused&&!w.closed?"暂停":w.status)+" · "+(target.ready?"目标就绪":"目标离线，状态待核对"),p);
   const heading=ui("h2",w.title,p);heading.tabIndex=-1;p.dataset.order=w.id;
   ui("p",target.label,p);
   ui("small","发起端 "+w.source+" · 已计量 USD "+w.spent.toFixed(4)+" · 预算 USD "+(w.budget??"未设")+" · "+w.id,p);
   if(w.agent&&target.ready&&!w.needsCheck)ui("p","执行器 · "+(w.agentLabel||w.agent),p);
   if(w.needsCheck||!target.ready)ui("p","执行机或收尾状态待核实。请在主控核对进程和检查点，不能据此认定已停止。",p);
+  if(w.recoveryPending&&!w.closed)ui("p","请先在主控核实原轮次，再修订或验收。",p);
   if(w.costPending)ui("p","费用待核对，已计量金额不代表最终支出。",p);
   if(w.accepted)ui("p","本版已接单",p);
   if(w.blocked)ui("p","前置材料已失效，请在主控核对。",p);
@@ -153,12 +154,12 @@ function card(w,d){
   const list=ui("ul","",p);
   for(const c of w.criteria){
     const item=ui("li",c.status+" · "+c.title,list);
-    if(!c.evidence&&!c.check&&!c.commit&&!c.tree)continue;
+    if(!c.evidence&&!c.check&&!c.commit&&!c.proofHead&&!c.tree)continue;
     const detail=ui("details","",item);detail.dataset.criterion=c.id;
     ui("summary","查看验收依据 · "+c.id,detail);
     ui("small",[target.label,"版本 "+w.revision,c.source==="owner"?"本人核对":c.source==="check"?"自动检查":"",c.reviewedAt&&new Date(c.reviewedAt).toLocaleString()].filter(Boolean).join(" · "),detail);
     if(c.evidence)ui("p",c.evidence,detail);
-    for(const [label,value] of [["检查编号",c.check],["提交",c.commit],["检查树",c.tree]])if(value)ui("p",label+" "+value,detail);
+    for(const [label,value] of [["检查编号",c.check],["提交",c.commit],["核验 HEAD",c.proofHead!==c.commit&&c.proofHead],["检查树",c.tree]])if(value)ui("p",label+" "+value,detail);
   }
   const addr={id:w.id,revision:w.revision};
   if(d.permissions.includes("ask"))button(p,"任务问答",()=>{
@@ -175,7 +176,7 @@ function card(w,d){
     else if(!w.blocked&&target.ready&&!w.needsCheck&&!w.costPending)button(p,"恢复",()=>{if(confirm("重新检查授权后恢复此版本？"))return act("resume")});
     button(p,"取消任务",()=>{if(confirm("将停止此任务，已发生的费用和改动无法撤回。继续？"))return act("cancel")});
   }
-  if(!w.onController&&w.paused&&target.ready&&d.permissions.includes("revise"))button(p,"修改计划",()=>{
+  if(!w.onController&&!w.recoveryPending&&w.paused&&target.ready&&d.permissions.includes("revise"))button(p,"修改计划",()=>{
     const description=prompt("新的任务要求");if(!description)return;
     const criteria=prompt("新的验收条件，用 | 分隔",w.criteria.map(c=>c.title).join("|"));
     if(criteria&&confirm("保存新版本并清空原有验收结论？"))return act("revise",{description,criteria:criteria.split("|")});

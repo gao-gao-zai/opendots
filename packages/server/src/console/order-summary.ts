@@ -14,16 +14,21 @@ const agentLabels = {
   stopped: "已停止", interrupted: "已中断", failed: "失败", archived: "已归档",
 };
 
+export function recoveryPending(w: WorkOrder) {
+  return !!w.managed?.recovery && !w.managed.recovery.confirmedAt;
+}
+
 export function executionState(store: ReadStore, w: WorkOrder, machine: string) {
   const m = w.managed!;
   const agent = m.agentId ? store.get("agents", m.agentId) : null;
   const current = agent && agent.workOrderId === w.id && agent.dotId === w.dotId ? agent : null;
   const turns = store.find("agentTurns", { workOrderId: w.id });
-  const needsCheck = (!!m.recovery && !m.recovery.confirmedAt) || !!m.changedHead || !!current?.stopping?.timedOut ||
+  const pending = recoveryPending(w);
+  const needsCheck = pending || !!m.changedHead || !!current?.stopping?.timedOut ||
     (!!m.agentId && (!current || (current.machineId ?? "local") !== machine)) ||
     turns.some(turn => turn.agentId === current?.id && (turn.finishLost || turn.recoveryCheckpointEffectId)) ||
     (!!current && store.find("processes", { agentId: current.id }).some(p => p.abandoned ||
       (p.status === "running" && !!p.machineId && unconfirmedOnMachine(store.get("machines", p.machineId), p))));
   return { agent: current?.status ?? null, agentLabel: current && agentLabels[current.status],
-    needsCheck, costPending: turns.some(unresolvedCost) };
+    needsCheck, recoveryPending: pending, costPending: turns.some(unresolvedCost) };
 }

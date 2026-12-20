@@ -13,7 +13,7 @@ import type { CommandBus } from "../bus/command-bus.ts";
 import { noSecrets, remoteQuestion, sensitiveAnswer } from "../messaging/render.ts";
 import { remoteCancellation } from "../managed-context/cancel.ts";
 import { HttpError } from "../http/errors.ts";
-import { executionState, shortCode } from "./order-summary.ts";
+import { executionState, recoveryPending, shortCode } from "./order-summary.ts";
 import { fingerprint, inScope, resources, type Target } from "./resources.ts";
 
 export interface ConsoleDeps {
@@ -328,7 +328,8 @@ export class Access {
         criteria: m.criteria.map(c => ({ id: c.id, title: redact(c.title), status: c.status,
           ...(c.evidenceClearedAt ? { evidence: "证据已清除，当前无法复核" } : {
             evidence: c.evidence && redact(c.evidence).slice(0, 500),
-            source: c.source, reviewedAt: c.reviewedAt, commit: c.checkpointCommit, tree: c.checkTree, check: c.checkRunId,
+            source: c.source, reviewedAt: c.reviewedAt, commit: c.checkpointCommit, proofHead: c.proofHead,
+            tree: c.checkTree, check: c.checkRunId,
           }) })),
       }];
     });
@@ -399,6 +400,7 @@ export class Access {
         (!target.ready || !order.budget.costUsd || order.budget.reached || workOrderCost(this.deps.store, order.id) >= order.budget.costUsd || order.budget.costUsd > d.maxUsd)) deny("机器未就绪或预算不符");
       if ((action.op === "request" || action.op === "revise") && (order.plan.length || order.executionPolicy.strategy === "workflow"))
         deny("请在主控逐步核对计划、修订和派发");
+      if (action.op === "revise" && recoveryPending(order)) deny("请先在主控核实原轮次");
       if (action.op === "resume" || action.op === "request") {
         const status = executionState(this.deps.store, order, t.machine);
         if (status.needsCheck || status.costPending) deny("请先在主控核对执行机、收尾和费用");

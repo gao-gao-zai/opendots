@@ -5,6 +5,7 @@ import { Draft, type DecideContext, type DecideOutput } from "./draft.ts";
 import type { StateView } from "./state.ts";
 import { HANDLERS } from "./handlers/index.ts";
 import { guardManagedCommand } from "./handlers/goals.ts";
+import { rememberStoppedTurns } from "./managed-repair.ts";
 import { schedule } from "./schedule.ts";
 import { queuePendingApprovalReviews } from "./approval-review.ts";
 import { callerDot } from "./handlers/helpers.ts";
@@ -152,6 +153,7 @@ export function decide(view: StateView, cmd: Command, ctx: DecideContext): Decid
   h(d, handled as Command & { body: CommandOf<CommandType> });
   // 排队判断（schedule）不是这条命令的话：它新建的投递不算外部程序发的。
   d.viaClient = null;
+  rememberStoppedTurns(d);
   // 没有沙箱的服务器上还没开始的 Codex（m7-spec 8.3）：不是完全访问的转为 failed，完全访问的要有写明风险、你批过的卡片。
   holdNoSandboxSpawns(d);
   // 要批准而还没批过的 Agent 又要开始干活：重新排队等你批（m5-spec 5.6），排队判断不会去启动它。

@@ -1,11 +1,27 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { selectChecks, type Agent, type ManagedOrder, type OrderDispatch, type WorkOrder } from "@opendots/contracts";
+import { selectChecks, type Agent, type EffectBody, type ManagedOrder, type OrderDispatch, type WorkOrder } from "@opendots/contracts";
 import { goalBudgetProblem, unresolvedCost } from "./goal-cost.ts";
 import { capStatus } from "./cost.ts";
 import type { Draft } from "./draft.ts";
 import type { StateView } from "./state.ts";
 import { beginTurn } from "./handlers/lifecycle.ts";
 import { reject } from "./handlers/helpers.ts";
+
+export function requestedTurn(b: EffectBody) {
+  return b.type === "agent.start" || b.type === "agent.send" || b.type === "agent.followup_report" ? b.payload.turnId :
+    b.type === "agent.ensure_session" ? b.payload.turn?.turnId : undefined;
+}
+
+// Stop wins over the native result in the executor. Bind the claimed turn before that result can be discarded.
+// Do this after the handler has written its final revision, including changes made by pause or revocation.
+export function rememberStoppedTurns(d: Draft) {
+  for (const rec of d.stoppingEffects.values()) {
+    const turnId = requestedTurn(rec.body);
+    const agent = turnId && "agentId" in rec.body.payload && rec.body.payload.agentId
+      ? d.get("agents", rec.body.payload.agentId) : null;
+    if (turnId && agent) markUnconfirmed(d, agent, turnId, rec.effectId);
+  }
+}
 
 export function markUnconfirmed(d: Draft, a: Agent, turnId: string, effectId: string) {
   const w = a.workOrderId && d.get("workOrders", a.workOrderId);

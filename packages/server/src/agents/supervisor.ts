@@ -85,6 +85,9 @@ export function looksLikeMissingProgramOrVersion(e: unknown): boolean {
 /** 超过这个长度的命令输出存成文件，事件里只留最后一部分（D-145）。 */
 const OUTPUT_INLINE_LIMIT = 8 * 1024;
 
+// Codex 等待 turn/start 的 RPC 回执，内置助手提交后台任务后即返回。此期限只管启动，不限制模型运行时长。
+const MANAGED_START_ACK_MS = 60_000;
+
 interface Live {
   generation: number;
   environmentGeneration?: number;
@@ -93,6 +96,7 @@ interface Live {
   session: AgentSession;
   processId: string | null;
   sandboxMismatch: string | null;
+  quarantined?: boolean;
 }
 
 export interface McpTokens {
@@ -457,6 +461,7 @@ export class AgentSupervisor {
     const entry: Live = { generation, environmentGeneration, kind: driver.kind, session, processId: this.recorder.take(agentId, generation), sandboxMismatch: null };
     this.live.set(agentId, entry);
     session.onEvent((ev, seq) => {
+      if (entry.quarantined) return;
       if (ev.type === "session.updated" && ev.sandboxMatches === false) entry.sandboxMismatch = ev.message ?? "沙箱和预期不一致";
       // 条目结束了：流式输出留着的尾巴放出来（脱敏那一层，secrets/output-redact.ts）
       if (ev.type === "item.updated" && ev.item.status !== "in_progress") this.deps.output.endItem?.(agentId, ev.item.id);
@@ -470,14 +475,15 @@ export class AgentSupervisor {
       this.enqueueForward(agentId, generation, ev, seq);
     });
     session.onOutput((delta) => {
+      if (entry.quarantined) return;
       this.deps.activity.touch(agentId, this.deps.clock.nowMs());
       this.deps.output.publishOutput({ agentId, itemId: delta.itemId, chunk: delta.chunk, stream: delta.kind });
     });
     session.onExit(() => {
       const cur = this.live.get(agentId);
-      if (cur && cur.generation === generation) this.live.delete(agentId);
+      if (cur === entry) this.live.delete(agentId);
       // 流式输出留着的尾巴放出来；新的一代已经起来了就不动（尾巴可能是它的）
-      if (!cur || cur.generation === generation) this.deps.output.endAgent?.(agentId);
+      if (!cur || cur === entry) this.deps.output.endAgent?.(agentId);
       // 这代进程结束了：它的模型接口令牌作废（m4-spec 9.2 第 5 条）。
       if (entry.kind !== "codex" && entry.kind !== "builtin") this.deps.external?.modelApi.revokeGeneration(agentId, generation);
     });
@@ -721,15 +727,27 @@ export class AgentSupervisor {
   }
 
   /** 原生调用发出后未确认结果，不能让通用 Effect 重试再开一个付费轮次。准备/验证须在调用本方法前完成。 */
-  private async workflowNativeCall<T>(agentId: string, send: () => Promise<T>, newTurn = true): Promise<T> {
+  private async workflowNativeCall<T>(agentId: string, send: () => Promise<T>, start?: Live): Promise<T> {
     const agent = this.deps.store.get("agents", agentId);
-    const guarded = agent?.workflowId || (newTurn && agent?.workOrderId && this.deps.store.get("workOrders", agent.workOrderId)?.managed);
+    const managed = start && agent?.workOrderId && this.deps.store.get("workOrders", agent.workOrderId)?.managed;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      return await send();
+      if (!managed) return await send();
+      const deadline = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error("受管轮次启动回执超时")), MANAGED_START_ACK_MS);
+      });
+      return await Promise.race([send(), deadline]);
     } catch (error) {
-      if (error instanceof EffectFatalError) throw error;
-      if (guarded) throw new EffectFatalError("workflow_outcome_unknown", "受管请求发送后未得到原生 Agent 确认，原请求可能已经执行；已停止自动重试，请先核对结果");
+      if (managed && start) {
+        // 旧连接可能继续回传 ready、审批或终态。只隔离本次发送的会话，进程仍由核心登记终止并等待退出。
+        start.quarantined = true;
+        if (this.live.get(agentId) === start) this.forgetIf(agentId, start.processId);
+      }
+      if (error instanceof EffectFatalError && !managed) throw error;
+      if (managed || agent?.workflowId) throw new EffectFatalError("workflow_outcome_unknown", "受管请求发送后未得到原生 Agent 确认，原请求可能已经执行；已停止自动重试，请先核对结果");
       throw error;
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
     }
   }
 
@@ -746,7 +764,7 @@ export class AgentSupervisor {
         const l = await this.open(p.agentId, p.generation, null, p.sessionId, headCommit);
         this.need(p.agentId);
         const text = await this.workflowText(p.agentId, p.text);
-        await this.workflowNativeCall(p.agentId, () => l.session.startTurn({ turnId: p.turnId, text }));
+        await this.workflowNativeCall(p.agentId, () => l.session.startTurn({ turnId: p.turnId, text }), l);
         return { nativeThreadId: l.session.nativeThreadId, processId: l.processId ?? "", headCommit, ...(l.environmentGeneration !== undefined ? { environmentGeneration: l.environmentGeneration } : {}) };
       },
       "agent.ensure_session": async (e) => {
@@ -758,7 +776,7 @@ export class AgentSupervisor {
         if (p.turn) {
           const turn = p.turn;
           const text = await this.workflowText(p.agentId, turn.text);
-          await this.workflowNativeCall(p.agentId, () => l.session.startTurn({ turnId: turn.turnId, text }));
+          await this.workflowNativeCall(p.agentId, () => l.session.startTurn({ turnId: turn.turnId, text }), l);
         }
         return { nativeThreadId: l.session.nativeThreadId, processId: l.processId ?? "", ...(l.environmentGeneration !== undefined ? { environmentGeneration: l.environmentGeneration } : {}) };
       },
@@ -766,17 +784,14 @@ export class AgentSupervisor {
         const text = await this.workflowText(e.body.payload.agentId, e.body.payload.text);
         const l = this.need(e.body.payload.agentId);
         const { agentId, turnId } = e.body.payload;
-        if (e.body.payload.repair) {
-          await this.verifyRepair(agentId, turnId, l);
-          try { await l.session.startTurn({ turnId, text }); }
-          catch { throw new EffectFatalError("workflow_outcome_unknown", "返工请求可能已经发出，未获确认，请核对已有结果和费用"); }
-        } else await this.workflowNativeCall(agentId, () => l.session.startTurn({ turnId, text }));
+        if (e.body.payload.repair) await this.verifyRepair(agentId, turnId, l);
+        await this.workflowNativeCall(agentId, () => l.session.startTurn({ turnId, text }), l);
         return {};
       },
       "agent.followup_report": async (e) => {
         const text = await this.workflowText(e.body.payload.agentId, e.body.payload.text);
         const l = this.need(e.body.payload.agentId);
-        await this.workflowNativeCall(e.body.payload.agentId, () => l.session.startTurn({ turnId: e.body.payload.turnId, text }));
+        await this.workflowNativeCall(e.body.payload.agentId, () => l.session.startTurn({ turnId: e.body.payload.turnId, text }), l);
         return {};
       },
       "agent.steer": async (e) => {
@@ -784,7 +799,7 @@ export class AgentSupervisor {
         const l = this.live.get(p.agentId);
         if (!l) return { steerResult: "no_active_turn" as const, outboxIds: p.outboxIds };
         const text = await this.workflowText(p.agentId, p.text);
-        const steerResult = await this.workflowNativeCall(p.agentId, () => l.session.steer({ turnId: p.turnId, text }), false);
+        const steerResult = await this.workflowNativeCall(p.agentId, () => l.session.steer({ turnId: p.turnId, text }));
         return { steerResult, outboxIds: p.outboxIds };
       },
       "agent.interrupt": async (e) => {

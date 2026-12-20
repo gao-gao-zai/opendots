@@ -16,9 +16,9 @@
 | `maxConcurrentHostAgents` | 只改本机电脑任务名额。核对本机的排队原因，全局并发和写锁仍可阻止启动。远端限额由本人到对应机器查看。 |
 | `info.maxConcurrent` | 信息搜集独立计数。调高可能立即启动排队任务，调低不取消在途任务。查看之后的运行数与队列。 |
 | `info.maxQueuedPerDot` | 每个 Dot 各自统计待审批、排队和运行中的信息搜集任务。核对下一次申请是否达到上限，不改变联网审批要求。 |
-| `info.maxModelRequests` | 每次搜集最多请求模型多少次，重试和模型自带搜索也计入。 |
+| `info.maxModelRequests` | 每次搜集最多请求模型多少次，重试和模型自带搜索也计入。剩余一次请求时开始收尾，设为 1 或 2 可能导致无法使用搜集工具。 |
 | `info.maxToolCalls` | 每次搜集的工具调用上限，提交结果不计入。调高不扩展可用工具。 |
-| `info.maxPages` | 每次联网搜集抓取的新网址数，翻页不重复计。0 允许搜索但阻止抓取新网页，不能用来禁止联网。 |
+| `info.maxPages` | 仅限制内置 `fetch_url` 抓取的新网址数，缓存翻页不重复计。0 会阻止内置抓取，仍可使用已配置的搜索和获准的 MCP 工具。它们内部的抓取不计入此限额。 |
 | `info.maxCharsRead` | 每次搜集的累计读取字数，最后一次读取可能超出上限。不会扩展可读目录。 |
 | `info.maxInputTokens` | 每次搜集累计的输入 token，含缓存读写。模型请求结算后检查并触发收尾，实际用量可能超过上限。 |
 | `info.resultMaxChars` | 每次搜集投递给 Dot 的结果正文长度。截短时可按提示查看已保存内容。 |
@@ -111,7 +111,7 @@
 {"commandId":"settings-example-001","patch":{"maxConcurrentAgents":4}}
 ```
 
-把新建联网搜集任务的网页抓取上限设为 0，保留搜索能力和当前联网审批要求。
+把新建联网搜集任务的内置 `fetch_url` 抓取上限设为 0，保留搜索能力、已授权的 MCP 工具和当前联网审批要求。
 
 ```json
 {"commandId":"settings-example-006","patch":{"info":{"maxPages":0}}}

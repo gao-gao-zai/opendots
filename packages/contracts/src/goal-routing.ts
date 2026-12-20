@@ -11,7 +11,15 @@ type Directory = {
   projects: readonly Project[];
   workspaces: readonly Workspace[];
   runtimes: readonly AgentRuntime[];
+  codexDefaultModel?: string | null;
 };
+
+/** Codex 默认值由全局设置提供，内置助手使用所配置的模型。未设置时沿用驱动默认值。 */
+export function runtimeDefaultModel(rt: AgentRuntime, codexDefaultModel?: string | null): string | null {
+  if (rt.kind === "codex") return codexDefaultModel ?? rt.defaultModel;
+  if (rt.kind === "builtin") return rt.builtin?.model?.modelId ?? rt.defaultModel;
+  return rt.defaultModel;
+}
 
 export function resourceDefault(dot: Dot, scope: GoalScope): boolean {
   const profile = dot.responsibility;
@@ -96,7 +104,7 @@ export function previewGoalRouting(d: Directory, goal: Goal | null, input: GoalR
     supportsGoalExecution(r, scope.kind === "host", "read_only"));
   if (!runtimes.length) return manual("runtime");
   const witnesses = runtimes.sort((a, b) => compareId(a.id, b.id)).map(r => [
-    r.id, r.kind, r.accountId, r.updatedAt, r.status.loginGeneration, r.status.version, r.defaultModel,
+    r.id, r.kind, r.accountId, r.updatedAt, r.status.loginGeneration, r.status.version, runtimeDefaultModel(r, d.codexDefaultModel),
   ]);
   const fingerprint = sha256Hex(JSON.stringify(["preview_read_only", goal.title, item.title, item.description,
     item.criteria, target, dot.id, dot.name, dot.charter, dot.responsibility?.version, dot.updatedAt,
@@ -110,8 +118,12 @@ function compareId(a: string, b: string) {
 }
 
 /** 仅排列已经可用的条目，不替用户选定执行器。已知单价以等量未缓存输入、输出作比较。 */
-export function rankGoalExecutors(candidates: readonly AgentRuntime[], preferred?: string, queued?: ReadonlyMap<string, number>) {
-  const modelFit = (r: AgentRuntime) => r.defaultModel && r.status.models.includes(r.defaultModel) ? 0 : 1;
+export function rankGoalExecutors(candidates: readonly AgentRuntime[], preferred?: string, queued?: ReadonlyMap<string, number>,
+  codexDefaultModel?: string | null) {
+  const modelFit = (r: AgentRuntime) => {
+    const model = runtimeDefaultModel(r, codexDefaultModel);
+    return model && r.status.models.includes(model) ? 0 : 1;
+  };
   const price = (r: AgentRuntime) => r.price ? r.price.inputPerM + r.price.outputPerM : 0;
   return [...candidates].sort((a, b) =>
     Number(b.id === preferred) - Number(a.id === preferred) ||

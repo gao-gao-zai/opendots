@@ -115,7 +115,7 @@ export class Draft implements StateView {
   private readonly eventIndex = new Map<string, number>();
   private readonly newEffects: NewEffect[] = [];
   private readonly cancelled = new Set<string>();
-  private readonly stopRequested = new Set<string>();
+  readonly stoppingEffects = new Map<string, EffectRecord>();
   private readonly settled = new Map<string, EffectRecord["status"]>();
   private settingsOverride: Settings | null = null;
   private systemOverride: SystemStatus | null = null;
@@ -232,7 +232,7 @@ export class Draft implements StateView {
       if (where.type && !where.type.includes(rec.body.type)) continue;
       rows.push(rec);
     }
-    return rows.map((r) => (this.stopRequested.has(r.effectId) ? { ...r, stopRequested: true } : r));
+    return rows.map((r) => (this.stoppingEffects.has(r.effectId) ? { ...r, stopRequested: true } : r));
   }
 
   conflictReported(projectId: string, a: string, b: string, fp: string): boolean {
@@ -331,8 +331,9 @@ export class Draft implements StateView {
   cancelEffect(rec: EffectRecord, opts?: { force?: boolean }): void {
     if (rec.status === "succeeded" || rec.status === "failed" || rec.status === "cancelled") return;
     // force：重启对账时，上一次运行留下的 running 记录直接取消（5.8 第 5 步）。
-    if (rec.status === "running" && !opts?.force) this.stopRequested.add(rec.effectId);
-    else this.cancelled.add(rec.effectId);
+    if (rec.status === "running" && !opts?.force) {
+      this.stoppingEffects.set(rec.effectId, rec);
+    } else this.cancelled.add(rec.effectId);
   }
 
   get eventCount(): number {
@@ -345,7 +346,7 @@ export class Draft implements StateView {
       events: this.events.map((e) => e.body),
       effects: this.newEffects.filter((e) => !this.cancelled.has(e.effectId)),
       cancelEffectIds: [...this.cancelled].filter((id) => !newIds.has(id)),
-      stopRequestedEffectIds: [...this.stopRequested],
+      stopRequestedEffectIds: [...this.stoppingEffects.keys()],
       result: this.result,
     };
   }

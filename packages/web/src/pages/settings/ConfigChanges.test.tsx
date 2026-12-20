@@ -54,6 +54,8 @@ it("每项全局设置都显示真实单位和影响范围，恢复卡同样要�
 it("网页抓取零值正常显示，保存、采用限额和任务执行分开说明", () => {
   const item = { field: "info.maxPages", before: 20, after: 0, effectiveBefore: 20, effectiveAfter: 0 } as const;
   expect(render(item)).toContain("20 页 → 0 页");
+  expect(render(item)).toContain("仅限制内置 fetch_url");
+  expect(render(item)).toContain("MCP 工具自行抓取网页不受此限额约束");
   const saved = { ...item, status: "saved", verified: true } as const;
   expect(render({ ...saved, runtime: "waiting" })).toContain("等待新建联网搜集任务采用新限额");
   expect(render({ ...saved, runtime: "matched" })).toContain("已采用新限额，尚不能据此判断是否执行");

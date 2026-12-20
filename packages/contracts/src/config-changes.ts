@@ -43,7 +43,7 @@ export const CONFIG_FIELDS = {
   },
   "info.maxModelRequests": {
     label: "全局每次信息搜集的模型请求上限", unit: "次",
-    impact: newTask + "重试和模型自带搜索也计入模型请求。",
+    impact: newTask + "重试和模型自带搜索也计入模型请求。设为 1 或 2 可能过早收尾，无法使用搜集工具。",
   },
   "info.maxToolCalls": {
     label: "全局每次信息搜集的工具调用上限", unit: "次",
@@ -51,7 +51,7 @@ export const CONFIG_FIELDS = {
   },
   "info.maxPages": {
     label: "全局每次联网搜集的网页抓取上限", unit: "页",
-    impact: newTask + "每个新网址计一页。设为 0 会阻止抓取新网页，仍可联网搜索，联网审批要求不变。",
+    impact: newTask + "仅限制内置 fetch_url，每个新网址计一页。设为 0 会阻止内置抓取，仍可联网搜索，联网审批要求不变。搜索服务和已授权的 MCP 工具自行抓取网页不受此限额约束。",
   },
   "info.maxCharsRead": {
     label: "全局每次信息搜集的读取字数上限", unit: "字",
