@@ -673,6 +673,15 @@ describe("独立的私网控制台", () => {
       const send = async (action: unknown) => (await post("/act", { id: randomUUID(), action }, d.cookie)).json() as Promise<{ order: string; state: string }>;
       const first = await send({ ...action, target });
       const req = { op: "request", id: first.order, revision: 1, runtime: "rt:codex" };
+      const changeDefault = (defaultModel: string) => bus.submit({ actor: "user", commandId: randomUUID(),
+        issuedAt: new Date().toISOString(), body: { type: "settings.update", payload: { patch: { codex: { defaultModel } } } } });
+      await changeDefault("reader-1");
+      expect(await send(req)).toMatchObject({ state: "pending" });
+      const stale = access.info(origin).approvals[0]!;
+      expect(stale.summary).toContain("模型 · reader-1");
+      await changeDefault("reader-2");
+      await expect(access.verify(stale.id, "test", () => true)).rejects.toThrow();
+      expect(store.find("agents", { workOrderId: first.order })).toEqual([]);
       expect(await send(req)).toMatchObject({ state: "pending" });
       const approval = () => access.info(origin).approvals[0]!.id;
       const id = approval();

@@ -220,6 +220,8 @@ export type RequestResponse =
 
 export interface AgentSession {
   readonly nativeThreadId: string;
+  /** Codex 在打开或恢复线程时实际返回的模型，供受管单在付费调用前核对。 */
+  readonly openedModel?: string | null;
   /** 统一事件流。每个事件带适配器在这代进程里的递增序号，用来拼命令编号（5.2）。 */
   onEvent(listener: (event: AgentEvent, seq: number) => void): void;
   onOutput(listener: (delta: OutputDelta) => void): void;

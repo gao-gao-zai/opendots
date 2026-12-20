@@ -388,6 +388,7 @@ it.each(["telegram", "qq"])("private %s through real authenticated HTTP, vault, 
       await send(button("发起验证"));
       const pending = (await api()).verification!;
       expect(pending.summary).toContain("电脑任务");
+      expect(pending.summary).toContain("模型 · offline-model-a");
       const submit = app.bus.submitGuarded.bind(app.bus);
       let dispatch = 0;
       const isolated = vi.spyOn(app.bus, "submitGuarded").mockImplementation(async (cmd, guard) => {

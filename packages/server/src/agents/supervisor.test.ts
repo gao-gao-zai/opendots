@@ -238,6 +238,37 @@ describe("AgentSupervisor", () => {
       expect(t.opened).toHaveLength(1);
     } finally { rmSync(t.dataDir, { recursive: true, force: true }); }
   });
+  it.each(["match", "missing", "mismatch", "resume"])("T24 受管 Codex 以线程回执核对派发模型 (%s)", async variant => {
+    const t = setup();
+    const { sim, sup, session } = t;
+    try {
+      const { dotId, workspaceId } = sim.get("agents", t.agentId);
+      const projectId = sim.get("workspaces", workspaceId!).projectId;
+      sim.run("user", { type: "settings.update", payload: { patch: { maxConcurrentAgents: 2 } } });
+      const { workOrderIds: [id] } = sim.run("user", { type: "goal.create", payload: { title: "复查", items: [{
+        dotId: dotId!, title: "复查", description: "核对提交", criteria: ["通过"],
+        scope: { kind: "project", projectId, workspaceId: workspaceId! },
+      }] } }).result as { workOrderIds: [string] };
+      sim.run("user", { type: "work_order.dispatch", payload: { workOrderId: id, revision: 1, runtimeId: "rt:codex", preset: "read_only" } });
+      const agentId = sim.get("workOrders", id).managed!.agentId!;
+      const agent = sim.get("agents", agentId);
+      Object.assign(agent, { model: "requested", nativeThreadId: variant === "resume" ? "old" : null });
+      if (variant !== "missing") Object.assign(session, { openedModel: variant === "match" ? "requested" : "other" });
+      const close = vi.spyOn(session, "close").mockImplementation(() => new Promise<void>(() => {}));
+      const ctx = { attempt: 1, signal: new AbortController().signal };
+      const effect = sim.one("agent.start", e => "agentId" in e.body.payload && e.body.payload.agentId === agentId);
+      const result = variant === "resume"
+        ? sup.handlers()["agent.ensure_session"]({ body: { payload: { agentId, generation: agent.generation,
+          turn: { turnId: agent.currentTurnId, text: "复查" } } } } as never, ctx)
+        : sup.handlers()["agent.start"](effect as never, ctx);
+      if (variant === "match") await expect(result).resolves.toMatchObject({ nativeThreadId: "thr-1" });
+      else await expect(result).rejects.toMatchObject({ failureKind: "config_mismatch" });
+      expect(t.opened[0]?.model).toBe("requested");
+      expect(session.turns).toHaveLength(variant === "match" ? 1 : 0);
+      expect(close).toHaveBeenCalledTimes(variant === "match" ? 0 : 1);
+      expect(sup.isLive(agentId)).toBe(variant === "match");
+    } finally { rmSync(t.dataDir, { recursive: true, force: true }); }
+  });
   it.each(["reject", "timeout"])("T13 未收到受管首轮回执时不重发 (%s)", async variant => {
     const t = setup();
     try {

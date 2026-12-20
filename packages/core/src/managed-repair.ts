@@ -4,7 +4,7 @@ import { goalBudgetProblem, unresolvedCost } from "./goal-cost.ts";
 import { capStatus } from "./cost.ts";
 import type { Draft } from "./draft.ts";
 import type { StateView } from "./state.ts";
-import { beginTurn } from "./handlers/lifecycle.ts";
+import { answersToSend, beginTurn } from "./handlers/lifecycle.ts";
 import { reject } from "./handlers/helpers.ts";
 
 export function requestedTurn(b: EffectBody) {
@@ -92,7 +92,7 @@ export function maybeRepair(d: Draft, checkId: string, blocker: (agent: Agent) =
   if (unresolvedCost(turn) || !turn.spend?.complete || turn.spend.costUsd === null || turn.spend.source === "unmetered" ||
       !repairScopeCurrent(d, w, a, p, d.now)) return hold("授权、检查、费用或预算需重新核对");
   if (!a.sessionLoaded || !a.nativeThreadId || a.status !== "completed" || a.archivePending || a.interruptRequested ||
-      a.pendingAnswerRequestIds.length || a.outbox.length || blocker(a) ||
+      a.pendingAnswerRequestIds.length || a.outbox.length || answersToSend(d, a.id).ids.length || blocker(a) ||
       d.effects({ queueKey: "agent:" + a.id, type: ["agent.close_idle"], status: ["running"] }).length)
     return hold("原会话无法立即继续，不会延后重试");
   const plan = p.strategy === "compatibility" ? "对照兼容性约束与旧行为，修正回归" : "定位失败断言和实现差异，最小化修正实现";

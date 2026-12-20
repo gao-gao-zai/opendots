@@ -2,10 +2,10 @@
 import { dependenciesReady, managedBinding, remoteTarget, workOrderCost } from "@opendots/core";
 import { randomBytes, randomUUID } from "node:crypto";
 import { z } from "zod";
-import { WORK_ORDER_TERMINAL, type CommandBody, type ConsoleAdmin, type ConsoleAudit, type ConsoleInfo,
+import { runtimeDefaultModel, WORK_ORDER_TERMINAL, type CommandBody, type ConsoleAdmin, type ConsoleAudit, type ConsoleInfo,
   type ConsolePermission, type Delivery, type GoalScope, type Request, type WorkOrder } from "@opendots/contracts";
 import type { Proposal } from "../http/goal-preview.ts";
-import { remoteRuntimeVersion } from "../http/runtimes.ts";
+import { listRuntimes, remoteRuntimeVersion } from "../http/runtimes.ts";
 import type { Clock, ReadStore } from "../types.ts";
 import type { Db } from "../db/database.ts";
 import type { VaultManager } from "../secrets/manager.ts";
@@ -499,8 +499,11 @@ export class Access {
         if (this.deps.vault.mode() !== "passphrase" || this.approvals.size >= 32) deny("主控暂不能核验");
         const expires = Date.now() + 180000;
         const key = randomUUID();
+        const rt = listRuntimes(this.deps.store, this.deps.clock.now()).find(r => r.id === action.runtime);
+        if (!rt) deny("执行器已变化，请重新核对");
+        const model = runtimeDefaultModel(rt, this.deps.store.settings().codex.defaultModel);
         const summary = this.deps.redact([d.label, target.label, order.id, "版本 " + action.revision, order.title, order.description,
-          order.acceptanceCriteria, action.runtime, "只读 · 执行器断网 · 预算 USD " + order.budget.costUsd,
+          order.acceptanceCriteria, action.runtime, "模型 · " + (model ?? "驱动默认模型"), "只读 · 执行器断网 · 预算 USD " + order.budget.costUsd,
           action.reserveUsd ? "预留 USD " + action.reserveUsd + "，实际费用可能更高" : "无预留"].join(" · "));
         this.approvals.set(key, { id: key, command, body, target, action, summary, device: d, expires, valid: () => Date.now() < expires && valid() });
         this.audit(d, action.op, "待主控验证", command, order.id, target.machine, action.revision);

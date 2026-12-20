@@ -15,7 +15,7 @@ export function webSearchTool(ctx: InfoToolContext, sources: readonly SearchSour
   return {
     name: "web_search",
     label: "web_search",
-    description: `用搜索来源搜索网页，返回标题、网址和摘要。可用的来源：${sources.map((s) => `${s.id}（${s.label}）`).join("、")}，默认第一个。要看全文，再用 fetch_url 抓结果里的网址。`,
+    description: `用搜索来源搜索网页，返回标题、网址和摘要。可用的来源：${sources.map((s) => `${s.id}（${s.label}）`).join("、")}，默认第一个。`,
     parameters: {
       type: "object",
       properties: {

@@ -127,6 +127,10 @@ export class CodexSession implements AgentSession {
     return this.threadId;
   }
 
+  get openedModel(): string | null {
+    return this.threadId === null ? null : this.model;
+  }
+
   /** 最近的 stderr，用在出错信息里。 */
   stderrText(): string {
     return [...this.stderrTail, this.stderrPartial].filter((l) => l !== "").join("\n");

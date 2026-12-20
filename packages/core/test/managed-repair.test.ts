@@ -3,7 +3,7 @@ import { expect, it } from "vitest";
 import { boot, endTurn, report, setup, worktree } from "./regress/helpers.ts";
 import type { OrderDispatch } from "@opendots/contracts";
 
-function fixture() {
+function fixture(named = true) {
   const { s, dotId, projectId } = setup();
   const workspaceId = worktree(s, dotId, projectId);
   const { requestId } = s.run("user", { type: "command_config.propose", payload: {
@@ -13,7 +13,7 @@ function fixture() {
   const cfg = s.state.find("commandConfigs", { projectId, kind: "check", status: "approved" })[0]!;
   const { workOrderIds: [workOrderId] } = s.run("user", { type: "goal.create", payload: { title: "修复", items: [{
     title: "任务", dotId, description: "修正兼容问题", scope: { kind: "project", projectId, workspaceId }, budgetUsd: 1,
-    criteria: ["检查通过"], criterionRules: [{ checkName: "audit" }],
+    criteria: ["检查通过"], criterionRules: named ? [{ checkName: "audit" }] : undefined,
   }] } }).result as { workOrderIds: [string] };
   const address = { workOrderId, revision: 1 };
   const repair = { checkId: cfg.id, checkVersion: cfg.updatedAt, expectedExit: 1, budgetUsd: 1, strategy: "compatibility" } as const;
@@ -48,6 +48,53 @@ function fixture() {
   };
   return { s, start, address, dispatch, managed, finish, repair };
 }
+
+it.each(["pending", "no_active_turn"])("a managed denial cannot turn undelivered steering into a paid round (%s)", mode => {
+  const { s, start, managed } = fixture();
+  start(false);
+  const id = managed().agentId!;
+  const turnId = s.get("agents", id).currentTurnId!;
+  s.ingest(id, { type: "request.updated", turnId, request: {
+    id: "req:native:review", kind: "agent_approval", status: "resolved", nativeMethod: "native/tool_review",
+    nativeParams: { tool: "read_file" }, title: "读取", body: "读取文件", hasFullText: true,
+    isBlocking: false, options: [], itemNativeId: null, grantsNetwork: false,
+    nativeReview: { source: "native_codex", decision: "deny", reason: "超出范围" },
+  } });
+  const steer = s.one("agent.steer");
+  if (mode === "no_active_turn") s.succeed(steer, { steerResult: "no_active_turn", outboxIds: [] });
+  endTurn(s, id);
+  const head = "a".repeat(40);
+  s.succeed(s.one("checkpoint.commit"), { commit: head, head, skipped: null, excludedLarge: [], excludedArtifacts: [] });
+  expect(s.get("requests", "req:native:review").autoReview?.status).toBe("denied");
+  expect(s.get("agents", id)).toMatchObject({ turnCount: 1, outbox: [] });
+  for (const kind of ["agent.steer", "agent.send", "agent.ensure_session", "agent.start"] as const)
+    expect(s.pending(kind)).toHaveLength(0);
+});
+
+it("T13 a terminal event ahead of the missing start reply cannot certify unfinished platform checks", () => {
+  const { s, dispatch, managed, address } = fixture(false);
+  s.run("user", dispatch({ repair: undefined }));
+  const a = s.get("agents", managed().agentId!);
+  if (a.spawnApprovalRequestId)
+    s.run("user", { type: "request.respond", payload: { requestId: a.spawnApprovalRequestId, by: "user", optionId: "approve" } });
+  const effect = s.one("agent.start");
+  const turnId = s.get("agents", a.id).currentTurnId!;
+  s.state.setEffectStatus(effect.effectId, "running", s.now);
+  s.ingest(a.id, { type: "turn.updated", turnId, status: "running", nativeTurnId: "t1" });
+  report(s, a.id);
+  endTurn(s, a.id);
+  const checkpoint = s.one("checkpoint.commit");
+  s.fail(effect, "timeout", { failureKind: "workflow_outcome_unknown", message: "lost reply" });
+  expect(s.get("agentTurns", turnId)).toMatchObject({ finishLost: true, recoveryCheckpointEffectId: checkpoint.effectId });
+  s.succeed(s.one("process.terminate"), { terminated: [] });
+  const head = "a".repeat(40);
+  s.succeed(checkpoint, { commit: head, head, skipped: null, excludedLarge: [], excludedArtifacts: [] });
+  s.run("user", { type: "work_order.reconcile_cost", payload: { ...address, turnId, expectedSeq: null, costUsd: 0.3, evidence: "账单" } });
+  s.run("user", { type: "work_order.control", payload: { ...address, action: "confirm_recovery",
+    turnId, effectId: effect.effectId, checked: true, expectedSeq: 0 } });
+  expect(s.try("user", { type: "work_order.review", payload: { ...address, criterionId: "r1-c1", status: "passed", evidence: "报告完成" } }))
+    .toMatchObject({ ok: false, message: expect.stringContaining("收尾未完成") });
+});
 
 it("T13 a restart with a claimed repair remembers the uncertain action across repeated reconciliation", () => {
   const { s, managed, start, finish } = fixture();

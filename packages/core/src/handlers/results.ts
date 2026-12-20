@@ -782,8 +782,14 @@ export const resultHandlers: H = {
       if (managed && lostTurn) markUnconfirmed(d, unknownAgent, lostTurn, rec.effectId);
       const turn = unknownAgent.currentTurnId ? d.get("agentTurns", unknownAgent.currentTurnId) : null;
       if (turn?.status === "running") d.put("agentTurns", { ...turn, status: "failed", completedAt: d.now, failure: { kind: "other", message: "模型可能已接受操作，结果未确认；不自动重试" } });
+      if (turn && managed && unknownAgent.status === "finishing") {
+        // A terminal event may precede the RPC reply. Keep the checkpoint, but never accept incomplete checks.
+        const checkpoint = unknownAgent.finishing?.step === 2 && unknownAgent.finishing.checkpointEffectId;
+        d.put("agentTurns", { ...d.get("agentTurns", turn.id)!, finishLost: true,
+          ...(checkpoint && { recoveryCheckpointEffectId: checkpoint, recoveryGeneration: unknownAgent.generation }) });
+      }
       if (unknownAgent.workflowId && unknownAgent.workflowOperationId) updateWorkflowOperation(d, unknownAgent.workflowId, unknownAgent.workflowOperationId, { status: "uncertain" }, { state: "blocked", error: failure?.message ?? error ?? "模型操作结果未确认" });
-      setAgent(d, unknownAgent.id, { status: "failed", sessionLoaded: false, briefSent: true, pendingIntent: null, outbox: [], pendingAnswerRequestIds: [], failReason: failure?.message ?? error ?? "模型操作结果未确认" });
+      setAgent(d, unknownAgent.id, { status: "failed", finishing: null, sessionLoaded: false, briefSent: true, pendingIntent: null, outbox: [], pendingAnswerRequestIds: [], failReason: failure?.message ?? error ?? "模型操作结果未确认" });
       d.effect({ type: "process.terminate", payload: { processId: null, ownerKind: "agent", ownerId: unknownAgent.id, reason: "stop" } });
       notes.push("模型操作结果未知，已保留轮次证据并阻止自动重放");
     } else (HANDLE[body.type] as (d: Draft, x: typeof ctx) => void)(d, ctx);

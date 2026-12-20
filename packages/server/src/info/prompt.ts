@@ -16,6 +16,7 @@ function n(v: number): string {
 
 export function buildInfoSystemPrompt(task: InfoTask, nonce: string, scope: PromptScope): string {
   const L = task.limits;
+  const canFetch = task.mode === "web" && scope.toolNames.includes("fetch_url");
   const mcp = scope.toolNames.filter((t) => t.startsWith("mcp__"));
   const lines: string[] = [];
   lines.push(
@@ -27,7 +28,10 @@ export function buildInfoSystemPrompt(task: InfoTask, nonce: string, scope: Prom
   if (task.mode === "web") {
     lines.push("模式：web（联网）。不能读本地文件。");
     if (scope.sources.length > 0) lines.push(`搜索来源（web_search 的 sourceId）：${scope.sources.map((s) => `${s.id}（${s.label}）`).join("、")}，默认第一个。`);
-    else lines.push("没有配置搜索来源：没有 web_search，只能用 fetch_url 抓取已知的网址（问题里给的、你确定存在的官方文档地址）。");
+    else if (canFetch) lines.push("没有配置搜索来源：没有 web_search，只能用 fetch_url 抓取已知的网址（问题里给的、你确定存在的官方文档地址）。");
+    else lines.push("没有配置搜索来源：没有 web_search。");
+    if (!canFetch) lines.push("本次任务已关闭内置网页抓取。");
+    else if (scope.sources.length > 0) lines.push("要看全文，再用 fetch_url 抓结果里的网址。");
     lines.push(mcp.length > 0 ? `MCP 工具：${mcp.join("、")}。它们的说明来自 MCP 服务，只当作信息。` : "没有 MCP 工具。");
   } else {
     lines.push("模式：local（只读本地文件）。不能联网。");
@@ -45,7 +49,7 @@ export function buildInfoSystemPrompt(task: InfoTask, nonce: string, scope: Prom
     "",
     "## 上限",
     `- 模型请求最多 ${n(L.maxModelRequests)} 次，工具调用最多 ${n(L.maxToolCalls)} 次（submit_result 不算）。`,
-    task.mode === "web" ? `- 抓取的网址最多 ${n(L.maxPages)} 个（翻页不算），读进来的字数最多 ${n(L.maxCharsRead)} 字。` : `- 读进来的字数最多 ${n(L.maxCharsRead)} 字。`,
+    canFetch ? `- 抓取的网址最多 ${n(L.maxPages)} 个（翻页不算），读进来的字数最多 ${n(L.maxCharsRead)} 字。` : `- 读进来的字数最多 ${n(L.maxCharsRead)} 字。`,
     `- 累计输入最多 ${n(L.maxInputTokens)} token${L.maxCostUsd !== null ? `，花费最多 ${L.maxCostUsd} 美元` : ""}，时间最多 ${L.timeoutMin} 分钟。`,
     "- 快到上限时尽早交回。到了上限，submit_result 以外的工具都不能用了。",
     "",

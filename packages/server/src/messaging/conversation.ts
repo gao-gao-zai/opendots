@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { dependenciesReady, managedBinding, readBotReply, remoteTarget, workOrderCost } from "@opendots/core";
 import { listRuntimes, remoteRuntimeVersion } from "../http/runtimes.ts";
-import { BOT_MENU, type CommandBody, goalReport, WORK_ORDER_TERMINAL, type BotCard, type BotEvent, type BotView,
+import { BOT_MENU, type CommandBody, goalReport, runtimeDefaultModel, WORK_ORDER_TERMINAL, type BotCard, type BotEvent, type BotView,
   type Dot, type GoalScope, type Request, type WorkOrder } from "@opendots/contracts";
 import { createHash, randomBytes } from "node:crypto";
 import { noSecrets, remoteQuestion, sensitiveAnswer, pages as splitPages } from "./render.ts";
@@ -593,7 +593,7 @@ export class Conversation {
           const body: CommandBody = { type: "work_order.dispatch",
             payload: { workOrderId: w.id, runtimeId: rt.id, revision: m.revision, preset, reserveUsd } };
           const lines = [w.id + " · 版本 " + m.revision, w.title, w.description, "验收 · " + m.criteria.map(c => c.title).join("；"),
-            label + " · " + rt.id, machine ?? "本机",
+            label + " · " + rt.id, "模型 · " + (runtimeDefaultModel(rt, this.deps.store.settings().codex.defaultModel) ?? "驱动默认模型"), machine ?? "本机",
             scope.kind === "project" ? scope.projectId + " · " + scope.workspaceId : "电脑任务",
             "执行器断网 · 模型可能产生费用 · 预算 " + (w.budget.costUsd ?? "未设置")];
           if (m.inputs?.length) lines.push("包含已授权前置摘要 " + m.inputs.length + " 项");

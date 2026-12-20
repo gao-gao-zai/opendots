@@ -130,6 +130,9 @@ export function managedResponseProblem(d: StateView, a: Agent, requestId: string
       (request.status !== "answered" || request.responseCapability !== "live" || request.generation !== liveGeneration ||
        a.generation !== liveGeneration || !a.sessionLoaded || request.turnId !== a.currentTurnId))) return "原请求或会话已失效";
   if (refusesRequest(a, request, optionId)) return null;
+  if (request.responseCapability === "message" && (request.turnId !== a.currentTurnId ||
+      !a.sessionLoaded || a.status !== "running" || a.capabilities.turns.steering === "none"))
+    return "原轮次无法接收回答，请修订任务后重新确认";
   if (!m.executionSessionId || dispatchSession(d, order, m) !== m.executionSessionId ||
       (m.recovery && !m.recovery.confirmedAt) || m.agentId !== a.id || m.paused || m.blockedBy || order.status !== "working") return "原执行授权已失效";
   return dependenciesReady(d, m) ? null : "前置交付尚未通过验收或验收依据已清除";
@@ -697,11 +700,17 @@ export const goalHandlers: H = {
       JSON.stringify(m.inputs.map(i => i.summary)) : "";
     const executionSessionId = dispatchSession(d, wo, m);
     if (!executionSessionId) reject("forbidden", "无法验证当前机器身份或资源绑定");
-    const expectedDefault = p.runtimeVersion?.defaultModel;
-    if (expectedDefault !== undefined) {
+    const originPermits = /^cmd:(bot|console):/.test(cmd.commandId) ? [cmd.commandId] : undefined;
+    // 私聊和私网已在提交事务时校验原卡对应的执行器与设置。电脑任务、关闭分工的项目
+    // 不经过单模型策略的默认值解析，也要把同一模型写进 Agent。
+    let expectedDefault = p.runtimeVersion?.defaultModel;
+    if (expectedDefault !== undefined || (originPermits && p.model === undefined)) {
       const rt = workflowRuntime(d, p.runtimeId, d.now);
-      if (p.model !== undefined || runtimeDefaultModel(rt, d.settings().codex.defaultModel) !== expectedDefault)
+      const current = runtimeDefaultModel(rt, d.settings().codex.defaultModel);
+      if (p.model !== undefined || (expectedDefault !== undefined && current !== expectedDefault))
         reject("conflict", "默认模型已变化或与指定模型冲突，请重新核对");
+      // 旧入口未指定模型且没有配置默认值时，保留原有驱动选择和就绪检查。
+      if (expectedDefault === undefined && current !== null) expectedDefault = current;
     }
     const start = Command.parse({ ...cmd, body: { type: "agent.spawn", payload: {
       dotId: wo.dotId, workOrderId: wo.id, target, title: wo.title, preset: p.preset, runtimeId: p.runtimeId,
@@ -728,7 +737,6 @@ export const goalHandlers: H = {
     if (p.runtimeVersion && (rt.accountId !== p.runtimeVersion.accountId || rt.updatedAt !== p.runtimeVersion.updatedAt))
       reject("conflict", "执行器或账号已变化，请重新确认");
     const runtimeHash = runtimeConfigurationHash(rt, d);
-    const originPermits = /^cmd:(bot|console):/.test(cmd.commandId) ? [cmd.commandId] : undefined;
     if (originPermits && !d.permitCurrent(cmd.commandId, wo.dotId)) reject("forbidden", "远程操作端授权已失效");
     const repair = p.repair ? authorizeRepair(d, wo, m, a, p.repair, cmd.commandId) : m.repair;
     const plan = wo.plan.map((s): PlanStep => s === step ? { ...s, status: "in_progress", agentIds: [a.id] } : s);

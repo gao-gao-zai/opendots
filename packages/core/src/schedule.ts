@@ -150,6 +150,29 @@ function hasSomethingToSend(a: Agent): boolean {
   return a.outbox.length > 0 || a.pendingAnswerRequestIds.length > 0;
 }
 
+// A managed dispatch pays for its brief. Only an approved workflow operation may use the
+// general queue again. A one-shot repair is started separately by maybeRepair.
+function allowManagedQueue(d: Draft, a: Agent) {
+  if (!a.workOrderId || !d.get("workOrders", a.workOrderId)?.managed) return true;
+  if (a.status === "queued" && a.pendingIntent === "start" && !a.briefSent && !a.turnCount) return true;
+  const flow = a.workflowId && d.get("workflows", a.workflowId);
+  const op = flow && flow.operations.find(o => o.id === flow.activeOperationId);
+  if (op && op.id === a.workflowOperationId && op.agentId === a.id && op.status === "queued" &&
+      !op.turnIds.length && a.outbox.some(m => m.mode === "queue" && m.from === "dot")) return true;
+  // Approval feedback is audited on the original request. It may steer a live turn only.
+  for (const e of d.effects({ queueKey: "agent:" + a.id, type: ["agent.steer"], status: ["pending"] })) d.cancelEffect(e);
+  for (const id of a.pendingAnswerRequestIds) {
+    const r = d.get("requests", id);
+    if (r?.agentId === a.id && r.status === "answered")
+      d.put("requests", { ...r, status: "expired", responseCapability: "not_resumable",
+        notResumableReason: "未能在受管轮次中送达，请修订任务后重新确认", resolvedAt: d.now });
+  }
+  setAgent(d, a.id, { outbox: [], pendingAnswerRequestIds: [], ...(a.status === "queued" && {
+    status: a.queuedFrom ?? "idle", pendingIntent: null, queuedReason: null, queuedFrom: null, queuedAt: null,
+  }) });
+  return false;
+}
+
 /** 名额、写锁都满足时启动；先来先启动（D-150）。 */
 function startAgents(d: Draft): void {
   dispatchWorkflowOperations(d);
@@ -169,6 +192,7 @@ function startAgents(d: Draft): void {
   for (const a0 of [...queued, ...resting]) {
     const a = d.get("agents", a0.id)!;
     if (a.status !== "queued" && !(isResumableIdle(a.status) && hasSomethingToSend(a))) continue;
+    if (!allowManagedQueue(d, a)) continue;
     if (a.status === "failed") {
       const ws = a.workspaceId ? d.get("workspaces", a.workspaceId) : null;
       if (ws?.status === "init_failed") continue;

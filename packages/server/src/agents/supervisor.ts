@@ -443,6 +443,12 @@ export class AgentSupervisor {
         ...(driver.kind === "builtin" && hostOutputDir ? { hostOutputDir } : {}),
         ...(driver.kind !== "codex" && !resume && sessionId ? { sessionId } : {}),
       });
+      if (driver.kind === "codex" && !a.workflowId && a.model !== null && a.workOrderId &&
+          this.deps.store.get("workOrders", a.workOrderId)?.managed && session.openedModel !== a.model) {
+        // 未发送轮次。退订回执可能丢失，交给下方的进程管理器确认终止。
+        void session.close().catch(() => {});
+        throw new EffectFatalError("config_mismatch", "Codex 线程实际模型与本次受管派发不符，未启动轮次，请重新核对模型");
+      }
       openedSession = session;
       if (environmentGeneration !== undefined) this.verifyHostCurrent(agentId, generation, environmentGeneration);
       await workflowInputForAgent(this.deps.store, this.deps.paths, a, this.deps.clock.now());

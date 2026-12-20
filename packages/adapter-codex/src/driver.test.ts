@@ -164,6 +164,18 @@ function startResult(modelProvider: string): Record<string, unknown> {
 const NATIVE_TURN = "00dc6acf-ac03-7000-8000-000000000003";
 const THREAD_ID = "00dc6acf-ac02-7000-8000-000000000002";
 
+it.each(["thread/start", "thread/resume"])("%s 暴露回执中的实际模型，不能用请求值代替", async method => {
+  const { driver, player } = driverFor([
+    ...init,
+    { type: "expect_outbound", frame: { id: "$id:start", method, params: { model: "requested" } }, partial: true },
+    { type: "emit_inbound", frame: { id: "$id:start", result: { ...startResult("openai"), model: "actual" } } },
+  ]);
+  const session = await driver.openSession({ ...INPUT, model: "requested",
+    resume: method === "thread/resume" ? { nativeThreadId: THREAD_ID } : null });
+  expect(session.openedModel).toBe("actual");
+  player.assertComplete();
+});
+
 it.each(["open", "turn", "paused"])("受管分工在 %s 前核对同一 CLI 的主体，换号或暂停不发送原请求", async (when) => {
   const account = (userId: string) => ({ userId, account: { type: "chatgpt", email: "fixture@example.invalid" } });
   const loginTracker = new LoginGeneration();

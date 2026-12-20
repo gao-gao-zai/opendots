@@ -89,6 +89,24 @@ it("T24 默认模型更换后旧预演和旧派发确认都失效，重选后按
   expect(s.state.find("agents", { workOrderId: id })).toMatchObject([{ model: "reader-2" }]);
 });
 
+it.each(["bot", "console"])("T24 %s 派发电脑任务和不设分工的项目时也绑定当前默认模型", channel => {
+  for (const host of [true, false]) {
+    const { s, owner, goal, runtime } = fixture();
+    const commandId = "cmd:" + channel + ":dispatch";
+    Object.assign(s.state, { permitCurrent: (key: string, dotId: string) => key === commandId && dotId === owner.id });
+    s.state.applyEvent({ type: "dot.updated", payload: { ...owner, allowHostAgents: true } });
+    const item = goal.items[0]!;
+    const scope = host ? { kind: "host" as const, machineId: null } : item.scope;
+    const created = s.run("user", { type: "goal.create", payload: { ...goal, items: [{ ...item, scope }] } });
+    const id = (created.result as { workOrderIds: string[] }).workOrderIds[0]!;
+    s.run("user", { type: "settings.update", payload: { patch: { codex: { defaultModel: "reader-1" } } } });
+    s.run("user", { type: "work_order.dispatch", payload: {
+      workOrderId: id, revision: 1, runtimeId: runtime.id, preset: "read_only",
+    } }, commandId);
+    expect(s.state.find("agents", { workOrderId: id })).toMatchObject([{ model: "reader-1" }]);
+  }
+});
+
 it("T24 主控事务复核预演指纹，不接受远程复用、替换内容或失效资格，不改变普通建单和待审批", () => {
   const { s, owner, goal, create, runtime } = fixture();
   for (const channel of ["bot", "console"])
