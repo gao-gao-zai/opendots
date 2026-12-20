@@ -247,7 +247,7 @@ export interface RunChecksInput extends SandboxContext {
 }
 
 /** 工作区和 HEAD 一致（已知的检查产物除外）时，HEAD 的文件树；否则 null（6.6 第 2 步跳过检查用）。 */
-async function cleanTree(repo: ReturnType<Git["repo"]>, known: readonly string[]) {
+export async function cleanTree(repo: ReturnType<Git["repo"]>, known: readonly string[]) {
   const [head, tree] = (await repo.out(["rev-parse", "HEAD", "HEAD^{tree}"])).trim().split(/\r?\n/);
   if (!head || !tree) return null;
   const isKnown = (f: string) => known.some((a) => f === a.replace(/\/+$/, "") || f.startsWith(a.endsWith("/") ? a : `${a}/`));

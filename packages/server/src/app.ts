@@ -103,6 +103,7 @@ import { pickEnv } from "./git/git.ts";
 import { agentTmpDir, cleanupTmpOnStart, tmpName } from "./runtime/tmp.ts";
 import { assertMasterKeyPresent, existingMasterKeyFiles, masterKeyConfigDir, prepareMasterKeyFile } from "./runtime/master-key.ts";
 import { createWindowsSandboxRuntime } from "./runtime/windows-sandbox.ts";
+import { cleanTree } from "./workspace/checks.ts";
 import { probeSandbox } from "./workspace/sandbox-probe.ts";
 import { handleRemoteStaleLocks, handleStaleLocksOnStart } from "./runtime/stale-locks.ts";
 import { resolveDotModel } from "./runtime/models.ts";
@@ -992,6 +993,7 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
           throw e;
         }
       },
+      repairWorkspaceHead: async (ws) => (await cleanTree(git.repo(ws.path), ws.artifacts))?.head ?? null,
       workflowWorkspaceState: async (cwd) => { const repo = git.repo(cwd); return { head: await repo.head(), trackedDirty: (await repo.out(["status", "--porcelain=v1", "--untracked-files=no"])).trim().length > 0 }; },
       logger,
       // 花费记账在后面才建；事件只在 Agent 跑起来以后才来，那时已经建好了。

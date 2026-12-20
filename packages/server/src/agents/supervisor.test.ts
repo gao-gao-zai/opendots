@@ -131,6 +131,7 @@ function setup(host = false, opts: { headCommit?: (ws: { path: string }) => Prom
         agentInheritEnv: (_machineId, network) => (network ? ["https_proxy", "NO_PROXY"] : []),
         mcpUrl: () => "http://127.0.0.1:4567/mcp",
       },
+      repairWorkspaceHead: async () => workspaceState.trackedDirty ? null : workspaceState.head,
       workflowWorkspaceState: async () => workspaceState,
       agentTmpDir: (id, preset) => agentTmpDir(join(dataDir, "tmp"), "linux", id, preset),
     },
@@ -140,6 +141,64 @@ function setup(host = false, opts: { headCommit?: (ws: { path: string }) => Prom
 }
 
 describe("AgentSupervisor", () => {
+  it.each(["stable", "moved", "dirty", "unknown", "expired"])("T12 发出返工前重新核实同一会话、工作区与授权 (%s)", async variant => {
+    const t = setup();
+    const { sim, sup, session } = t;
+    try {
+      const { dotId, workspaceId: root } = sim.get("agents", t.agentId);
+      const projectId = sim.get("workspaces", root!).projectId;
+      sim.run("user", { type: "settings.update", payload: { patch: { maxConcurrentAgents: 2 } } });
+      const { workspaceId } = sim.run("dot", { type: "workspace.request", payload: {
+        dotId: dotId!, projectId, kind: "worktree", shortName: "repair",
+      } }).result as { workspaceId: string };
+      sim.succeed(sim.one("workspace.create_worktree"), { path: join(t.dataDir, "work"), branch: "work", headCommit: "head1" });
+      const { requestId } = sim.run("user", { type: "command_config.propose", payload: {
+        projectId, kind: "check", name: "audit", commandLine: "run audit",
+      } }).result as { requestId: string };
+      sim.run("user", { type: "request.respond", payload: { requestId, by: "user", optionId: "approve" } });
+      const cfg = sim.state.find("commandConfigs", { projectId, kind: "check", status: "approved" })[0]!;
+      const { workOrderIds: [id] } = sim.run("user", { type: "goal.create", payload: { title: "修复", items: [{
+        dotId: dotId!, title: "修复", description: "恢复兼容", criteria: ["通过"], criterionRules: [{ checkName: cfg.name }],
+        scope: { kind: "project", projectId, workspaceId }, budgetUsd: 1,
+      }] } }).result as { workOrderIds: [string] };
+      sim.run("user", { type: "work_order.dispatch", payload: { workOrderId: id, revision: 1, runtimeId: "rt:codex",
+        preset: "workspace_write", repair: { checkId: cfg.id, checkVersion: cfg.updatedAt, expectedExit: 1,
+          budgetUsd: 1, strategy: "implementation" } } });
+      const agentId = sim.get("workOrders", id).managed!.agentId!;
+      const approval = sim.get("agents", agentId).spawnApprovalRequestId;
+      if (approval) sim.run("user", { type: "request.respond", payload: { requestId: approval, by: "user", optionId: "approve" } });
+      const ctx = { attempt: 1, signal: new AbortController().signal };
+      const start = sim.one("agent.start", e => "agentId" in e.body.payload && e.body.payload.agentId === agentId);
+      sim.succeed(start, await sup.handlers()["agent.start"](start as never, ctx) as never);
+      const { currentTurnId: turn, generation } = sim.get("agents", agentId);
+      const turnId = turn!;
+      sim.ingest(agentId, { type: "turn.updated", turnId, status: "running", nativeTurnId: "t1" });
+      sim.run("mcp", { type: "agent.report.submit", payload: { agentId, generation, report: { status: "done", summary: "完成" } } });
+      sim.run("runtime", { type: "agent.spend.record", payload: { agentId, turnId, spend: {
+        seq: 1, requests: 1, inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0, cacheWrite1hTokens: 0,
+        model: "test", costUsd: 0.1, source: "token_estimate", priceRef: "meter", complete: true,
+      } } });
+      sim.ingest(agentId, { type: "turn.terminal", turnId, nativeTurnId: "t1", status: "completed", failure: null });
+      const head = "a".repeat(40);
+      sim.succeed(sim.one("checkpoint.commit"), { commit: head, head, skipped: null, excludedLarge: [], excludedArtifacts: [] });
+      sim.succeed(sim.one("check_run.execute"), { status: "failed", results: [{ commandConfigId: cfg.id, name: cfg.name,
+        commandLine: cfg.commandLine, status: "failed", exitCode: 1, durationMs: 20, outputTail: "", outputFile: null }],
+        artifacts: [], tree: "tree", headCommit: head });
+      const send = sim.one("agent.send");
+      expect(send.body.payload).toMatchObject({ agentId, repair: true });
+      t.workspaceState.head = variant === "moved" ? "b".repeat(40) : head;
+      t.workspaceState.trackedDirty = variant === "dirty";
+      if (variant === "expired") sim.advance(1_900_000);
+      const native = vi.spyOn(session, "startTurn");
+      if (variant === "unknown") native.mockRejectedValueOnce(new Error("lost reply"));
+      const sending = sup.handlers()["agent.send"](send as never, ctx);
+      if (variant === "stable") await expect(sending).resolves.toEqual({});
+      else await expect(sending).rejects.toMatchObject({ name: "EffectFatalError",
+        failureKind: variant === "unknown" ? "workflow_outcome_unknown" : "config_mismatch" });
+      expect(native).toHaveBeenCalledTimes(["stable", "unknown"].includes(variant) ? 1 : 0);
+      expect(t.opened).toHaveLength(1);
+    } finally { rmSync(t.dataDir, { recursive: true, force: true }); }
+  });
   it("T13 未收到受管首轮回执时不重发", async () => {
     const t = setup();
     try {

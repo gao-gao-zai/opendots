@@ -198,7 +198,9 @@ export interface SupervisorDeps {
    * 服务器连不上时抛 MachineUnavailableError（执行器把动作挪后，不当成"没有 HEAD"）。
    */
   headCommit: (ws: Workspace) => Promise<string | null>;
-  /** 咨询阶段只能阅读已收尾的项目检查点；普通Agent不使用这个额外核对。 */
+  /** 返工需与项目检查使用相同的干净目录判定，包括新增文件，排除已知检查产物。 */
+  repairWorkspaceHead?: (ws: Workspace) => Promise<string | null>;
+  /** 咨询阶段只能阅读已收尾的项目检查点。 */
   workflowWorkspaceState?: (cwd: string) => Promise<{ head: string | null; trackedDirty: boolean }>;
   logger?: Logger;
   /**
@@ -657,10 +659,10 @@ export class AgentSupervisor {
     if (permit?.state !== "used" || permit.retryTurn !== turnId)
       throw new EffectFatalError("config_mismatch", "本次返工授权已失效");
     const ws = a?.workspaceId ? store.get("workspaces", a.workspaceId) : null;
-    const checkout = ws && await this.deps.workflowWorkspaceState?.(ws.path);
+    const head = ws && await this.deps.repairWorkspaceHead?.(ws).catch(() => null);
     const current = store.get("agents", agentId);
     const w = order && store.get("workOrders", order.id);
-    if (!checkout || checkout.trackedDirty || !permit.head || checkout.head !== permit.head ||
+    if (!head || head !== permit.head || !ws || store.get("workspaces", ws.id)?.path !== ws.path ||
         !w || w.managed?.repair?.retryTurn !== turnId || !current || this.live.get(agentId) !== live ||
         current.currentTurnId !== turnId || current.status !== "running" || current.generation !== permit.generation ||
         live.generation !== current.generation || !current.sessionLoaded || !repairScopeCurrent(store, w, current, permit, clock.now()) ||
