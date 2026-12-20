@@ -12,7 +12,7 @@ export * from "./board.ts";
 export { formatInfoResult } from "./handlers/info.ts";
 export { reportedSpend } from "./handlers/spend.ts";
 // 一个 Dot 某一天的花费（3.7）：DotRuntime.costToday 和 schedule 启动排着的信息搜集前共用这一份；本地日期和它的 UTC 时间范围。
-export { capStatus, dotCostOnDay, infoCostOf, localDate, localDayRange, type CapHit, type CapStatusOptions, type DayRange } from "./cost.ts";
+export { capStatus, dotCostOnDay, infoCostOf, localDate, localDayRange, reachedUsd, type CapHit, type CapStatusOptions, type DayRange } from "./cost.ts";
 // 模型巡检到没到点的纯计算（m2-spec 5.2）：看门狗（server/src/watchdog/rules.ts）和决策函数用同一份。
 export { patrolDueAt, patrolIntervalMs, runStartOf } from "./patrol.ts";
 // 任务单截止时间的解析和核对（m2-spec 2.4）：测试用的假宿主（server/src/dot/testing/fake-host.ts）照同一份拒绝。
@@ -47,7 +47,7 @@ export * from "./model-catalog.ts";
 
 export { skillSnapshotForDot } from "./handlers/skills-models.ts";
 export { managedSources, mergeProblem, orderRefScope } from "./managed-merge.ts";
-export { goalCost, unresolvedCost } from "./goal-cost.ts";
+export { goalBudgetProblem, goalCost, unresolvedCost } from "./goal-cost.ts";
 export { legacyWork } from "./legacy-work.ts";
 export { repairScopeCurrent } from "./managed-repair.ts";
 export { managedAgentProblem, managedCheckpointProblem, managedResponseProblem } from "./handlers/goals.ts";

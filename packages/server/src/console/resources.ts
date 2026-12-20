@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { createHash } from "node:crypto";
-import { allRuntimes, fallbackCapabilities, managedBinding, unusableReason } from "@opendots/core";
-import { builtinHostTaskProblem, effectiveNetwork, supportedLevels, type AgentRuntime, type GoalScope, type WorkOrder } from "@opendots/contracts";
+import { allRuntimes, fallbackCapabilities, goalBudgetProblem, goalCost, managedBinding, reachedUsd, unusableReason, workOrderCost } from "@opendots/core";
+import { builtinHostTaskProblem, effectiveNetwork, runtimeDefaultModel, supportedLevels, type AgentRuntime, type GoalScope, type WorkOrder } from "@opendots/contracts";
 import type { ReadStore } from "../types.ts";
 
 export const fingerprint = (data: unknown) => createHash("sha256").update(JSON.stringify(data)).digest("hex");
@@ -10,10 +10,21 @@ export type Target = {
   machine: string; ready: boolean; runtimes: { id: string; name: string }[];
 };
 
+// 选择金额前只判断是否还有可用预算，不向设备披露同一目标下其他任务的用量。
+export function dispatchBudgetAvailable(store: ReadStore, order: WorkOrder, reserveUsd?: number) {
+  const limit = order.managed?.goalBudgetUsd;
+  if (order.budget.reached || order.managed?.strictBudget) return false;
+  if (limit === undefined || reserveUsd !== undefined) return !goalBudgetProblem(store, order, reserveUsd);
+  const ledger = goalCost(store, order);
+  return !ledger.unresolved && !reachedUsd(ledger.totalUsd + ledger.reservedUsd, limit) &&
+    (order.budget.costUsd === null || !reachedUsd(workOrderCost(store, order.id), order.budget.costUsd));
+}
+
 // 私用入口只提供可断网的执行器。已知停用、缺失、登录失败及不支持电脑任务的候选不能进入菜单。
 export function privateRuntime(rt: AgentRuntime, scope: GoalScope, machineId: string | null, store: ReadStore) {
   if (scope.kind === "materials" || rt.machineId !== machineId || unusableReason(rt) ||
       !supportedLevels(rt).includes("read_only") || effectiveNetwork(rt, "read_only", false)) return false;
+  if (rt.status.state !== "ready" && runtimeDefaultModel(rt, store.settings().codex.defaultModel) !== null) return false;
   if (machineId && rt.kind === "codex" && store.get("machines", machineId)?.facts?.sandbox?.state === "unavailable") return false;
   if (scope.kind !== "host") return true;
   return rt.kind === "builtin" ? !builtinHostTaskProblem(rt, "read_only", false) :

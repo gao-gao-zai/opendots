@@ -9,7 +9,7 @@ import { HttpError } from "../http/errors.ts";
 import { remoteCancellation } from "../managed-context/cancel.ts";
 import { dispatchSteps, remoteStepAttempt, remoteSteps, stepWritable } from "../managed-context/steps.ts";
 import { executionState, recoveryPending, reviewProof, shortCode as code, initOrderSources, recordOrderSources, orderSource, questionPhase } from "../console/order-summary.ts";
-import { privateRuntime } from "../console/resources.ts";
+import { dispatchBudgetAvailable, privateRuntime } from "../console/resources.ts";
 import type { Binding, BotDeps } from "./service.ts";
 import type { Proposal } from "../http/goal-preview.ts";
 
@@ -485,14 +485,15 @@ export class Conversation {
     const state = this.execution(w);
     return state.uncertain || state.reviewPending ? null : remoteStepAttempt(this.deps.store, w);
   }
-  private dispatchOptions(w: WorkOrder) {
+  private dispatchOptions(w: WorkOrder, reserveUsd?: number) {
     const m = w.managed!;
     const { scope } = m;
     const { store, vault, clock } = this.deps;
     if (!readyDot(this.dot(w.dotId)) || w.status !== "working" || m.paused || m.blockedBy ||
-        m.strictBudget || w.budget.reached || !dependenciesReady(store, m) || scope.kind === "materials" ||
+        !dependenciesReady(store, m) || scope.kind === "materials" ||
         (scope.kind === "project" && !scope.workspaceId) || !remoteSteps(w) || this.execution(w).uncertain ||
-        (w.plan.length ? !dispatchSteps(w).length : m.agentId || m.criteria.some(c => c.status !== "pending"))) return;
+        (w.plan.length ? !dispatchSteps(w).length : m.agentId || m.criteria.some(c => c.status !== "pending")) ||
+        !dispatchBudgetAvailable(store, w, reserveUsd)) return;
     const machine = scope.kind === "host" ? scope.machineId : store.get("projects", scope.projectId)?.machineId;
     if (machine === undefined) return;
     const verify = vault.mode() === "passphrase";
@@ -730,6 +731,8 @@ export class Conversation {
         (w.budget.costUsd !== null && reserveUsd > w.budget.costUsd))
       return this.say(ctx, m.goalBudgetUsd === undefined ? "此任务不需要预留金额，请核对参数" :
         "请输入有效的预留金额 · /dispatch " + code(w.id) + " 美元金额");
+    if (reserveUsd && !dispatchBudgetAvailable(this.deps.store, w, reserveUsd))
+      return this.say(ctx, "当前预算不足或费用待核对，请核对预留金额");
     const candidates = dispatchSteps(w);
     if (w.plan.length && !stepId) return this.list(ctx, "选择本次步骤 · " + code(w.id), candidates.map(s => ({
       label: [s.id, s.managed?.kind === "review" ? "只读审查" : "执行", s.title].join(" · "),
@@ -752,7 +755,7 @@ export class Conversation {
         const high = preset !== "read_only" || !direct;
         const valid = () => {
           if (!orderValid() || stamp() !== before) return false;
-          const current = this.dispatchOptions(w);
+          const current = this.dispatchOptions(w, reserveUsd);
           return !!current && (high ? current.verify : current.direct) && current.runtimes.some(r => r.id === rt.id);
         };
         actions.push({ label, run: c => {

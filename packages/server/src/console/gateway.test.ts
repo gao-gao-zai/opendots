@@ -489,8 +489,12 @@ describe("独立的私网控制台", () => {
     const { projector, deps, close } = env;
     const mode = vi.spyOn(deps.vault, "mode").mockReturnValue("default");
     try {
-      const { w, dot } = await localTask(env);
+      const { w, dot, run } = await localTask(env);
       projector.upsert("dots", { ...dot, permissionCeiling: "workspace_write" });
+      const target = env.access.info(origin).targets.find(t => t.label.includes("ws_1"))!.id;
+      const device = await env.pair(["request", "review", "write", "verify", "control"], target);
+      const snapshot = async () => (await env.post("/snapshot", {}, device.cookie)).json();
+      expect(await snapshot()).toMatchObject({ permissions: ["control"], targets: [{ runtimes: [], canWrite: false }] });
       const { bot, cards, send } = privateChat(env, platform, dot.id);
       const dispatch = "/dispatch " + w.id;
       await send(dispatch);
@@ -511,6 +515,8 @@ describe("独立的私网控制台", () => {
       projector.upsert("workOrders", { ...w, budget: { ...w.budget, costUsd: null } });
       await unavailable();
       mode.mockReturnValue("passphrase");
+      expect(await snapshot()).toMatchObject({ permissions: ["request", "review", "write", "verify", "control"],
+        targets: [{ runtimes: [{ id: "rt:codex" }], canWrite: true }] });
       expect(bot.menu()).toHaveProperty("dispatch");
       await send(dispatch);
       expect(cards.at(-1)?.buttons.some(b => b.label.includes("工作区写入"))).toBe(true);
@@ -519,6 +525,33 @@ describe("独立的私网控制台", () => {
       await unavailable();
       projector.upsert("agentRuntimes", { ...rt, status: { ...rt.status, state: "needs_auth" } });
       await unavailable();
+      projector.upsert("agentRuntimes", rt);
+      await run("user", { type: "settings.update", payload: { patch: { codex: { defaultModel: "reader" } } } });
+      await unavailable();
+      projector.upsert("agentRuntimes", { ...rt, status: { ...rt.status, state: "ready" } });
+      expect(bot.menu()).toHaveProperty("dispatch");
+      await run("user", { type: "settings.update", payload: { patch: { codex: { defaultModel: null } } } });
+
+      // 另一项占满共享预留后，旧选择和新申请均不可进入独立验证。
+      await run("user", { type: "goal.create", payload: { title: "共同限额", budgetUsd: 1,
+        items: ["先派发", "后派发"].map(title => ({ title, dotId: dot.id, description: "列出结果",
+          criteria: ["说明依据"], budgetUsd: 1, scope: { kind: "project", projectId: "prj_1", workspaceId: "ws_1" } })) } });
+      const first = env.store.find("workOrders", { title: "先派发" })[0]!;
+      const second = env.store.find("workOrders", { title: "后派发" })[0]!;
+      const next = "/dispatch " + second.id + " 0.5";
+      await send(next);
+      const choice = cards.at(-1)!.buttons.find(b => b.label.includes("工作区写入"))!;
+      expect(choice).toBeDefined();
+      await run("user", { type: "work_order.dispatch", payload: { workOrderId: first.id, revision: 1,
+        runtimeId: rt.id, preset: "read_only", reserveUsd: 1 } });
+      await send("/do " + choice.ref);
+      expect(cards.at(-1)?.buttons).toHaveLength(0);
+      await send(next);
+      expect(cards.at(-1)?.title).toContain("不可派发");
+      expect(await snapshot()).toMatchObject({ orders: expect.arrayContaining([
+        expect.objectContaining({ id: second.id, canDispatch: false })]) });
+      expect((await env.post("/act", { id: randomUUID(), action: { op: "request", id: second.id,
+        revision: 1, runtime: rt.id, reserveUsd: 0.5 } }, device.cookie)).status).toBe(403);
       expect(bot.pending()).toBeUndefined();
     } finally { mode.mockRestore(); close(); }
   });
@@ -1383,7 +1416,7 @@ describe("独立的私网控制台", () => {
     } finally { time.mockRestore(); close(); }
   });
   it("只读申请须由主控独立核验，验证后只能派发一次，撤销作废旧验证", async () => {
-    const { access, store, bus, post, pair, action, close } = await setup();
+    const { access, store, bus, post, pair, action, close, projector } = await setup();
     try {
       const target = access.info(origin).targets.find(t => t.label.startsWith("项目助手") && t.label.includes("电脑只读"))!.id;
       const d = await pair(["create", "request"], target);
@@ -1408,6 +1441,8 @@ describe("独立的私网控制台", () => {
       const req = { op: "request", id: first.order, revision: 1, runtime: "rt:codex" };
       const changeDefault = (defaultModel: string) => bus.submit({ actor: "user", commandId: randomUUID(),
         issuedAt: new Date().toISOString(), body: { type: "settings.update", payload: { patch: { codex: { defaultModel } } } } });
+      const codex = builtinRuntime("rt:codex", new Date().toISOString())!;
+      projector.upsert("agentRuntimes", { ...codex, status: { ...codex.status, state: "ready" } });
       await changeDefault("reader-1");
       expect(await send(req)).toMatchObject({ state: "pending" });
       const stale = access.info(origin).approvals[0]!;

@@ -136,9 +136,14 @@ const exercise = `
   await el("check").onclick();
   assert(el("check").hidden&&sent.length===1&&receipts[1]===sent[0].id,"automatic replay");
   sample.permissions.push("inbox","request");
+  sample.orders[0].canDispatch=true;
   sample.targets[0].runtimes=[{id:"rt",name:"执行器"}];
   await sync();
   assert(find("申请只读派发 · 执行器")&&!find("申请工作区写入 · 执行器")&&!el("verification").children.length,"ordinary pairing gained trust");
+  sample.orders[0].canDispatch=false;
+  await sync();
+  assert(!find("申请只读派发 · 执行器"),"reserved budget still offered");
+  sample.orders[0].canDispatch=true;
   sample.targets[0].canWrite=true;
   sample.passkey={trusted:true,registered:true,approvals:[{id:"a",summary:"Telegram 本人私聊 · 只读",expires:180001}]};
   await sync();

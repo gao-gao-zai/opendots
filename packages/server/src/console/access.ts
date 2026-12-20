@@ -17,7 +17,7 @@ import { remoteCancellation } from "../managed-context/cancel.ts";
 import { remoteSteps, dispatchSteps, remoteStepAttempt, stepWritable } from "../managed-context/steps.ts";
 import { HttpError } from "../http/errors.ts";
 import { executionState, recoveryPending, reviewProof, shortCode, orderSource, recordOrderSources, initOrderSources, questionPhase } from "./order-summary.ts";
-import { fingerprint, inScope, resources, type Target } from "./resources.ts";
+import { dispatchBudgetAvailable, fingerprint, inScope, resources, type Target } from "./resources.ts";
 
 export interface ConsoleDeps {
   db: Db; store: ReadStore; clock: Clock; vault: VaultManager; bus: CommandBus;
@@ -363,7 +363,7 @@ export class Access {
     const held = this.deps.store.platformState("paused");
     const resume = dot.status === "paused" && dot.pauseReason === "user" && !dot.pausedPeriod && !dot.pausedUntil &&
       !dot.platformHeldFrom && !held;
-    if (!resume && dot.status !== "idle" && dot.status !== "running") return;
+    if (resume ? this.deps.vault.mode() !== "passphrase" : dot.status !== "idle" && dot.status !== "running") return;
     return { id, ticket: fingerprint([this.ticketKey, d.id, dot, held]), choice: resume ? "resume" as const : "pause" as const,
       label: this.deps.redact(dot.name) };
   }
@@ -372,6 +372,8 @@ export class Access {
     this.clean();
     const { store, redact } = this.deps;
     const targets = this.targets(d);
+    const permissions = this.deps.vault.mode() === "passphrase" ? d.permissions :
+      d.permissions.filter(p => !["request", "write", "review", "verify"].includes(p));
     const preferenceLost = !!d.preferred && !targets.some(t => t.id === d.preferred && this.selectable(d, t));
     if (preferenceLost) delete d.preferred;
     const orders = store.find("workOrders", {}, { orderBy: "updatedAt", desc: true }).flatMap(w => {
@@ -384,11 +386,14 @@ export class Access {
       const dot = store.get("dots", w.dotId);
       const steps = remoteSteps(w);
       const showSteps = !!steps?.length && d.permissions.includes("steps");
-      const choices = showSteps ? dispatchSteps(w) : [];
+      const canDispatch = permissions.includes("request") && w.status === "working" && !m.paused && !!steps &&
+        (w.plan.length ? showSteps : !m.agentId && m.criteria.every(c => c.status === "pending")) &&
+        !!w.budget.costUsd && w.budget.costUsd <= d.maxUsd && dispatchBudgetAvailable(store, w);
+      const choices = canDispatch && showSteps ? dispatchSteps(w) : [];
       return [{
         id: w.id, code: shortCode(w.id), title: redact(w.title), target: t.id, revision: m.revision, status: w.status, paused: m.paused,
         onController: !steps || (!!w.plan.length && !showSteps),
-        ownerReady: this.ready(t),
+        ownerReady: this.ready(t), canDispatch,
         lockedRules: m.criteria.some(c => c.rule?.checkName || c.rule?.applicableWhen),
         steps: showSteps ? w.plan.map(s => ({
           id: s.id, title: redact(s.title), status: s.status, kind: s.managed!.kind, dependsOn: s.dependsOn,
@@ -412,7 +417,7 @@ export class Access {
     });
     return {
       label: this.label, instance: this.instance, device: d.label, deviceId: d.id, at: Date.now(), expires: d.expires, maxUsd: d.maxUsd,
-      passkey: d.permissions.includes("verify") ? {
+      passkey: permissions.includes("verify") ? {
         registered: !!d.key && d.key.expires > Date.now(), trusted: !!d.key?.trusted,
         approvals: this.deviceApprovals(d).map(({ id, summary, expires, command }) =>
           ({ id, summary, expires, receipt: command ? command.split(":").at(-1) : undefined })),
@@ -424,9 +429,9 @@ export class Access {
       canPlan: !!d.chief && d.chief === this.chief()?.key,
       preferred: d.preferred ?? null, preferenceLost,
       dotControls: [...new Set(targets.map(t => t.dotId))].flatMap(id => this.dotControl(d, id) ?? []),
-      permissions: d.permissions, orders, targets: targets.map(t => ({ id: t.id, label: redact(this.targetLabel(t, d)), ready: t.ready,
+      permissions, orders, targets: targets.map(t => ({ id: t.id, label: redact(this.targetLabel(t, d)), ready: t.ready,
         dotStatus: store.get("dots", t.dotId)?.status, selectable: this.selectable(d, t),
-        canWrite: this.canWrite(d, t), runtimes: d.permissions.includes("request") ? t.runtimes.map(r => ({ id: r.id, name: redact(r.name) })) : [] })),
+        canWrite: permissions.includes("write") && this.canWrite(d, t), runtimes: permissions.includes("request") ? t.runtimes.map(r => ({ id: r.id, name: redact(r.name) })) : [] })),
     };
   }
   private prepare(d: Device, action: Exclude<Intent, { op: "plan" }>) {
@@ -530,6 +535,7 @@ export class Access {
         const reserveUsd = action.reserveUsd;
         if (m.goalBudgetUsd === undefined ? reserveUsd !== undefined :
             !reserveUsd || reserveUsd > Math.min(m.goalBudgetUsd, order.budget.costUsd ?? 0, d.maxUsd)) deny("请核对预留金额");
+        if (!dispatchBudgetAvailable(this.deps.store, order, reserveUsd)) deny("预算不足或费用待核对");
         const preset = action.preset ?? "read_only";
         if (preset === "workspace_write" && (!this.canWrite(d, t) || !stepWritable(order, action.stepId)))
           deny("此设备、项目或步骤未获工作区写入权限");

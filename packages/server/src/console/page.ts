@@ -290,7 +290,7 @@ function card(w,d){
     const criteria=prompt("新的验收条件，用 | 分隔",w.criteria.map(c=>c.title).join("|"));
     if(criteria&&confirm((steps.length?"保留步骤并重置执行进度。":"")+"保存新版本并清空原有验收结论？"))return act("revise",{description,criteria:criteria.split("|")});
   });
-  if(!w.onController&&!w.paused&&w.ready&&!w.strict&&target.ready&&w.ownerReady!==false&&!w.needsCheck&&!w.costPending&&w.budget&&w.budget<=d.maxUsd&&d.permissions.includes("request"))
+  if(w.canDispatch&&!w.onController&&!w.paused&&w.ready&&!w.strict&&target.ready&&w.ownerReady!==false&&!w.needsCheck&&!w.costPending&&w.budget&&w.budget<=d.maxUsd&&d.permissions.includes("request"))
     for(const step of steps.length?steps.filter(s=>s.dispatch):w.agent?[]:[null])
     for(const r of target.runtimes)for(const write of target.canWrite&&(!step||step.write)?[false,true]:[false])button(p,(step?step.id+" · "+step.title+" · ":"")+(write?"申请工作区写入 · ":"申请只读派发 · ")+r.name,()=>{
       const amount=w.reserve?prompt("本次预留金额（美元），实际费用可能更高。"):null;
