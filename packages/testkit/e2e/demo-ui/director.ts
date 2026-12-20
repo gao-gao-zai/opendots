@@ -67,7 +67,7 @@ export function resultOf<T = Record<string, unknown>>(ctx: TranscriptContext, to
 
 export class DotDirector {
   private readonly rules = new Map<string, Rule[]>();
-  private readonly active = new Map<string, { rule: string; steps: Step[]; batch: EnvelopeItem[] }>();
+  private readonly active = new Map<string, { steps: Step[]; batch: EnvelopeItem[]; toolIds: string[] }>();
   /** 每个 Dot 收到、没有规则匹配的批次（排查用）。 */
   readonly unmatched: { dotId: string; kinds: string[] }[] = [];
   /** 用过的规则（排查用）。 */
@@ -97,12 +97,10 @@ export class DotDirector {
   }
 
   private async next(dotId: string, ctx: TranscriptContext): Promise<AssistantMessage> {
-    const last = ctx.messages.at(-1) as { role?: string } | undefined;
+    const last = ctx.messages.at(-1);
+    const cur = this.active.get(dotId);
     if (last?.role === "toolResult") {
-      const cur = this.active.get(dotId);
-      const step = cur?.steps.shift();
-      if (cur && step) return run(step, ctx, cur.batch);
-      this.active.delete(dotId);
+      if (cur) return this.play(dotId, ctx, cur.batch, cur.steps);
       return fauxAssistantMessage("好的。");
     }
     const items = envelopeItems(textOf(last));
@@ -110,18 +108,26 @@ export class DotDirector {
     if (rule) {
       rule.used = true;
       this.fired.push(rule.name);
-      const [first, ...rest] = rule.steps;
-      this.active.set(dotId, { rule: rule.name, steps: rest, batch: items });
-      return run(first ?? fauxAssistantMessage("好的。"), ctx, items);
+      return this.play(dotId, ctx, items, rule.steps);
+    }
+    this.unmatched.push({ dotId, kinds: items.map((i) => i.kind) });
+    // 另一张工单可能在工具结果之后插进同一轮。只续演刚才那次调用，仍使用原单的信封。
+    const prev = ctx.messages.at(-2);
+    if (cur && last?.role === "user" && has("work_order")(items) &&
+        prev?.role === "toolResult" && cur.toolIds.includes(prev.toolCallId)) {
+      return this.play(dotId, ctx, cur.batch, cur.steps);
     }
     this.active.delete(dotId);
-    this.unmatched.push({ dotId, kinds: items.map((i) => i.kind) });
     return fauxAssistantMessage(idleReply(items));
   }
-}
 
-async function run(step: Step, ctx: TranscriptContext, batch: EnvelopeItem[]): Promise<AssistantMessage> {
-  return typeof step === "function" ? step(ctx, batch) : step;
+  private async play(dotId: string, ctx: TranscriptContext, batch: EnvelopeItem[], [step, ...steps]: Step[]): Promise<AssistantMessage> {
+    this.active.delete(dotId);
+    const reply = typeof step === "function" ? await step(ctx, batch) : step ?? fauxAssistantMessage("好的。");
+    const toolIds = reply.content.flatMap((block) => block.type === "toolCall" ? [block.id] : []);
+    if (steps.length && toolIds.length) this.active.set(dotId, { steps, batch, toolIds });
+    return reply;
+  }
 }
 
 /** 没有规则时，按这一批里最要紧的那种条目回一句。 */

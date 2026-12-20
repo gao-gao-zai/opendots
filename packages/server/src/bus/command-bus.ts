@@ -54,7 +54,7 @@ export interface CommandBusDeps {
 }
 
 interface Job {
-  cmd: unknown;
+  cmd: Command;
   guard?: () => boolean;
   resolve: (o: CommandOutcome) => void;
 }
@@ -63,6 +63,15 @@ interface Job {
 const realSetImmediate: (fn: () => void) => void = globalThis.setImmediate.bind(globalThis);
 const realNow = performance.now.bind(performance);
 const BATCH_BUDGET_MS = 8;
+const MAX_ADJACENT_CALLBACKS = 4;
+const callbackActors = new Set<Command["actor"]>([
+  "dot", "runtime", "adapter", "executor", "mcp", "watchdog", "timer", "process", "startup",
+]);
+
+/** 仅用于调度，出队后仍由 process 校验完整命令。 */
+function isInternalCallback({ cmd, guard }: Job): boolean {
+  return !guard && callbackActors.has(cmd?.actor);
+}
 
 /** 解析失败时用的报错：只列前几条。 */
 function describeIssues(issues: readonly { path: readonly PropertyKey[]; message: string }[]): string {
@@ -149,12 +158,17 @@ export class CommandBus implements CommandSink, EventFeed {
     this.draining = true;
     const batch = this.deps.batchSize ?? 64;
     const now = this.deps.monotonicNow ?? realNow;
+    const initialDepth = this.queue.length;
+    let callbacks = 0;
     let n = 0;
     try {
       const started = now();
       while (this.queue.length > 0) {
-        // 只在两条命令之间让出，单次慢提交、同步发布或通知可能已经用完预算。
-        if (n > 0 && (n >= batch || now() - started >= BATCH_BUDGET_MS)) {
+        // 让出时 Dot 可立即取走首条汇报或工具结果，拆开同波回调可能多发一次模型请求（D-143）。
+        // 仅为本批开始时已相邻的最多四条内部回调放宽时间预算，重入不续期，条数上限始终优先。
+        const callback = n < initialDepth && isInternalCallback(this.queue[0]!);
+        const keepTogether = callback && callbacks > 0 && callbacks < MAX_ADJACENT_CALLBACKS;
+        if (n > 0 && (n >= batch || (!keepTogether && now() - started >= BATCH_BUDGET_MS))) {
           this.scheduled = true;
           const resume = () => {
             this.scheduled = false;
@@ -169,6 +183,7 @@ export class CommandBus implements CommandSink, EventFeed {
         }
         const job = this.queue.shift()!;
         n++;
+        callbacks = callback ? callbacks + 1 : 0;
         job.resolve(this.process(job.cmd, job.guard));
       }
     } finally {

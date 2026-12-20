@@ -33,6 +33,16 @@ function cmd(commandId: string, notificationId = "ntf_1"): Command {
   return { commandId, actor: "user", issuedAt: "2026-11-15T00:00:00.000Z", body: { type: "notification.read", payload: { notificationId } } };
 }
 
+function terminal(commandId: string): Command {
+  const at = new Date(T0).toISOString();
+  return { commandId, actor: "adapter", issuedAt: at, body: {
+    type: "agent.event.ingest", payload: {
+      agentId: commandId, generation: 1, seq: 1, at,
+      event: { type: "turn.terminal", turnId: commandId, nativeTurnId: null, status: "completed", failure: null },
+    },
+  } };
+}
+
 function out(p: Partial<DecideOutput>): DecideOutput {
   return { events: [], effects: [], cancelEffectIds: [], stopRequestedEffectIds: [], result: null, ...p };
 }
@@ -347,6 +357,60 @@ describe("CommandBus：串行和发布顺序", () => {
     expect(idle).toBe(true);
     expect(bus.pending).toBe(0);
     expect(deferred).toHaveLength(0);
+  });
+
+  it("同时结束的 Agent 在 Dot 取走首条汇报前逐条提交，重入的终态不延长这一批", async () => {
+    let ms = 0;
+    const deferred: (() => void)[] = [];
+    const { bus, store } = setup((_v, c) => {
+      ms += 50;
+      return out({ events: [ntf(c.commandId)] });
+    }, { monotonicNow: () => ms, defer: (fn) => deferred.push(fn) });
+    const published: number[] = [];
+    const nested: Promise<unknown>[] = [];
+    let taken = 0;
+    bus.subscribe((e) => {
+      published.push(store.lastSequence());
+      if (e.commandId === "a") {
+        queueMicrotask(() => { taken = published.length; });
+        nested.push(bus.submit(terminal("c")));
+      }
+    });
+    const jobs = [bus.submit(terminal("a")), bus.submit(terminal("b"))];
+    await Promise.resolve(); // 总线出队
+    await Promise.resolve(); // 订阅者取走消息
+    expect(taken).toBe(2);
+    expect(published).toEqual([1, 2]);
+    expect(bus.pending).toBe(1);
+    expect(deferred).toHaveLength(1);
+    deferred.shift()!();
+    await Promise.all([...jobs, ...nested]);
+    expect(published).toEqual([1, 2, 3]);
+  });
+
+  it.each([1, 4, 64])("相邻内部回调最多四条同批，用户、客户端和授权复核中断窗口，条数上限 %i", async (batchSize) => {
+    let ms = 0;
+    const deferred: (() => void)[] = [];
+    const { bus, store } = setup((_v, c) => {
+      ms += 50;
+      return out({ events: [ntf(c.commandId)] });
+    }, { batchSize, monotonicNow: () => ms, defer: (fn) => deferred.push(fn) });
+    const jobs = [
+      bus.submit(terminal("a")), bus.submit({ ...cmd("b"), actor: "dot" }),
+      bus.submit({ ...cmd("c"), actor: "runtime" }), bus.submit({ ...cmd("d"), actor: "executor" }),
+      bus.submit(terminal("e")), bus.submit(cmd("user")), bus.submit(terminal("f")),
+      bus.submit({ ...cmd("client"), actor: "client" }), bus.submit(terminal("g")),
+      bus.submitGuarded(terminal("guarded"), () => true), bus.submit(terminal("h")),
+    ];
+    const ends: number[] = [];
+    await Promise.resolve();
+    while (deferred.length && ends.length < jobs.length) {
+      ends.push(store.lastSequence());
+      deferred.shift()!();
+    }
+    ends.push(store.lastSequence());
+    expect(ends).toEqual(batchSize === 1 ? [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11] : [4, 5, 6, 7, 8, 9, 10, 11]);
+    expect((await Promise.all(jobs)).every((o) => o.status === "accepted")).toBe(true);
   });
 
   it("单条慢命令超时也会完整提交，同步 defer 不丢失下一批", async () => {
