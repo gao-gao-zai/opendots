@@ -17,7 +17,8 @@ it("T51 不能按助手名字或泛称猜对象，明确指向本单的变更保
 });
 
 it("T51 口语时长只能用于澄清，不能换算后直接生成配置提议", () => {
-  for (const duration of ["半小时", "一个小时", "一小时", "2 小时", "三十分钟"]) {
+  for (const duration of ["半小时", "一个小时", "一小时", "2 小时", "三十分钟", "每30分钟一次",
+    "每隔 30 分钟 1 次", "每小时一次", "半个小时一次", "每隔一个半小时", "每半小时一次吧"]) {
     const named = "把开发助手的巡检改为" + duration + "。";
     const current = "把本单巡检间隔改为" + duration;
     expect(requestedConfigChange(named)).toBeNull();
@@ -25,7 +26,11 @@ it("T51 口语时长只能用于澄清，不能换算后直接生成配置提议
     expect(configTargetClarification(named)).toContain("请先确认");
     expect(configTargetClarification(current)).toContain("分钟数");
   }
-  expect(configTargetClarification("把开发助手的巡检按钮改为一小时")).toBeUndefined();
+  for (const text of ["把开发助手的巡检按钮改为一小时", "把开发助手的巡检提示改为每30分钟一次",
+    "把开发助手的巡检改为每30分钟一次的演示动画", "把周报提醒改为每小时一次"]) {
+    expect(configTargetClarification(text)).toBeUndefined();
+    expect(requestedConfigChange(text)).toBeNull();
+  }
 });
 
 it("完整变更要求绑定一个字段与目标值，查询、引用和多项请求不授权提议", () => {
