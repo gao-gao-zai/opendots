@@ -7,7 +7,7 @@ import { TEST_CERT, TEST_KEY } from "../info/testing/tls-fixture.ts";
 import { Script } from "node:vm";
 import { describe, expect, it, vi } from "vitest";
 import { fauxAssistantMessage } from "@earendil-works/pi-ai";
-import { CommandBody, type BotCard, type ConsolePermission } from "@opendots/contracts";
+import { CommandBody, TOOLSET_VERSION, type BotCard, type ConsolePermission } from "@opendots/contracts";
 import { decide } from "@opendots/core";
 import { SqliteEffectStore } from "../executor/store.ts";
 import { openDatabase } from "../db/database.ts";
@@ -73,6 +73,22 @@ async function setup(reportedUsd?: number) {
     const result = await bus.submit({ commandId: randomUUID(), actor: "user", issuedAt: clock.now(),
       body: CommandBody.parse({ type: "dot.create", payload: { name, allowHostAgents: true, model: { provider: "fake", modelId: "fake" } } }) });
     expect(result.status).toBe("accepted");
+    // 这个离线夹具没有常驻执行器。按实际顺序领取轮转动作、创建初始会话并回报完成。
+    const dot = store.find("dots", { name })[0]!;
+    expect(dot).toMatchObject({ rotating: true, currentSessionId: null });
+    const { effectId } = store.effects({ type: ["dot.session.rotate"] }).find(e =>
+      e.body.type === "dot.session.rotate" && e.body.payload.dotId === dot.id)!;
+    const effects = new SqliteEffectStore(db.raw);
+    expect(effects.claim(effectId, clock.now())).not.toBeNull();
+    const rotated = await bus.submit({ commandId: randomUUID(), actor: "runtime", issuedAt: clock.now(),
+      body: CommandBody.parse({ type: "dot.session.rotated", payload: { dotId: dot.id, oldSessionId: null,
+        newSession: { nonce: randomUUID().slice(0, 8), systemPrompt: "离线测试", tools: [], toolsetVersion: TOOLSET_VERSION } } }) });
+    expect(rotated.status, JSON.stringify(rotated)).toBe("accepted");
+    const completion = await bus.submit({ commandId: randomUUID(), actor: "executor", issuedAt: clock.now(),
+      body: CommandBody.parse({ type: "effect.result", payload: { effectId, effectType: "dot.session.rotate", outcome: "succeeded", result: {} } }) });
+    expect(completion.status, JSON.stringify(completion)).toBe("accepted");
+    effects.finish(effectId, "succeeded", null, clock.now());
+    expect(store.get("dots", dot.id)).toMatchObject({ rotating: false, currentSessionId: expect.any(String), status: "idle" });
   }
   const target = access.info(origin).targets.find(t => t.label.startsWith("项目助手") && t.label.includes("资料整理"))!.id;
   const action = { op: "create", target, title: "检查", description: "列出结果", budget: 1, criteria: ["说明依据"] };
@@ -110,7 +126,7 @@ async function localTask(env: Awaited<ReturnType<typeof setup>>, steps = false) 
   const { store, bus, access, pair, projector } = env;
   store.permitCurrent = (command, dotId) => access.permitCurrent(command, dotId);
   const original = store.find("dots", { name: "项目助手" })[0]!;
-  const dot = { ...original, projectIds: ["prj_1"], rotating: false, workflowPolicy: "off" as const };
+  const dot = { ...original, projectIds: ["prj_1"], workflowPolicy: "off" as const };
   projector.upsert("dots", dot);
   projector.upsert("projects", fx.project({ id: "prj_1" }));
   projector.upsert("workspaces", fx.workspace());
@@ -461,11 +477,10 @@ describe("独立的私网控制台", () => {
     } finally { close(); }
   });
   it("问答仅共享给同目标授权设备，重试不重发，撤权中断原端模型，旧修订和其他入口不可见", async () => {
-    const { store, bus, access, post, action, pair, projector, runtime, inputs, faux, close } = await setup();
+    const { store, bus, access, post, action, pair, runtime, inputs, faux, close } = await setup();
     const gate = new Gate();
     try {
       const dot = store.find("dots", { name: "项目助手" })[0]!;
-      projector.upsert("dots", { ...dot, rotating: false });
       const phone = await pair(["create", "ask"]);
       const laptop = await pair(["ask", "control"]);
       const reader = await pair();
