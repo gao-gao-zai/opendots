@@ -129,11 +129,12 @@ describe("T19：019 旧库升级和独立快照恢复", () => {
     }
     runMigrations(db, { dir: migrationsDir });
     db.run("INSERT INTO managed_memories VALUES ('id','dot',1,'task','session',NULL,'升级记录','offline-search')");
-    expect(runMigrations(db)).toEqual(["022_managed_recovery.sql"]);
+    expect(runMigrations(db)).toEqual(["022_managed_recovery.sql", "023_managed_memory_origin.sql"]);
     expect(db.get("SELECT version FROM managed_memories WHERE id='id'")).toEqual({ version: 1 });
     expect(db.get("SELECT memory_id FROM managed_memory_fts WHERE managed_memory_fts MATCH 'offline'")).toEqual({ memory_id: "id" });
     expect(db.all("SELECT * FROM managed_pending")).toEqual([]);
     expect(db.all("SELECT * FROM managed_memory_history")).toEqual([]);
+    expect(db.all("SELECT * FROM managed_memory_origin")).toEqual([]);
     checkHistory(db);
   });
 
@@ -160,7 +161,7 @@ describe("T19：019 旧库升级和独立快照恢复", () => {
     const effects = db.all("SELECT * FROM effects ORDER BY effect_id");
     const events = db.all("SELECT * FROM events ORDER BY sequence");
 
-    expect(runMigrations(db)).toEqual(["020_managed_context.sql", "021_config_changes.sql", "022_managed_recovery.sql"]);
+    expect(runMigrations(db)).toEqual(["020_managed_context.sql", "021_config_changes.sql", "022_managed_recovery.sql", "023_managed_memory_origin.sql"]);
     expect(runMigrations(db)).toEqual([]);
     expect(db.get("SELECT managed_request_hash FROM command_receipts")).toEqual({ managed_request_hash: null });
     for (const table of ["managed_memories", "managed_memory_receipts", "config_changes"]) {

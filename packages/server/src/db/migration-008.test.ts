@@ -37,7 +37,7 @@ describe("008_process_owner_runtime.sql", () => {
     runMigrations(db, { dir: migrationsUpTo7() });
     insert(db, "prc_old", "agent");
     expect(() => insert(db, "prc_rt0", "runtime")).toThrow();
-    expect(runMigrations(db)).toEqual(["008_process_owner_runtime.sql", "009_process_owner_dot.sql", "010_budget_schedules.sql", "011_api_tokens.sql", "012_platform_state.sql", "013_agent_execution_kind.sql", "014_skills_workflows.sql", "015_machines.sql", "016_builtin_runtime.sql", "017_approval_review_cost.sql", "018_antigravity_runtime.sql", "019_pending_reported_cost.sql", "020_managed_context.sql", "021_config_changes.sql", "022_managed_recovery.sql"]);
+    expect(runMigrations(db)).toEqual(["008_process_owner_runtime.sql", "009_process_owner_dot.sql", "010_budget_schedules.sql", "011_api_tokens.sql", "012_platform_state.sql", "013_agent_execution_kind.sql", "014_skills_workflows.sql", "015_machines.sql", "016_builtin_runtime.sql", "017_approval_review_cost.sql", "018_antigravity_runtime.sql", "019_pending_reported_cost.sql", "020_managed_context.sql", "021_config_changes.sql", "022_managed_recovery.sql", "023_managed_memory_origin.sql"]);
     expect(db.all("SELECT process_id AS id, owner_kind AS k, status FROM processes")).toEqual([{ id: "prc_old", k: "agent", status: "running" }]);
     insert(db, "prc_rt1", "runtime");
     expect(() => insert(db, "prc_bad", "nobody")).toThrow();

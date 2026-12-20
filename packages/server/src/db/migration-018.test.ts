@@ -45,7 +45,7 @@ describe("018_antigravity_runtime.sql", () => {
       new Projector(db).upsert("requests", request);
       db.run("INSERT INTO projection_meta (name,schema_version,last_sequence) VALUES ('read_model',12,2)");
 
-      expect(runMigrations(db)).toEqual(["018_antigravity_runtime.sql", "019_pending_reported_cost.sql", "020_managed_context.sql", "021_config_changes.sql", "022_managed_recovery.sql"]);
+      expect(runMigrations(db)).toEqual(["018_antigravity_runtime.sql", "019_pending_reported_cost.sql", "020_managed_context.sql", "021_config_changes.sql", "022_managed_recovery.sql", "023_managed_memory_origin.sql"]);
       expect(runMigrations(db)).toEqual([]);
       expect(db.get("SELECT builtin_json,antigravity_json FROM agent_runtimes WHERE runtime_id=?", builtin.id)).toEqual({
         builtin_json: JSON.stringify(builtin.builtin), antigravity_json: null,
