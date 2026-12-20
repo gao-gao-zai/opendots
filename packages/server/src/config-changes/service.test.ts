@@ -90,10 +90,54 @@ async function setup(file = ":memory:") {
     expect((await bus.submit({ actor: "user", commandId: "owner-" + ++n, issuedAt: clock.now(), body })).status).toBe("accepted");
   };
   const latest = () => service.view().operations[0]!;
-  return { dot, order, projector, opts, h, service, store, clock, run, grant, post, latest, change, restart, inputs, faux, send, sessions };
+  return { dot, order, projector, opts, h, service, store, clock, run, grant, post, latest, change, restart, inputs, faux, send, sessions, contexts };
 }
 
 describe("配置差异与本人授权", () => {
+  it("T51 排队诊断后要求改同名助手，先核对目标，模型、消息和审计没有其他项目或密钥", async () => {
+    const { projector, order, grant, service, inputs, faux, send, dot, store, contexts, h } = await setup();
+    const ws = fx.workspace();
+    const selected = { ...dot, name: "开发助手" };
+    projector.upsert("projects", fx.project());
+    projector.upsert("projects", fx.project({ id: "other-project", name: "foreign-project", rootPath: "/foreign-root" }));
+    projector.upsert("workspaces", ws);
+    projector.upsert("dots", selected);
+    projector.upsert("dots", fx.dot({ id: "other", name: selected.name, projectIds: ["other-project"], currentSessionId: null,
+      model: { ...dot.model!, apiKeySecret: "foreign-key-ref" }, charter: "foreign-charter", patrolIntervalMin: 47 }));
+    const managed = { ...order.managed!, agentId: "ag_1",
+      scope: { kind: "project" as const, projectId: ws.projectId, workspaceId: ws.id } };
+    projector.upsert("workOrders", { ...order, managed });
+    const executionSessionId = managedBinding(store, selected, address)!.sessionId;
+    projector.upsert("workOrders", { ...order, managed: { ...managed, executionSessionId } });
+    projector.upsert("agents", fx.agent({ id: "writer", title: "foreign-writer", status: "running", preset: "workspace_write" }));
+    projector.upsert("agents", fx.agent({ workOrderId: order.id, preset: "workspace_write", pendingIntent: "start" }));
+    const baseline = store.settings();
+    const ask = async (text: string) => {
+      await send(undefined, address, text);
+      await runtime.drain();
+      return contexts.read(dot.id, address).messages.at(-1)?.text;
+    };
+    faux.setResponses([call("queue_diagnose", {}), call("config_read", { field: patrol })]);
+    expect(await ask("为什么这么慢？")).toContain("等待工作区写锁");
+    expect(store.get("agents", "ag_1")?.queuedReason).toBe("write_lock");
+    expect(inputs[0]).not.toContain("config_read");
+    expect(await grant(patrol)).toBe(200);
+    expect(await ask("只查本单巡检间隔的来源")).toContain("继承全局");
+    expect(await ask("把开发助手的巡检改为 30 分钟")).toContain("请先确认");
+    expect(inputs).toHaveLength(2);
+    expect(JSON.stringify(inputs)).not.toContain("config_propose");
+    const view = await h.request("GET", path);
+    expect(view.status).toBe(200);
+    expect(service.view().operations).toEqual([]);
+    expect(db.all("SELECT * FROM config_changes")).toEqual([]);
+    expect(db.all("SELECT * FROM command_receipts WHERE command_type IN ('dot.update','settings.update')")).toEqual([]);
+    expect(store.get("dots", dot.id)?.patrolIntervalMin).toBeNull();
+    expect(store.get("dots", "other")?.patrolIntervalMin).toBe(47);
+    expect(store.settings()).toEqual(baseline);
+    expect(JSON.stringify([inputs, await view.json(), contexts.read(dot.id, address), store.eventsAfter(0, 100),
+      db.all("SELECT * FROM command_receipts")])).not.toMatch(/foreign-|private-vault-test-only|legacy-secret/);
+  });
+
   it("诊断只采用本单调度记录，不需要字段授权，也不能借已授字段创建提议", async () => {
     const { projector, order, run, grant, service, inputs, faux, send, dot, store } = await setup();
     const ws = fx.workspace();

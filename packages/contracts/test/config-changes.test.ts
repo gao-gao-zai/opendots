@@ -1,6 +1,20 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { expect, it } from "vitest";
-import { CONFIG_FIELDS, ConfigChange, ConfigField, requestedConfigChange } from "../src/index.ts";
+import { CONFIG_FIELDS, configTargetClarification, ConfigChange, ConfigField, requestedConfigChange } from "../src/index.ts";
+
+it("T51 不能按助手名字或泛称猜对象，明确指向本单的变更保留原语义", () => {
+  expect(configTargetClarification("把开发助手的巡检改为半小时")).toContain("请先确认");
+  for (const name of ["开发助手", "助手", "专业助手", "负责人", "小点"]) {
+    const text = "把" + name + "的巡检间隔改为 30 分钟";
+    expect(requestedConfigChange(text)).toBeNull();
+    expect(configTargetClarification(text)).toContain("请先确认");
+  }
+  for (const field of ["巡检间隔", "patrolIntervalMin", "本单巡检", "当前助手的巡检", "负责本单的 Dot 巡检间隔"]) {
+    const text = "请把" + field + "改为 30 分钟";
+    expect(configTargetClarification(text)).toBeUndefined();
+    expect(requestedConfigChange(text)).toEqual({ field: "patrolIntervalMin", value: 30 });
+  }
+});
 
 it("完整变更要求绑定一个字段与目标值，查询、引用和多项请求不授权提议", () => {
   for (const field of ConfigField.options) {

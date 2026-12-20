@@ -67,14 +67,18 @@ export const CONFIG_FIELDS = {
   },
 } satisfies Record<ConfigField, { label: string; unit: string; impact: string }>;
 
+function changeParts(raw: string) {
+  const text = raw.trim().replace(/[。！!]+$/u, "").replace(/^(?:请|麻烦)?(?:帮我|帮忙|给我|替我)?(?:把|将)?\s*/u, "");
+  return /^(.{1,80}?)\s*(?:改为|改成|修改为|设为|设成|设置为|设置成|调为|调到|调成|调整为|调整到|恢复为?)\s*(继承(?:全局(?:值)?)?|默认值|\d{1,16})\s*(分钟|次|个|页|字|token)?$/u.exec(text);
+}
+
 /** 只识别完整的单字段变更要求。匹配不会授予字段权限，服务端仍须检查本轮授权。 */
 export function requestedConfigChange(raw: string): { field: ConfigField; value: number | null } | null {
-  const text = raw.trim().replace(/[。！!]+$/u, "").replace(/^(?:请|麻烦)?(?:帮我|帮忙|给我|替我)?(?:把|将)?\s*/u, "");
-  const match = /^(.{1,80}?)\s*(?:改为|改成|修改为|设为|设成|设置为|设置成|调为|调到|调成|调整为|调整到|恢复为?)\s*(继承(?:全局(?:值)?)?|默认值|\d{1,16})\s*(分钟|次|个|页|字|token)?$/u.exec(text);
+  const match = changeParts(raw);
   if (!match) return null;
   const target = match[1]!.replace(/\s+/gu, "");
   const field = ConfigField.options.find(k => k === target || CONFIG_FIELDS[k].label.replace(/\s+/gu, "") === target) ??
-    (/^(?:(?:当前|这个|本单|本单的|负责本单的)?(?:专业)?(?:Dot|助手|负责人)?的?)?巡检(?:间隔)?$/iu.test(target) ? "patrolIntervalMin" :
+    (/^(?:(?:当前|这个|本单|本单的|负责本单的)(?:专业)?(?:Dot|助手|负责人)?的?)?巡检(?:间隔)?$/iu.test(target) ? "patrolIntervalMin" :
       /^(?:全局|全局默认|默认)巡检(?:间隔)?$/u.test(target) ? "patrol.intervalMin" :
       /^全局(?:Agent)?并发(?:上限)?$/iu.test(target) ? "maxConcurrentAgents" :
       /^本机(?:电脑任务)?并发(?:上限)?$/u.test(target) ? "maxConcurrentHostAgents" : null);
@@ -82,6 +86,13 @@ export function requestedConfigChange(raw: string): { field: ConfigField; value:
   if (!/^\d+$/u.test(match[2]!)) return field === "patrolIntervalMin" && !match[3] ? { field, value: null } : null;
   const value = Number(match[2]);
   return Number.isSafeInteger(value) ? { field, value } : null;
+}
+
+/** 不按名字猜选助手，也不向当前任务透露其他项目中存在多少个同名对象。 */
+export function configTargetClarification(raw: string): string | undefined {
+  const target = changeParts(raw.replace(/半个?小时/u, "30分钟"))?.[1]?.replace(/\s+/gu, "");
+  if (target && /(?:(?:助手|Dot|负责人)的?|的)巡检(?:间隔)?$/iu.test(target) && !requestedConfigChange(raw))
+    return "请先确认要调整哪位助手。若指本单负责人，请明确写“本单巡检间隔”和目标值。其他助手请在对应任务中操作。未生成提议，未更改配置。";
 }
 
 const id = z.uuid();

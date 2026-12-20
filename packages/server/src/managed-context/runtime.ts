@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { normalizeContext, type Usage } from "@earendil-works/pi-ai";
-import { ids, WORK_ORDER_OPEN, type Command, type Delivery } from "@opendots/contracts";
+import { configTargetClarification, ids, WORK_ORDER_OPEN, type Command, type Delivery } from "@opendots/contracts";
 import type { CommandBus } from "../bus/command-bus.ts";
 import { capStatus, dependenciesReady, managedBinding } from "@opendots/core";
 import type { DotRuntimeDeps } from "../dot/deps.ts";
@@ -176,6 +176,10 @@ export class ManagedRuntime {
     try {
       const current = this.current(dl);
       if (!current || signal.aborted) return;
+      if (!b.audience) {
+        reply = configTargetClarification(dl.text);
+        if (reply) return;
+      }
       const { model, apiKey } = await this.deps.resolveModel(current.model);
       const streamFn = this.deps.streamSimple ?? (await import("@earendil-works/pi-ai/compat")).streamSimple;
       const fresh = this.current(dl);
