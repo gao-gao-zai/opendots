@@ -162,7 +162,7 @@ export function queueRecoveryCheckpoint(d: Draft, a: Agent): void {
     payload: { agentId: a.id, workspaceId: a.workspaceId, turnId: turn.id, turnOrdinal: turn.ordinal, marker: "stop" },
   });
   if (a.workOrderId && d.get("workOrders", a.workOrderId)?.managed)
-    d.put("agentTurns", { ...turn, recoveryCheckpointEffectId });
+    d.put("agentTurns", { ...turn, recoveryCheckpointEffectId, recoveryGeneration: a.generation });
 }
 
 // ---------- 轮次 ----------
@@ -664,6 +664,12 @@ export function stopAgent(d: Draft, agentId: string, opt: StopOptions): Agent {
     return next;
   }
   const busy = ["starting", "running", "waiting", "finishing"].includes(a.status);
+  if (a.status === "finishing" && a.currentTurnId && a.workOrderId && d.get("workOrders", a.workOrderId)?.managed) {
+    const turn = d.get("agentTurns", a.currentTurnId);
+    const id = a.finishing?.step === 2 ? a.finishing.checkpointEffectId : null;
+    if (turn) d.put("agentTurns", { ...turn, finishLost: true,
+      ...(id ? { recoveryCheckpointEffectId: id, recoveryGeneration: a.generation } : {}) });
+  }
   const next = setAgent(d, a.id, {
     ...base,
     status: "stopping",
@@ -714,7 +720,10 @@ export function continueStop(d: Draft, agentId: string): void {
   const turnId = a.stopping.turnIdAtStop ?? lastTurn(d, a.id)?.id ?? null;
   if (a.executionKind !== "host" && a.workspaceId && isPlatformWorktree(d, a.workspaceId) && turnId) {
     const turn = d.get("agentTurns", turnId);
-    const eff = d.effect({
+    // A lost session may already have a checkpoint in the agent queue. Its
+    // trailer belongs to the original turn, so a second stop marker cannot
+    // reconstruct that proof after the first action commits the changes.
+    const eff = turn?.recoveryCheckpointEffectId ?? d.effect({
       type: "checkpoint.commit",
       payload: { agentId: a.id, workspaceId: a.workspaceId, turnId, turnOrdinal: turn?.ordinal ?? 0, marker: "stop" },
     });
@@ -897,7 +906,7 @@ export function onMachineLost(d: Draft, agentId: string, machineName: string): M
                 (rec.body.type === "check_run.execute" && rec.body.payload.checkRunId === f.checkRunId)) cancelAgentEffect(d, rec);
           }
         }
-        d.put("agentTurns", { ...turn, finishLost: true, ...(id ? { recoveryCheckpointEffectId: id } : {}) });
+        d.put("agentTurns", { ...turn, finishLost: true, ...(id ? { recoveryCheckpointEffectId: id, recoveryGeneration: a.generation } : {}) });
       }
       const next = setAgent(d, a.id, {
         status: "failed",

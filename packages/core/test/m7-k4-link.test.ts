@@ -148,7 +148,7 @@ describe("受管任务的远端检查点", () => {
     }
   });
 
-  function managedWriter() {
+  function managedWriter(starting = false) {
     const { s, dotId, m, remotePrj, rootWs } = world();
     const workspaceId = remoteWorktree(s, dotId, remotePrj);
     const { workOrderIds: [workOrderId] } = s.run("user", { type: "goal.create", payload: {
@@ -164,7 +164,7 @@ describe("受管任务的远端检查点", () => {
     const agentId = s.get("workOrders", workOrderId).managed!.agentId!;
     const approval = s.get("agents", agentId).spawnApprovalRequestId;
     if (approval) s.run("user", { type: "request.respond", payload: { requestId: approval, by: "user", optionId: "approve" } });
-    const { currentTurnId, startCommit } = boot(s, agentId);
+    const { currentTurnId, startCommit } = starting ? s.get("agents", agentId) : boot(s, agentId);
     const processId = started(s, agentId, m);
     const clean = { commit: null, skipped: "no_changes" as const, head: startCommit, excludedLarge: [], excludedArtifacts: [] };
     return { s, dotId, m, remotePrj, rootWs, workspaceId, address, agentId, processId, turnId: currentTurnId!, clean };
@@ -268,6 +268,48 @@ describe("受管任务的远端检查点", () => {
     expect(s.pending("check_run.execute")).toHaveLength(0);
     expect(s.pending("scope_check.execute")).toHaveLength(0);
     expect(s.pending("checkpoint.commit")).toHaveLength(0);
+  });
+
+  it.each(["starting", "stopping"])("先停止或启动尚未回执时断线，补拍只认原进程代次 · %s", stage => {
+    const { s, m, agentId, turnId, processId, remotePrj, clean, address } = managedWriter(stage === "starting");
+    const generation = s.get("agents", agentId).generation;
+    if (stage === "stopping") {
+      report(s, agentId);
+      endTurn(s, agentId);
+      s.run("user", { type: "agent.stop", payload: { agentId, by: "user" } } as CommandBodyInput);
+    }
+    const original = stage === "stopping" ? s.one("checkpoint.commit") : null;
+    link(s, m, "offline", { lostProcessIds: [processId] });
+    expect(s.get("agentTurns", turnId).recoveryGeneration).toBe(generation);
+    if (stage === "starting") expect(s.get("agents", agentId).generation).toBe(generation + 1);
+    ready(s, m);
+    s.run("runtime", { type: "machine.cleaned", payload: { machineId: m, gone: [processId] } });
+    s.run("process", { type: "process.exited", payload: { processId, exitCode: null, terminateReason: "restart_cleanup" } });
+    const cp = s.one("checkpoint.commit");
+    if (original) expect(cp.effectId).toBe(original.effectId);
+    const head = "d".repeat(40);
+    s.succeed(cp, { ...clean, head, commit: head, skipped: null });
+    expect(s.get("agentTurns", turnId).checkpointCommit).toBe(head);
+    expect(managedSources(s.state, remotePrj).unresolved).toBe(false);
+    if (stage === "stopping") {
+      expect(s.get("agents", agentId).status).toBe("stopped");
+      expect(s.get("agentTurns", turnId).finishLost).toBe(true);
+    }
+    expect(s.try("user", { type: "work_order.review", payload: { ...address, criterionId: "r1-c1", status: "passed", evidence: "仅有汇报" } }).ok).toBe(false);
+  });
+
+  it.each([true, false])("收尾断线后手动停止，复用原检查点并结束停止状态 · 再次断线 %s", lostAgain => {
+    const { s, m, cp, clean, reconnect, turnId, agentId, remotePrj } = disconnect("completed");
+    s.run("user", { type: "agent.stop", payload: { agentId, by: "user" } } as CommandBodyInput);
+    reconnect();
+    expect(s.one("checkpoint.commit").effectId).toBe(cp.effectId);
+    expect(s.get("agents", agentId).stopping?.checkpointEffectId).toBe(cp.effectId);
+    if (lostAgain) link(s, m, "offline");
+    const head = "d".repeat(40);
+    s.succeed(cp, { ...clean, head, commit: head, skipped: null });
+    expect(s.get("agents", agentId).status).toBe("stopped");
+    expect(s.get("agentTurns", turnId).checkpointCommit).toBe(lostAgain ? null : head);
+    expect(managedSources(s.state, remotePrj).unresolved).toBe(lostAgain);
   });
 
   it.each(["offline", "identity", "abandon"].flatMap(why =>

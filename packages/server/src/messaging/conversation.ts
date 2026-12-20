@@ -314,8 +314,11 @@ export class Conversation {
             const choices = this.scopes(d);
             this.list(choose, "选择范围 · " + d.name, choices.map(({ scope, name, expectedRemoteTarget }) => ({
               label: name, run: confirm => {
+                const matches = () => this.scopes(d).some(x => hash(x) === hash({ name, scope, expectedRemoteTarget }));
+                if (!matches()) return this.say(confirm, "目标已变化，请重新选择", [],
+                  [{ label: "重新选择本项", run: next }], once(scopeStep));
                 const review = ++step;
-                const check = () => once(review)() && this.scopes(d).some(x => hash(x) === hash({ name, scope, expectedRemoteTarget }));
+                const check = () => once(review)() && matches();
                 this.say(confirm, title, [d.name, name, ...lines], [{ label: "确认此项", run: pickNext => {
                   selected.push({ ...item, scope, dotId: d.id, expectedRemoteTarget });
                   next(pickNext);

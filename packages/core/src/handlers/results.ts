@@ -309,7 +309,8 @@ function currentCheckpoint(d: Draft, x: Ctx<"checkpoint.commit">, agent: Agent, 
   const stopping = p.marker === "stop" && agent.status === "stopping" && agent.stopping?.checkpointEffectId === x.effectId;
   const recovering = turn.recoveryCheckpointEffectId === x.effectId &&
     (p.marker === "turn" ? turn.finishLost : turn.status === "interrupted" || turn.status === "failed") &&
-    ["interrupted", "failed", "archived", "stopped"].includes(agent.status);
+    (["interrupted", "failed", "archived", "stopped"].includes(agent.status) ||
+      (agent.status === "stopping" && agent.stopping?.checkpointEffectId === x.effectId));
   if (!finishing && !stopping && !recovering) return false;
   if (agent.machineId && (d.get("machines", agent.machineId)?.link.state !== "ready" ||
       managedCheckpointProblem(d, agent.id, p.workspaceId))) return false;
@@ -318,7 +319,8 @@ function currentCheckpoint(d: Draft, x: Ctx<"checkpoint.commit">, agent: Agent, 
   if (!finishing && agent.sessionLoaded) return false;
   const processes = d.find("processes", { agentId: agent.id });
   if (recovering && agent.machineId && !processes.some(proc =>
-      proc.ownerKind === "agent" && proc.machineId === agent.machineId && proc.generation === agent.generation)) return false;
+      proc.ownerKind === "agent" && proc.machineId === agent.machineId &&
+      proc.generation === (turn.recoveryGeneration ?? agent.generation))) return false;
   return !processes.some(proc =>
     proc.abandoned || (proc.status === "running" && (!agent.sessionLoaded || proc.ownerKind !== "agent" || proc.generation !== agent.generation)));
 }
@@ -335,12 +337,18 @@ function checkpointResult(d: Draft, x: Ctx<"checkpoint.commit">): void {
     // A later checkpoint supersedes any prior proof, including on failure.
     const next = { ...turn };
     delete next.checkpointUnchangedHead;
-    if (turn.recoveryCheckpointEffectId === x.effectId) delete next.recoveryCheckpointEffectId;
+    if (turn.recoveryCheckpointEffectId === x.effectId) {
+      delete next.recoveryCheckpointEffectId;
+      delete next.recoveryGeneration;
+    }
     // A late SHA is not proof of the current worktree. Preserve the raw effect
     // result in history but never use it to advance HEAD or remove artifacts.
     if (r && (turn.finishLost || turn.recoveryCheckpointEffectId) && agent?.machineId &&
         agent.workOrderId && d.get("workOrders", agent.workOrderId)?.managed && !currentCheckpoint(d, x, agent, turn)) {
-      d.put("agentTurns", { ...next, checkpointError: "原执行机、进程或工作区尚未核实，不能采信迟到的检查点" });
+      const reason = "原执行机、进程或工作区尚未核实，不能采信迟到的检查点";
+      d.put("agentTurns", { ...next, checkpointError: reason });
+      if (agent.status === "stopping" && agent.stopping?.checkpointEffectId === x.effectId)
+        finalizeStop(d, agent.id, reason);
       return;
     }
     if (r) {
@@ -377,7 +385,7 @@ function checkpointResult(d: Draft, x: Ctx<"checkpoint.commit">): void {
     advanceFinishing(d, a.id);
     return;
   }
-  if (p.marker === "stop" && a.status === "stopping" && a.stopping?.checkpointEffectId === x.effectId) {
+  if (a.status === "stopping" && a.stopping?.checkpointEffectId === x.effectId) {
     const note = r ? (commit ? `已做检查点提交 ${commit.slice(0, 12)}。` : null) : `检查点提交失败，改动还在工作目录里：${failText(x)}`;
     finalizeStop(d, a.id, note);
   }

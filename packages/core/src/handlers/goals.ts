@@ -189,7 +189,7 @@ function verifyAttempt(d: Draft, wo: WorkOrder, m: ManagedOrder) {
   if (!m.executionSessionId || dispatchSession(d, wo, m) !== m.executionSessionId) reject("forbidden", "原执行授权已失效，请修订任务");
   const a = must(d, "agents", m.agentId, "Agent");
   const turn = d.find("agentTurns", { agentId: a.id }, { orderBy: "ordinal", desc: true, limit: 1 })[0];
-  if (turn?.finishLost) reject("invalid_state", "执行机断线，平台收尾未完成，请核对原工作区并修订任务");
+  if (turn?.finishLost) reject("invalid_state", "平台收尾未完成，请核对原工作区并修订任务");
   if (a.workOrderId !== wo.id || !turn || turn.status !== "completed" || turn.report?.status !== "done" ||
       turn.scope?.outOfScope.length || turn.checkpointError) reject("invalid_state", "当前执行尚无成功报告或存在越界、检查点异常");
   if (turn.checkRunId) {

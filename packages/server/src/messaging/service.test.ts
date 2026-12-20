@@ -274,6 +274,15 @@ it.each(["telegram", "qq"])("private %s through real authenticated HTTP, vault, 
     for (let index = 0; index < 2; index++) {
       await send(button("选择负责人"));
       await send(button(dots[0]!.name));
+      if (!index) {
+        const earlier = button("离线样本");
+        await app.run("user", { type: "project.update", payload: { projectId, name: "另一个名称" } });
+        expect((await send(earlier)).card.title).toContain("重新选择");
+        await app.run("user", { type: "project.update", payload: { projectId, name: "离线样本" } });
+        await send(button("重新选择本项"));
+        await send(button("选择负责人"));
+        await send(button(dots[0]!.name));
+      }
       await send(button("资料任务"));
       await send(button("确认此项"));
     }

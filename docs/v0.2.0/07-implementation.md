@@ -58,6 +58,17 @@
 - [受管对话](../../packages/server/src/managed-context/runtime.ts)、[私聊](../../packages/server/src/messaging/conversation.ts)和[私网控制台](../../packages/server/src/console/access.ts)分别复核可见性。撤销操作端后，尚未使用的派发许可不能用于新启动。已经执行的动作无法撤回，需要另行停止和核对。
 - [验收矩阵](04-acceptance.md)保留产品目标和正式发布条件。离线测试只覆盖实际执行的用例，不能替代真实平台与机器验收。
 
+## 本轮补充的验收场景
+
+| 场景 | 已有离线证据 | 尚需注意 |
+| --- | --- | --- |
+| T19　旧数据 | [合成旧库和快照](../../packages/server/src/db/migration-020-021.test.ts)使用 001–019 迁移创建旧库，验证备份失败、缺事件、020–021 升级、投影重建与独立副本恢复 | 夹具使用当前程序。未启动旧版安装包，未模拟真实执行器的在途效果，快照检查不证明能识别所有同长度篡改 |
+| T20　窄屏与断线 | [离线网页](../../packages/server/src/console/page.test.ts)在隔离的无头浏览器里使用 360 像素视口和模拟请求，检查轮询保留焦点和草稿、输入法合成、版本切换、回执丢失及不重放 | 需在具备 Chrome 的构建环境设置 `OPENDOTS_OFFLINE_CHROME=1`。未验证手机键盘或主控多窗口体验 |
+| T22、T28　证据与审批 | [清除与重建](../../packages/server/src/secrets/purge-evidence.test.ts)保留历史结论、时间和取消原因。失效证据不能继续用于新验收、交接或合并。下游肯定审批在提交和[实际转交](../../packages/server/src/agents/supervisor.test.ts)前均复核 | 沿用按值清除入口及最少四字符规则。旧数据只剩普通占位符时，无法可靠推断过去是否清除过证据。平台外副本不能保证收回 |
+| T30–T35　执行机与恢复 | [远端流程](../../packages/core/test/m7-k4-link.test.ts)和[模拟执行器](../../packages/server/src/remote/g2-wiring.test.ts)覆盖同名目标、换机、进程清理、收尾中断、检查点回执和检查排队。新主控预览和机器人选择会固定远端身份和目录，私网设备按获准目标复核 | 旧客户端缺少预览指纹时从建单时固定。失联后不能凭成功汇报替代平台收尾。无有效回执或放弃进程时保留合并保护 |
+| T37–T39、T43–T49　私用入口 | [浏览器](../../packages/server/src/console/gateway.test.ts)覆盖同一入口内按目标共享问答、独立提案权限、计费和撤权。[私聊](../../packages/server/src/messaging/service.test.ts)和[传输](../../packages/server/src/messaging/transport.test.ts)覆盖设置、验证撤回、审批卡、分页、清除缓存与纯文本操作 | 私用入口只开放已列出的功能，高风险决定仍需本人在主控独立验证。[操作说明](08-private-access.md)列出私聊与浏览器各自权限 |
+| T50–T56　配置代改 | [字段契约](../../packages/contracts/test/config-changes.test.ts)和[服务测试](../../packages/server/src/config-changes/service.test.ts)覆盖六个字段、权限范围、提交前后版本、重复请求、回读和另批恢复 | 仅限任务所属 API 专业 Dot。授权一个字段不会授予整个对象或其他配置的写权限。详见[字段表](../agent-guide/settings.md) |
+
 ## 前一轮审查和回归依据
 
 独立审查在 `4b17f092` 上发现三项问题。修复见 `bd4983da` 和 `73b96f0c`。再次审查覆盖修改涉及的中断路径、计费和验收逻辑。下列测试可按文件复跑，编号对应[验收矩阵](04-acceptance.md)中的相关场景。
