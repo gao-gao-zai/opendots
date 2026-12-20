@@ -30,7 +30,7 @@ import {
   type VaultState,
   remoteRuntimeId,
 } from "@opendots/contracts";
-import { decide, hostEffectWriteBlockers, workflowEffectBlockers } from "@opendots/core";
+import { CommandRejected, decide, hostEffectWriteBlockers, workflowEffectBlockers } from "@opendots/core";
 import { CodexOpenError, appServerEnv, createCodexDriver, readWindowsSandboxReadiness, setupWindowsSandbox } from "@opendots/adapter-codex";
 import { agentStateDir, agentStateRoot, cleanupAgentStateDirsOnStart } from "./agents/dirs.ts";
 import { AgentSupervisor, SpawnRecorder } from "./agents/supervisor.ts";
@@ -533,6 +533,7 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
   let unlockedAttempts: number | null = null;
   // quiesce() 做完以后不再提交任何命令（m5-spec 10.3 第 2 步"静默以后库里不再写"）：决策之前就拒绝，不写回执、不写事件。
   let commandsBlocked = false;
+  const disableNewGoals = hostEnv.OPENDOTS_DISABLE_NEW_GOALS === "1";
   // 总线和执行器互相引用：总线提交后通知执行器，执行器把结果提交给总线。
   let executorRef: EffectExecutor | null = null;
   const bus = new CommandBus({
@@ -540,6 +541,10 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
     store,
     decide: (view, cmd, ctx) => {
       if (commandsBlocked) throw new Error(`OpenDots 已经静默，不再提交命令（${cmd.body.type}）`);
+      // The bus returns existing receipts before this point. Never weaken an existing order.
+      if (disableNewGoals && cmd.body.type === "goal.create") {
+        throw new CommandRejected("invalid_state", "主控已关闭新目标入口，已有任务可继续处理");
+      }
       return decide(view, cmd, ctx);
     },
     clock,
@@ -1482,6 +1487,7 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
     return bot ? messaging.isBotAudienceCurrent(dotId, bot[1]!) : privateConsole.permitCurrent(commandId, dotId);
   };
   const goalPlanner: GoalPlanner = {
+    disableNewGoals,
     resolveModel: opts.dot?.resolveModel ?? ((ref) => resolveDotModel(ref, { vault, settings })),
     streamSimple: opts.dot?.streamSimple, redact: redactText,
   };
