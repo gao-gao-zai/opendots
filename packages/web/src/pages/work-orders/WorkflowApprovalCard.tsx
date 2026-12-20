@@ -10,8 +10,8 @@ import { StatusDot } from "../../components/Status.tsx";
 import { ErrorBox, Fold, Loading } from "../../components/ui.tsx";
 import { dataString, requestData } from "../../lib/requests.ts";
 import { requestStatus } from "../../i18n/zh.ts";
-import { WorkflowPlanView } from "./WorkflowPanel.tsx";
-import type { WorkflowApprovalRole } from "./WorkflowPanel.tsx";
+import { WorkflowPlanView } from "./WorkflowPlanView.tsx";
+import type { WorkflowApprovalRole } from "./WorkflowPlanView.tsx";
 
 export function workflowApprovalRoles(r: Request): WorkflowApprovalRole[] {
   const roles = requestData(r).roles;

@@ -3,9 +3,8 @@
 // 另外有就写：原单、停滞、受阻、要补充、拒绝的理由、进度、待决策、结果、信息搜集；预算一直有（m5-spec 6.7，可以设）；验收标准、引用、Dot 消息、转交的报告在任务单页看。
 // "取消任务单"在顶上 × 旁边的"…"菜单里；底部只有"在任务单页打开"。任务单列表、Agent 页、Dot 页的抽屉都用这一个：
 //   <Drawer …><WorkOrderPanel workOrderId={id} onOpenAgent={(id) => d.push({ kind: "agent", id })} /></Drawer>
-import { useState } from "react";
-import { ManagedPanel } from "./ManagedPanel.tsx";
-import { WorkOrderWorkflows } from "./WorkflowPanel.tsx";
+import { Suspense, useState } from "react";
+import { lazyView } from "../../components/lazyView.tsx";
 import type { WorkOrderDetail } from "@opendots/contracts";
 import { useWorkOrder } from "../../api/queries.ts";
 import { DrawerPanel, DrawerSection } from "../../components/Drawer.tsx";
@@ -22,6 +21,10 @@ import { CancelWorkOrderDialog, cancelMenuItem } from "./CancelWorkOrder.tsx";
 import { DayTime, DeadlineText, DotChip, PlanSteps, WorkOrderRefLink, useWorkOrderNumbers } from "./WorkOrderBits.tsx";
 import { planProgress, stallText } from "./workOrders.ts";
 import { WorkOrderBudgetPanel } from "./WorkOrderBudget.tsx";
+
+// Dot 页也能直接打开任务抽屉。只延迟任务专用操作，标题、关闭键和详情查询照常挂载。
+const ManagedPanel = lazyView(() => import("./ManagedPanel.tsx").then(m => m.ManagedPanel));
+const WorkOrderWorkflows = lazyView(() => import("./WorkflowPanel.tsx").then(m => m.WorkOrderWorkflows));
 
 /** 来源：你 / 下单的总 Dot，后面是开单时间；总 Dot 下的单悬停看起因。 */
 export function OriginValue({ wo }: { wo: WorkOrderDetail }) {
@@ -53,7 +56,9 @@ function PanelBody({ wo, onOpenAgent }: { wo: WorkOrderDetail; onOpenAgent?: (ag
           <h2>{wo.title}</h2>
           <StatusDot status={wo.status} label={label(workOrderStatus, wo.status)} />
         </div>
-        {wo.managed && <ManagedPanel key={wo.managed.revision} wo={wo} m={wo.managed} compact />}
+        {wo.managed && <Suspense fallback={<Loading />}>
+          <ManagedPanel key={wo.managed.revision} wo={wo} m={wo.managed} compact />
+        </Suspense>}
         <div className="wo-head-kv">
           <KeyValue
             items={[
@@ -129,7 +134,9 @@ function PanelBody({ wo, onOpenAgent }: { wo: WorkOrderDetail; onOpenAgent?: (ag
         )}
       </DrawerSection>
       <WorkOrderBudgetPanel wo={wo} />
-      {!wo.managed && <WorkOrderWorkflows workOrder={wo} compact />}
+      {!wo.managed && <Suspense fallback={<Loading />}>
+        <WorkOrderWorkflows workOrder={wo} compact />
+      </Suspense>}
       {wo.infoTasks.length > 0 && (
         <DrawerSection title="信息搜集" count={wo.infoTasks.length}>
           <InfoTaskList tasks={wo.infoTasks} />

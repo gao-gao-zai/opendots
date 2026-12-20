@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { lazy, Suspense, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import { useWorkOrders } from "../../api/queries.ts";
+import { LazyGoalAction } from "../dots/LazyGoalAction.tsx";
 import { goalIntent, goalVersion, type GoalIntent } from "../dots/goalIntent.ts";
 import { useQuery } from "@tanstack/react-query";
 import type { ManagedMemoryAction, Dot, ManagedContextView, ManagedOrder } from "@opendots/contracts";
@@ -13,8 +14,6 @@ import { EditMemory, MemoryEditor, ShareMemory, layers } from "../memory/Managed
 import { ErrorBox, Loading } from "../../components/ui.tsx";
 import { useReadOnly } from "../../lib/readOnly.ts";
 import { links } from "../../lib/router.ts";
-
-const GoalAction = lazy(() => import("../dots/GoalComposer.tsx").then(module => ({ default: module.GoalAction })));
 
 const statusText = {
   queued: "等待发送，重启后将重新核对权限",
@@ -112,11 +111,9 @@ export function ManagedConversation({ dot, workOrderId, m, ready, initialText, o
       <ErrorBox error={context.error ?? memory.error} />
       {context.isPending && <Loading />}
       {notice && <p role="status">{notice}</p>}
-      {request && current && <Suspense fallback={<Loading />}>
-        <GoalAction request={request} origin={{ dotId: dot.id, sessionId: dot.currentSessionId }}
-          current={current} orders={group} close={() => setRequest(null)}
-          done={message => { request.complete(); setRequest(null); setNotice(message); }} />
-      </Suspense>}
+      {request && current && <LazyGoalAction request={request} origin={{ dotId: dot.id, sessionId: dot.currentSessionId }}
+        current={current} orders={group} close={() => setRequest(null)}
+        done={message => { request.complete(); setRequest(null); setNotice(message); }} />}
       {v && <div className="goal-summary" key={v.sessionId}>
         {v.messages.map((msg) => <div key={msg.id} className="msg-text"><strong>{kinds[msg.kind]} · </strong>{msg.text}
           {msg.requestState && <p className="muted small">{statusText[msg.requestState]}</p>}

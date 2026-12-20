@@ -7,6 +7,9 @@
 // 主区包在 <fieldset disabled> 里（会提交命令的按钮、输入框都置灰）；这个数据目录可能是复制来的时整页是确认搬家页；
 // 正在搬、正在接着启动时整页是维护中页（服务重启后每秒重连，连上了整个网页重新拉）。
 // 里程碑 6（m6-spec 10.2）：全局暂停时主区顶上一条暂停横幅（GatedMain 里，components/PlatformPause.tsx）。
+import { Suspense } from "react";
+import { lazyView } from "./components/lazyView.tsx";
+import { Loading } from "./components/ui.tsx";
 import { useSettings } from "./api/queries.ts";
 import { useServices } from "./api/services.ts";
 import { Button } from "./components/Button.tsx";
@@ -20,19 +23,21 @@ import { useRoute } from "./lib/router.ts";
 import { useStore } from "./lib/store.ts";
 import { useTitleBadge } from "./lib/titleBadge.ts";
 import { t } from "./i18n/zh.ts";
-import { AgentsPage } from "./pages/agents/AgentsPage.tsx";
 import { DotsPage } from "./pages/dots/DotsPage.tsx";
-import { HierarchyPage } from "./pages/hierarchy/HierarchyPage.tsx";
-import { InboxPage } from "./pages/inbox/InboxPage.tsx";
-import { InfoPage } from "./pages/info/InfoPage.tsx";
-import { MemoryPage } from "./pages/memory/MemoryPage.tsx";
-import { SettingsPage } from "./pages/settings/SettingsPage.tsx";
-import { SchedulesPage } from "./pages/schedules/SchedulesPage.tsx";
-import { WorkOrdersPage } from "./pages/work-orders/WorkOrdersPage.tsx";
 import { gateOf, gateScreen, useGateReopen, useGateSystem, useReadOnlyChosen } from "./pages/gate/gate.ts";
 import { ConfirmMovePage } from "./pages/gate/ConfirmMovePage.tsx";
 import { MaintenancePage } from "./pages/gate/MaintenancePage.tsx";
 import { GatedMain, UnlockGate } from "./pages/gate/UnlockGate.tsx";
+
+// 默认 Dot 页同步显示，按需加载其他页时保留关口、侧栏及全局通知。
+const AgentsPage = lazyView(() => import("./pages/agents/AgentsPage.tsx").then(m => m.AgentsPage));
+const HierarchyPage = lazyView(() => import("./pages/hierarchy/HierarchyPage.tsx").then(m => m.HierarchyPage));
+const InboxPage = lazyView(() => import("./pages/inbox/InboxPage.tsx").then(m => m.InboxPage));
+const InfoPage = lazyView(() => import("./pages/info/InfoPage.tsx").then(m => m.InfoPage));
+const MemoryPage = lazyView(() => import("./pages/memory/MemoryPage.tsx").then(m => m.MemoryPage));
+const SettingsPage = lazyView(() => import("./pages/settings/SettingsPage.tsx").then(m => m.SettingsPage));
+const SchedulesPage = lazyView(() => import("./pages/schedules/SchedulesPage.tsx").then(m => m.SchedulesPage));
+const WorkOrdersPage = lazyView(() => import("./pages/work-orders/WorkOrdersPage.tsx").then(m => m.WorkOrdersPage));
 
 /** 没有配对（401）：整页说怎么配对（m6-spec 5.6、10.2）。 */
 export function PairingGate() {
@@ -86,7 +91,7 @@ function Shell({ collapsed, toggleSidebar }: { collapsed: boolean; toggleSidebar
   if (screen === "confirm_move") return <ConfirmMovePage />;
   if (screen === "maintenance") return <MaintenancePage />;
   const pages = (
-    <>
+    <Suspense key={route.page} fallback={<Loading />}>
       {route.page === "dots" && <DotsPage route={route} />}
       {route.page === "hierarchy" && <HierarchyPage />}
       {route.page === "workOrders" && <WorkOrdersPage route={route} />}
@@ -96,7 +101,7 @@ function Shell({ collapsed, toggleSidebar }: { collapsed: boolean; toggleSidebar
       {route.page === "memory" && <MemoryPage route={route} />}
       {route.page === "settings" && <SettingsPage route={route} />}
       {route.page === "schedules" && <SchedulesPage route={route} />}
-    </>
+    </Suspense>
   );
   return (
     <div className={`app${collapsed ? " sb-collapsed" : ""}`}>

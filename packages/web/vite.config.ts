@@ -29,5 +29,21 @@ export default defineConfig({
       "/pair": proxyEntry,
     },
   },
-  build: { outDir: "dist", emptyOutDir: true },
+  build: {
+    outDir: "dist",
+    emptyOutDir: true,
+    rolldownOptions: {
+      output: {
+        codeSplitting: {
+          // 仅提取稳定的共享依赖，让页面代码继续按实际使用的路由拆分。
+          includeDependenciesRecursively: false,
+          groups: [
+            { name: "react", test: /[\\/]node_modules[\\/](react|react-dom|scheduler|@tanstack)[\\/]/ },
+            { name: "zod", test: /[\\/]node_modules[\\/]zod[\\/]/ },
+            { name: "contracts", test: /[\\/]packages[\\/]contracts[\\/]src[\\/]/ },
+          ],
+        },
+      },
+    },
+  },
 });

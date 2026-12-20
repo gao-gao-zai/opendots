@@ -9,7 +9,8 @@ import { workOrder } from "../../test/m2-f-fixtures.ts";
 import { dot } from "../../test/fixtures.ts";
 import { emptyPage, ssr } from "../../test/ssr.ts";
 import { controlPreview, goalDraftKey, goalIntent, goalVersion } from "./goalIntent.ts";
-import { GoalAction, GoalComposer } from "./GoalComposer.tsx";
+import { GoalAction } from "./GoalAction.tsx";
+import { GoalComposer } from "./GoalComposer.tsx";
 
 it("R06 仅将明确指令解释为须核对的提案，查询、否定、引文和混合动作不成为操作", () => {
   for (const text of ["先别继续", "先别做", "请暂停一下", "先停下", "停止这个任务"]) {
