@@ -36,6 +36,21 @@ it("资源入口核对本人和协调者代次，随后按原单同意转交，�
   expect(s.state.find("agents", {})).toHaveLength(0);
 });
 
+it("核对期间职责或模型失效，转交与当前会话建单都重新检查候选资格", () => {
+  const { s, pc, spec, extend, payload, dev } = fixture();
+  s.state.applyEvent({ type: "dot.updated", payload: { ...s.get("dots", pc), compacting: true } });
+  expect(s.try("user", extend())).toMatchObject({ ok: false, code: "conflict" });
+  s.state.applyEvent({ type: "dot.updated", payload: { ...s.get("dots", spec), charter: "" } });
+  expect(s.try("user", { type: "goal.create", payload: {
+    title: "修复", origin: { ...payload.conversation, resourceGeneration: 1 }, items: [dev],
+  } })).toMatchObject({ ok: false, code: "conflict" });
+  s.state.applyEvent({ type: "dot.updated", payload: { ...s.get("dots", spec), model: null } });
+  expect(s.try("user", { type: "goal.create", payload: {
+    title: "修复", origin: payload.conversation, items: [dev],
+  } })).toMatchObject({ ok: false, code: "conflict" });
+  expect(s.state.find("workOrders", {})).toHaveLength(1);
+});
+
 it("T26 同意后保留开发单、原修订和预算，只追加一项，不转交私有内容或自动运行", () => {
   const { s, extend, spec, pc, id, chief, goalId, roster } = fixture();
   const { workOrderId } = s.run("user", extend({ dependsOn: [id] })).result as { workOrderId: string };

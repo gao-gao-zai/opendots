@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import {
-  dependentOrderIds, WORK_ORDER_TERMINAL, type Command, type CommandOf,
+  dependentOrderIds, goalCandidateProblem, WORK_ORDER_TERMINAL, type Command, type CommandOf,
   type GoalCoordination, type GoalExtend, type GoalOrigin,
 } from "@opendots/contracts";
 import type { HandlerMap } from "../decide.ts";
@@ -31,10 +31,22 @@ function chiefFor(d: Draft, consent: GoalExtend["consent"]) {
   return chief;
 }
 
+// Session and resource previews are untrusted by the time they reach the command queue.
+function checkRecipients(d: Draft, items: CommandOf<"goal.create">["payload"]["items"], mode: "recommend" | "manual") {
+  const runtimes = d.find("agentRuntimes", {});
+  for (const item of items) {
+    const dot = must(d, "dots", item.dotId, "负责人");
+    const problem = goalCandidateProblem(dot, item.scope, runtimes, mode);
+    if (problem) reject("conflict", "负责人资格已变化，请重新核对 · " + problem);
+  }
+}
+
 export function creationCoordination(d: Draft, p: CommandOf<"goal.create">["payload"], cmd: Command): GoalCoordination | undefined {
   if (!p.origin) return;
   const { transfer, resourceGeneration, ...origin } = p.origin;
   const source = conversation(d, origin);
+  // Older, explicitly addressed orders can still be registered without a charter.
+  checkRecipients(d, p.items, resourceGeneration === undefined ? "manual" : "recommend");
   const crossRole = source.role === "specialist" && p.items.some(item => item.dotId !== source.id);
   if (resourceGeneration !== undefined) {
     requireLocal(d, cmd);
@@ -112,6 +124,7 @@ export const coordinationHandlers: Pick<HandlerMap, "goal.extend"> = {
         p.dependsOn.some(key => !group.some(o => o.id === key && !["failed", "rejected", "canceled"].includes(o.status))))
       reject("bad_request", "前置项无效或重复");
     available(d, p.item.dotId, p.ownerGeneration);
+    checkRecipients(d, [p.item], "manual");
     const id = d.newId("workOrder");
     const coordination: GoalCoordination = { ...prior, coordinatorId: chief.id,
       consents: [...prior.consents, { at: d.now, chiefId: chief.id, fromDotId: source.id, addedOrderId: id }] };

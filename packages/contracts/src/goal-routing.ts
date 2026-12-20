@@ -28,9 +28,10 @@ export function resourceDefault(dot: Dot, scope: GoalScope): boolean {
 }
 
 /** 提案目录和人工选人共用。这里核对负责人资格，执行器的权限、预算和版本另在派发前核对。 */
-export function goalCandidateProblem(dot: Dot, scope: GoalScope | undefined, runtimes: readonly AgentRuntime[]) {
+export function goalCandidateProblem(dot: Dot, scope: GoalScope | undefined, runtimes: readonly AgentRuntime[],
+    mode: "recommend" | "manual" = "recommend") {
   if (dot.role !== "specialist" || dot.archivedAt) return "已归档或不是专业 Dot";
-  if (!dot.charter.trim()) return "请先补充职责";
+  if (mode === "recommend" && !dot.charter.trim()) return "请先补充职责";
   if (dot.status === "paused") return "已暂停，请检查预算与暂停原因";
   if (!["idle", "running"].includes(dot.status) || dot.rotating || dot.compacting) return "会话尚未就绪";
   if (scope?.kind === "project" && !dot.projectIds.includes(scope.projectId)) return "未绑定此项目";
