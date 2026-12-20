@@ -2,6 +2,7 @@
 // 任务单和计划（2.3、design.md 6.4）；里程碑 2 的完整状态机、总 Dot 下单和取消（m2-spec 2.4、3.2、3.5）。
 import { type Command, type Delivery, type Dot, type DotMessage, type DotSession, type WorkOrder, type WorkOrderTrigger } from "@opendots/contracts";
 import { managedSpawn, newExecutionPolicy, workflowRuntime } from "./workflow-state.ts";
+import { workspaceOrderProblem } from "../managed-context.ts";
 import { cancelWorkflow } from "./workflow.ts";
 import type { HandlerMap } from "../decide.ts";
 import type { Draft } from "../draft.ts";
@@ -284,6 +285,8 @@ export const workOrderHandlers: H = {
       if (a.dotId !== dot.id) reject("forbidden", `Agent ${a.id} 不归你管`);
       if (a.status === "archived") reject("invalid_state", `Agent ${a.id} 已经归档`);
       if (a.workOrderId) reject("invalid_state", `Agent ${a.id} 已经挂在任务单 ${a.workOrderId} 上`);
+      const mismatch = workspaceOrderProblem(d, a.workspaceId, null, dot.id);
+      if (mismatch) reject("forbidden", mismatch);
       return a;
     });
     const id = d.newId("workOrder");

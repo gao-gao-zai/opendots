@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { AGENT_HOLDS_WRITE_LOCK, evidenceCleared, mergeCheckpoints, satisfied, selectChecks, type Merge } from "@opendots/contracts";
-import { executionProofCurrent, managedBinding } from "./managed-context.ts";
+import { executionProofCurrent, managedBinding, workspaceOrderProblem } from "./managed-context.ts";
 import { sha256Hex } from "./sha256.ts";
 import type { Draft } from "./draft.ts";
 import type { StateView } from "./state.ts";
@@ -77,7 +77,25 @@ export function revokeMerges(d: Draft, workOrderId: string, mergeId?: string) {
   return changed;
 }
 
+/** Recheck both refs at submission, dequeue and actual execution. */
+export function branchOrderProblem(view: StateView, merge: Pick<Merge, "dotId" | "projectId" | "workOrderId" | "sourceBranch" | "targetBranch">) {
+  if (merge.workOrderId !== null) {
+    const order = view.get("workOrders", merge.workOrderId);
+    if (!order || order.dotId !== merge.dotId || order.status === "rejected" || order.status === "canceled")
+      return "合并任务单不存在、已停止或负责人不符";
+  }
+  const refs = [merge.sourceBranch, merge.targetBranch].map(ref => ref.replace(/^refs\/heads\//i, "").toLowerCase());
+  for (const ws of view.find("workspaces", { projectId: merge.projectId })) {
+    if (!ws.workOrderId || !ws.branch || !refs.includes(ws.branch.toLowerCase())) continue;
+    const mismatch = workspaceOrderProblem(view, ws.id, merge.workOrderId, merge.dotId);
+    if (mismatch) return mismatch;
+  }
+  return null;
+}
+
 export function mergeProblem(view: StateView, merge: Merge): string | null {
+  const mismatch = branchOrderProblem(view, merge);
+  if (mismatch) return mismatch;
   const proof = merge.approval;
   const order = merge.workOrderId ? view.get("workOrders", merge.workOrderId) : null;
   const m = order?.managed;

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+import { workspaceOrderProblem } from "../managed-context.ts";
 import { Command, PRESET_RANK, accountIdFor, effectiveNetwork, enforcement, type Request, type Workflow, type WorkflowOperation, type WorkflowArtifact } from "@opendots/contracts";
 import type { Draft } from "../draft.ts";
 import type { HandlerMap } from "../decide.ts";
@@ -107,6 +108,8 @@ export const workflowHandlers: Pick<HandlerMap, "workflow.propose" | "workflow.a
     const p = cmd.body.payload; owner(d, cmd, p.dotId);
     const wo = must(d, "workOrders", p.workOrderId, "任务单"); if (wo.dotId !== p.dotId) reject("forbidden", "任务单不属于这个专业 Dot"); requireAccepted(d, wo);
     const ws = must(d, "workspaces", p.workspaceId, "工作区"); const dot = must(d, "dots", p.dotId, "Dot");
+    const mismatch = workspaceOrderProblem(d, ws.id, wo.id, dot.id);
+    if (mismatch) reject("forbidden", mismatch);
     // 里程碑 7（m7-spec 1.2，第 20 节第 4 题）：工作流这一版不用在服务器上的项目上。
     if (workspaceMachineId(d, ws) !== null) reject("invalid_state", REMOTE_WORKFLOW_TEXT);
     if (!dot.projectIds.includes(ws.projectId) || ws.status !== "ready") reject("forbidden", "只能对已绑定且就绪的项目工作区提出协作方案");

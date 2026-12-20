@@ -2,7 +2,7 @@
 // 工作区（2.3、6.1）和合并（6.6）的命令，以及动作结果里要用的工作区、合并步骤。
 import type { CheckRun, Merge, Project, Workspace } from "@opendots/contracts";
 import { mergeCheckpoints, posixAbsPathProblem, selectChecks } from "@opendots/contracts";
-import { mergeConfigHash, mergeProblem } from "../managed-merge.ts";
+import { branchOrderProblem, mergeConfigHash, mergeProblem } from "../managed-merge.ts";
 import { projectMachineId } from "./machine.ts";
 import { workflowWorkspaceBlocker } from "./workflow-state.ts";
 import type { HandlerMap } from "../decide.ts";
@@ -334,10 +334,12 @@ export const workspaceHandlers: H = {
     if (!dot.projectIds.includes(prj.id)) reject("forbidden", "这个项目没有绑定给你");
     if (!prj.isGitRepo) reject("invalid_state", "项目目录不是 git 仓库");
     const wo = p.workOrderId ? d.get("workOrders", p.workOrderId) : null;
-    // 和 workspace.request 一样只能挂自己办理的单（m2-spec 2.4、3.2）；M1 不核对，编号不存在时照旧放行。
+    // 同一 Dot 办理的不同任务也不能借用彼此的工作区。
     if (wo && wo.dotId !== dot.id) reject("forbidden", "这张任务单不属于你");
     if (wo) requireAccepted(d, wo);
     const target = p.targetBranch ?? prj.defaultBranch;
+    const mismatch = branchOrderProblem(d, { ...p, targetBranch: target });
+    if (mismatch) reject("forbidden", mismatch);
     if (target === p.sourceBranch) reject("bad_request", "来源分支和目标分支相同");
     const id = d.newId("merge");
     d.put("merges", {

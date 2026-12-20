@@ -3,6 +3,17 @@ import { evidenceCleared, remoteTargetVersion, satisfied, type Agent, type Agent
 import { sha256Hex } from "./sha256.ts";
 import type { StateView } from "./state.ts";
 
+/** An explicitly assigned worktree stays with its order even within one Dot.
+ * Project roots and unassigned worktrees retain their existing access rules. */
+export function workspaceOrderProblem(view: Pick<StateView, "get">, workspaceId: string | null,
+  workOrderId: string | null, dotId: string | null): string | null {
+  const bound = workspaceId && view.get("workspaces", workspaceId)?.workOrderId;
+  if (!bound) return null;
+  const order = view.get("workOrders", bound);
+  return order && !order.managed && bound === workOrderId && order.dotId === dotId
+    ? null : "工作区与当前任务单不匹配，请在原单核对";
+}
+
 /** A startup observation is a HEAD binding, never a new checkpoint. */
 export function executionHead(agent: Agent, turn?: AgentTurn) {
   return turn?.checkpointCommit ?? turn?.checkpointUnchangedHead ?? agent.startCommit ?? undefined;

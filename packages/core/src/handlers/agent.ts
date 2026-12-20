@@ -37,6 +37,7 @@ import {
   type AgentTargetV8,
 } from "@opendots/contracts";
 import { managedSpawn, bindWorkflowAgent, allowWorkflowMessage, workflowRuntime } from "./workflow-state.ts";
+import { workspaceOrderProblem } from "../managed-context.ts";
 import type { HandlerMap } from "../decide.ts";
 import { escapeEnvelope } from "../envelope.ts";
 import type { Draft } from "../draft.ts";
@@ -388,6 +389,8 @@ function planResult(d: Draft, plan: SpawnPlan, workspaceId: string | null): { ag
  * 档位可能不再支持，Dot 的权限上限可能收紧了。还能派返回 null，不能派返回原因（"没有启动"由调用方补）。
  */
 export function staleSpawnReason(d: Draft, a: Agent): string | null {
+  const mismatch = workspaceOrderProblem(d, a.workspaceId, a.workOrderId, a.dotId);
+  if (mismatch) return mismatch;
   const rt = runtimeOf(d, a.runtimeId);
   if (!rt) return `外部智能体 ${a.runtimeId} 已经删了`;
   if (rt.kind === "antigravity" && (a.executionKind !== "workspace" || !a.workspaceId || a.machineId !== null)) {
@@ -677,6 +680,8 @@ export const agentHandlers: H = {
     const ws = target.kind === "workspace" ? must(d, "workspaces", target.workspaceId, "工作区") : null;
     if (ws) {
       if (!dot.projectIds.includes(ws.projectId)) reject("forbidden", "这个工作区不属于你绑定的项目");
+      const mismatch = workspaceOrderProblem(d, ws.id, p.workOrderId, dot.id);
+      if (mismatch) reject("forbidden", mismatch);
       requireAgentWorkspace(ws);
     } else {
       requireHostDot(d, dot);
@@ -688,7 +693,9 @@ export const agentHandlers: H = {
     if (p.dedupeKey) {
       const same = d.find("agents", { dotId: dot.id, dedupeKey: p.dedupeKey }).find((a) => !DEAD.includes(a.status));
       if (same) {
-        if (same.executionKind !== (ws ? "workspace" : "host") || same.workspaceId !== (ws?.id ?? null) || (same.machineId ?? null) !== machineId) reject("conflict", "这个去重键已用于另一个执行目标，请使用新的去重键");
+        if (same.workOrderId !== p.workOrderId || same.executionKind !== (ws ? "workspace" : "host") ||
+            same.workspaceId !== (ws?.id ?? null) || (same.machineId ?? null) !== machineId)
+          reject("conflict", "这个去重键已用于另一个执行目标，请使用新的去重键");
         d.put("agents", same);
         d.result = { agentId: same.id, status: same.status, deduplicated: true };
         return;
@@ -788,6 +795,8 @@ export const agentHandlers: H = {
   "agent.message.send"(d, cmd) {
     const p = cmd.body.payload;
     const a = must(d, "agents", p.agentId, "Agent");
+    const mismatch = workspaceOrderProblem(d, a.workspaceId, a.workOrderId, a.dotId);
+    if (mismatch) reject("forbidden", mismatch);
     allowWorkflowMessage(d, a, p);
     if (cmd.actor === "dot" && p.from !== "dot") reject("forbidden", "Dot 只能以自己的身份发消息");
     if (p.from === "dot") {
@@ -873,6 +882,8 @@ export const agentHandlers: H = {
 
   "agent.reopen"(d, cmd) {
     const a = must(d, "agents", cmd.body.payload.agentId, "Agent");
+    const mismatch = workspaceOrderProblem(d, a.workspaceId, a.workOrderId, a.dotId);
+    if (mismatch) reject("forbidden", mismatch);
     if (a.dotId) must(d, "dots", a.dotId, "Dot");
     if (a.hostEnvironment?.state === "cleaning") reject("conflict", "工作文件还在清理，请完成后再重新打开");
     if (a.status !== "archived" && !(a.executionKind === "host" && ["cleaned", "missing"].includes(a.hostEnvironment?.state ?? "") && ["idle", "completed", "interrupted", "failed", "stopped", "queued"].includes(a.status))) reject("invalid_state", "只有已归档或工作环境已清理/丢失的 Agent 可以重新打开");
@@ -927,6 +938,8 @@ export const agentHandlers: H = {
     const ws = target.kind === "workspace" ? must(d, "workspaces", target.workspaceId, "工作区") : null;
     if (ws) {
       must(d, "projects", ws.projectId, "项目");
+      const mismatch = workspaceOrderProblem(d, ws.id, null, null);
+      if (mismatch) reject("forbidden", mismatch);
       requireAgentWorkspace(ws);
     } else {
       requireHostParameters(p);
@@ -1036,6 +1049,8 @@ export const agentHandlers: H = {
     const dot = must(d, "dots", p.dotId, "Dot");
     if (roleOf(dot) !== "specialist") reject("forbidden", "只能交给专业 Dot：总 Dot 不能有 Agent（D-104）");
     const ws = a.executionKind === "workspace" && a.workspaceId ? must(d, "workspaces", a.workspaceId, "工作区") : null;
+    const mismatch = workspaceOrderProblem(d, a.workspaceId, p.workOrderId, dot.id);
+    if (mismatch) reject("forbidden", mismatch);
     const prj = ws ? must(d, "projects", ws.projectId, "项目") : null;
     if (prj && !dot.projectIds.includes(prj.id)) reject("forbidden", `「${dot.name}」没有绑定项目「${prj.name}」：先在这个 Dot 的设置里绑定它，再交接`);
     if (!ws) {

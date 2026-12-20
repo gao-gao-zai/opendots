@@ -6,7 +6,7 @@ import { authorizeRepair } from "../managed-repair.ts";
 import { goalBudgetProblem, unresolvedCost } from "../goal-cost.ts";
 import { legacyWork } from "../legacy-work.ts";
 import { acceptance, rememberVersion, revokeInput, shareInput } from "./managed-delivery.ts";
-import { dependenciesReady, executionHead, executionProofCurrent, managedBinding, remoteTarget } from "../managed-context.ts";
+import { dependenciesReady, executionHead, executionProofCurrent, managedBinding, remoteTarget, workspaceOrderProblem } from "../managed-context.ts";
 import {
   AGENT_HOLDS_SLOT, Command, PRESET_RANK, WORK_ORDER_TERMINAL, goalCandidateProblem, previewGoalRouting, runtimeDefaultModel, satisfied,
   type CommandOf, type CriterionRule, type ManagedStep, type PlanStep,
@@ -72,6 +72,8 @@ export function managedCheckpointProblem(view: StateView, agentId: string, works
 
 // Recheck the current grant at dequeue as well as on explicit dispatch.
 export function managedAgentProblem(d: StateView, a: Agent, now: string): string | null {
+  const mismatch = workspaceOrderProblem(d, a.workspaceId, a.workOrderId, a.dotId);
+  if (mismatch) return mismatch;
   const wo = a.workOrderId ? d.get("workOrders", a.workOrderId) : null;
   const m = wo?.managed;
   if (!wo || !m) return null;
