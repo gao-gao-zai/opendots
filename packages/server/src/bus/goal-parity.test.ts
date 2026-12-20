@@ -8,6 +8,45 @@ import { fx } from "../store/fixtures.ts";
 import { Projector } from "../store/projector.ts";
 import { SqliteStore } from "../store/sqlite-store.ts";
 
+it("T03 同一修复分别经总 Dot 和专业 Dot 直达，重放各只登记一次并保留相同验收", async () => {
+  const enter = async (chiefFirst: boolean) => {
+    const db = openDatabase(":memory:");
+    try {
+      const store = new SqliteStore(db);
+      const p = new Projector(db);
+      const specialist = fx.dot({ currentSessionId: null, charter: "修复导出功能" });
+      const chief = fx.dot({ id: "dot_chief", name: "总管", currentSessionId: null, role: "chief" });
+      p.upsert("dots", specialist);
+      p.upsert("dots", chief);
+      p.upsert("projects", fx.project());
+      p.upsert("workspaces", fx.workspace());
+      const now = "2026-11-01T00:00:00.000Z";
+      let n = 0;
+      const bus = new CommandBus({ db, store, decide, clock: { now: () => now, nowMs: () => Date.parse(now) },
+        ids: { newId: kind => kind + ++n } });
+      const origin = { dotId: chiefFirst ? chief.id : specialist.id, sessionId: null };
+      const item = { dotId: specialist.id, title: "修复导出", description: "先复现，不发布", criteria: ["复现记录", "同一版本回归"],
+        scope: { kind: "project", projectId: "prj_1", workspaceId: "ws_1" } };
+      const request: Command = { commandId: "fix-export", actor: "user", issuedAt: now,
+        body: CommandBody.parse({ type: "goal.create", payload: { origin, title: item.title, items: [item] } }) };
+      const first = await bus.submit(request);
+      expect(first.status).toBe("accepted");
+      if (first.status !== "accepted") throw new Error(first.message);
+      expect(await bus.submit(request)).toMatchObject({ status: "accepted", duplicate: true, result: first.result });
+      const orders = store.find("workOrders", {});
+      expect(orders).toHaveLength(1);
+      expect(orders[0]!.dotId).toBe(specialist.id);
+      const managed = orders[0]!.managed!;
+      expect(managed.coordination).toMatchObject({ coordinatorId: origin.dotId, consents: [] });
+      expect(managed.members).toEqual([orders[0]!.id]);
+      expect(managed.criteria.map(c => c.title)).toEqual(item.criteria);
+      expect(store.find("agents", {})).toHaveLength(0);
+      return { scope: managed.scope, criteria: managed.criteria };
+    } finally { db.close(); }
+  };
+  expect(await enter(false)).toEqual(await enter(true));
+});
+
 it("T03/T08/T20 同一命令序列的内存和 SQLite 决策、版本、拒绝原因与动作一致", async () => {
   const db = openDatabase(":memory:");
   try {

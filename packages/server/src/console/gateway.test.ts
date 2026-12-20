@@ -161,7 +161,9 @@ describe("独立的私网控制台", () => {
       projector.upsert("dots", { ...dot, permissionCeiling: "workspace_write" });
       const target = access.info(origin).targets.find(t => t.label.includes("ws_1"))!.id;
       const regular = await pair(["request"], target);
-      const device = await pair(["request", "write", "verify"], target);
+      const device = await pair(["request", "write", "verify", "directory"], target);
+      expect(JSON.stringify(await (await post("/snapshot", {}, regular.cookie)).json())).not.toContain("/repo/demo");
+      expect(JSON.stringify(await (await post("/snapshot", {}, device.cookie)).json())).toContain("/repo/demo");
       const key = authenticator(device.id);
       const start = async (action: string) =>
         ((await (await post("/challenge", { action }, device.cookie)).json()) as { challenge: string }).challenge;

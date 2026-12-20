@@ -213,7 +213,12 @@ export function putGoalItem(d: Draft, item: CommandOf<"goal.create">["payload"][
   requireRole(d, dot, "specialist");
   const problem = accessProblem(d, dot.id, item.scope);
   if (problem) reject("forbidden", problem);
-  if (legacyWork(d, dot.id).length) reject("conflict", "负责人仍有普通会话工作待收尾，请在主控核对后再创建受管任务");
+  // A detached registration does not switch the Dot's conversation. An open
+  // record or an unrelated standalone Agent can coexist with it. Check the
+  // full handover when registering a coordinated task from a conversation.
+  // An existing isolated session must remain usable to diagnose contention.
+  if (legacyWork(d, dot.id).some(row => group.coordination || (row.kind !== "order" && row.kind !== "standalone")))
+    reject("conflict", "负责人仍有普通会话工作待收尾，请在主控核对后再创建受管任务");
   const managed: ManagedOrder = {
     ...group, ...pinRemote(d, item.scope, item.expectedRemoteTarget), allowMerge: item.allowMerge,
     revision: 1, paused: false, history: [], scope: item.scope, dependsOn,

@@ -105,11 +105,17 @@ it("T23 unscoped work needs a clean handover, never forwards message bodies or i
   const old = spawn(s, dotId, rootWs, { preset: "read_only" });
   boot(s, old.agentId);
   const waiting = legacyWork(s.state, dotId);
-  expect(waiting).toContainEqual({ kind: "agent", id: old.agentId, label: "普通会话的在途 Agent" });
+  expect(waiting).toContainEqual({ kind: "standalone", id: old.agentId, label: "普通会话的在途 Agent" });
   expect(JSON.stringify(waiting)).not.toContain("README");
-  expect(s.try("user", create(item))).toMatchObject({ ok: false, code: "conflict" });
-  expect(s.get("agents", old.agentId).status).toBe("running");
+  const origin = { dotId, sessionId: s.get("dots", dotId).currentSessionId };
+  expect(s.try("user", CommandBody.parse({ type: "goal.create", payload: { title: "切换", items: [item], origin } })))
+    .toMatchObject({ ok: false, code: "conflict" });
   expect(s.state.find("workOrders", {})).toHaveLength(0);
+  const { workOrderIds } = s.run("user", create(item)).result as { workOrderIds: string[] };
+  expect(s.try("user", { type: "dot.message.send", payload: { dotId, text: "继续", managed: {
+    workOrderId: workOrderIds[0]!, revision: 1,
+  } } })).toMatchObject({ ok: true });
+  expect(s.get("agents", old.agentId).status).toBe("running");
 });
 
 it("T20 resolves a stale owner's pause against the same order, never a resume, future version or remote card", () => {

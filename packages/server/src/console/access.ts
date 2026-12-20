@@ -128,6 +128,17 @@ export class Access {
     const list = resources(this.deps.store, this.deps.clock.now());
     return d ? list.filter(t => d.targets.includes(t.id)) : list;
   }
+  // Resolve display information only after filtering by the pinned target.
+  // Never feed absolute paths back into a planner prompt or a chat card.
+  private targetLabel(target: Target, device?: Device) {
+    const s = target.scope;
+    if ((device && !device.permissions.includes("directory")) || s.kind !== "project" || !s.workspaceId) return target.label;
+    const ws = this.deps.store.get("workspaces", s.workspaceId);
+    if (!ws?.path || ws.projectId !== s.projectId || (ws.machineId ?? "local") !== target.machine ||
+        noSecrets.test(ws.path) || this.deps.redact(ws.path) !== ws.path || /[\r\n\u202a-\u202e\u2066-\u2069]/u.test(ws.path))
+      return target.label;
+    return target.label + " · 目录 " + ws.path;
+  }
   info(origin: string | null): ConsoleInfo {
     this.clean();
     return {
@@ -136,7 +147,7 @@ export class Access {
       devices: [...this.devices.values(), ...[...this.waiting.values()].flatMap(p => p.device ? [p.device] : [])].map(({ id, label, permissions, targets, expires, last, key }) =>
         ({ id, label, permissions, targets, expires, last,
           passkey: key && key.expires > Date.now() ? { fingerprint: key.fingerprint, trusted: key.trusted } : undefined })),
-      targets: origin ? this.targets().map(({ id, label }) => ({ id, label })) : [],
+      targets: origin ? this.targets().map(t => ({ id: t.id, label: this.targetLabel(t) })) : [],
       approvals: [...this.approvals.values()].map(({ id, summary, expires }) => ({ id, summary, expires })),
       recent: this.recent(),
     };
@@ -362,7 +373,7 @@ export class Access {
         return item ? [item] : [];
       }) : [],
       canPlan: !!d.chief && d.chief === this.chief()?.key,
-      permissions: d.permissions, orders, targets: targets.map(t => ({ id: t.id, label: redact(t.label), ready: t.ready,
+      permissions: d.permissions, orders, targets: targets.map(t => ({ id: t.id, label: redact(this.targetLabel(t, d)), ready: t.ready,
         canWrite: this.canWrite(d, t), runtimes: d.permissions.includes("request") ? t.runtimes.map(r => ({ id: r.id, name: redact(r.name) })) : [] })),
     };
   }
@@ -526,7 +537,7 @@ export class Access {
         const rt = listRuntimes(this.deps.store, this.deps.clock.now()).find(r => r.id === action.runtime);
         if (!rt) deny("执行器已变化，请重新核对");
         const model = runtimeDefaultModel(rt, this.deps.store.settings().codex.defaultModel);
-        const summary = ["私网设备 " + d.label + " · " + d.id.slice(0, 8), target.label, order.id, "版本 " + action.revision, order.title, order.description,
+        const summary = ["私网设备 " + d.label + " · " + d.id.slice(0, 8), this.targetLabel(target, d), order.id, "版本 " + action.revision, order.title, order.description,
           order.acceptanceCriteria, action.runtime, "模型 · " + (model ?? "驱动默认模型"), (action.preset === "workspace_write" ? "允许工作区写入" : "只读") + " · 执行器断网 · 预算 USD " + order.budget.costUsd,
           action.reserveUsd ? "预留 USD " + action.reserveUsd + "，实际费用可能更高" : "无预留"].join("\n");
         if (noSecrets.test(summary) || this.deps.redact(summary) !== summary) deny("无法完整显示派发依据，请在主控核对");
@@ -567,7 +578,7 @@ export class Access {
           try { return bot.valid() && this.prepare(d, action).stamp === stamp; } catch { return false; }
         };
         const source = bot.id.startsWith("telegram.") ? "Telegram" : "QQ";
-        const summary = source + " 本人私聊 · " + bot.id.split(".")[1] + "\n" + target.label + "\n" + bot.summary;
+        const summary = source + " 本人私聊 · " + bot.id.split(".")[1] + "\n" + this.targetLabel(target, d) + "\n" + bot.summary;
         if (this.deps.redact(summary) !== summary) continue;
         list.push({ id: bot.id, command: "", bot, device: d, body, action, target, summary, expires: bot.expires, valid });
       } catch { /* 任务不在本设备的当前授权内。 */ }

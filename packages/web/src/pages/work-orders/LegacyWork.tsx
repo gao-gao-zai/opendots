@@ -16,7 +16,7 @@ function Pending({ dotId }: { dotId: string }) {
   return <section role="alert">
     <p>请先在原会话收尾或暂停排程。原记录和权限不会转交给新任务。</p>
     <ul>{result.data.map(row => <li key={row.kind + row.id}>
-      <a className="link" href={row.kind === "order" ? links.workOrder(row.id) : row.kind === "agent" ? links.agent(row.id)
+      <a className="link" href={row.kind === "order" ? links.workOrder(row.id) : row.kind === "agent" || row.kind === "standalone" ? links.agent(row.id)
         : row.kind === "schedule" ? links.schedule(row.id) : row.kind === "request" ? links.inbox() : links.dot(dotId)}>
         {row.label} · {row.id}
       </a>

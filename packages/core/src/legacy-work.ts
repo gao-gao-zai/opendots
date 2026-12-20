@@ -13,7 +13,7 @@ export function legacyWork(store: StateView, dotId: string) {
   for (const w of store.find("workOrders", { dotId, status: WORK_ORDER_OPEN }))
     if (!w.managed) pending.push({ kind: "order", id: w.id, label: "未结束的普通任务单" });
   for (const agent of store.find("agents", { dotId, status: [...AGENT_HOLDS_SLOT, "limited", "queued"] }))
-    if (!managed(agent.workOrderId)) pending.push({ kind: "agent", id: agent.id, label: "普通会话的在途 Agent" });
+    if (!managed(agent.workOrderId)) pending.push({ kind: agent.workOrderId ? "agent" : "standalone", id: agent.id, label: "普通会话的在途 Agent" });
   for (const task of store.find("infoTasks", { dotId, status: INFO_TASK_ACTIVE }))
     if (!managed(task.workOrderId)) pending.push({ kind: "info", id: task.id, label: "尚未完成的资料搜集" });
   for (const merge of store.find("merges", { dotId, status: ["queued", "preparing", "checking", "applying", "blocked"] }))
