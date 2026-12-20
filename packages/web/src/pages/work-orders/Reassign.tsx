@@ -8,6 +8,7 @@ import { ConfirmDialog } from "../../components/Dialog.tsx";
 import { FormRows, TextRow } from "../../components/fields.tsx";
 import { links, navigate } from "../../lib/router.ts";
 import { ItemFields } from "./GoalButton.tsx";
+import { LegacyWork } from "./LegacyWork.tsx";
 import { PlanSummary } from "./ManagedPlan.tsx";
 import { blankItem, executionTarget, replacementPreview, scopeLabel, type Directory } from "./goalDraft.ts";
 
@@ -54,6 +55,7 @@ export function Reassign({ d, currentId, workOrderId, revision, requested, onSav
         onConfirm={() => { if (item && signature === confirm) submit.mutate(item); }}>
         {item && <div className="goal-summary">
           <strong>{item.title} · {dot?.name} · {item.dotId}</strong>
+          <LegacyWork items={[item]} />
           <p>{scopeLabel(d, item.scope)}</p>
           <p className="msg-text">{item.description}</p>
           <ul>{item.criteria.map((x) => <li key={x}>{x}</li>)}</ul>

@@ -220,6 +220,34 @@ it("never opens a new paid turn after the account resets", () => {
   expect(s.try("user", review(id))).toMatchObject({ ok: false });
 });
 
+it("T23 refuses a handover to a specialist with a live ordinary Agent, preserving the paused order", () => {
+  const { s, projectId, rootWs, item, open } = fixture();
+  const id = open(item)[0]!;
+  s.run("user", control(id, 1, "pause"));
+  const { dotId } = s.run("user", { type: "dot.create", payload: {
+    name: "有旧会话", model: MODEL, projectIds: [projectId],
+  } }).result as { dotId: string };
+  const old = spawn(s, dotId, rootWs, { preset: "read_only" });
+  boot(s, old.agentId);
+  const change = CommandBody.parse({ type: "work_order.reassign",
+    payload: { revision: 2, workOrderId: id, item: { ...item, dotId } } });
+  expect(s.try("user", change)).toMatchObject({ ok: false, code: "conflict", message: expect.stringContaining("普通会话") });
+  expect(s.get("workOrders", id).managed).toMatchObject({ revision: 2, paused: true });
+  expect(s.get("workOrders", id).managed?.supersededBy).toBeUndefined();
+  expect(s.get("agents", old.agentId).status).toBe("running");
+  expect(s.state.find("workOrders", { dotId })).toHaveLength(0);
+});
+
+it("T39 rejects queued registrations for a newly paused Dot even without a conversation origin", () => {
+  const { s, dotId, create, item } = fixture();
+  const body = create(item);
+  s.state.applyEvent({ type: "dot.updated", payload: { ...s.get("dots", dotId), status: "paused" } });
+  for (const key of ["cmd:console:old", "cmd:bot:old", "local"]) {
+    expect(s.try("user", body, key)).toMatchObject({ ok: false, code: "conflict" });
+  }
+  expect(s.state.find("workOrders", {})).toHaveLength(0);
+});
+
 it("replaces only paused work with a fresh order and moves dependency edges without handing off private records", () => {
   const { s, item, open } = fixture();
   const [id, downstream] = open({ ...item, description: "旧单私密材料", budgetUsd: 2 }, { ...item, dependsOn: [0] }) as [string,string];

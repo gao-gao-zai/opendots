@@ -8,7 +8,7 @@ import { legacyWork } from "../legacy-work.ts";
 import { acceptance, rememberVersion, revokeInput, shareInput } from "./managed-delivery.ts";
 import { dependenciesReady, executionHead, executionProofCurrent, managedBinding, remoteTarget } from "../managed-context.ts";
 import {
-  AGENT_HOLDS_SLOT, Command, PRESET_RANK, WORK_ORDER_TERMINAL, previewGoalRouting, runtimeDefaultModel, satisfied,
+  AGENT_HOLDS_SLOT, Command, PRESET_RANK, WORK_ORDER_TERMINAL, goalCandidateProblem, previewGoalRouting, runtimeDefaultModel, satisfied,
   type CommandOf, type CriterionRule, type ManagedStep, type PlanStep,
   type Agent, type GoalScope, type ManagedOrder, type Request, type WorkOrder,
 } from "@opendots/contracts";
@@ -206,6 +206,13 @@ export function executionPlan(steps: ManagedStep[] | undefined, scope: GoalScope
   return plan;
 }
 
+function requireHandover(d: Draft, dotId: string, coordinated: boolean) {
+  // An independent registration doesn't take over a conversation or its material.
+  // Reassignments always hand off existing work, even for a previously detached goal.
+  if (legacyWork(d, dotId).some(row => coordinated || (row.kind !== "order" && row.kind !== "standalone")))
+    reject("conflict", "负责人仍有普通会话工作待收尾，请在主控核对后再交办受管任务");
+}
+
 export function putGoalItem(d: Draft, item: CommandOf<"goal.create">["payload"]["items"][number], id: string,
   group: Pick<ManagedOrder, "goalId" | "goalTitle" | "members" | "coordination" | "goalBudgetUsd" | "strictBudget">,
   dependsOn: string[]) {
@@ -213,12 +220,9 @@ export function putGoalItem(d: Draft, item: CommandOf<"goal.create">["payload"][
   requireRole(d, dot, "specialist");
   const problem = accessProblem(d, dot.id, item.scope);
   if (problem) reject("forbidden", problem);
-  // A detached registration does not switch the Dot's conversation. An open
-  // record or an unrelated standalone Agent can coexist with it. Check the
-  // full handover when registering a coordinated task from a conversation.
-  // An existing isolated session must remain usable to diagnose contention.
-  if (legacyWork(d, dot.id).some(row => group.coordination || (row.kind !== "order" && row.kind !== "standalone")))
-    reject("conflict", "负责人仍有普通会话工作待收尾，请在主控核对后再创建受管任务");
+  if (!["idle", "running"].includes(dot.status) || dot.rotating || dot.compacting)
+    reject("conflict", "负责人已暂停或会话尚未就绪，请重新核对");
+  requireHandover(d, dot.id, !!group.coordination);
   const managed: ManagedOrder = {
     ...group, ...pinRemote(d, item.scope, item.expectedRemoteTarget), allowMerge: item.allowMerge,
     revision: 1, paused: false, history: [], scope: item.scope, dependsOn,
@@ -435,8 +439,10 @@ export const goalHandlers: H = {
     if (wo.dotId === item.dotId) reject("bad_request", "同一负责人请使用修订");
     const dot = must(d, "dots", item.dotId, "Dot");
     requireRole(d, dot, "specialist");
-    const problem = accessProblem(d, dot.id, item.scope);
-    if (problem || dot.status === "paused") reject("forbidden", problem ?? "新负责人已暂停");
+    const problem = accessProblem(d, dot.id, item.scope) ??
+      goalCandidateProblem(dot, item.scope, d.find("agentRuntimes", {}), "manual");
+    if (problem) reject("forbidden", problem);
+    requireHandover(d, dot.id, true);
     const id = d.newId("workOrder");
     const replace = (prior: string) => prior === wo.id ? id : prior;
     const members = m.members.map(replace);
