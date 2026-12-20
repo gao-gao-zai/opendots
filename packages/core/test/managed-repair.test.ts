@@ -47,7 +47,7 @@ function fixture(named = true) {
       tree: variant === "dirty" ? null : "tree", headCommit: variant === "moved" ? "new" : commit });
     return turnId;
   };
-  return { s, start, address, dispatch, managed, finish, repair };
+  return { s, start, address, dispatch, managed, finish, repair, projectId };
 }
 
 it.each(["pending", "no_active_turn"])("a managed denial cannot turn undelivered steering into a paid round (%s)", mode => {
@@ -188,6 +188,42 @@ it.each(["disabled", "unknown", "expired", "dirty", "moved", "other", "timeout",
   finish(variant === "success" ? "passed" : variant === "timeout" ? "timed_out" : "failed", variant);
   expect(s.pending("agent.send")).toHaveLength(0);
   expect(managed().repairUsed).toBeUndefined();
+});
+it.each([false, true])("T12 splitting a delivery into steps cannot grant another repair (used before handover: %s)", used => {
+  const { s, address, projectId, start, finish, managed, dispatch } = fixture();
+  const requirements = { description: "修正兼容问题", criteria: ["检查通过"], criterionRules: [{ checkName: "audit" }] };
+  if (used) {
+    start();
+    finish("failed");
+    s.succeed(s.one("agent.send"));
+    s.ingest(managed().agentId!, { type: "turn.updated", turnId: managed().repair!.retryTurn!, nativeTurnId: "t1", status: "running" });
+    finish("failed");
+  }
+  s.run("user", { type: "work_order.control", payload: { ...address, action: "pause" } });
+  const dotId = createDot(s, { name: "接替", projectIds: [projectId] });
+  const { workOrderId } = s.run("user", { type: "work_order.reassign", payload: { ...address, revision: 2,
+    item: { ...requirements, dotId, title: "接替", scope: managed().scope, budgetUsd: 1 },
+  } }).result as { workOrderId: string };
+  const next = s.get("workOrders", workOrderId).managed!;
+  expect(next).toMatchObject({ replaces: address.workOrderId, revision: 1 });
+  expect(next.repairUsed).toBe(used ? true : undefined);
+  expect(next.repair).toBeUndefined();
+  const denied = { ok: false, code: "forbidden", message: expect.stringContaining("一次返工") };
+  if (used) expect(s.try("user", dispatch({ workOrderId }))).toMatchObject(denied);
+  s.run("user", { type: "work_order.control", payload: { workOrderId, revision: 1, action: "revise", ...requirements,
+    steps: [{ title: "修正实现", kind: "execute", dependsOn: [] }, { title: "补测试", kind: "execute", dependsOn: [0] }],
+  } });
+  expect(s.get("workOrders", workOrderId).managed?.repairUsed).toBe(used ? true : undefined);
+  expect(s.try("user", dispatch({ workOrderId, revision: 2, stepId: "s1" }))).toMatchObject(denied);
+  expect(s.state.find("agents", { workOrderId })).toHaveLength(0);
+  expect(s.pending("agent.send")).toHaveLength(0);
+  s.run("user", { type: "work_order.control", payload: { workOrderId, revision: 2, action: "revise", ...requirements } });
+  const single = dispatch({ workOrderId, revision: 3 });
+  if (used) expect(s.try("user", single)).toMatchObject(denied);
+  else {
+    s.run("user", single);
+    expect(s.get("workOrders", workOrderId).managed?.repair?.state).toBe("armed");
+  }
 });
 it("rejects stale check identity, changed budget or read-only dispatch", () => {
   const { s, dispatch, repair } = fixture();
