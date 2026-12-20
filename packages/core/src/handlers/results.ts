@@ -7,6 +7,8 @@ import {
   EffectResults,
   posixAbsPathProblem,
   redactUrlUserinfo,
+  type Agent,
+  type AgentTurn,
   type EffectBody,
   type EffectOf,
   type EffectResultOf,
@@ -297,6 +299,23 @@ function maybeConflictCheck(d: Draft, projectId: string): void {
   d.effect({ type: "conflict_check.execute", payload: { projectId } });
 }
 
+function currentCheckpoint(d: Draft, x: Ctx<"checkpoint.commit">, agent: Agent, turn: AgentTurn): boolean {
+  const p = x.body.payload;
+  if (agent.currentTurnId !== turn.id || turn.agentId !== agent.id || agent.workspaceId !== p.workspaceId ||
+      turn.ordinal !== p.turnOrdinal || !agent.workOrderId || !d.get("workOrders", agent.workOrderId)?.managed) return false;
+  const finishing = p.marker === "turn" && agent.status === "finishing" && agent.finishing?.turnId === turn.id &&
+    agent.finishing.checkpointEffectId === x.effectId;
+  const stopping = p.marker === "stop" && agent.status === "stopping" && agent.stopping?.checkpointEffectId === x.effectId;
+  const recovering = p.marker === "stop" && turn.recoveryCheckpointEffectId === x.effectId &&
+    (turn.status === "interrupted" || turn.status === "failed") && ["interrupted", "failed", "archived", "stopped"].includes(agent.status);
+  if (!finishing && !stopping && !recovering) return false;
+  // A loaded session may stay idle after a terminal turn. Lost sessions must
+  // have drained their process trees before the checkpoint can attest to HEAD.
+  if (!finishing && agent.sessionLoaded) return false;
+  return !d.find("processes", { agentId: agent.id }).some(proc =>
+    proc.abandoned || (proc.status === "running" && (!agent.sessionLoaded || proc.ownerKind !== "agent" || proc.generation !== agent.generation)));
+}
+
 function checkpointResult(d: Draft, x: Ctx<"checkpoint.commit">): void {
   const p = x.body.payload;
   const turn = d.get("agentTurns", p.turnId);
@@ -309,10 +328,11 @@ function checkpointResult(d: Draft, x: Ctx<"checkpoint.commit">): void {
     // A later checkpoint supersedes any prior proof, including on failure.
     const next = { ...turn };
     delete next.checkpointUnchangedHead;
+    if (turn.recoveryCheckpointEffectId === x.effectId) delete next.recoveryCheckpointEffectId;
     if (r) {
       // A clean index alone cannot rule out a commit made directly by the writer.
-      if (p.marker === "stop" && agent?.status === "stopping" && agent.stopping?.checkpointEffectId === x.effectId &&
-          r.skipped === "no_changes" && !commit && r.head && !r.excludedLarge.length && !r.excludedArtifacts.length &&
+      if (agent && r.skipped === "no_changes" && !commit && r.head && !r.excludedLarge.length && !r.excludedArtifacts.length &&
+          currentCheckpoint(d, x, agent, turn) &&
           (r.head === agent.startCommit || d.find("agentTurns", { agentId: agent.id }).some(t => t.ordinal < turn.ordinal && t.checkpointCommit === r.head))) {
         next.checkpointUnchangedHead = r.head;
       }

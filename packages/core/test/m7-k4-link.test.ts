@@ -293,7 +293,7 @@ describe("放弃进程（machine.abandon_processes，m7-spec 4.5）", () => {
     expect(s.try("dot", { type: "machine.abandon_processes", payload: { machineId: m, processIds: [a.processId] } })).toMatchObject({ ok: false, code: "forbidden" });
     const r = s.run("user", { type: "machine.abandon_processes", payload: { machineId: m, processIds: [a.processId, "prc_other"] } });
     expect(r.result).toMatchObject({ abandoned: [a.processId], ignored: ["prc_other"] });
-    expect(s.get("processes", a.processId)).toMatchObject({ status: "exited", terminateReason: "machine_lost" });
+    expect(s.get("processes", a.processId)).toMatchObject({ status: "exited", terminateReason: "machine_lost", abandoned: true });
     expect(s.get("processes", b.processId).status).toBe("running");
     expect(deliveries(s, dotId, "platform_notice").some((x) => x.text.includes("用户放弃了服务器 gpu1 上 Agent"))).toBe(true);
     // 再放弃一次：已经不在范围里。

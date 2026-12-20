@@ -41,7 +41,7 @@ function Bill({ wo, m, row }: Omit<Props, "d"> & { row: Pending }) {
           const { workOrderId: _id, ...body } = bill;
           action.mutate(body);
         }}>
-        <p>{row.turnId} · 该轮总计 {bill?.costUsd} 美元。将重新核算预算，可能暂停其他执行。后续更新的计量回执会替换此金额。</p>
+        <p>{row.turnId} · 该轮总计 {bill?.costUsd} 美元。将重新核算预算，可能暂停其他执行。只有完整的实测账单能直接替换此金额。迟到的估算会保留已知金额下限，并要求再次核对。</p>
         <p className="msg-text">{evidence}</p>
       </ConfirmDialog>
     </div>

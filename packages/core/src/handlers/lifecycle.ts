@@ -152,6 +152,19 @@ export function isPlatformWorktree(d: Draft, workspaceId: string | null): boolea
   return d.get("workspaces", workspaceId)?.kind === "worktree";
 }
 
+/** 停机恢复和意外退出没有收尾状态，检查点和对应轮次直接绑定。 */
+export function queueRecoveryCheckpoint(d: Draft, a: Agent): void {
+  if (a.executionKind === "host" || !a.workspaceId || !a.currentTurnId || !isPlatformWorktree(d, a.workspaceId)) return;
+  const turn = d.get("agentTurns", a.currentTurnId);
+  if (!turn) return;
+  const recoveryCheckpointEffectId = d.effect({
+    type: "checkpoint.commit",
+    payload: { agentId: a.id, workspaceId: a.workspaceId, turnId: turn.id, turnOrdinal: turn.ordinal, marker: "stop" },
+  });
+  if (a.workOrderId && d.get("workOrders", a.workOrderId)?.managed)
+    d.put("agentTurns", { ...turn, recoveryCheckpointEffectId });
+}
+
 // ---------- 轮次 ----------
 
 function reportedAtStart(d: Draft, a: Agent): AgentTurn["reportedCost"] {
@@ -791,12 +804,7 @@ export function onUnexpectedExit(d: Draft, agentId: string, wording: ExitWording
       // 或者断线时挂起的动作重新连上后照原代次重跑，给一个已经 failed 的 Agent 起新进程、重发简报（N1 复核 LIFE-1）。
       const bump = a.status === "starting";
       if (bump) cancelSessionOpens(d, a.id);
-      if (turn && a.executionKind !== "host" && a.workspaceId && isPlatformWorktree(d, a.workspaceId)) {
-        d.effect({
-          type: "checkpoint.commit",
-          payload: { agentId: a.id, workspaceId: a.workspaceId, turnId: turn.id, turnOrdinal: turn.ordinal, marker: "stop" },
-        });
-      }
+      queueRecoveryCheckpoint(d, a);
       const next = setAgent(d, a.id, {
         status: "failed",
         failReason: wording.failReason,

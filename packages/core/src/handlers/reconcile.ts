@@ -8,7 +8,7 @@ import { reconcileCompactions } from "./compaction.ts";
 import { clip, deliver, notify, oneLine, setAgent } from "./helpers.ts";
 import { reconcileReportedSpend } from "./spend.ts";
 import { reconcileInfoTasks } from "./info.ts";
-import { advanceFinishing, continueStop, formatReport, isPlatformWorktree, markUnconfirmedHostCommands } from "./lifecycle.ts";
+import { advanceFinishing, continueStop, formatReport, markUnconfirmedHostCommands, queueRecoveryCheckpoint } from "./lifecycle.ts";
 import { settleReportStreak } from "../patrol.ts";
 import { settleApprovalReview } from "../approval-review-response.ts";
 
@@ -272,9 +272,7 @@ function interruptAgent(d: Draft, agentId: string, n: DotNote): void {
   const turn = a.currentTurnId ? d.get("agentTurns", a.currentTurnId) : null;
   if (turn && turn.status === "running") d.put("agentTurns", { ...turn, status: "interrupted", completedAt: d.now, endKind: "interrupt" });
   if (turn) workflowTurnFinished(d, a, turn, false);
-  if (turn && a.executionKind !== "host" && a.workspaceId && isPlatformWorktree(d, a.workspaceId)) {
-    d.effect({ type: "checkpoint.commit", payload: { agentId: a.id, workspaceId: a.workspaceId, turnId: turn.id, turnOrdinal: turn.ordinal, marker: "stop" } });
-  }
+  queueRecoveryCheckpoint(d, a);
   setAgent(d, a.id, { status: "interrupted", interruptRequested: false, finishing: null });
   const report = turn?.report ? `\n  这一轮交过汇报：\n${formatReport(turn.report, turn.reportFile)}` : "";
   n.interrupted.push(`- 「${oneLine(a.title, 120)}」（${a.id}）${a.executionKind === "host" ? "：系统操作结果可能未确认，续跑前请核实，不自动重放命令。" : ""}${report}`);

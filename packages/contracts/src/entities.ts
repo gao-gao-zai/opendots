@@ -752,7 +752,9 @@ export const AgentTurn = z.object({
   answerRequestIds: z.array(z.string()).default([]),
   checkpointCommit: z.string().nullable(),
   checkpointError: z.string().nullable(),
-  /** 停止检查点确认没有改动、没有排除文件且与已知基线一致时的 HEAD。老记录缺失时保持未核实。 */
+  /** 重启或进程退出后不会进入 finishing/stopping，单独记录待核对的检查点。 */
+  recoveryCheckpointEffectId: z.string().optional(),
+  /** 收尾或停止检查点确认没有改动、没有排除文件且与已知基线一致时的 HEAD。老记录缺失时保持未核实。 */
   checkpointUnchangedHead: z.string().min(1).optional(),
   report: Report.nullable(),
   /** 汇报全文超过约 8000 字时存成的文件（4.7）。 */
@@ -1270,6 +1272,8 @@ export const ManagedProcess = z.object({
   container: z.string(),
   status: E.ProcessStatus,
   terminateReason: E.TerminateReason.nullable(),
+  /** 手动放弃远端进程只释放租约，不能证明进程树已退出。 */
+  abandoned: z.literal(true).optional(),
   exitCode: z.number().int().nullable(),
   updatedAt: Iso,
   // ---- 里程碑 7（m7-spec 12.3） ----

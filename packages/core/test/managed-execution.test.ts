@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { expect, it } from "vitest";
-import { goalCost, legacyView, managedSources, mergeProblem, MemoryState, localDayRange, dotCostOnDay } from "../src/index.ts";
+import { goalCost, hostEffectWriteBlockers, legacyView, managedSources, mergeProblem, MemoryState, localDayRange, dotCostOnDay } from "../src/index.ts";
 import { boot, endTurn, report, setup, worktree } from "./regress/helpers.ts";
 
 function fixture(strictBudget = false) {
@@ -62,7 +62,7 @@ it("holds a shared reservation through missing receipts and replaces a manual bi
   expect(ledger().reservedUsd).toBe(0.6);
 });
 
-function stopWriter(action: "pause" | "cancel") {
+function runningWriter() {
   const { s, projectId, dotId } = setup();
   const workspaceId = worktree(s, dotId, projectId, "opendots/managed");
   const { goalId, workOrderIds: [workOrderId] } = s.run("user", { type: "goal.create", payload: {
@@ -74,16 +74,68 @@ function stopWriter(action: "pause" | "cancel") {
   const agentId = s.get("workOrders", workOrderId).managed!.agentId!;
   const approval = s.get("agents", agentId).spawnApprovalRequestId;
   if (approval) s.run("user", { type: "request.respond", payload: { requestId: approval, by: "user", optionId: "approve" } });
-  const { currentTurnId, startCommit } = boot(s, agentId);
+  const { currentTurnId, startCommit, generation } = boot(s, agentId);
+  const clean = { commit: null, skipped: "no_changes" as const, head: startCommit, excludedLarge: [], excludedArtifacts: [] };
+  const merge = (sourceBranch: string) => s.try("dot", { type: "branch.merge", payload: { dotId, projectId, sourceBranch } });
+  const register = () => {
+    const processId = "prc_writer";
+    s.run("process", { type: "process.started", payload: { processId, agentId, ownerKind: "agent", ownerId: agentId,
+      generation, pid: 1, startedAtOs: "x", commandLine: "codex", container: "c" } });
+    return processId;
+  };
+  return { s, agentId, turnId: currentTurnId!, projectId, workspaceId, goalId, address, clean, merge, register };
+}
+
+function stopWriter(action: "pause" | "cancel") {
+  const writer = runningWriter();
+  const { s, turnId, projectId, goalId, address } = writer;
   s.run("user", { type: "goal.control", payload: { goalId, revisions: [address], action } });
   s.succeed(s.one("process.terminate"), { terminated: [] });
   const checkpoint = s.one("checkpoint.commit");
-  expect(checkpoint.body.payload).toMatchObject({ marker: "stop", turnId: currentTurnId });
+  expect(checkpoint.body.payload).toMatchObject({ marker: "stop", turnId });
   expect(managedSources(s.state, projectId).unresolved).toBe(true);
-  const clean = { commit: null, skipped: "no_changes" as const, head: startCommit, excludedLarge: [], excludedArtifacts: [] };
-  const merge = (sourceBranch: string) => s.try("dot", { type: "branch.merge", payload: { dotId, projectId, sourceBranch } });
-  return { s, agentId, turnId: currentTurnId!, projectId, workspaceId, checkpoint, clean, merge };
+  return { ...writer, checkpoint };
 }
+
+it.each(["interrupt", "restart", "exit"] as const)("accepts the current clean checkpoint after %s", reason => {
+  const { s, agentId, turnId, projectId, clean, register, merge } = runningWriter();
+  const processId = register();
+  if (reason === "interrupt") {
+    s.run("user", { type: "agent.interrupt", payload: { agentId } });
+    s.succeed(s.one("agent.interrupt"));
+    endTurn(s, agentId, "interrupted");
+    expect(s.get("agents", agentId)).toMatchObject({ status: "finishing", sessionLoaded: true });
+  } else if (reason === "restart") {
+    s.run("startup", { type: "runtime.reconcile", payload: { startedAt: s.now, cleanedProcessIds: [processId] } });
+  } else {
+    s.run("process", { type: "process.exited", payload: { processId, exitCode: 1 } });
+  }
+  const checkpoint = s.one("checkpoint.commit");
+  expect(checkpoint.body.payload).toMatchObject({ marker: reason === "interrupt" ? "turn" : "stop", turnId });
+  expect(managedSources(s.state, projectId).unresolved).toBe(true);
+  expect(hostEffectWriteBlockers(s.state, checkpoint)).toEqual([]);
+  s.succeed(checkpoint, clean);
+  expect(s.get("agentTurns", turnId)).toMatchObject({ status: reason === "exit" ? "failed" : "interrupted", checkpointUnchangedHead: clean.head });
+  expect(s.get("agentTurns", turnId).recoveryCheckpointEffectId).toBeUndefined();
+  expect(managedSources(s.state, projectId).unresolved).toBe(false);
+  expect(merge("opendots/unrelated")).toMatchObject({ ok: true });
+});
+
+it.each(["live", "abandoned", "stale"] as const)("refuses an unverified recovery checkpoint (%s)", reason => {
+  const { s, turnId, projectId, clean, register } = runningWriter();
+  const processId = register();
+  s.run("startup", { type: "runtime.reconcile", payload: { startedAt: s.now } });
+  const checkpoint = s.one("checkpoint.commit");
+  expect(hostEffectWriteBlockers(s.state, checkpoint)).toContain(`process:${processId}`);
+  if (reason !== "live") {
+    s.run("process", { type: "process.exited", payload: { processId, exitCode: null, terminateReason: "restart_cleanup" } });
+    if (reason === "abandoned") s.state.applyEvent({ type: "process.updated", payload: { ...s.get("processes", processId), abandoned: true } });
+    if (reason === "stale") s.state.applyEvent({ type: "agent_turn.updated", payload: { ...s.get("agentTurns", turnId), recoveryCheckpointEffectId: "other" } });
+  }
+  s.succeed(checkpoint, clean);
+  expect(s.get("agentTurns", turnId).checkpointUnchangedHead).toBeUndefined();
+  expect(managedSources(s.state, projectId).unresolved).toBe(true);
+});
 
 it.each(["pause", "cancel"] as const)("releases unrelated merges after a verified clean %s, including after removal and replay", action => {
   const { s, agentId, turnId, projectId, workspaceId, checkpoint, clean, merge } = stopWriter(action);

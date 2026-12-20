@@ -45,7 +45,9 @@ export function DeliveryInputs({ wo, m, d, siblings, ready, pending, send }: Pro
   const disabled = !proposal.success || (!revoke && !editable);
   const confirm = revoke ? "撤销分享并暂停" : dialog === "accept" ? "确认接单" : "确认分享摘要";
   return <>
-    {m.changedHead && <p role="alert">工作区提交已变为 {m.changedHead}，原验收仅对应当时的检查点，不能继续分享。请为当前提交重新建单核对。</p>}
+    {m.changedHead && <p role="alert">工作区提交已变为 {m.changedHead}。
+      {wo.status === "working" ? "旧检查点不能用于通过验收。请暂停并修订任务，重新核对当前提交。" :
+        "原验收仅对应当时的检查点，不能继续分享。请为当前提交重新建单核对。"}</p>}
     {m.accepted && <p>第 {m.accepted.revision} 版接单 · {m.accepted.via === "confirm" ? "单独确认" : m.accepted.via === "review" ? "人工核对时确认" : "派发时确认"} · <DayTime iso={m.accepted.at} /></p>}
     {m.accepted?.dependencies.map(dep => <p key={dep.workOrderId}>
       前置交付 · <a className="link" href={links.workOrder(dep.workOrderId)}>{dep.workOrderId}</a> · 第 {dep.revision} 版 · {dep.criterionIds.join("、")}

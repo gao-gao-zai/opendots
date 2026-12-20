@@ -430,7 +430,7 @@ export const machineHandlers: H = {
     const agents = new Map<string, Agent>();
     for (const id of picked) {
       const proc = running.get(id)!;
-      markProcessExited(d, proc, null, "machine_lost");
+      markProcessExited(d, { ...proc, abandoned: true }, null, "machine_lost");
       const a = proc.agentId ? d.get("agents", proc.agentId) : null;
       if (a) agents.set(a.id, a);
     }

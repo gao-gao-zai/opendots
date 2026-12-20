@@ -171,6 +171,10 @@ describe("职责建档与范围推荐", () => {
     expect(failure).toContain("退出码 17");
     expect(failure).toContain("tree-now");
     expect(failure).toContain("commit-now");
+    const stale = render(turn.id, { ...m, changedHead: "commit-later" });
+    expect(stale).toContain("请暂停并修订任务");
+    expect(stale).toContain("工作区提交已变化，请修订任务后重新核对。");
+    expect(stale).not.toContain("重新建单核对");
     expect(render("another-turn", m)).not.toContain("断言失败");
     const accepted = render("another-turn", { ...m, criteria: [{ id: "c", title: "回归", status: "passed", source: "owner",
       evidence: "人工已确认", turnId: "accepted-turn", checkpointCommit: "accepted-commit", checkRunId: "accepted-run", checkTree: "accepted-tree" }] });
