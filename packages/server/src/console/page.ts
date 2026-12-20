@@ -10,7 +10,11 @@ export const HTML = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-
 <p id="comparison"></p><button id="claim" hidden>主控已确认，领取访问权</button></section>
 <p role="alert" id="notice"></p><button id="check" hidden>核对原命令回执</button>
 <fieldset id="console" hidden><div id="verification"></div><section id="new" hidden><details><summary>规划与登记</summary>
-<label>负责人、项目和执行机<select id="target"></select></label>
+<label>当前负责人、项目和执行机<select id="target" autocomplete="off"></select></label>
+<p id="selection" role="status"></p><p id="preferred"></p>
+<button id="saveTarget">设为新任务默认目标</button><button id="useTarget">使用默认目标</button>
+<button id="forgetTarget">清除首选</button>
+<p><small>只影响本页的新任务和规划。默认目标仅在本次设备配对期间有效，重新打开页面时载入。旧任务仍由原负责人处理。</small></p>
 <div id="planner" hidden><label>交给总 Dot 的需求<textarea id="prompt" rows="3" maxlength="4000"></textarea></label>
 <button id="plan">请求规划提案</button><div id="proposal"></div></div>
 <div id="registration"><label>任务名称<input id="name" maxlength="140"></label>
@@ -53,7 +57,7 @@ const text=(id,t)=>{el(id).textContent=t};
 const ui=(tag,t,parent)=>{const n=document.createElement(tag);n.textContent=t;parent.append(n);return n};
 const setNotice=t=>text("notice",t);
 let online=false,busy=false,seq=0,last=null,instance=null,deviceId=null,topic=null,threadSeq=0,expiry;
-let targetView="",threadView="",reading=0;
+let targetView="",threadView="",reading=0,currentTarget="",preferred="";
 const pendingViews=new Map(),orderViews=new Map();
 function lock(){el("console").disabled=busy||!online}
 function offline(){
@@ -79,6 +83,7 @@ function clearDraft(){
 }
 function pairing(){
   comparison="";verificationView="";el("verification").replaceChildren();
+  currentTarget="";preferred="";text("selection","");text("preferred","");
   targetView="";pendingViews.clear();el("inbox").replaceChildren();
   orderViews.clear();resetFilters();
   ++seq;clearTimeout(expiry);deviceId=null;closeThread();clearDraft();el("target").replaceChildren();
@@ -202,7 +207,7 @@ function card(w,d){
   const p=document.createElement("section");
   ui("small","短号 "+w.code+" · 版本 "+w.revision+" · "+(w.paused&&!w.closed?"暂停":w.status)+" · "+(target.ready?"目标就绪":"目标离线，状态待核对"),p);
   const heading=ui("h2",w.title,p);heading.tabIndex=-1;p.dataset.order=w.id;
-  ui("p",target.label,p);
+  ui("p",target.label+" · 负责人"+dotState(target.dotStatus),p);
   ui("small","发起端 "+w.source+" · 已计量 USD "+w.spent.toFixed(4)+" · 预算 USD "+(w.budget??"未设")+" · "+w.id,p);
   if(w.agent&&target.ready&&!w.needsCheck)ui("p","执行器 · "+(w.agentLabel||w.agent),p);
   if(w.needsCheck||!target.ready)ui("p","执行机或收尾状态待核实。请在主控核对进程和检查点，不能据此认定已停止。",p);
@@ -342,29 +347,72 @@ function syncInbox(d){
     pendingViews.delete(key);
   }
 }
+const dotState=state=>({idle:"空闲",running:"工作中",paused:"已暂停",error:"异常",context_full:"上下文已满"})[state]||"状态未知";
+function showSelection(){
+  const current=el("target").selectedOptions[0];
+  const saved=Array.from(el("target").options).find(o=>o.value===preferred&&!o.disabled);
+  text("selection",currentTarget?"当前 · "+current.textContent:"请为本次任务明确选择目标。");
+  text("preferred",preferred&&saved?"默认 · "+saved.textContent:"尚未设置默认目标。");
+  el("saveTarget").disabled=!currentTarget||currentTarget===preferred;
+  el("useTarget").disabled=!preferred||currentTarget===preferred;
+  el("forgetTarget").disabled=!preferred;
+}
+function selectTarget(next){
+  const target=el("target");
+  if(next===currentTarget)return;
+  const dirty=el("proposal").childElementCount||["name","description","criteria","budget","prompt"].some(id=>el(id).value);
+  if(dirty&&!confirm("切换目标会清空尚未提交的规划与登记草稿。继续？")){
+    target.value=currentTarget;return;
+  }
+  clearDraft();currentTarget=next;target.value=next;showSelection();
+}
+async function savePreference(value){
+  if(busy||!online)return;
+  if(value&&!confirm("只在本次设备配对内，将 "+el("target").selectedOptions[0].textContent+" 设为新任务默认目标？"))return;
+  ++seq;busy=true;lock();
+  try{await api("/preference",{target:value});setNotice(value?"已保存新任务默认目标。":"已清除首选，当前选择不变。")}
+  finally{busy=false;await sync();lock()}
+}
+el("target").onchange=()=>selectTarget(el("target").value);
+el("saveTarget").onclick=guard(()=>savePreference(currentTarget));
+el("forgetTarget").onclick=guard(()=>savePreference(null));
+el("useTarget").onclick=()=>{if(preferred)selectTarget(preferred)};
 async function sync(){
   const ticket=++seq;
   try{
     const d=await api("/snapshot");
     if(seq!==ticket)return;
     if(instance&&instance!==d.instance){closeThread();clearDraft();if(ids().length)setNotice("主控入口已重启。原操作请在主控核查，不能据此认定已停止。")}
-    if(instance!==d.instance||deviceId!==d.deviceId)resetFilters();
+    const first=instance!==d.instance||deviceId!==d.deviceId;
+    if(first){resetFilters();closeThread();clearDraft();currentTarget="";targetView=""}
     deviceId=d.deviceId;clearTimeout(expiry);expiry=setTimeout(pairing,Math.max(0,d.expires-d.at));
     el("check").hidden=!ids().length;
     instance=d.instance;last=new Date(d.at).toLocaleTimeString();
     el("join").hidden=true;el("console").hidden=false;
     text("title",d.label);text("connection",d.device+" · "+d.deviceId.slice(0,8)+" · 在线 · "+last+" 同步 · "+(d.permissions.length?"受限操作":"只读")+" · "+new Date(d.expires).toLocaleString()+" 到期");
-    const previous=el("target").value;
-    const options=JSON.stringify(d.targets.map(t=>[t.ready,t.id,t.label]));
-    if(options!==targetView){
-      el("target").replaceChildren();if(targetView)el("proposal").replaceChildren();
-      ui("option","请选择执行目标",el("target")).value="";
-      for(const t of d.targets)if(t.ready)ui("option",t.label,el("target")).value=t.id;
-      el("target").value=previous;
-      targetView=options;
+    const target=el("target");
+    const eligible=id=>d.targets.some(t=>t.id===id&&t.ready&&t.selectable);
+    preferred=eligible(d.preferred)?d.preferred:"";
+    if(first)currentTarget=preferred;
+    if(d.preferenceLost)setNotice("默认目标已失效，请重新选择。");
+    if(currentTarget&&!eligible(currentTarget)){
+      clearDraft();currentTarget="";setNotice("当前目标或负责人已不可用，已清空登记草稿，请重新选择。");
     }
+    const options=JSON.stringify(d.targets.map(t=>[t.ready,t.selectable,t.id,t.label]));
+    if(options!==targetView){
+      target.replaceChildren();if(targetView)el("proposal").replaceChildren();
+      ui("option","请选择执行目标",target).value="";
+      for(const t of d.targets){
+        const o=ui("option","",target);o.value=t.id;o.disabled=!t.ready||!t.selectable;
+      }
+      target.value=currentTarget;targetView=options;
+    }
+    d.targets.forEach((t,i)=>{
+      const o=target.options[i+1],label=t.label+" · 负责人"+dotState(t.dotStatus)+(t.ready?"":" · 目标离线");
+      if(o.textContent!==label)o.textContent=label;
+    });
+    showSelection();
     el("budget").max=String(d.maxUsd);
-    if(previous&&!el("target").value)clearDraft();
     el("registration").hidden=!d.permissions.includes("create");el("planner").hidden=!d.canPlan;
     if(!d.canPlan)el("proposal").replaceChildren();
     el("new").hidden=el("registration").hidden&&!d.canPlan;
@@ -385,7 +433,6 @@ function record(list){
 }
 function discard(id){record(ids().filter(v=>v!==id))}
 function showProposal(draft,proposal){
-  if(!el("target").value&&Array.from(el("target").options).some(t=>t.value===draft.target))el("target").value=draft.target;
   if(draft.target!==el("target").value||el("planner").hidden)return setNotice("提案对应的目标已变化，未填入草稿。");
   el("new").querySelector("details").open=true;
   const p=el("proposal");p.replaceChildren();
@@ -398,7 +445,7 @@ function showProposal(draft,proposal){
     const list=ui("ul","",p);for(const c of item.criteria)ui("li",c,list);
     if(!el("registration").hidden&&draft.items.length>1&&!draft.questions.length){
       const target=ui("select","",ui("label","负责人、范围和执行机",p));
-      for(const t of el("target").options)ui("option",t.textContent,target).value=t.value;
+      for(const t of el("target").options)if(!t.disabled)ui("option",t.textContent,target).value=t.value;
       const budget=ui("input","",ui("label","本项预算（美元）",p));
       budget.type="number";budget.step="0.01";budget.min="0.01";budget.max=el("budget").max;
       fields.push({target,budget});
@@ -436,7 +483,6 @@ async function send(action){
     else outcome({state:"unknown"},id)}
   finally{busy=false;await sync();lock()}
 }
-el("target").onchange=clearDraft;
 el("plan").onclick=guard(async()=>{
   const target=el("target").value,prompt=el("prompt").value.trim();
   if(!target||!prompt)return setNotice("请选择目标并填写需求。");

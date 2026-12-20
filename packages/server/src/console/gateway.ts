@@ -76,6 +76,12 @@ export function restrictedApp(origin: string, access: Access) {
     return c.json({ pending: false });
   });
   app.post("/snapshot", c => c.json(access.snapshot(auth(c))));
+  app.post("/preference", async c => {
+    const device = auth(c);
+    const { target } = await parse(c, z.strictObject({ target: z.string().regex(/^[a-f0-9]{64}$/).nullable() }));
+    access.prefer(device, target);
+    return c.json({ saved: true });
+  });
   app.post("/challenge", async c => {
     const device = auth(c);
     const { action } = await parse(c, z.strictObject({ action: z.string().min(1).max(128) }));

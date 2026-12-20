@@ -55,6 +55,7 @@ type Device = {
   controller: AbortController; chief?: string;
   key?: RegisteredKey & { trusted: boolean; expires: number };
   prompt?: ReturnType<typeof challenge>;
+  preferred?: string;
 };
 type Approval = {
   id: string; expires: number; summary: string; device: Device; command: string;
@@ -331,11 +332,28 @@ export class Access {
       t.scope.kind === "project" && !!t.scope.workspaceId &&
       ["workspace_write", "full_access"].includes(this.deps.store.get("dots", t.dotId)?.permissionCeiling ?? "");
   }
+  private selectable(d: Device, target: Target) {
+    const dot = this.deps.store.get("dots", target.dotId);
+    return target.ready && !!dot && (dot.status === "idle" || dot.status === "running") &&
+      (d.permissions.includes("create") || (!!d.chief && d.chief === this.chief()?.key));
+  }
+  // 限本次配对，只记目标指纹。建单、提案和受管问答仍各自核验完整请求。
+  prefer(d: Device, target: string | null) {
+    if (!this.live(d) || !(d.permissions.includes("create") || d.permissions.includes("plan"))) deny();
+    if (target === null) delete d.preferred;
+    else {
+      const next = this.targets(d).find(t => t.id === target);
+      if (!next || !this.selectable(d, next)) deny("目标已变更或负责人不可用，请重新选择");
+      d.preferred = next.id;
+    }
+  }
   snapshot(d: Device) {
     if (!this.live(d)) deny();
     this.clean();
     const { store, redact } = this.deps;
     const targets = this.targets(d);
+    const preferenceLost = !!d.preferred && !targets.some(t => t.id === d.preferred && this.selectable(d, t));
+    if (preferenceLost) delete d.preferred;
     const orders = store.find("workOrders", {}, { orderBy: "updatedAt", desc: true }).flatMap(w => {
       if (!w.managed) return [];
       const t = inScope(store, targets, w);
@@ -373,7 +391,9 @@ export class Access {
         return item ? [item] : [];
       }) : [],
       canPlan: !!d.chief && d.chief === this.chief()?.key,
+      preferred: d.preferred ?? null, preferenceLost,
       permissions: d.permissions, orders, targets: targets.map(t => ({ id: t.id, label: redact(this.targetLabel(t, d)), ready: t.ready,
+        dotStatus: store.get("dots", t.dotId)?.status, selectable: this.selectable(d, t),
         canWrite: this.canWrite(d, t), runtimes: d.permissions.includes("request") ? t.runtimes.map(r => ({ id: r.id, name: redact(r.name) })) : [] })),
     };
   }

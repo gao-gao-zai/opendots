@@ -153,6 +153,37 @@ function authenticator(device: string) {
   };
 }
 describe("独立的私网控制台", () => {
+  it("T39 新任务首选仅限本次设备授权，不能改派旧单、跨设备继承或回填失效目标", async () => {
+    const { access, pair, post, store, projector, action, close } = await setup();
+    try {
+      const a = await pair(["create"]);
+      const b = await pair(["create"]);
+      const reader = await pair();
+      const preference = (cookie: string, target: string | null) => post("/preference", { target }, cookie);
+      const read = async (cookie: string) => (await post("/snapshot", {}, cookie)).json();
+      const other = access.info(origin).targets.find(t => t.id !== action.target)!.id;
+      expect((await preference(reader.cookie, action.target)).status).toBe(403);
+      expect((await preference(a.cookie, other)).status).toBe(403);
+      expect((await post("/preference", { target: action.target, directory: "/tmp" }, a.cookie)).status).toBe(400);
+      expect((await preference(a.cookie, action.target)).status).toBe(200);
+      expect(await read(a.cookie)).toMatchObject({ preferred: action.target, targets: [{ dotStatus: "idle", selectable: true }] });
+      expect(await read(b.cookie)).toMatchObject({ preferred: null });
+      expect((await preference(a.cookie, null)).status).toBe(200);
+      expect(await read(a.cookie)).toMatchObject({ preferred: null });
+      await preference(a.cookie, action.target);
+      const dot = store.find("dots", { name: "项目助手" })[0]!;
+      projector.upsert("dots", { ...dot, status: "paused", pauseReason: "user" });
+      expect(await read(a.cookie)).toMatchObject({ preferred: null, preferenceLost: true, targets: [{ dotStatus: "paused", selectable: false }] });
+      expect((await preference(a.cookie, action.target)).status).toBe(403);
+      projector.upsert("dots", dot);
+      expect(await read(a.cookie)).toMatchObject({ preferred: null });
+      expect(store.find("workOrders", {})).toHaveLength(0);
+      await preference(a.cookie, action.target);
+      access.revoke(a.id);
+      expect((await preference(a.cookie, action.target)).status).toBe(401);
+      expect(await read((await pair(["create"])).cookie)).toMatchObject({ preferred: null });
+    } finally { close(); }
+  });
   it("可信通行密钥逐次验证授权项目写入，不能只凭配对、换动作或重放", async () => {
     const env = await setup();
     const { pair, access, store, projector, post, close } = env;

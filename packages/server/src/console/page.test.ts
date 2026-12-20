@@ -12,12 +12,16 @@ import { CSS, HTML, JS } from "./page.ts";
 const fixtures = `
 const sample={label:"主控",instance:"one",device:"离线页",deviceId:"dev",maxUsd:5,
   at:1000,expires:3601000,permissions:["ask","control","revise"],canPlan:false,
-  targets:[{id:"fixed",label:"目标"+"x".repeat(180),ready:true,runtimes:[]}],
+  targets:[{id:"fixed",label:"目标"+"x".repeat(180),ready:true,dotStatus:"idle",selectable:true,runtimes:[]}],
   orders:[{title:"测试",id:"wo",code:"ABCDEF01",revision:1,target:"fixed",budget:1,spent:0,ready:true,
     status:"working",canAsk:true,criteria:[{status:"passed",title:"检查",id:"item",evidence:"本版依据"}]}]};
-const sent=[];
+const sent=[],preferences=[];
 window.fetch=async(path,options)=>{
   if(path==="/snapshot")return Response.json(sample);
+  if(path==="/preference"){
+    const payload=JSON.parse(options.body);preferences.push(payload);sample.preferred=payload.target;
+    return Response.json({saved:true});
+  }
   if(path==="/thread")return Response.json({messages:[
     {user:true,question:"AAAAAAAA",text:"先问",at:1001},
     {user:true,question:"BBBBBBBB",text:"再问",at:1002,phase:"正在生成回复"},
@@ -83,6 +87,28 @@ const exercise = `
   await sync();
   assert(q.value==="中文选词"&&document.activeElement===q&&!sent.length,"IME or draft changed");
   assert(document.querySelector("#orders details").open,"same revision evidence collapsed");
+  sample.permissions.push("create");
+  sample.targets.push({id:"other",label:"另一助手 · 目录 /private/project",ready:true,selectable:true,dotStatus:"running",runtimes:[]});
+  await sync();el("new").querySelector("details").open=true;
+  const choose=id=>{el("target").value=id;el("target").onchange()};
+  choose("fixed");await el("saveTarget").onclick();
+  assert(el("preferred").innerText.includes("空闲")&&preferences.length===1,"default target not saved");
+  el("name").value="不应转交的草稿";
+  window.confirm=()=>false;choose("other");window.confirm=()=>true;
+  assert(el("target").value==="fixed"&&el("name").value,"rejected switch lost draft");
+  choose("other");await sync();
+  assert(!el("name").value&&el("selection").innerText.includes("工作中")&&el("preferred").innerText.includes("空闲"),"target or draft crossed");
+  assert(q.value==="中文选词"&&topic.target==="fixed"&&!sent.length,"existing conversation reassigned");
+  await el("useTarget").onclick();assert(el("target").value==="fixed","explicit return to default");
+  choose("other");await el("saveTarget").onclick();
+  assert(JSON.stringify(preferences)==='[{"target":"fixed"},{"target":"other"}]',"saved private label or directory");
+  await el("forgetTarget").onclick();
+  assert(!sample.preferred&&el("target").value==="other","forget changed current");
+  choose("fixed");await el("saveTarget").onclick();choose("other");
+  el("name").value="临时";sample.targets.pop();await sync();
+  assert(!el("target").value&&!el("name").value&&q.value==="中文选词","silent reassignment on revocation");
+  assert(!el("new").innerText.includes("/private/project"),"revoked directory retained");
+  await sync();assert(!el("target").value&&el("notice").innerText.includes("重新选择"),"silently restored revoked selection");
   find("暂停").focus();
   sample.orders[0].revision++;
   await sync();
