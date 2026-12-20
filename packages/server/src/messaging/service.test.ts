@@ -107,18 +107,28 @@ it.each(["telegram", "qq"])("private %s through real authenticated HTTP, vault, 
     let seq = 0;
     const event = (text: string, account = "owner"): BotEvent =>
       ({ kind: "message", eventId: "in" + ++seq, at: Date.now(), text, account, thread: "" });
+    // A ten-second progress update can arrive between a command and the next
+    // assertion. Only its own inbound event may supply a command card.
+    let lastInput: BotEvent;
+    let offset = 0;
+    const replyFor = (input = lastInput, start = offset) => mock.sent.findLast((msg, index) =>
+      index >= start && msg.e.eventId === input.eventId && msg.e.account === input.account && msg.e.thread === input.thread)!;
     const send = async (e: string | BotEvent) => {
-      await hooks().accept(typeof e === "string" ? event(e) : e);
+      const input = typeof e === "string" ? event(e) : e;
+      const start = mock.sent.length;
+      lastInput = input;
+      offset = start;
+      await hooks().accept(input);
       await new Promise<void>(resolve => setImmediate(resolve));
-      return mock.sent.at(-1)!;
+      return replyFor(input, start);
     };
-    const button = (label: string, latest = mock.sent.at(-1)!) => {
+    const button = (label: string, latest = replyFor()) => {
       const action = latest.card.buttons.find(b => b.label.includes(label));
       expect(action, JSON.stringify(latest.card)).toBeDefined();
       return { ...event(""), kind: "callback" as const, ref: action!.ref, replyTo: latest.id };
     };
     const plain = async (label: string) => {
-      const latest = mock.sent.at(-1)!;
+      const latest = replyFor();
       let rendered = "";
       const adapter = plainSimulator(text => { rendered = text; });
       await adapter.send(latest.e, latest.card, hooks().signal);
@@ -376,7 +386,7 @@ it.each(["telegram", "qq"])("private %s through real authenticated HTTP, vault, 
     await send("/plan 列出清单并撰写报告");
     expect(inputs).toHaveLength(beforePlanning);
     await send(button("生成提案"));
-    await vi.waitFor(() => expect(mock.sent.at(-1)!.card.title).toContain("第 1/2 项"), { timeout: 5000 });
+    await vi.waitFor(() => expect(replyFor()?.card.title).toContain("第 1/2 项"), { timeout: 5000 });
     for (let index = 0; index < 2; index++) {
       await send(button("选择负责人"));
       await send(button(dots[0]!.name));
