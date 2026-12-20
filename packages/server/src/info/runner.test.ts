@@ -723,10 +723,11 @@ describe("runInfoTask：local 模式", () => {
     expect(await b.run()).toMatchObject({ status: "failed", failure: { kind: "other", message: "本地读取准备失败：worker 起不来 ‹secret:k›" } });
   });
 
-  it("开始时重新核对范围：工作区不再 ready、换了项目、路径变了都失败", async () => {
+  it("开始时重新核对范围：工作区不再 ready、换了项目或任务单、路径变了都失败", async () => {
     const local: InfoToolProvider = async () => ({ tools: [], close: async () => {} });
     for (const [wsOver, why] of [
       [{ status: "removed" }, "不是 ready"],
+      [{ workOrderId: "wo_other" }, "任务单不匹配"],
       [{ projectId: "prj_other" }, "不属于"],
       [{ path: "/repo/b" }, "路径变了"],
     ] as const) {

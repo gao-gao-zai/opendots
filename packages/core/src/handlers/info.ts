@@ -19,6 +19,7 @@ import {
 import type { HandlerMap } from "../decide.ts";
 import type { Draft } from "../draft.ts";
 import { escapeEnvelope } from "../envelope.ts";
+import { workspaceOrderProblem } from "../managed-context.ts";
 import { callerDot, clip, deliver, must, newRequest, notify, reject, roleOf } from "./helpers.ts";
 import { workspaceMachineId } from "./machine.ts";
 import type { ResultCtx } from "./results.ts";
@@ -229,7 +230,7 @@ interface Scope {
  * local 模式的根目录（4.3 第 3 条、第 12 节第 30 题）：专业 Dot 只有它选定的工作区（省略时取绑定项目的项目目录），
  * 不加 allowedDirs；总 Dot 只有 allowedDirs，不能读工作区。登记时算好存进 InfoTask.scope，开始时由运行器重新核对。
  */
-function localScope(d: Draft, dot: Dot, workspaceIds: readonly string[], paths: readonly string[]): Scope {
+function localScope(d: Draft, dot: Dot, workOrderId: string | null, workspaceIds: readonly string[], paths: readonly string[]): Scope {
   let roots: string[];
   let wsIds: string[];
   if (roleOf(dot) === "chief") {
@@ -242,6 +243,8 @@ function localScope(d: Draft, dot: Dot, workspaceIds: readonly string[], paths: 
     if (workspaceIds.length > 0) {
       wss = [...new Set(workspaceIds)].map((id) => {
         const ws = must(d, "workspaces", id, "工作区");
+        const mismatch = workspaceOrderProblem(d, ws.id, workOrderId, dot.id);
+        if (mismatch) reject("forbidden", mismatch);
         if (!dot.projectIds.includes(ws.projectId)) reject("forbidden", `工作区 ${id} 不属于你绑定的项目`);
         if (ws.kind === "merge_temp") reject("bad_request", "合并检查用的临时工作区不能读");
         if (ws.status !== "ready") reject("invalid_state", `工作区 ${id} 现在是 ${ws.status}，不能读`);
@@ -433,15 +436,6 @@ export const infoHandlers: H = {
   "info.start"(d, cmd) {
     const p = cmd.body.payload;
     const dot = callerDot(d, cmd) ?? must(d, "dots", p.dotId, "Dot");
-    // 去重：同一个 Dot、相同 dedupeKey、还没结束的任务直接返回原来那个（和派活去重一样只匹配还能用的）。
-    if (p.dedupeKey) {
-      const same = d.find("infoTasks", { dotId: dot.id, dedupeKey: p.dedupeKey, status: [...INFO_ACTIVE] }, { orderBy: "createdAt" })[0];
-      if (same) {
-        d.put("infoTasks", same);
-        d.result = { infoTaskId: same.id, status: same.status, deduplicated: true };
-        return;
-      }
-    }
     const s = d.settings().info;
     if (!s.model) {
       reject("invalid_state", "还没有配置信息搜集模型，请让用户在设置里配置。需要读代码时，也可以先派一个只读的 Codex Agent");
@@ -460,7 +454,7 @@ export const infoHandlers: H = {
         reject("bad_request", "联网模式不能指定 workspaceIds、paths：一次信息搜集只能联网或只读本地，二选一");
       }
     } else {
-      scope = localScope(d, dot, p.workspaceIds, p.paths);
+      scope = localScope(d, dot, p.workOrderId, p.workspaceIds, p.paths);
     }
     if (p.workOrderId) {
       const wo = must(d, "workOrders", p.workOrderId, "任务单");
@@ -468,6 +462,19 @@ export const infoHandlers: H = {
       const mine = roleOf(dot) === "chief" ? wo.issuerDotId === dot.id : wo.dotId === dot.id;
       if (!mine) reject("forbidden", "这张任务单不属于你");
       if (WORK_ORDER_TERMINAL.includes(wo.status)) reject("invalid_state", "任务单已经结束");
+    }
+    // 先核对当前权限，再在同一任务单和读取范围内复用还没结束的搜集。
+    if (p.dedupeKey) {
+      const same = d.find("infoTasks", { dotId: dot.id, dedupeKey: p.dedupeKey, status: [...INFO_ACTIVE] }, { orderBy: "createdAt" })[0];
+      if (same) {
+        if (same.workOrderId !== p.workOrderId || same.mode !== p.mode ||
+            (["workspaceIds", "roots", "paths"] as const).some(key =>
+              same.scope[key].length !== scope[key].length || same.scope[key].some((value, i) => value !== scope[key][i])))
+          reject("conflict", "这个去重键已用于其他任务或读取范围，请核对原任务");
+        d.put("infoTasks", same);
+        d.result = { infoTaskId: same.id, status: same.status, deduplicated: true };
+        return;
+      }
     }
     const active = d.find("infoTasks", { dotId: dot.id, status: [...INFO_ACTIVE] }).length;
     d.scheduling["info.maxQueuedPerDot"] = s.maxQueuedPerDot;

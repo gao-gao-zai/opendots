@@ -170,6 +170,13 @@ function notifyClosed(d: Draft, wo: WorkOrder): void {
  * 停下挂在上面的信息搜集任务、通知你。返回信息搜集任务的去向。
  */
 function afterClosed(d: Draft, wo: WorkOrder, opt: { notify: boolean }): InfoTaskStopOutcome[] {
+  if (wo.status === "rejected" || wo.status === "canceled") {
+    // 目录请求没有 Agent，归档 Agent 不会撤销它。
+    for (const r of d.find("requests", { dotId: wo.dotId, kind: "workspace_request", status: "pending" })) {
+      if ((r.data as { workOrderId?: string } | null)?.workOrderId === wo.id)
+        d.put("requests", { ...r, status: "cancelled", resolvedAt: d.now });
+    }
+  }
   const infos = stopInfoTasksOf(d, wo.id);
   if (opt.notify) notifyClosed(d, wo);
   return infos;

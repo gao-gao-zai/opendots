@@ -435,6 +435,11 @@ describe("总 Dot：只读 allowedDirs", () => {
 });
 
 describe("开始时重新核对（排队期间的变化）", () => {
+  it("T05 工作区归属已变，打开读取工具前拒绝旧任务", async () => {
+    const store = specialistStore({ id: "ws_1", path: wt1, workOrderId: "wo_b" });
+    await expect(open({ ...specialistTask(), workOrderId: "wo_a" }, { store })).rejects.toThrow(/任务单不匹配/);
+  });
+
   it("工作区被删掉、不是 ready、路径变了、项目解绑，都按失败处理", async () => {
     await expect(open(specialistTask(), { store: specialistStore({ id: "ws_1", path: wt1, status: "removed" }) })).rejects.toThrow(/removed/);
     await expect(open(specialistTask(), { store: specialistStore({ id: "ws_1", path: wt2 }) })).rejects.toThrow(/路径变了/);

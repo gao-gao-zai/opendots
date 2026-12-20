@@ -15,7 +15,7 @@ import {
   type TranscriptContext,
 } from "@earendil-works/pi-ai";
 import { emptyInfoUsage, ids, type Command, type EffectResultOf, type InfoFailureKind, type InfoMcpChange, type InfoResult, type InfoTask, type Settings } from "@opendots/contracts";
-import { escapeEnvelope, nonceFromBytes, wrapToolContent } from "@opendots/core";
+import { escapeEnvelope, nonceFromBytes, workspaceOrderProblem, wrapToolContent } from "@opendots/core";
 import { realTimers } from "../dot/deps.ts";
 import { abortedStream, costOf, estimateContextTokens } from "../dot/stream.ts";
 import { InfoBudget } from "./budget.ts";
@@ -147,6 +147,8 @@ export function checkLocalScope(task: InfoTask, store: InfoEffectDeps["store"]):
   for (const wsId of task.scope.workspaceIds) {
     const ws = store.get("workspaces", wsId);
     if (!ws) return `工作区 ${wsId} 不存在了`;
+    const mismatch = workspaceOrderProblem(store, wsId, task.workOrderId, task.dotId);
+    if (mismatch) return mismatch;
     if (ws.status !== "ready") return `工作区 ${wsId} 现在不是 ready（${ws.status}）`;
     if (!dot.projectIds.includes(ws.projectId)) return `工作区 ${wsId} 已经不属于这个 Dot 绑定的项目`;
     if (!roots.includes(ws.path)) return `工作区 ${wsId} 的路径变了`;

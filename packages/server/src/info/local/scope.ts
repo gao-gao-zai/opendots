@@ -2,7 +2,7 @@
 // 本地读取的范围（m2-spec 4.3 第 3 条"根目录""开始时重新核对"，第 12 节第 30 题）。
 // 根目录在登记时算好存进 InfoTask.scope（D 块）；这里在任务开始时重新核对一遍，再按 scope.paths 进一步限定。
 import type { InfoTask, Settings } from "@opendots/contracts";
-import type { StateView } from "@opendots/core";
+import { workspaceOrderProblem, type StateView } from "@opendots/core";
 import { compileGlob, type GlobMatcher } from "./glob.ts";
 import { innermostRoot, isWithin, pathApi, pathStringProblem, relPosix } from "./paths.ts";
 
@@ -50,6 +50,8 @@ export function localScopeProblem(
   for (const id of wsIds) {
     const ws = store.get("workspaces", id);
     if (!ws) return `工作区 ${id} 已经不存在`;
+    const mismatch = workspaceOrderProblem(store, id, task.workOrderId, task.dotId);
+    if (mismatch) return mismatch;
     if (ws.status !== "ready") return `工作区 ${id} 现在是 ${ws.status}，不是 ready`;
     if (!projects.has(ws.projectId)) return `工作区 ${id} 所属的项目已经不归这个 Dot 管`;
     if (!roots.some((r) => same(r, ws.path))) return `工作区 ${id} 的路径变了（现在是 ${ws.path}）`;
