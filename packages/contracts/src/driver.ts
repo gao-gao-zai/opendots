@@ -168,6 +168,8 @@ export interface DriverProbe {
 export interface OpenSessionInput {
   /** 受管双模型分工须在本会话发起模型调用前再次核对。 */
   requiredLoginGeneration?: string;
+  /** 等待账号核对期间工单可能已经暂停。仅限本机驱动同步回查，不传给 CLI。 */
+  confirmManagedLaunch?: () => void;
   agentId: string;
   generation: number;
   cwd: string;

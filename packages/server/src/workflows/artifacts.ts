@@ -37,14 +37,16 @@ function workflowEvidence(store: ReadStore, workflow: Workflow, operation: Workf
   });
 }
 
+export function assertWorkflowAgentCurrent(store: ReadStore, agent: Agent, now: string) {
+  const current = store.get("agents", agent.id);
+  if (!current || current.generation !== agent.generation || current.workflowId !== agent.workflowId || current.workflowOperationId !== agent.workflowOperationId || current.workflowRole !== agent.workflowRole) throw new EffectFatalError("config_mismatch", "工作流 Agent 的进程或操作绑定已变化");
+  const problem = managedAgentProblem(store, current, now) ?? workflowAgentProblem(store, current, now);
+  if (problem) throw new EffectFatalError("config_mismatch", problem);
+}
+
 /** 发送前再次确认活动阶段和冻结输入；文件是派生副本，现有内容不符时不能静默覆盖。 */
 export async function workflowInputForAgent(store: ReadStore, paths: Paths, agent: Agent, now = new Date().toISOString()): Promise<{ instructions: string; file: string | null } | null> {
-  const authorized = () => {
-    const current = store.get("agents", agent.id);
-    if (!current || current.generation !== agent.generation || current.workflowId !== agent.workflowId || current.workflowOperationId !== agent.workflowOperationId || current.workflowRole !== agent.workflowRole) throw new EffectFatalError("config_mismatch", "工作流 Agent 的进程或操作绑定已变化");
-    const problem = managedAgentProblem(store, current, now) ?? workflowAgentProblem(store, current, now);
-    if (problem) throw new EffectFatalError("config_mismatch", problem);
-  };
+  const authorized = () => assertWorkflowAgentCurrent(store, agent, now);
   authorized();
   const bound = workflowOperationForAgent(store, agent);
   if (!bound) return null;

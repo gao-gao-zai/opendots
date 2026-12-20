@@ -20,7 +20,7 @@ export class LoginGeneration {
       return undefined;
     }
     const signature = createHmac("sha256", this.#key).update(response.userId).digest("hex");
-    if (signature !== this.#current?.signature) this.#current = { signature, generation: randomUUID() };
+    if (!this.#current || signature !== this.#current.signature) this.#current = { signature, generation: randomUUID() };
     return this.#current.generation;
   }
 }

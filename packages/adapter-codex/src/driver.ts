@@ -116,6 +116,7 @@ export function createCodexDriver(deps: CodexDriverDeps): AgentDriver {
       const generation = await loginTracker?.observe(conn, { timers, timeoutMs: deps.accountReadTimeoutMs });
       if (!generation || generation !== input.requiredLoginGeneration)
         throw new CodexOpenError("无法核对已批准的 Codex 登录主体，请重新检测并申请分工", "");
+      input.confirmManagedLaunch?.();
     };
     const expect = expectedSandbox(input);
     let timer: ReturnType<typeof setTimeout> | undefined;

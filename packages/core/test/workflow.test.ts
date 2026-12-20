@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Pure state-machine regressions: fixtures contain no runtime, HTTP or model calls.
 import { describe, expect, it } from "vitest";
-import { CODEX_CAPABILITIES, ids, type Workflow } from "@opendots/contracts";
+import { CODEX_CAPABILITIES, ids, type CheckRun, type Workflow } from "@opendots/contracts";
 import { fx } from "./workflow-fixtures.ts";
 import { record } from "./m5-c-helpers.ts";
 import { CoreSim } from "../src/testing.ts";
@@ -48,7 +48,8 @@ function terminal(s: CoreSim, id: string, status: "completed" | "failed" = "comp
   s.ingest(id, { type: "turn.terminal", turnId: s.get("agents", id).currentTurnId, nativeTurnId: "native", status, failure });
   checkpoints(s);
 }
-function capture(s: CoreSim, id: string, reportStatus: "done" | "partial" | "blocked" = "done") {
+function capture(s: CoreSim, id: string, reportStatus: "done" | "partial" | "blocked" = "done",
+  check?: { tree: string | null; headCommit?: string; exitCode: number | null }) {
   s.run("mcp", { type: "agent.report.submit", payload: { agentId: id, generation: s.get("agents", id).generation, report: { status: reportStatus, summary: "完整的阶段结果和项目证据" } } });
   terminal(s, id);
   for (const close of s.pending("agent.close_idle")) s.succeed(close);
@@ -57,6 +58,15 @@ function capture(s: CoreSim, id: string, reportStatus: "done" | "partial" | "blo
   const p = effect.body.payload;
   const w = s.get("workflows", p.workflowId);
   const op = w.operations.find((o) => o.id === p.operationId)!;
+  if (check) {
+    const turn = s.get("agentTurns", p.turnId);
+    const run: CheckRun = { id: "cr_" + id, kind: "check", agentId: id, turnId: turn.id, mergeId: null,
+      workspaceId: w.workspaceId, status: "passed", tree: check.tree, headCommit: check.headCommit,
+      startedAt: s.now, completedAt: s.now, artifacts: [], results: [{ commandConfigId: null, name: "audit",
+        commandLine: "run audit", status: "passed", exitCode: check.exitCode, durationMs: 1, outputTail: "", outputFile: null }] };
+    s.state.applyEvent({ type: "check_run.updated", payload: run });
+    s.state.applyEvent({ type: "agent_turn.updated", payload: { ...turn, checkRunId: run.id } });
+  }
   const artifact = fx.workflowArtifact({ id: `wfa_${p.operationId}`, workflowId: w.id, dotId: w.dotId, revision: p.revision, operationId: p.operationId, kind: p.kind,
     parentArtifactId: op.designArtifactId, workspaceId: w.workspaceId, sourceAgentId: id, sourceTurnId: p.turnId, baseCommit: op.baseCommit ?? "head-1" });
   s.succeed(effect, { artifact });
@@ -134,6 +144,47 @@ describe("T27 managed orders use the dedicated approval and artifact state machi
     expect(s.get("workOrders", address.workOrderId).status).toBe("working");
     s.run("user", review(2));
     expect(s.get("workOrders", address.workOrderId).status).toBe("completed");
+  });
+  const passed = { tree: "tree-1", headCommit: "head-1", exitCode: 0 };
+  it.each([
+    { ...passed, tree: null }, { ...passed, headCommit: "wrong" }, { ...passed, headCommit: undefined },
+    { ...passed, exitCode: 1 }, { ...passed, exitCode: null },
+  ])("refuses an unverifiable managed platform check at capture and recheck (%j)", bad => {
+    for (const atCapture of [true, false]) {
+      const { s, approve, run, workflowId } = managed();
+      s.run("user", approve);
+      s.run("user", run("start_design"));
+      const artifact = capture(s, boot(s), "done", atCapture ? bad : passed);
+      if (atCapture) {
+        expect(s.get("workflows", workflowId)).toMatchObject({ state: "blocked", operations: [{ status: "failed" }] });
+      } else {
+        expect(s.get("workflows", workflowId).state).toBe("design_ready");
+        const check = s.get("checkRuns", s.get("agentTurns", artifact.sourceTurnId).checkRunId!);
+        s.state.applyEvent({ type: "check_run.updated", payload: { ...check, headCommit: bad.headCommit,
+          tree: bad.tree, results: check.results.map(r => ({ ...r, exitCode: bad.exitCode })) } });
+      }
+      expect(s.try("user", run("start_implementation")).ok).toBe(false);
+      expect(s.pending("agent.start")).toHaveLength(0);
+    }
+  });
+  it.each([true, false])("verification checks must match the implementation tree, including later owner review (capture=%s)", atCapture => {
+    const { s, approve, run, review, workflowId } = managed();
+    s.run("user", approve);
+    for (const action of ["start_design", "start_implementation"] as const) {
+      s.run("user", run(action));
+      capture(s, boot(s), "done", passed);
+    }
+    s.run("user", run("verify"));
+    const artifact = capture(s, boot(s), "done", atCapture ? { ...passed, tree: "different" } : passed);
+    if (atCapture) {
+      expect(s.get("workflows", workflowId).state).toBe("blocked");
+      expect(s.try("user", run("complete")).ok).toBe(false);
+    } else {
+      s.run("user", run("complete"));
+      const check = s.get("checkRuns", s.get("agentTurns", artifact.sourceTurnId).checkRunId!);
+      s.state.applyEvent({ type: "check_run.updated", payload: { ...check, tree: "different" } });
+      expect(s.try("user", review()).ok).toBe(false);
+    }
   });
   it("keeps an exact-budget verification, independent verdicts and same-artifact rechecks without paying again", () => {
     const { s, address, runtime, approve, run, review, workflowId } = managed();

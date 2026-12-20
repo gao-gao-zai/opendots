@@ -120,7 +120,7 @@ export function mergeProblem(view: StateView, merge: Merge): string | null {
   if (!expected.some(p => p.agentId === agent.id && p.turnId === m.criteria[0]?.turnId && p.checkpointCommit === proof.sourceCommit) ||
       expected.length !== proof.checkpoints?.length || expected.some((p, index) => {
         const approved = proof.checkpoints?.[index];
-        return p.agentId !== approved?.agentId || p.turnId !== approved.turnId || p.checkpointCommit !== approved.checkpointCommit;
+        return !approved || p.agentId !== approved.agentId || p.turnId !== approved.turnId || p.checkpointCommit !== approved.checkpointCommit;
       })) return "请逐项核对并批准本版的全部写入提交";
   if (view.find("agents", { workspaceId: ws.id, status: [...AGENT_HOLDS_WRITE_LOCK] }).some(a => a.preset !== "read_only"))
     return "来源工作区仍有写入任务";

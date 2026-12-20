@@ -284,9 +284,9 @@ export async function runChecks(input: RunChecksInput): Promise<CheckRunResult> 
   const artifacts = before ? (await untrackedFiles(repo)).filter((f) => !before.has(f)) : [];
   // 检查自己留下的产物不算改了工作区。
   const treeAfter = tree === null ? null : await cleanTree(repo, [...known, ...artifacts]).catch(() => null);
-  const stable = tree && treeAfter && tree.head === treeAfter.head && tree.tree === treeAfter.tree;
+  const verifiedTree = tree && treeAfter && tree.head === treeAfter.head && tree.tree === treeAfter.tree ? tree.tree : null;
   return { status: overallStatus(results, input.signal?.aborted ?? false), results, artifacts,
-    tree: stable ? tree.tree : null, ...(treeAfter && { headCommit: treeAfter.head }) };
+    tree: verifiedTree, ...(treeAfter && { headCommit: treeAfter.head }) };
 }
 
 /** 检查产物清单的维护（6.4）：文件被删掉、被加进 .gitignore 或者已经被跟踪的，从清单里移除。 */

@@ -140,6 +140,35 @@ function setup(host = false, opts: { headCommit?: (ws: { path: string }) => Prom
 }
 
 describe("AgentSupervisor", () => {
+  it.each(["changed", "missing", "during-open", "stable"])("T10 核对已确认的步骤提交，变化时不发送付费轮次 (%s)", async variant => {
+    let reads = 0;
+    const t = setup(false, { headCommit: async () => {
+      reads++;
+      if (variant === "missing") return null;
+      return variant === "changed" || (variant === "during-open" && reads > 1) ? "b".repeat(40) : "a".repeat(40);
+    } });
+    const { sim, sup, session, opened, agentId: first, dataDir } = t;
+    try {
+      const { dotId, workspaceId } = sim.get("agents", first);
+      const projectId = sim.get("workspaces", workspaceId!).projectId;
+      sim.run("user", { type: "settings.update", payload: { patch: { maxConcurrentAgents: 2 } } });
+      const { workOrderIds: [id] } = sim.run("user", { type: "goal.create", payload: { title: "复查", items: [{
+        dotId: dotId!, title: "复查", description: "核对提交", criteria: ["通过"],
+        scope: { kind: "project", projectId, workspaceId: workspaceId! },
+        steps: [{ title: "执行", kind: "execute", dependsOn: [] }, { title: "复核", kind: "review", dependsOn: [0] }],
+      }] } }).result as { workOrderIds: [string] };
+      sim.run("user", { type: "work_order.dispatch", payload: { workOrderId: id, revision: 1, stepId: "s1", runtimeId: "rt:codex", preset: "read_only" } });
+      const order = sim.get("workOrders", id);
+      sim.state.applyEvent({ type: "work_order.updated", payload: { ...order, managed: { ...order.managed!, verifiedHead: "a".repeat(40) } } });
+      const start = sim.one("agent.start", e => "agentId" in e.body.payload && e.body.payload.agentId === order.managed!.agentId);
+      const result = sup.handlers()["agent.start"](start as never, { attempt: 1, signal: new AbortController().signal });
+      if (variant === "stable") await expect(result).resolves.toMatchObject({ headCommit: "a".repeat(40) });
+      else await expect(result).rejects.toMatchObject({ failureKind: "config_mismatch" });
+      expect(opened).toHaveLength(variant === "during-open" || variant === "stable" ? 1 : 0);
+      expect(session.turns).toHaveLength(variant === "stable" ? 1 : 0);
+    } finally { rmSync(dataDir, { recursive: true, force: true }); }
+  });
+
   it.each([
     ["accept", false], ["accept", true], ["answer", true], ["decline", true],
   ] as const)("agent.respond 出队时复核前置依据，始终保留拒绝 (%s, cleared=%s)", async (option, cleared) => {

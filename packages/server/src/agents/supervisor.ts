@@ -19,14 +19,14 @@ import {
   type TerminateReason,
   type Workspace,
 } from "@opendots/contracts";
-import { managedResponseProblem, noSandboxRiskCleared } from "@opendots/core";
+import { managedAgentProblem, managedResponseProblem, noSandboxRiskCleared } from "@opendots/core";
 import { isMachineUnavailableError, MachineUnavailableError } from "../remote/errors.ts";
 import type { Logger } from "../runtime/basics.ts";
 import { ensureDir, tmpName } from "../runtime/tmp.ts";
 import { EffectFatalError, type ActivityTracker, type Clock, type CommandSink, type EffectHandlers, type OutputFeed, type Paths, type ReadStore } from "../types.ts";
 import { ensureAgentStateDir } from "./dirs.ts";
 import { HostEnvironmentError, validateHostEnvironment, type RemoteHostEnvironments } from "./host-environment.ts";
-import { workflowInputForAgent, workflowOperationForAgent } from "../workflows/artifacts.ts";
+import { assertWorkflowAgentCurrent, workflowInputForAgent, workflowOperationForAgent } from "../workflows/artifacts.ts";
 
 /**
  * 平台附加的开发者指令（4.7）。不用 baseInstructions，那会替换 Codex 内置的整段指令。
@@ -353,7 +353,7 @@ export class AgentSupervisor {
     }
   }
 
-  private async open(agentId: string, generation: number, resume: string | null, sessionId?: string): Promise<Live> {
+  private async open(agentId: string, generation: number, resume: string | null, sessionId?: string, initialHead?: string | null): Promise<Live> {
     const { a, cwd, writeRoots, hostTmpDir, hostOutputDir, environmentGeneration } = await this.agentAndCwd(agentId);
     if (a.generation !== generation) throw new EffectFatalError("config_mismatch", "Agent 进程代数已变化，未启动旧效果");
     this.rejectRemoteWorkflow(a);
@@ -366,6 +366,7 @@ export class AgentSupervisor {
     if (workflow?.managedRevision && !requiredLoginGeneration)
       throw new EffectFatalError("config_mismatch", "受管分工缺少登录代次，请重新审批");
     await this.verifyWorkflowWorkspace(a, cwd);
+    await this.verifyManagedStep(a, initialHead);
     const old = this.live.get(agentId);
     if (old && old.generation !== generation) {
       // 换代：旧会话不再接收事件。
@@ -401,7 +402,8 @@ export class AgentSupervisor {
     let openedSession: AgentSession | null = null;
     try {
       session = await driver.openSession({
-        ...(requiredLoginGeneration && { requiredLoginGeneration }),
+        ...(requiredLoginGeneration && { requiredLoginGeneration,
+          confirmManagedLaunch: () => assertWorkflowAgentCurrent(this.deps.store, a, this.deps.clock.now()) }),
         agentId,
         generation,
         cwd,
@@ -439,6 +441,7 @@ export class AgentSupervisor {
       if (environmentGeneration !== undefined) this.verifyHostCurrent(agentId, generation, environmentGeneration);
       await workflowInputForAgent(this.deps.store, this.deps.paths, a, this.deps.clock.now());
       await this.verifyWorkflowWorkspace(a, cwd);
+      await this.verifyManagedStep(a);
     } catch (e) {
       await openedSession?.close().catch(() => {});
       const pid = this.recorder.take(agentId, generation);
@@ -646,6 +649,22 @@ export class AgentSupervisor {
     });
   }
 
+  private async verifyManagedStep(a: Agent, initialHead?: string | null): Promise<void> {
+    const order = a.workOrderId ? this.deps.store.get("workOrders", a.workOrderId) : null;
+    if (!order?.managed || !order.plan.length) return;
+    const expected = order.managed.verifiedHead;
+    const head = expected && initialHead === undefined ? await this.headOf(a.id) : initialHead;
+    // The session may have opened while the user paused the order or changed the checkout.
+    const current = this.deps.store.get("agents", a.id);
+    const latest = this.deps.store.get("workOrders", order.id)?.managed;
+    if (!current || current.generation !== a.generation || current.workOrderId !== order.id ||
+        latest?.revision !== order.managed.revision || latest.verifiedHead !== expected ||
+        (expected && head !== expected))
+      throw new EffectFatalError("config_mismatch", "工作区提交或执行步骤已变化，未发送本次任务");
+    const problem = managedAgentProblem(this.deps.store, current, this.deps.clock.now());
+    if (problem) throw new EffectFatalError("config_mismatch", problem);
+  }
+
   private async workflowText(agentId: string, text: string): Promise<string> {
     const a = this.deps.store.get("agents", agentId);
     if (!a) throw new EffectFatalError("no_session", "Agent 进程不在");
@@ -655,6 +674,7 @@ export class AgentSupervisor {
       const workspace = this.deps.store.get("workspaces", a.workspaceId);
       if (workspace) await this.verifyWorkflowWorkspace(a, workspace.path);
     }
+    await this.verifyManagedStep(a);
     return input ? `${input.instructions}\n\n${text}` : text;
   }
 
@@ -673,10 +693,10 @@ export class AgentSupervisor {
 
   private async verifyWorkflowWorkspace(agent: Agent, cwd: string): Promise<void> {
     const bound = workflowOperationForAgent(this.deps.store, agent);
-    if (bound?.operation.kind !== "consultation") return;
-    if (!bound.operation.baseCommit || !this.deps.workflowWorkspaceState) throw new EffectFatalError("config_mismatch", "设计咨询缺少可核对的项目检查点");
+    if (!bound || (bound.operation.kind !== "consultation" && !(bound.workflow.managedRevision && bound.operation.kind !== "design"))) return;
+    if (!bound.operation.baseCommit || !this.deps.workflowWorkspaceState) throw new EffectFatalError("config_mismatch", "工作流阶段缺少可核对的项目检查点");
     const current = await this.deps.workflowWorkspaceState(cwd);
-    if (current.trackedDirty || current.head !== bound.operation.baseCommit) throw new EffectFatalError("config_mismatch", "设计咨询的项目检查点已变化，未发送旧版本问题");
+    if (current.trackedDirty || current.head !== bound.operation.baseCommit) throw new EffectFatalError("config_mismatch", "工作流阶段的项目检查点已变化，未发送旧版本问题");
   }
 
   /** 原生调用发出后未确认结果，不能让通用 Effect 重试再开一个付费轮次。准备/验证须在调用本方法前完成。 */
@@ -685,6 +705,7 @@ export class AgentSupervisor {
     try {
       return await send();
     } catch (error) {
+      if (error instanceof EffectFatalError) throw error;
       if (workflowId) throw new EffectFatalError("workflow_outcome_unknown", "工作流请求发送后未得到原生 Agent 确认，原请求可能已经执行；已停止自动重试，请先核对结果");
       throw error;
     }
@@ -700,7 +721,7 @@ export class AgentSupervisor {
         const p = e.body.payload;
         const headCommit = await this.headOf(p.agentId);
         // 新会话的编号由决策函数预先生成、开会话前就落库（Claude，m4-spec 5.4）
-        const l = await this.open(p.agentId, p.generation, null, p.sessionId);
+        const l = await this.open(p.agentId, p.generation, null, p.sessionId, headCommit);
         this.need(p.agentId);
         const text = await this.workflowText(p.agentId, p.text);
         await this.workflowNativeCall(p.agentId, () => l.session.startTurn({ turnId: p.turnId, text }));

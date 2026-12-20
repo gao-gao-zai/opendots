@@ -53,6 +53,25 @@ export function workflowPlanHash(w: Pick<Workflow, "plan" | "runtimeSnapshot" | 
     managedRevision: w.managedRevision, managedReserveUsd: w.managedReserveUsd,
     revision: w.revision, workspaceId: w.workspaceId, workOrderId: w.workOrderId, dotId: w.dotId }));
 }
+/** 阶段落库和后续重验核对同一份检查。只读验证必须核对实现阶段交付的提交和文件树。 */
+function managedStageCheckPassed(view: StateView, w: Workflow, op: WorkflowOperation, turn: AgentTurn, artifact: WorkflowArtifact): boolean {
+  if (!turn.checkRunId) return true;
+  const run = view.get("checkRuns", turn.checkRunId);
+  if (run?.status !== "passed" || run.kind !== "check" || run.agentId !== op.agentId ||
+      run.turnId !== turn.id || turn.id !== op.turnId || turn.agentId !== op.agentId ||
+      run.workspaceId !== w.workspaceId || !run.completedAt || !run.tree?.trim() ||
+      !run.headCommit || run.headCommit !== artifact.baseCommit || !run.results.length ||
+      run.results.some(r => r.status !== "passed" || r.exitCode !== 0)) return false;
+  if (op.kind !== "verification") return true;
+  const writer = w.operations.find(o => o.revision === op.revision && o.kind === "implementation");
+  const delivered = writer?.artifactId ? view.get("workflowArtifacts", writer.artifactId) : null;
+  if (!writer?.turnId || writer.status !== "completed" || !delivered || !op.evidenceArtifactIds.includes(delivered.id) ||
+      delivered.kind !== "implementation_report" || delivered.baseCommit !== op.baseCommit ||
+      run.headCommit !== delivered.baseCommit) return false;
+  const source = view.get("agentTurns", writer.turnId);
+  return !!source && (!source.checkRunId || view.get("checkRuns", source.checkRunId)?.tree === run.tree);
+}
+
 export function managedWorkflowProblem(view: StateView, w: Workflow): string | null {
   const wo = view.get("workOrders", w.workOrderId);
   if (!wo?.managed && !w.managedRevision) return null;
@@ -95,12 +114,7 @@ export function managedWorkflowProblem(view: StateView, w: Workflow): string | n
         turn.report?.status !== "done" || turn.finishLost || turn.scope?.outOfScope.length || turn.checkpointError ||
         (op.kind === "verification" && artifact.baseCommit !== op.baseCommit))
       return "本版工作流阶段未通过或原始依据不一致，不能跳过或追加重试";
-    if (turn.checkRunId) {
-      const run = view.get("checkRuns", turn.checkRunId);
-      if (run?.status !== "passed" || run.kind !== "check" || run.agentId !== agent.id || run.turnId !== turn.id ||
-          run.workspaceId !== w.workspaceId || !run.completedAt || !run.results.length || run.results.some(r => r.status !== "passed"))
-        return "工作流阶段检查未通过或与当前产物不匹配";
-    }
+    if (!managedStageCheckPassed(view, w, op, turn, artifact)) return "工作流阶段检查未通过或与当前产物不匹配";
   }
   return null;
 }
@@ -262,7 +276,7 @@ export function managedSpawn(d: Draft, p: { dotId: string; workOrderId: string |
   }
   let approvalCovered = false;
   const singleAgreement = policy.workflowId ? d.get("workflows", policy.workflowId) : null;
-  if (singleAgreement && singleAgreement.workOrderId === wo.id && singleAgreement.dotId === p.dotId) {
+  if (!wo.managed && singleAgreement && singleAgreement.workOrderId === wo.id && singleAgreement.dotId === p.dotId) {
     const b = singleAgreement.plan.implementation;
     const request = d.find("requests", { dotId: p.dotId, kind: "workflow_approval", status: "resolved" }).find((r) => {
       const data = r.data as { workflowId?: string; revision?: number; planHash?: string } | null;
@@ -323,7 +337,9 @@ export function recordWorkflowArtifact(d: Draft, payload: { workflowId: string; 
   if (existing && canonical(existing) !== canonical(artifact)) { updateWorkflow(d, w.id, { state: "blocked", error: "不可变产物编号冲突" }); return; }
   if (!existing) d.put("workflowArtifacts", artifact);
   const turn = d.get("agentTurns", artifact.sourceTurnId);
-  const good = turn?.report?.status === "done" && turn.status === "completed" && (!turn.checkRunId || d.get("checkRuns", turn.checkRunId)?.status === "passed");
+  const good = turn?.report?.status === "done" && turn.status === "completed" &&
+    (w.managedRevision ? managedStageCheckPassed(d, w, op, turn, artifact)
+      : !turn.checkRunId || d.get("checkRuns", turn.checkRunId)?.status === "passed");
   // 受管阶段的付费配额在启动前核对。已执行完的产物仍需落库，允许末次验证刚好耗完预算。
   const restriction = workflowAuthorizationProblem(d, w, d.now) ?? (w.managedRevision ? null : workflowBudgetProblem(d, w)) ??
     (!artifact.baseCommit ? "阶段缺少可核对的代码检查点" : null) ??
