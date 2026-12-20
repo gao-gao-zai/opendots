@@ -62,6 +62,59 @@ it("holds a shared reservation through missing receipts and replaces a manual bi
   expect(ledger().reservedUsd).toBe(0.6);
 });
 
+function stopWriter(action: "pause" | "cancel") {
+  const { s, projectId, dotId } = setup();
+  const workspaceId = worktree(s, dotId, projectId, "opendots/managed");
+  const { goalId, workOrderIds: [workOrderId] } = s.run("user", { type: "goal.create", payload: {
+    title: "开发", items: [{ dotId, title: "提交", description: "修复", criteria: ["通过"],
+      scope: { kind: "project", projectId, workspaceId } }],
+  } }).result as { goalId: string; workOrderIds: [string] };
+  const address = { workOrderId, revision: 1 };
+  s.run("user", { type: "work_order.dispatch", payload: { ...address, runtimeId: "rt:codex", preset: "workspace_write" } });
+  const agentId = s.get("workOrders", workOrderId).managed!.agentId!;
+  const approval = s.get("agents", agentId).spawnApprovalRequestId;
+  if (approval) s.run("user", { type: "request.respond", payload: { requestId: approval, by: "user", optionId: "approve" } });
+  const { currentTurnId, startCommit } = boot(s, agentId);
+  s.run("user", { type: "goal.control", payload: { goalId, revisions: [address], action } });
+  s.succeed(s.one("process.terminate"), { terminated: [] });
+  const checkpoint = s.one("checkpoint.commit");
+  expect(checkpoint.body.payload).toMatchObject({ marker: "stop", turnId: currentTurnId });
+  expect(managedSources(s.state, projectId).unresolved).toBe(true);
+  const clean = { commit: null, skipped: "no_changes" as const, head: startCommit, excludedLarge: [], excludedArtifacts: [] };
+  const merge = (sourceBranch: string) => s.try("dot", { type: "branch.merge", payload: { dotId, projectId, sourceBranch } });
+  return { s, agentId, turnId: currentTurnId!, projectId, workspaceId, checkpoint, clean, merge };
+}
+
+it.each(["pause", "cancel"] as const)("releases unrelated merges after a verified clean %s, including after removal and replay", action => {
+  const { s, agentId, turnId, projectId, workspaceId, checkpoint, clean, merge } = stopWriter(action);
+  s.succeed(checkpoint, clean);
+  expect(s.get("agents", agentId).status).toBe("archived");
+  expect(s.get("agentTurns", turnId)).toMatchObject({ status: "interrupted", checkpointUnchangedHead: "c0ffee", checkpointCommit: null });
+  s.run("user", { type: "workspace.remove", payload: { workspaceId } });
+  s.succeed(s.one("workspace.remove"));
+  const rebuilt = new MemoryState();
+  for (const entry of s.state.log) rebuilt.applyEvent(JSON.parse(JSON.stringify(entry.body)), entry.commandId);
+  expect(managedSources(rebuilt, projectId)).toMatchObject({ unresolved: false, checkpoints: [] });
+  const legacyTurn = { ...rebuilt.get("agentTurns", turnId)! };
+  delete legacyTurn.checkpointUnchangedHead;
+  rebuilt.applyEvent({ type: "agent_turn.updated", payload: legacyTurn });
+  expect(managedSources(rebuilt, projectId).unresolved).toBe(true);
+  expect(merge("opendots/managed")).toMatchObject({ ok: false, code: "forbidden" });
+  expect(merge("opendots/unrelated")).toMatchObject({ ok: true });
+});
+
+it.each(["failure", "moved", "missing", "excluded", "skipped"])("retains protection for an uncertain stopped writer (%s)", reason => {
+  const { s, projectId, checkpoint, clean, merge } = stopWriter("pause");
+  if (reason === "failure") s.fail(checkpoint, "git failed");
+  else s.succeed(checkpoint, { ...clean,
+    skipped: reason === "skipped" ? "not_platform_worktree" : "no_changes",
+    head: reason === "moved" ? "deadbeef" : reason === "missing" ? null : clean.head,
+    excludedLarge: reason === "excluded" ? ["large.bin"] : [],
+  });
+  expect(managedSources(s.state, projectId).unresolved).toBe(true);
+  expect(merge("opendots/unrelated")).toMatchObject({ ok: false, code: "forbidden" });
+});
+
 it("keeps acceptance separate from a one-shot, commit-bound merge and refuses a sandbox waiver", () => {
   const { s, projectId, dotId } = setup();
   const sourceBranch = "opendots/feature";

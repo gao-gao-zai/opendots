@@ -130,6 +130,7 @@ function requireSettled(d: Draft, wo: WorkOrder) {
 }
 
 function verifyAttempt(d: Draft, wo: WorkOrder, m: ManagedOrder) {
+  if (m.changedHead) reject("conflict", "工作区提交已改变，请修订任务后重新核对");
   if (!m.agentId) return;
   if (!m.executionSessionId || dispatchSession(d, wo, m) !== m.executionSessionId) reject("forbidden", "原执行授权已失效，请修订任务");
   const a = must(d, "agents", m.agentId, "Agent");
@@ -312,6 +313,7 @@ export const goalHandlers: H = {
       delete next.accepted;
       delete next.inputs;
       delete next.blockedBy;
+      delete next.changedHead;
       delete next.agentId;
       delete next.runtimeHash;
       delete next.executionSessionId;

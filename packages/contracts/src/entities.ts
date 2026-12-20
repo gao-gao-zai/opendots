@@ -752,6 +752,8 @@ export const AgentTurn = z.object({
   answerRequestIds: z.array(z.string()).default([]),
   checkpointCommit: z.string().nullable(),
   checkpointError: z.string().nullable(),
+  /** 停止检查点确认没有改动、没有排除文件且与已知基线一致时的 HEAD。老记录缺失时保持未核实。 */
+  checkpointUnchangedHead: z.string().min(1).optional(),
   report: Report.nullable(),
   /** 汇报全文超过约 8000 字时存成的文件（4.7）。 */
   reportFile: absPath().nullable(),
@@ -783,7 +785,9 @@ export const AgentTurn = z.object({
   /** 这一轮的累计花费（agent.spend.record 替换，不累加）。 */
   spend: AgentSpend.nullable().default(null),
   costReview: z.object({ costUsd: z.number().nonnegative(), evidence: z.string(), at: Iso,
-    priorSeq: z.number().int().nonnegative().nullable() }).optional(),
+    priorSeq: z.number().int().nonnegative().nullable(),
+    /** 代理独立累计读数。它可能与已核账金额重叠，不能直接相加。 */
+    proxyBase: AgentSpend.optional() }).optional(),
   /** 自报花费的起点与本轮最后一次有效读数。记账完成时一起清除，老轮次没有起点就不推算。 */
   reportedCost: z.object({
     startUsd: z.number().nonnegative(),

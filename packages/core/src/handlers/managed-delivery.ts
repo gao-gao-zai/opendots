@@ -100,10 +100,15 @@ export function observeDeliveryHead(d: Draft, workspaceId: string, head: string)
     if (!agent.workOrderId) continue;
     const source = d.get("workOrders", agent.workOrderId);
     const m = source?.managed;
-    if (!source || source.status !== "completed" || !m || m.agentId !== agent.id || m.supersededBy ||
-        m.changedHead || m.scope.kind !== "project" || m.scope.workspaceId !== workspaceId ||
+    if (!source || (source.status !== "completed" && source.status !== "working") || !m || m.agentId !== agent.id ||
+        m.supersededBy || m.changedHead || m.scope.kind !== "project" || m.scope.workspaceId !== workspaceId) continue;
+    // A different session can observe a newer HEAD between the checkpoint and
+    // owner's first review. At that point no criterion contains the proof yet.
+    const last = d.find("agentTurns", { agentId: agent.id }, { orderBy: "ordinal", desc: true, limit: 1 })[0];
+    if (!(last?.checkpointCommit && last.checkpointCommit !== head) &&
         !m.criteria.some(c => c.checkpointCommit && c.checkpointCommit !== head)) continue;
     d.update("workOrders", source.id, { managed: { ...m, changedHead: head } });
+    if (source.status !== "completed") continue;
     revokeMerges(d, source.id);
     for (const id of m.members ?? []) {
       const order = d.get("workOrders", id);

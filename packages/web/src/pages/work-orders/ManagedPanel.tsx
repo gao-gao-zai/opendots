@@ -207,7 +207,8 @@ export function ManagedPanel({ wo, m, compact = false }: Props & { compact?: boo
     <h3>验收清单 · {settled} / {m.criteria.length} 已通过</h3>
     {m.criteria.map((c) => <div className="card goal-summary" key={c.id}>
       <Evidence c={c} />
-      {!compact && processing && c.status === "pending" && <Review key={version} wo={wo} m={m} c={c} blocked={attempt.blocked} />}
+      {!compact && processing && c.status === "pending" && <Review key={version} wo={wo} m={m} c={c}
+        blocked={m.changedHead ? "工作区提交已变化，请修订任务后重新核对。" : attempt.blocked} />}
     </div>)}
     {compact ? <a className="link" href={links.workOrder(wo.id)}>打开详情核对与办理</a> : <>
       {processing && !d.error && !d.pending && <Dispatch key={version} wo={wo} m={m} d={d} />}

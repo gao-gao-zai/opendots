@@ -125,7 +125,8 @@ export function createSpendService(deps: BlockDeps): SpendService {
   function accFor(turn: AgentTurn): TurnAcc {
     let acc = accs.get(turn.id);
     if (!acc) {
-      const base = turn.spend && turn.spend.source === "proxy_estimate" ? turn.spend : null;
+      // Reviewed totals may include charges that the proxy has not yet observed.
+      const base = turn.costReview?.proxyBase ?? (turn.spend?.source === "proxy_estimate" ? turn.spend : null);
       acc = {
         agentId: turn.agentId,
         turnId: turn.id,
@@ -308,7 +309,8 @@ export function createSpendService(deps: BlockDeps): SpendService {
   function onTurn(turn: AgentTurn): Promise<void> | void {
     if (!ENDED.has(turn.status)) return;
     const acc = accs.get(turn.id);
-    const spend = acc || turn.spend?.complete || turn.spend?.source === "proxy_estimate" ? null : (codexSpend(turn) ?? reportedSpend(turn));
+    const spend = acc || turn.costReview || turn.spend?.complete || turn.spend?.source === "proxy_estimate"
+      ? null : (codexSpend(turn) ?? reportedSpend(turn));
     samples.delete(turn.id);
     if (acc) return submitAcc(acc, true);
     if (spend) return submit({

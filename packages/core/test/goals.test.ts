@@ -325,7 +325,7 @@ it("cross-owner revocation stops the consumer and rebinding cannot restore its o
   }
 });
 
-it("a later observed workspace HEAD invalidates only consumers of that checkpoint", () => {
+it.each(["before", "after"])("a different workspace HEAD observed %s review prevents using the old checkpoint", phase => {
   const { s, item, project, projectId, dotId, open } = fixture();
   // Only platform-managed worktrees produce checkpoint.commit on turn completion.
   const workspaceId = worktree(s, dotId, projectId);
@@ -340,6 +340,15 @@ it("a later observed workspace HEAD invalidates only consumers of that checkpoin
   endTurn(s, id);
   const commit = "a".repeat(40);
   s.succeed(s.one("checkpoint.commit"), { commit, skipped: null, head: commit, excludedLarge: [], excludedArtifacts: [] });
+  if (phase === "before") {
+    const { agentId } = spawn(s, dotId, workspaceId, { preset: "read_only" });
+    boot(s, agentId);
+    expect(s.get("workOrders", a).managed?.changedHead).toBe("c0ffee");
+    expect(s.try("user", review(a))).toMatchObject({ ok: false });
+    expect(s.try("user", share(b, dotId, reference(a)))).toMatchObject({ ok: false });
+    expect(s.get("workOrders", a).status).toBe("working");
+    return;
+  }
   s.run("user", review(a));
   s.run("user", share(b, dotId, reference(a)));
   expect(s.get("workOrders", b).managed?.inputs?.[0]?.checkpointCommit).toBe(commit);

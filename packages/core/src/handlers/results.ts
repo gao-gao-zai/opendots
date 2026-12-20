@@ -305,14 +305,23 @@ function checkpointResult(d: Draft, x: Ctx<"checkpoint.commit">): void {
   const commit = r ? (r.commit ?? (r.skipped === "already_committed" ? r.head : null)) : null;
   const notes: string[] = [];
   if (turn) {
+    const agent = d.get("agents", p.agentId);
+    // A later checkpoint supersedes any prior proof, including on failure.
+    const next = { ...turn };
+    delete next.checkpointUnchangedHead;
     if (r) {
-      d.put("agentTurns", { ...turn, checkpointCommit: commit ?? turn.checkpointCommit, checkpointError: null });
+      // A clean index alone cannot rule out a commit made directly by the writer.
+      if (p.marker === "stop" && agent?.status === "stopping" && agent.stopping?.checkpointEffectId === x.effectId &&
+          r.skipped === "no_changes" && !commit && r.head && !r.excludedLarge.length && !r.excludedArtifacts.length &&
+          (r.head === agent.startCommit || d.find("agentTurns", { agentId: agent.id }).some(t => t.ordinal < turn.ordinal && t.checkpointCommit === r.head))) {
+        next.checkpointUnchangedHead = r.head;
+      }
+      d.put("agentTurns", { ...next, checkpointCommit: commit ?? turn.checkpointCommit, checkpointError: null });
       if (r.excludedLarge.length > 0) notes.push(`这些新文件超过大小上限，没有提交：\n${r.excludedLarge.slice(0, 50).join("\n")}`);
     } else {
       const err = x.outcome === "cancelled" ? "已取消" : failText(x);
-      d.put("agentTurns", { ...turn, checkpointError: err });
-      const a = d.get("agents", p.agentId);
-      notify(d, "checkpoint_failed", "检查点提交失败", `${a?.title ?? p.agentId}：${err}。改动还在工作目录里。`, { dotId: a?.dotId ?? null, agentId: p.agentId });
+      d.put("agentTurns", { ...next, checkpointError: err });
+      notify(d, "checkpoint_failed", "检查点提交失败", `${agent?.title ?? p.agentId}：${err}。改动还在工作目录里。`, { dotId: agent?.dotId ?? null, agentId: p.agentId });
     }
   }
   if (r?.head) observeDeliveryHead(d, p.workspaceId, r.head);

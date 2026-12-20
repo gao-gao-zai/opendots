@@ -172,15 +172,16 @@ export const spendHandlers: H = {
     if (!wo.managed || wo.managed.revision !== p.revision || turn.workOrderId !== wo.id ||
         (prev?.seq ?? null) !== p.expectedSeq || !unresolvedCost(turn)) reject("conflict", "费用或任务已变化，请刷新后核对");
     if (p.costUsd < (prev?.costUsd ?? reportedSpend(turn)?.costUsd ?? 0)) reject("bad_request", "账单总额不能低于已计入金额");
-    // Keep the runtime sequence unchanged. A newer cumulative provider receipt
-    // supersedes this owner-confirmed bill, retaining the audit and original period.
+    // An owner's total is not a proxy reading. Retain the last proxy counters separately
+    // so a late response can resume that stream even after a restart or a second review.
+    const proxyBase = turn.costReview?.proxyBase ?? (prev?.source === "proxy_estimate" ? prev : undefined);
     const spend: AgentSpend = {
       seq: prev?.seq ?? 0, requests: prev?.requests ?? 0, inputTokens: prev?.inputTokens ?? 0, outputTokens: prev?.outputTokens ?? 0,
       cacheReadTokens: prev?.cacheReadTokens ?? 0, cacheWriteTokens: prev?.cacheWriteTokens ?? 0,
       cacheWrite1hTokens: prev?.cacheWrite1hTokens ?? 0, model: prev?.model ?? turn.reportedCost?.model ?? null,
       costUsd: p.costUsd, source: "measured", priceRef: "owner-confirmed", complete: true,
     };
-    writeSpend(d, { ...turn, costReview: { at: d.now, evidence: p.evidence, costUsd: p.costUsd, priorSeq: p.expectedSeq } }, spend);
+    writeSpend(d, { ...turn, costReview: { at: d.now, evidence: p.evidence, costUsd: p.costUsd, priorSeq: p.expectedSeq, proxyBase } }, spend);
     applySpendLimits(d, turn, spend);
     d.result = { turnId: turn.id, costUsd: spend.costUsd };
   },
@@ -196,8 +197,22 @@ export const spendHandlers: H = {
       d.result = { turnId: turn.id, ignored: true, seq: prev.seq };
       return;
     }
-    const spend: AgentSpend = UNMETERED.has(p.spend.source) ? { ...p.spend, costUsd: null } : p.spend;
-    writeSpend(d, turn, spend);
+    const incoming: AgentSpend = UNMETERED.has(p.spend.source) ? { ...p.spend, costUsd: null } : p.spend;
+    let spend = incoming;
+    let updated = turn;
+    if (turn.costReview && prev) {
+      // A terminal turn does not prove all proxy requests were observed. Preserve the
+      // largest known lower bound and reopen reconciliation, without counting overlaps twice.
+      if (incoming.source === "proxy_estimate")
+        updated = { ...turn, costReview: { ...turn.costReview, proxyBase: incoming } };
+      const finalMeasurement = incoming.source === "measured" && incoming.complete &&
+        incoming.costUsd !== null && !incoming.unpricedModels?.length;
+      if (!finalMeasurement) {
+        const highest = (incoming.costUsd ?? -1) > (prev.costUsd ?? -1) ? incoming : prev;
+        spend = { ...highest, seq: incoming.seq, complete: false };
+      }
+    }
+    writeSpend(d, updated, spend);
     applySpendLimits(d, turn, spend);
     d.result = { turnId: turn.id, seq: spend.seq };
   },
