@@ -7,8 +7,10 @@ import { TEST_CERT, TEST_KEY } from "../info/testing/tls-fixture.ts";
 import { Script } from "node:vm";
 import { describe, expect, it, vi } from "vitest";
 import { fauxAssistantMessage } from "@earendil-works/pi-ai";
-import { CommandBody, TOOLSET_VERSION, type BotCard, type ConsolePermission } from "@opendots/contracts";
-import { decide } from "@opendots/core";
+import { CODEX_CAPABILITIES, CommandBody, remoteProcessContainer, remoteRuntimeId, TOOLSET_VERSION,
+  type Command, type BotCard, type ConsolePermission } from "@opendots/contracts";
+import { sampleFacts } from "../remote/test-fixtures.ts";
+import { decide, managedAgentProblem } from "@opendots/core";
 import { SqliteEffectStore } from "../executor/store.ts";
 import { openDatabase } from "../db/database.ts";
 import { SqliteStore } from "../store/sqlite-store.ts";
@@ -53,7 +55,8 @@ async function setup(reportedUsd?: number) {
       }
       return stream;
     }) satisfies typeof streamSimple };
-  const deps = { db, store, bus, clock, open: () => true, redact,
+  let available = true;
+  const deps = { db, store, bus, clock, open: () => available, redact,
     vault: { mode: () => "passphrase", verifyBotOwner: async (v: string) => { if (v !== "test") throw new Error("rejected"); } } as VaultManager };
   const chats: Conversation[] = [];
   const access = new Access({ ...deps,
@@ -117,7 +120,8 @@ async function setup(reportedUsd?: number) {
     submitConsoleReply: (command, guard) => bus.submitGuarded(command, guard),
     onError: () => { throw new Error("问答轮次意外失败"); },
   });
-  return { db, store, bus, deps, chats, access, post, action, pair, projector, runtime, inputs, faux, close: () => { access.close(); db.close(); } };
+  return { db, store, bus, deps, chats, access, post, action, pair, projector, runtime, inputs, faux,
+    online(value: boolean) { available = value; }, close: () => { access.close(); db.close(); } };
 }
 
 // The project and available owner are offline fixtures. Orders, queued spawns,
@@ -168,7 +172,355 @@ function authenticator(device: string) {
     },
   };
 }
+type Env = Awaited<ReturnType<typeof setup>>;
+type Paired = Awaited<ReturnType<Env["pair"]>>;
+
+async function trusted(env: Env, permissions: ConsolePermission[], target: string) {
+  const device = await env.pair([...permissions, "verify"], target);
+  const key = authenticator(device.id);
+  const sign = async (action: string) => {
+    const response = await env.post("/challenge", { action }, device.cookie);
+    expect(response.status).toBe(200);
+    return key.proof((await response.json() as { challenge: string }).challenge);
+  };
+  expect((await env.post("/enroll", { proof: await sign("enroll"), spki: key.spki }, device.cookie)).status).toBe(200);
+  await env.access.trust({ action: "trust", id: device.id, fingerprint: key.fingerprint, passphrase: "test" }, () => true);
+  return { ...device, sign };
+}
+
+async function runCommand(env: Env, actor: Command["actor"], body: unknown) {
+  const result = await env.bus.submit({ actor, issuedAt: env.deps.clock.now(), commandId: randomUUID(), body: CommandBody.parse(body) });
+  expect(result.status, JSON.stringify(result)).toBe("accepted");
+}
+
+// The only simulated participant is the executor. Claim the actual SQLite start
+// effect and feed its receipt, events, report and measured bill to the bus.
+async function startOnce(env: Env) {
+  const { db, store, deps } = env;
+  const rows = store.effects({ type: ["agent.start"] });
+  expect(rows).toHaveLength(1);
+  const { effectId } = rows[0]!;
+  const effects = new SqliteEffectStore(db.raw);
+  const now = deps.clock.now();
+  expect(effects.claim(effectId, now)).not.toBeNull();
+  await runCommand(env, "executor", { type: "effect.result", payload: { effectId, effectType: "agent.start",
+    outcome: "succeeded", result: { nativeThreadId: "thread", processId: "simulated", headCommit: "a".repeat(40) } } });
+  effects.finish(effectId, "succeeded", null, now);
+  const [agent] = store.find("agents", {});
+  const { id: agentId, generation, currentTurnId } = agent!;
+  expect(currentTurnId).toBeTruthy();
+  const turnId = currentTurnId!;
+  const ingest = (seq: number, event: object) => runCommand(env, "adapter", { type: "agent.event.ingest", payload: {
+    agentId, generation, seq, at: deps.clock.now(), event: { ...event, turnId, nativeTurnId: "t1" },
+  } });
+  await ingest(1, { type: "turn.updated", status: "running" });
+  return { agentId, generation, turnId, finish: async () => {
+    await runCommand(env, "mcp", { type: "agent.report.submit", payload: { agentId, generation, report: { status: "done", summary: "完成" } } });
+    await runCommand(env, "runtime", { type: "agent.spend.record", payload: { agentId, turnId, spend: {
+      seq: 1, requests: 1, inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0, cacheWrite1hTokens: 0,
+      model: "test", costUsd: 0.1, source: "token_estimate", priceRef: "meter", complete: true,
+    } } });
+    await ingest(2, { type: "turn.terminal", status: "completed", failure: null });
+  } };
+}
+
+function privateChat(env: Env, platform: "qq" | "telegram", dotId: string) {
+  createMessaging(env.deps).start();
+  const bot = new Conversation(env.deps, { platform, account: "owner", botId: "1", epoch: randomUUID(),
+    features: { buttons: false, markdown: false, stream: false, template: "" },
+    enabled: true, since: 0, secretName: "", defaultDot: dotId, allow: [dotId] }, () => true, () => {});
+  env.chats.push(bot);
+  const cards: BotCard[] = [];
+  bot.onSend = (_e, _key, output) => { if (output.visible()) { cards.push(output.card); output.register(["original"]); } };
+  const send = (text: string) => bot.run({ kind: "message", eventId: randomUUID(), account: "owner",
+    thread: "private-topic", at: Date.now(), text }, randomUUID());
+  const click = (label: string) => {
+    const button = cards.at(-1)?.buttons.find(b => b.label.includes(label));
+    expect(button, JSON.stringify(cards.at(-1))).toBeDefined();
+    return send("/do " + button!.ref);
+  };
+  return { bot, cards, send, click };
+}
+
 describe("独立的私网控制台", () => {
+  it.each(["console", "telegram", "qq"] as const)("T39 %s 同一资料任务的建单、暂停、修订、恢复、查证据和取消", async platform => {
+    const env = await setup();
+    const { action, pair, post, store, close } = env;
+    try {
+      const dot = store.find("dots", { name: "项目助手" })[0]!;
+      const device = await pair(["create", "control", "revise"]);
+      const chat = platform === "console" ? null : privateChat(env, platform, dot.id);
+      const act = async (body: object) => {
+        const result = await post("/act", { id: randomUUID(), action: body }, device.cookie);
+        expect(await result.json()).toMatchObject({ state: "accepted" });
+      };
+      if (chat) {
+        await chat.send("预算 1 检查 | 说明依据");
+        await chat.click("资料任务");
+        await chat.click("确认建单");
+      } else await act({ ...action, description: "检查" });
+      const rows = store.find("workOrders", {});
+      expect(rows).toHaveLength(1);
+      const id = rows[0]!.id;
+      const check = async (revision: number, paused: boolean, status = "working") => {
+        expect(store.get("workOrders", id)).toMatchObject({ status, dotId: dot.id, budget: { costUsd: 1 },
+          managed: { scope: { kind: "materials" }, revision, paused } });
+        expect(await (await post("/snapshot", {}, device.cookie)).json()).toMatchObject({ orders: [{ id, revision, paused, status }] });
+      };
+      await check(1, false);
+      if (chat) await chat.send("/pause " + id);
+      else await act({ op: "pause", id, revision: 1 });
+      await check(2, true);
+      if (chat) {
+        await chat.send("/revise " + id + " 重新核对 | 核对清单");
+        await chat.click("保存修订");
+      } else await act({ op: "revise", id, revision: 2, description: "重新核对", criteria: ["核对清单"] });
+      await check(3, true);
+      if (chat) await chat.send("/resume " + id);
+      else await act({ op: "resume", id, revision: 3 });
+      await check(4, false);
+      expect(await (await post("/snapshot", {}, device.cookie)).json()).toMatchObject({
+        orders: [{ criteria: [{ id: "r4-c1", title: "核对清单", status: "pending" }] }] });
+      if (chat) {
+        await chat.send("/evidence " + id);
+        expect(chat.cards.at(-1)?.lines.join(" ")).toContain("r4-c1 · pending · 核对清单");
+        await chat.send("/cancel " + id);
+        await chat.click("取消任务");
+      } else await act({ op: "cancel", id, revision: 4 });
+      expect(store.get("workOrders", id)?.status).toBe("canceled");
+      expect(store.find("agents", {})).toEqual([]);
+    } finally { close(); }
+  });
+  it("T34 撤销手机后，已授权子项也不能启动，未用许可、旧回执、控制和新提案同时失效", async () => {
+    const env = await setup();
+    const { access, store, projector, pair, post, faux, inputs, close } = env;
+    try {
+      store.permitCurrent = (command, id) => access.permitCurrent(command, id);
+      projector.upsert("dots", fx.dot({ role: "chief", projectIds: [], name: "规划助手" }));
+      const dot = store.find("dots", { name: "项目助手" })[0]!;
+      projector.upsert("dots", { ...dot, projectIds: ["prj_1"], workflowPolicy: "off" });
+      projector.upsert("projects", fx.project());
+      projector.upsert("workspaces", fx.workspace());
+      const target = access.info(origin).targets.find(t => t.label.includes("ws_1"))!.id;
+      const phone = await pair(["plan", "request", "create", "control", "ask"], target);
+      const laptop = await pair(["control"], target);
+      const proposal = randomUUID();
+      const item = { title: "第一项", description: "核对资料", criteria: ["依据"], dependsOn: [], candidate: null };
+      faux.setResponses([fauxAssistantMessage(JSON.stringify({ title: "提案", questions: [],
+        items: [item, { ...item, title: "第二项" }] }))]);
+      const plan = { op: "plan", prompt: "两项", target };
+      const send = (action: object, id = randomUUID()) => post("/act", { id, action }, phone.cookie);
+      expect(await (await send(plan, proposal)).json()).toMatchObject({ state: "accepted" });
+      const assignment = { target, budget: 1 };
+      const register = { op: "register", proposal, target, assignments: [assignment, assignment] };
+      expect(await (await send(register)).json()).toMatchObject({ state: "accepted" });
+      const orders = store.find("workOrders", {});
+      expect(orders).toHaveLength(2);
+      const [a, b] = orders.map(w => ({ op: "request", id: w.id, revision: 1, runtime: "rt:codex" }));
+      for (const request of [a!, b!]) expect(await (await send(request)).json()).toEqual({ state: "pending" });
+      const [first, unused] = access.info(origin).approvals;
+      await access.verify(first!.id, "test", () => true);
+      const agent = store.find("agents", {})[0]!;
+      expect(managedAgentProblem(store, agent, env.deps.clock.now())).toBeNull();
+      access.revoke(phone.id);
+      expect(managedAgentProblem(store, agent, env.deps.clock.now())).toContain("撤销");
+      await expect(access.verify(unused!.id, "test", () => true)).rejects.toThrow();
+      const pause = { op: "pause", id: a!.id, revision: 1 };
+      for (const action of [pause, plan, register, b!, { ...a, repair: { budgetUsd: 1 } }])
+        expect((await send(action)).status).toBe(401);
+      for (const [path, body] of [["/snapshot", {}], ["/receipt", { id: proposal }],
+        ["/thread", { target, id: a!.id, revision: 1 }]] as const)
+        expect((await post(path, body, phone.cookie)).status).toBe(401);
+      expect(await (await post("/snapshot", {}, laptop.cookie)).json()).toMatchObject({ permissions: ["control"] });
+      expect(await (await post("/act", { id: randomUUID(), action: pause }, laptop.cookie)).json()).toMatchObject({ state: "accepted" });
+      expect(access.recent().some(r => r.operation === "revoke" && r.device === phone.id)).toBe(true);
+      expect(store.find("agents", {})).toHaveLength(1);
+      expect(store.find("workOrders", {})).toHaveLength(2);
+      expect(store.effects({ type: ["agent.send"] })).toHaveLength(0);
+      expect(inputs).toHaveLength(1);
+    } finally { close(); }
+  });
+  it.each(["complete", "disconnect"] as const)("T30/T31/T35 同名远端唯一执行，手机回执丢失，电脑接续 · %s", async end => {
+    const env = await setup();
+    const { post, access, action, store, projector, pair, close } = env;
+    try {
+      store.permitCurrent = (command, id) => access.permitCurrent(command, id);
+      const specialist = store.find("dots", { name: "项目助手" })[0]!;
+      projector.upsert("dots", { ...specialist, workflowPolicy: "off", projectIds: ["local", "remote"] });
+      const facts = sampleFacts({ sandbox: { state: "ok" },
+        programs: { ...sampleFacts().programs, git: { path: "/usr/bin/git", version: "2.43.0" } } });
+      const machine = fx.machine({ name: "server-a", identity: { machineIdHash: facts.machineIdHash, uid: facts.uid }, facts,
+        hostKeys: ["SHA256:" + "A".repeat(43)], link: { state: "ready", reason: null, since: env.deps.clock.now() } });
+      const machineId = machine.id;
+      const runtime = remoteRuntimeId("codex", machineId);
+      projector.upsert("machines", machine);
+      projector.upsert("agentRuntimes", fx.agentRuntime({ id: runtime, kind: "codex", source: "machine", machineId,
+        accountId: "acc:codex@" + machineId, launch: null, remote: { executable: null, configDir: null, readUserSettings: null },
+        status: { state: "ready", version: "fixture", capabilities: CODEX_CAPABILITIES } }));
+      for (const id of ["local", "remote"]) {
+        const mid = id === "local" ? null : machineId;
+        projector.upsert("projects", fx.project({ id, machineId: mid, name: "同名" }));
+        projector.upsert("workspaces", fx.workspace({ id: "ws_" + id, projectId: id, machineId: mid }));
+      }
+      const target = access.info(origin).targets.find(t => t.label.includes("ws_remote"))!.id;
+      const phone = await pair(["create", "control", "request", "review"], target);
+      const computer = await pair([], target);
+      const snap = async (d: Paired) => (await post("/snapshot", {}, d.cookie)).json();
+      const receipt = async (id: string, d = phone) => (await post("/receipt", { id }, d.cookie)).json();
+      const id = randomUUID();
+      const issue = () => post("/act", { id, action: { ...action, target } }, phone.cookie);
+      await issue(); // Drop the first response before the phone sleeps.
+      const w = store.find("workOrders", {})[0]!;
+      expect(await receipt(id, computer)).toMatchObject({ state: "unknown" });
+      expect(await receipt(id)).toEqual({ state: "accepted", order: w.id });
+      expect(await (await issue()).json()).toEqual(await receipt(id));
+      const address = { id: w.id, revision: 1 };
+      const request = { id: randomUUID(), action: { op: "request", ...address, runtime } };
+      expect(await (await post("/act", request, phone.cookie)).json()).toMatchObject({ state: "pending" });
+      const approval = access.info(origin).approvals[0]!;
+      expect(approval.summary).toMatch(/ws_remote.*server-a/);
+      await access.verify(approval.id, "test", () => true);
+      const execution = await startOnce(env);
+      const { agentId, generation, turnId } = execution;
+      expect(store.find("agents", {})).toMatchObject([{ machineId, workspaceId: "ws_remote", runtimeId: runtime }]);
+      const source = "手机 · " + phone.id.slice(0, 8);
+      expect(await snap(computer)).toMatchObject({ orders: [{ id: w.id, source, target, revision: 1 }],
+        targets: [{ id: target, label: expect.stringMatching(/ws_remote.*server-a/) }] });
+      if (end === "complete") {
+        await execution.finish();
+        expect(await snap(computer)).toMatchObject({ orders: [{ spent: 0.1, costPending: false }] });
+        expect(await receipt(request.id)).toMatchObject({ state: "accepted" });
+        expect(await (await post("/act", request, phone.cookie)).json()).toEqual(await receipt(request.id));
+        const review = { ...address, op: "review", criterionId: "r1-c1", status: "passed", evidence: "核对服务器 A 的只读报告" };
+        expect(await (await post("/act", { id: randomUUID(), action: review }, phone.cookie)).json()).toMatchObject({ state: "pending" });
+        await access.verify(access.info(origin).approvals[0]!.id, "test", () => true);
+        for (const device of [phone, computer]) expect(await snap(device)).toMatchObject({ orders: [{ source, target, revision: 1,
+          status: "completed", criteria: [{ status: "passed", proofHead: "a".repeat(40), evidence: review.evidence }] }] });
+      } else {
+        const processId = "prc_console";
+        await runCommand(env, "process", { type: "process.started", payload: { processId, ownerKind: "agent", ownerId: agentId,
+          agentId, generation, pid: 200, startedAtOs: env.deps.clock.now(), commandLine: "simulated",
+          container: remoteProcessContainer(machineId, facts.bootId, "scope-fixture"), machineId } });
+        const stop = { id: randomUUID(), action: { op: "pause", ...address } };
+        env.online(false);
+        expect((await post("/act", stop, phone.cookie)).status).toBe(401);
+        expect(store.get("workOrders", w.id)?.managed?.paused).toBe(false);
+        await runCommand(env, "runtime", { type: "machine.link", payload: { machineId, state: "offline", lostProcessIds: [processId] } });
+        env.online(true);
+        expect(await receipt(stop.id)).toEqual({ state: "unknown" });
+        expect(await snap(phone)).toMatchObject({ targets: [{ ready: false }], orders: [{ paused: false, needsCheck: true }] });
+        await runCommand(env, "runtime", { type: "machine.link", payload: { machineId, state: "ready", observedIdentity: machine.identity } });
+        await runCommand(env, "runtime", { type: "machine.cleaned", payload: { machineId, gone: [processId] } });
+        await runCommand(env, "process", { type: "process.exited", payload: { processId, exitCode: null, terminateReason: "restart_cleanup" } });
+        expect(await snap(computer)).toMatchObject({ orders: [{ costPending: true, paused: false }] });
+        await runCommand(env, "user", { type: "work_order.reconcile_cost", payload: {
+          workOrderId: w.id, revision: 1, turnId, expectedSeq: null, costUsd: 0.3, evidence: "已核对账单" } });
+        expect(await snap(phone)).toMatchObject({ orders: [{ costPending: false, spent: 0.3, paused: false }] });
+        expect(await receipt(stop.id)).toEqual({ state: "unknown" });
+      }
+      expect(store.find("workOrders", {})).toHaveLength(1);
+      expect(store.find("agentTurns", {})).toHaveLength(1);
+      // Store.effects defaults to pending and running. Include finished and
+      // cancelled rows too, so a second claim or replay cannot hide at teardown.
+      expect(env.db.all("SELECT effect_type, status, attempt_count FROM effects WHERE effect_type IN ('agent.start','agent.send')"))
+        .toEqual([{ effect_type: "agent.start", status: "succeeded", attempt_count: 1 }]);
+    } finally { close(); }
+  });
+  it.each(["telegram", "qq"] as const)("T39/T43/T44 · %s 恢复负责人、人工验收与主控并发只提交一次", async platform => {
+    const env = await setup();
+    const { access, store, post, action, close } = env;
+    try {
+      const owner = await trusted(env, ["create", "review", "dotControl"], action.target);
+      const limited = await trusted(env, ["request", "control"], action.target);
+      const snapshot = async (d: Paired) => (await post("/snapshot", {}, d.cookie)).json() as Promise<{
+        dotControls: { id: string; ticket: string; choice: string }[];
+        passkey: { approvals: { id: string; summary: string }[] };
+      }>;
+      const act = (d: Paired, value: object) => post("/act", { id: randomUUID(), action: value }, d.cookie);
+      const settings = (await snapshot(owner)).dotControls[0]!;
+      const pause = { op: "dot", id: settings.id, ticket: settings.ticket, choice: "pause" };
+      expect((await snapshot(limited)).dotControls).toEqual([]);
+      expect((await act(limited, pause)).status).toBe(403);
+      expect(await (await act(owner, pause)).json()).toMatchObject({ state: "accepted" });
+      expect((await act(owner, pause)).status).toBe(403);
+      expect(store.get("dots", settings.id)?.status).toBe("paused");
+      const { send, click, bot, cards } = privateChat(env, platform, settings.id);
+      await send("/settings");
+      await click("恢复 Dot");
+      await click("发起恢复验证");
+      const decision = async () => {
+        const id = platform + "." + bot.pending()!.challenge;
+        expect((await snapshot(limited)).passkey.approvals).toEqual([]);
+        const list = (await snapshot(owner)).passkey.approvals;
+        expect(list).toMatchObject([{ id }]);
+        expect(JSON.stringify(list)).not.toMatch(/owner|private-topic/);
+        return { action: id, proof: await owner.sign(id) };
+      };
+      const resume = await decision();
+      expect((await post("/confirm", resume, limited.cookie)).status).toBe(403);
+      expect(store.get("dots", settings.id)?.status).toBe("paused");
+      expect(await (await post("/confirm", resume, owner.cookie)).json()).toMatchObject({ state: "accepted" });
+      expect(cards.at(-1)?.title).toContain("已提交恢复");
+      expect(store.get("dots", settings.id)?.status).not.toBe("paused");
+      expect(await (await act(owner, action)).json()).toMatchObject({ state: "accepted" });
+      const [w] = store.find("workOrders", {});
+      const review = { op: "review", id: w!.id, revision: 1, criterionId: "r1-c1", status: "passed", evidence: "已核对" };
+      expect((await act(limited, review)).status).toBe(403);
+      expect(await (await act(owner, review)).json()).toEqual({ state: "pending" });
+      const approval = access.info(origin).approvals[0]!;
+      await expect(access.verify(approval.id, "wrong", () => true)).rejects.toThrow();
+      await send("/review " + w!.id + " r1-c1 通过 已核对");
+      await click("发起验证");
+      const input = await decision();
+      const challenge = bot.pending()!.challenge;
+      const session = access.authenticate(owner.cookie.split("=")[1]!);
+      const attempts = await Promise.allSettled([access.confirm(session, origin, input), bot.verify(challenge, "test", () => true)]);
+      expect(attempts.filter(r => r.status === "fulfilled")).toHaveLength(1);
+      expect((await post("/confirm", input, owner.cookie)).status).toBe(403);
+      expect(store.get("workOrders", w!.id)).toMatchObject({ status: "completed",
+        managed: { criteria: [{ status: "passed", evidence: "已核对", source: "owner" }] } });
+      expect(access.recent().filter(r => r.operation === "review" && r.outcome === "accepted")).toHaveLength(1);
+      expect(store.find("agents", {})).toHaveLength(0);
+    } finally { close(); }
+  });
+
+  it("T39/T43 普通步骤按序明确选择，私聊核验本次轮次，审查不能写，修订保留步骤", async () => {
+    const env = await setup();
+    const { access, post, store, close } = env;
+    try {
+      const { w, target, dot } = await localTask(env, true);
+      const owner = await trusted(env, ["request", "review", "steps", "revise", "control"], target);
+      const limited = await trusted(env, ["review"], target);
+      const send = (action: object) => post("/act", { id: randomUUID(), action: { id: w.id, revision: 1, ...action } }, owner.cookie);
+      const request = { op: "request", runtime: "rt:codex" };
+      for (const stepId of [undefined, "s2", "other"]) expect((await send({ ...request, stepId })).status).toBe(403);
+      expect(await (await send({ ...request, stepId: "s1" })).json()).toMatchObject({ state: "pending" });
+      const approval = access.info(origin).approvals[0]!;
+      expect(approval.summary).toContain("仅派发步骤 s1");
+      await access.verify(approval.id, "test", () => true);
+      const execution = await startOnce(env);
+      await execution.finish();
+      const channel = privateChat(env, "telegram", dot.id);
+      await channel.send("/step " + w.id + " s1 通过");
+      await channel.click("发起验证");
+      const action = "telegram." + channel.bot.pending()!.challenge;
+      expect((await post("/challenge", { action }, limited.cookie)).status).toBe(403);
+      const proof = await owner.sign(action);
+      expect(await (await post("/confirm", { action, proof }, owner.cookie)).json()).toMatchObject({ state: "accepted" });
+      expect(store.get("workOrders", w.id)?.plan[0]).toMatchObject({ status: "done", managed: { proof: { turnId: execution.turnId } } });
+      expect((await send({ ...request, stepId: "s2", preset: "workspace_write" })).status).toBe(403);
+      expect(await (await send({ ...request, stepId: "s2" })).json()).toMatchObject({ state: "pending" });
+      const old = access.info(origin).approvals[0]!;
+      expect(await (await send({ op: "pause" })).json()).toMatchObject({ state: "accepted" });
+      await expect(access.verify(old.id, "test", () => true)).rejects.toThrow();
+      expect(await (await send({ op: "revise", revision: 2, description: "重核", criteria: ["检查"] })).json()).toMatchObject({ state: "accepted" });
+      expect(store.get("workOrders", w.id)?.plan).toMatchObject([
+        { id: "s1", status: "pending", managed: { kind: "execute" } },
+        { id: "s2", status: "pending", dependsOn: ["s1"], managed: { kind: "review" } },
+      ]);
+      expect(store.find("agents", {})).toHaveLength(1);
+    } finally { close(); }
+  });
   it("T39 新任务首选仅限本次设备授权，不能改派旧单、跨设备继承或回填失效目标", async () => {
     const { access, pair, post, store, projector, action, close } = await setup();
     try {

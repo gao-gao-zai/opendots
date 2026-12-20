@@ -11,7 +11,10 @@ const names: Record<ConsolePermission, string> = {
   request: "申请断网只读派发（每次都需本人独立验证）",
   write: "允许另行申请项目工作区写入，需同时勾选派发申请",
   directory: "显示获准项目工作区的完整目录（路径可能包含用户名，不会发往私聊）",
-  verify: "允许登记通行密钥，验证本设备或本人私聊中同范围的派发（需派发申请权限和专用域名）",
+  steps: "查看普通执行步骤并按已选权限处理（修订保留步骤，派发需选定具体步骤）",
+  review: "提交人工验收结论，核对步骤还需步骤权限。每次需本人独立验证",
+  dotControl: "允许暂停和申请恢复所选负责人的整个 Dot，影响所有入口和不可见任务。恢复需独立验证，可能产生费用",
+  verify: "允许登记通行密钥，在专用域名核验本设备或本人私聊中同范围的派发、验收和 Dot 恢复",
   accept: "确认本版负责人接单（不会启动执行器）",
   ask: "查看和参与任务问答（与本次入口内获准同一目标问答的设备共享）",
   inbox: "回答受管待办，批准或拒绝本机项目断网只读派活（单项预算不超过 1 美元）",
@@ -81,12 +84,12 @@ function Confirm({ item, options, busy, send }: Submit & { item: ConsoleInfo["ca
 }
 function Verify({ item, busy, send }: Submit & { item: ConsoleInfo["approvals"][number] }) {
   const [passphrase, set] = useState("");
-  return <Section title="本人核验 · 派发申请" desc={"有效至 " + time(item.expires)}>
+  return <Section title="本人核验 · 设备申请" desc={"有效至 " + time(item.expires)}>
     <p>{item.summary}</p>
     <TextField label="本机密钥库口令" type="password" value={passphrase} onChange={set} />
     <Button disabled={busy || !passphrase} onClick={() => {
       void send({ action: "verify", id: item.id, passphrase }); set("");
-    }}>核验并执行本次派发</Button>
+    }}>核验并执行本次操作</Button>
   </Section>;
 }
 function Trust({ device, busy, send }: Submit & { device: ConsoleInfo["devices"][number] }) {
@@ -99,7 +102,7 @@ function Trust({ device, busy, send }: Submit & { device: ConsoleInfo["devices"]
     <TextField label="本机密钥库口令" type="password" value={passphrase} onChange={set} />
     <Button disabled={busy || !passphrase} onClick={() => {
       void send({ action: "trust", id: device.id, fingerprint: key.fingerprint, passphrase }); set("");
-    }}>指纹一致，允许核验本次配对的派发</Button>
+    }}>指纹一致，允许核验本次配对范围内的操作</Button>
   </div>;
 }
 export function PrivateConsoleSettings() {

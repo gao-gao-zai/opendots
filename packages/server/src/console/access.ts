@@ -2,7 +2,7 @@
 import { dependenciesReady, managedBinding, remoteTarget, workOrderCost } from "@opendots/core";
 import { randomBytes, randomUUID } from "node:crypto";
 import { z } from "zod";
-import { OrderDispatch, runtimeDefaultModel, WORK_ORDER_TERMINAL, type CommandBody, type ConsoleAdmin, type ConsoleAudit, type ConsoleInfo,
+import { OrderControl, OrderDispatch, OrderReview, runtimeDefaultModel, WORK_ORDER_TERMINAL, type CommandBody, type ConsoleAdmin, type ConsoleAudit, type ConsoleInfo,
   type ConsolePermission, type Delivery, type GoalScope, type Request, type WorkOrder } from "@opendots/contracts";
 import type { Messaging } from "../messaging/service.ts";
 import { candidateKey, challenge, verifyAssertion, type RegisteredKey, type Confirmation, type Enrollment } from "./passkey.ts";
@@ -14,6 +14,7 @@ import type { VaultManager } from "../secrets/manager.ts";
 import type { CommandBus } from "../bus/command-bus.ts";
 import { noSecrets, remoteQuestion, sensitiveAnswer } from "../messaging/render.ts";
 import { remoteCancellation } from "../managed-context/cancel.ts";
+import { remoteSteps, dispatchSteps, remoteStepAttempt, stepWritable } from "../managed-context/steps.ts";
 import { HttpError } from "../http/errors.ts";
 import { executionState, recoveryPending, shortCode, orderSource, recordOrderSources, initOrderSources, questionPhase } from "./order-summary.ts";
 import { fingerprint, inScope, resources, type Target } from "./resources.ts";
@@ -43,9 +44,13 @@ export const Intent = z.discriminatedUnion("op", [
   z.strictObject({ op: z.enum(["pause", "resume", "cancel"]), ...address }),
   z.strictObject({ op: z.literal("accept"), target: uid, ...address }),
   z.strictObject({ op: z.literal("revise"), ...address, description: body, criteria }),
-  z.strictObject({ op: z.literal("request"), ...address, runtime: uid, preset: z.enum(["read_only", "workspace_write"]).optional(), reserveUsd: z.number().positive().max(10000).optional() }),
+  z.strictObject({ op: z.literal("request"), ...address, stepId: uid.optional(), runtime: uid, preset: z.enum(["read_only", "workspace_write"]).optional(), reserveUsd: z.number().positive().max(10000).optional() }),
+  z.strictObject({ op: z.literal("review"), ...address, criterionId: uid, status: z.enum(["passed", "failed"]), evidence: body.max(500) }),
+  z.strictObject({ op: z.literal("confirmStep"), ...address, stepId: uid, turnId: uid, failure: body.max(500).optional() }),
+  z.strictObject({ op: z.literal("dot"), id: uid, ticket: uid, choice: z.enum(["pause", "resume"]) }),
 ]);
 type Intent = z.infer<typeof Intent>;
+type Decision = Extract<Intent, { op: "request" | "review" | "confirmStep" | "dot" }>;
 const random = () => randomBytes(32).toString("base64url");
 function deny(message = "操作未获授权或目标已变更"): never { throw new HttpError("forbidden", message); }
 type Pending = { id: string; label: string; expires: number; check: string; hash: string; device?: Device };
@@ -60,7 +65,7 @@ type Device = {
 type Approval = {
   id: string; expires: number; summary: string; device: Device; command: string;
   bot?: ReturnType<Messaging["dispatchVerifications"]>[number];
-  body: CommandBody; valid(): boolean; target: Target; action: Extract<Intent, { op: "request" }>;
+  body: CommandBody; valid(): boolean; target: Target; action: Decision; context: string;
 };
 type Draft = {
   target: string; title: string; questions: string[];
@@ -111,7 +116,7 @@ export class Access {
     for (const [key, a] of this.approvals) if (!a.valid()) {
       this.approvals.delete(key);
       this.finish(a.command, { state: "rejected" });
-      this.audit(a.device, "request", "验证过期或权限变更", a.command);
+      this.audit(a.device, a.action.op, "验证过期或权限变更", a.command);
     }
   }
   /** 未启动的派发必须再次确认原设备和可操作的 Dot。关闭或重启即作废。 */
@@ -203,8 +208,10 @@ export class Access {
     const candidate = [...this.waiting.values()].find(p => p.id === input.id && p.check === input.check);
     const targets = this.targets();
     if (!this.live() || !candidate || candidate.device || input.targets.some(id => !targets.some(t => t.id === id))) deny();
-    if ((input.permissions.includes("write") || input.permissions.includes("verify")) && !input.permissions.includes("request"))
+    if (input.permissions.includes("write") && !input.permissions.includes("request"))
       deny("请同时选择派发申请权限");
+    if (input.permissions.includes("verify") && !input.permissions.some(p => p === "request" || p === "review" || p === "dotControl"))
+      deny("请先选择可独立核验的派发、验收或整位 Dot 控制权限");
     const chief = input.permissions.includes("plan") ? this.chief() : undefined;
     if (input.permissions.includes("plan") && !chief) deny("请先配置使用 API 模型的总 Dot，或取消提案权限");
     candidate.device = { id: candidate.id, label: candidate.label, last: Date.now(), expires: Date.now() + input.hours * 3600000,
@@ -332,10 +339,12 @@ export class Access {
       t.scope.kind === "project" && !!t.scope.workspaceId &&
       ["workspace_write", "full_access"].includes(this.deps.store.get("dots", t.dotId)?.permissionCeiling ?? "");
   }
-  private selectable(d: Device, target: Target) {
+  private ready(target: Target) {
     const dot = this.deps.store.get("dots", target.dotId);
-    return target.ready && !!dot && !dot.rotating && !dot.compacting && (dot.status === "idle" || dot.status === "running") &&
-      (d.permissions.includes("create") || (!!d.chief && d.chief === this.chief()?.key));
+    return target.ready && !!dot && !dot.rotating && !dot.compacting && (dot.status === "idle" || dot.status === "running");
+  }
+  private selectable(d: Device, target: Target) {
+    return this.ready(target) && (d.permissions.includes("create") || (!!d.chief && d.chief === this.chief()?.key));
   }
   // 限本次配对，只记目标指纹。建单、提案和受管问答仍各自核验完整请求。
   prefer(d: Device, target: string | null) {
@@ -346,6 +355,17 @@ export class Access {
       if (!next || !this.selectable(d, next)) deny("目标已变更或负责人不可用，请重新选择");
       d.preferred = next.id;
     }
+  }
+  private dotControl(d: Device, id: string) {
+    if (!d.permissions.includes("dotControl")) return;
+    const dot = this.deps.store.get("dots", id);
+    if (!dot || dot.archivedAt || dot.role === "chief") return;
+    const held = this.deps.store.platformState("paused");
+    const resume = dot.status === "paused" && dot.pauseReason === "user" && !dot.pausedPeriod && !dot.pausedUntil &&
+      !dot.platformHeldFrom && !held;
+    if (!resume && dot.status !== "idle" && dot.status !== "running") return;
+    return { id, ticket: fingerprint([this.ticketKey, d.id, dot, held]), choice: resume ? "resume" as const : "pause" as const,
+      label: this.deps.redact(dot.name) };
   }
   snapshot(d: Device) {
     if (!this.live(d)) deny();
@@ -362,9 +382,20 @@ export class Access {
       const source = this.deps.db.get<{ label: string; device: string }>(
         "SELECT label,device FROM console_audit WHERE operation='create' AND target=? AND outcome='accepted' ORDER BY seq DESC LIMIT 1", w.id);
       const dot = store.get("dots", w.dotId);
+      const steps = remoteSteps(w);
+      const showSteps = !!steps?.length && d.permissions.includes("steps");
+      const choices = showSteps ? dispatchSteps(w) : [];
       return [{
         id: w.id, code: shortCode(w.id), title: redact(w.title), target: t.id, revision: m.revision, status: w.status, paused: m.paused,
-        onController: w.plan.length > 0 || w.executionPolicy.strategy === "workflow",
+        onController: !steps || (!!w.plan.length && !showSteps),
+        ownerReady: this.ready(t),
+        lockedRules: m.criteria.some(c => c.rule?.checkName || c.rule?.applicableWhen),
+        steps: showSteps ? w.plan.map(s => ({
+          id: s.id, title: redact(s.title), status: s.status, kind: s.managed!.kind, dependsOn: s.dependsOn,
+          dispatch: choices.includes(s), write: choices.includes(s) && stepWritable(w, s.id),
+          turnId: s.managed?.proof?.turnId, proofHead: s.managed?.proof?.proofHead, checkRunId: s.managed?.proof?.checkRunId,
+        })) : [],
+        attempt: showSteps ? remoteStepAttempt(store, w) : null,
         closed: WORK_ORDER_TERMINAL.includes(w.status), spent: workOrderCost(store, w.id), budget: w.budget.costUsd,
         source: source ? redact(source.label) + " · " + source.device.slice(0, 8) : orderSource(this.deps.db, w.id),
         canAsk: d.permissions.includes("ask") && dot?.brain.kind === "api" && !!dot.model,
@@ -392,6 +423,7 @@ export class Access {
       }) : [],
       canPlan: !!d.chief && d.chief === this.chief()?.key,
       preferred: d.preferred ?? null, preferenceLost,
+      dotControls: [...new Set(targets.map(t => t.dotId))].flatMap(id => this.dotControl(d, id) ?? []),
       permissions: d.permissions, orders, targets: targets.map(t => ({ id: t.id, label: redact(this.targetLabel(t, d)), ready: t.ready,
         dotStatus: store.get("dots", t.dotId)?.status, selectable: this.selectable(d, t),
         canWrite: this.canWrite(d, t), runtimes: d.permissions.includes("request") ? t.runtimes.map(r => ({ id: r.id, name: redact(r.name) })) : [] })),
@@ -403,7 +435,14 @@ export class Access {
     let body: CommandBody;
     let target: Target;
     let order: WorkOrder | null = null;
-    if (action.op === "register") {
+    if (action.op === "dot") {
+      const t = targets.find(t => t.dotId === action.id);
+      const control = t && this.dotControl(d, action.id);
+      if (!t || !control || control.ticket !== action.ticket || action.choice !== control.choice) deny();
+      body = action.choice === "resume" ? { type: "dot.resume", payload: { dotId: t.dotId } } :
+        { type: "dot.pause", payload: { dotId: t.dotId, reason: "user", dotTurnId: null } };
+      return { target: t, order, stamp: control.ticket, body };
+    } else if (action.op === "register") {
       const plan = this.drafts.get(d.id);
       if (!plan || plan.command !== "cmd:console:" + d.id + ":" + action.proposal || plan.expires <= Date.now() ||
           !d.permissions.includes("create") || !d.permissions.includes("plan") || !d.chief || d.chief !== this.chief()?.key ||
@@ -447,32 +486,53 @@ export class Access {
           optionId: action.choice === "answer" ? null : action.choice, text: action.text ?? null } };
         return { body, order, target, stamp: card.ticket };
       }
-      const permission = action.op === "request" || action.op === "revise" || action.op === "accept" || action.op === "ask" ? action.op : "control";
+      const reviewing = action.op === "review" || action.op === "confirmStep";
+      const permission = reviewing ? "review" : action.op === "request" || action.op === "revise" || action.op === "accept" || action.op === "ask" ? action.op : "control";
       if (!d.permissions.includes(permission)) deny();
-      if (action.op !== "pause" && action.op !== "cancel" &&
+      if (!reviewing && action.op !== "pause" && action.op !== "cancel" &&
         (!target.ready || !order.budget.costUsd || order.budget.reached || workOrderCost(this.deps.store, order.id) >= order.budget.costUsd || order.budget.costUsd > d.maxUsd)) deny("机器未就绪或预算不符");
-      if ((action.op === "request" || action.op === "revise") && (order.plan.length || order.executionPolicy.strategy === "workflow"))
+      const steps = remoteSteps(order);
+      if ((action.op === "request" || action.op === "revise" || reviewing) && (!steps || (steps.length && !d.permissions.includes("steps"))))
         deny("请在主控逐步核对计划、修订和派发");
-      if (action.op === "revise" && recoveryPending(order)) deny("请先在主控核实原轮次");
-      if (action.op === "resume" || action.op === "request") {
+      if (action.op === "revise" && (recoveryPending(order) || order.managed.criteria.some(c => c.rule?.checkName || c.rule?.applicableWhen)))
+        deny("请先在主控核实原轮次和验收规则");
+      if (action.op === "resume" || action.op === "request" || reviewing) {
         const status = executionState(this.deps.store, order, t.machine);
-        if (status.needsCheck || status.costPending) deny("请先在主控核对执行机、收尾和费用");
+        if (!target.ready || status.needsCheck || status.costPending) deny("请先在主控核对执行机、收尾和费用");
+        if ((reviewing || action.op === "request") && (!this.ready(t) || order.status !== "working")) deny();
       }
-      if (action.op === "ask") {
+      if (reviewing) {
+        const m = order.managed;
+        if (m.paused || m.blockedBy || !dependenciesReady(this.deps.store, m)) deny();
+        if (action.op === "confirmStep") {
+          const attempt = remoteStepAttempt(this.deps.store, order);
+          if (!attempt || attempt.stepId !== action.stepId || attempt.turnId !== action.turnId) deny();
+          body = { type: "work_order.control", payload: { ...address, action: "confirm_step",
+            stepId: attempt.stepId, turnId: attempt.turnId, failure: action.failure } };
+        } else {
+          if (order.plan.some(s => s.status !== "done" || s.managed?.proof?.revision !== m.revision) ||
+              !m.criteria.some(c => c.id === action.criterionId && c.status === "pending")) deny();
+          body = { type: "work_order.review", payload: { ...address, criterionId: action.criterionId,
+            status: action.status, evidence: action.evidence } };
+        }
+      } else if (action.op === "ask") {
         const binding = this.conversation(d, action);
         if (order.managed.paused || order.managed.blockedBy || !dependenciesReady(this.deps.store, order.managed)) deny();
         body = { type: "dot.message.send", payload: { dotId: t.dotId, text: this.deps.redact(action.text),
           managed: { ...address, sessionId: binding.sessionId, audience: binding.audience } } };
       } else if (action.op === "request") {
         const m = order.managed;
-        if (!t.runtimes.some(r => r.id === action.runtime) || m.paused || m.agentId || m.blockedBy || m.strictBudget ||
+        if (!t.runtimes.some(r => r.id === action.runtime) || m.paused || m.blockedBy || m.strictBudget ||
+            (order.plan.length ? !dispatchSteps(order).some(s => s.id === action.stepId) :
+              action.stepId || m.agentId || m.criteria.some(c => c.status !== "pending")) ||
             !dependenciesReady(this.deps.store, m)) deny();
         const reserveUsd = action.reserveUsd;
         if (m.goalBudgetUsd === undefined ? reserveUsd !== undefined :
             !reserveUsd || reserveUsd > Math.min(m.goalBudgetUsd, order.budget.costUsd ?? 0, d.maxUsd)) deny("请核对预留金额");
         const preset = action.preset ?? "read_only";
-        if (preset === "workspace_write" && !this.canWrite(d, t)) deny("此设备或项目未获工作区写入权限");
-        body = { type: "work_order.dispatch", payload: { ...address, runtimeId: action.runtime, preset, reserveUsd } };
+        if (preset === "workspace_write" && (!this.canWrite(d, t) || !stepWritable(order, action.stepId)))
+          deny("此设备、项目或步骤未获工作区写入权限");
+        body = { type: "work_order.dispatch", payload: { ...address, runtimeId: action.runtime, preset, reserveUsd, stepId: action.stepId } };
       } else if (action.op === "accept") {
         const dot = this.deps.store.get("dots", t.dotId);
         if (!dot || action.target !== t.id || order.managed.accepted || order.managed.paused || order.managed.blockedBy) deny();
@@ -483,13 +543,21 @@ export class Access {
         body = cancel;
       } else if (action.op === "revise") {
         if (!order.managed.paused) deny("请先暂停任务");
-        body = { type: "work_order.control", payload: { ...address, action: "revise", description: action.description, criteria: action.criteria } };
+        body = { type: "work_order.control", payload: { ...address, action: "revise", description: action.description,
+          criteria: action.criteria, steps: steps?.length ? steps : undefined } };
       } else body = { type: "work_order.control", payload: { ...address, action: action.op } };
     }
     // 内置执行器可能没有独立记录。仍绑定模型设置和密钥变化，不沿用旧批准。
     const execution = body.type === "work_order.dispatch" && remoteRuntimeVersion(this.deps, body.payload.runtimeId);
-    const stamp = fingerprint([target.id, order, body, execution, this.deps.store.get("dots", target.dotId)?.contextGeneration]);
+    const proof = order && (action.op === "review" || action.op === "confirmStep") && this.reviewProof(order);
+    const stamp = fingerprint([target.id, order, body, execution, proof, this.deps.store.get("dots", target.dotId)?.contextGeneration]);
     return { target, body, stamp, order };
+  }
+  private reviewProof(order: WorkOrder) {
+    const { store } = this.deps;
+    const agentId = order.managed?.artifactAgentId ?? order.managed?.agentId;
+    const turn = agentId && store.find("agentTurns", { agentId }, { orderBy: "ordinal", desc: true, limit: 1 })[0];
+    return { attempt: remoteStepAttempt(store, order), turn, check: turn && turn.checkRunId && store.get("checkRuns", turn.checkRunId) };
   }
   private finish(command: string, result: Result) {
     const receipt = this.receipts.get(command);
@@ -527,6 +595,39 @@ export class Access {
     this.finish(command, { state: "accepted" });
     return { state: "accepted", draft };
   }
+  private decisionSummary(d: Device, target: Target, order: WorkOrder | null, action: Decision) {
+    const lines = ["私网设备 " + d.label + " · " + d.id.slice(0, 8)];
+    if (action.op === "dot") {
+      lines.push("恢复整个 Dot · " + this.deps.store.get("dots", action.id)?.name + " · " + action.id,
+        "将唤醒全部入口的积压工作，包括此设备不可见的任务。可能恢复巡检、调用模型和产生费用。");
+    } else {
+      if (!order) deny();
+      lines.push(this.targetLabel(target, d), order.id, "版本 " + action.revision, order.title);
+      if (action.op === "request") {
+        const rt = listRuntimes(this.deps.store, this.deps.clock.now()).find(r => r.id === action.runtime);
+        if (!rt) deny("执行器已变化，请重新核对");
+        const model = runtimeDefaultModel(rt, this.deps.store.settings().codex.defaultModel);
+        lines.push(order.description, order.managed!.criteria.map(c => c.title).join("\n"), action.runtime, "模型 · " + (model ?? "驱动默认模型"),
+          (action.preset === "workspace_write" ? "允许工作区写入" : "只读") + " · 执行器断网 · 预算 USD " + order.budget.costUsd,
+          action.reserveUsd ? "预留 USD " + action.reserveUsd + "，实际费用可能更高" : "无预留");
+        if (action.stepId) lines.push("仅派发步骤 " + action.stepId + " · " + order.plan.find(s => s.id === action.stepId)?.title);
+      } else if (action.op === "confirmStep") {
+        const attempt = remoteStepAttempt(this.deps.store, order);
+        if (!attempt) deny();
+        lines.push("核对步骤 " + action.stepId + " · " + order.plan.find(s => s.id === action.stepId)?.title,
+          "轮次 " + attempt.turnId + " · " + attempt.status,
+          [attempt.report, attempt.checkRunId, attempt.checkStatus, attempt.proofHead, attempt.checkTree].filter(Boolean).join(" · "),
+          action.failure ? "失败 · " + action.failure : "确认通过，允许后续步骤");
+      } else {
+        const criterion = order.managed!.criteria.find(c => c.id === action.criterionId)!;
+        lines.push("人工验收 " + criterion.id + " · " + criterion.title, action.status === "passed" ? "通过" : "失败",
+          action.evidence, "通过全部验收项会结束任务。");
+      }
+    }
+    const summary = lines.join("\n");
+    if (noSecrets.test(summary) || this.deps.redact(summary) !== summary) deny("无法完整显示操作依据，请在主控核对");
+    return summary;
+  }
   async submit(d: Device, id: string, action: Intent): Promise<Result> {
     if (!this.live(d)) deny();
     this.clean();
@@ -550,19 +651,14 @@ export class Access {
         try { return !signal.aborted && this.live(d) && this.prepare(d, action).stamp === stamp; }
         catch { return false; }
       };
-      if (action.op === "request" && order) {
+      if (action.op === "request" || action.op === "review" || action.op === "confirmStep" ||
+          (action.op === "dot" && action.choice === "resume")) {
         if (this.deps.vault.mode() !== "passphrase" || this.approvals.size >= 32) deny("主控暂不能核验");
         const expires = Date.now() + 180000;
         const key = randomUUID();
-        const rt = listRuntimes(this.deps.store, this.deps.clock.now()).find(r => r.id === action.runtime);
-        if (!rt) deny("执行器已变化，请重新核对");
-        const model = runtimeDefaultModel(rt, this.deps.store.settings().codex.defaultModel);
-        const summary = ["私网设备 " + d.label + " · " + d.id.slice(0, 8), this.targetLabel(target, d), order.id, "版本 " + action.revision, order.title, order.description,
-          order.acceptanceCriteria, action.runtime, "模型 · " + (model ?? "驱动默认模型"), (action.preset === "workspace_write" ? "允许工作区写入" : "只读") + " · 执行器断网 · 预算 USD " + order.budget.costUsd,
-          action.reserveUsd ? "预留 USD " + action.reserveUsd + "，实际费用可能更高" : "无预留"].join("\n");
-        if (noSecrets.test(summary) || this.deps.redact(summary) !== summary) deny("无法完整显示派发依据，请在主控核对");
-        this.approvals.set(key, { id: key, command, body, target, action, summary, device: d, expires, valid: () => Date.now() < expires && valid() });
-        this.audit(d, action.op, "待主控验证", command, order.id, target.machine, action.revision);
+        const summary = this.decisionSummary(d, target, order, action);
+        this.approvals.set(key, { id: key, command, body, target, action, summary, device: d, expires, context: stamp, valid: () => Date.now() < expires && valid() });
+        this.audit(d, action.op, "待本人验证", command, action.id, action.op === "dot" ? "" : target.machine, order?.managed?.revision);
         return this.finish(command, { state: "pending" });
       }
       if (action.op === "register") {
@@ -588,26 +684,45 @@ export class Access {
     if (!this.live(d) || !d.permissions.includes("verify") || !d.key?.trusted || this.deps.vault.mode() !== "passphrase") return [];
     const list = [...this.approvals.values()].filter(a => a.device === d && a.valid());
     for (const bot of this.deps.messaging?.().dispatchVerifications() ?? []) {
-      const { workOrderId: id, revision, runtimeId: runtime, preset, reserveUsd } = bot.body.payload;
-      const action = { op: "request", id, revision, runtime, preset, reserveUsd } as const;
       try {
+        const original = bot.body;
+        let action: Decision;
+        if (original.type === "work_order.dispatch") {
+          const { workOrderId: id, revision, runtimeId: runtime, preset, reserveUsd, stepId } = original.payload;
+          action = { op: "request", id, revision, runtime, preset, reserveUsd, stepId };
+        } else if (original.type === "work_order.review") {
+          const { workOrderId: id, revision, criterionId, status, evidence } = original.payload;
+          if (status !== "passed" && status !== "failed") continue;
+          action = { op: "review", id, revision, criterionId, status, evidence };
+        } else if (original.type === "work_order.control" && original.payload.action === "confirm_step") {
+          const { workOrderId: id, revision, stepId, turnId, failure } = original.payload;
+          action = { op: "confirmStep", id, revision, stepId, turnId, failure };
+        } else if (original.type === "dot.resume") {
+          const control = this.dotControl(d, original.payload.dotId);
+          if (!control || control.choice !== "resume") continue;
+          action = { op: "dot", id: control.id, ticket: control.ticket, choice: "resume" };
+        } else continue;
+        if (!Intent.safeParse(action).success) continue;
         const { stamp, target, body } = this.prepare(d, action);
-        if (!bot.valid() || body.type !== "work_order.dispatch" ||
-            fingerprint(OrderDispatch.parse(body.payload)) !== fingerprint(OrderDispatch.parse(bot.body.payload))) continue;
+        if (!bot.valid() || body.type !== original.type || target.dotId !== bot.dotId) continue;
+        const schema = original.type === "work_order.dispatch" ? OrderDispatch :
+          original.type === "work_order.review" ? OrderReview : original.type === "work_order.control" ? OrderControl : null;
+        if (schema && fingerprint(schema.parse(body.payload)) !== fingerprint(schema.parse(original.payload))) continue;
         const valid = () => {
           try { return bot.valid() && this.prepare(d, action).stamp === stamp; } catch { return false; }
         };
         const source = bot.id.startsWith("telegram.") ? "Telegram" : "QQ";
-        const summary = source + " 本人私聊 · " + bot.id.split(".")[1] + "\n" + this.targetLabel(target, d) + "\n" + bot.summary;
+        const summary = source + " 本人私聊 · " + bot.id.split(".")[1] + "\n" +
+          (action.op === "dot" ? "" : this.targetLabel(target, d) + "\n") + bot.summary;
         if (this.deps.redact(summary) !== summary) continue;
-        list.push({ id: bot.id, command: "", bot, device: d, body, action, target, summary, expires: bot.expires, valid });
+        list.push({ id: bot.id, command: "", bot, device: d, body, action, target, summary, context: stamp, expires: bot.expires, valid });
       } catch { /* 任务不在本设备的当前授权内。 */ }
     }
     return list;
   }
   private stamp(d: Device, a: Approval) {
     return fingerprint([this.instance, d.id, d.key?.fingerprint, d.targets, d.permissions, d.maxUsd, d.expires,
-      a.id, a.command, a.bot?.identity, a.target.id, a.body, a.summary, a.expires, this.ticketKey]);
+      a.id, a.command, a.bot?.identity, a.target.id, a.body, a.context, a.summary, a.expires, this.ticketKey]);
   }
   begin(d: Device, origin: string, action: string) {
     this.clean();
@@ -656,8 +771,9 @@ export class Access {
     let ok = false;
     try {
       verifyAssertion(d.key, input.proof, origin, d.id, prompt);
-      receipt.dispatch = a.target.id;
-      this.audit(d, "verify", a.bot ? "私聊派发已核验" : "设备派发已核验", a.command, a.action.id, a.target.machine, a.action.revision);
+      if (a.action.op === "request") receipt.dispatch = a.target.id;
+      this.audit(d, "verify", (a.bot ? "私聊" : "设备") + a.action.op + "已核验", a.command, a.action.id,
+        a.action.op === "dot" ? "" : a.target.machine, a.action.op === "dot" ? undefined : a.action.revision);
       const result = await this.commit(d, a.command, a.body, a.action, a.target,
         () => this.live(d) && !!d.key?.trusted && Date.now() < prompt.expires && a.valid());
       ok = result.state === "accepted";
@@ -665,7 +781,7 @@ export class Access {
     } catch (e) {
       delete receipt.dispatch;
       this.finish(a.command, { state: "rejected" });
-      this.audit(d, "verify", "验证或派发失败", a.command);
+      this.audit(d, "verify", "验证或提交失败", a.command);
       throw e;
     } finally { notify?.(ok); }
   }
@@ -678,9 +794,9 @@ export class Access {
     try {
       await this.deps.vault.verifyBotOwner(passphrase);
       if (!a.valid() || !session()) deny();
-      this.receipts.get(a.command)!.dispatch = a.target.id;
+      if (a.action.op === "request") this.receipts.get(a.command)!.dispatch = a.target.id;
       const result = await this.commit(a.device, a.command, a.body, a.action, a.target, () => a.valid() && session());
-      if (result.state !== "accepted") throw new HttpError("conflict", "派发未生效，请重新核对当前状态");
+      if (result.state !== "accepted") throw new HttpError("conflict", "操作未生效，请重新核对当前状态");
       return result;
     } catch (e) {
       const receipt = this.receipts.get(a.command);
@@ -695,13 +811,14 @@ export class Access {
     const state = result.status === "accepted" ? "accepted" : "rejected";
     const ids = result.status === "accepted" ? (result.result as { workOrderIds?: string[] })?.workOrderIds : undefined;
     const creating = action.op === "create" || action.op === "register";
-    const order = creating ? ids?.[0] : action.id;
+    const order = creating ? ids?.[0] : action.op === "dot" ? undefined : action.id;
     if (creating && ids?.length) recordOrderSources(this.deps.db, ids, "console");
     if (action.op === "register" && ids?.length) {
       const targets = this.targets(d);
       ids.forEach((id, i) => this.audit(d, "create", state, command, id,
         targets.find(t => t.id === action.assignments[i]?.target)?.machine, 1));
-    } else this.audit(d, action.op, state, command, order, target.machine, creating ? 1 : action.revision);
+    } else if (action.op === "dot") this.audit(d, "dot." + action.choice, state, command, action.id);
+    else this.audit(d, action.op, state, command, order, target.machine, creating ? 1 : action.revision);
     if (state !== "accepted") delete this.receipts.get(command)?.dispatch;
     if (!this.live(d)) deny();
     return this.finish(command, { state, order });

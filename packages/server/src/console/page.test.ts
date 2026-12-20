@@ -15,8 +15,10 @@ const sample={label:"主控",instance:"one",device:"离线页",deviceId:"dev",ma
   targets:[{id:"fixed",label:"目标"+"x".repeat(180),ready:true,dotStatus:"idle",selectable:true,runtimes:[]}],
   orders:[{title:"测试",id:"wo",code:"ABCDEF01",revision:1,target:"fixed",budget:1,spent:0,ready:true,
     status:"working",canAsk:true,criteria:[{status:"passed",title:"检查",id:"item",evidence:"本版依据"}]}]};
-const sent=[],preferences=[];
+const sent=[],preferences=[],receipts=[];
+let disconnected=false,receiptState="accepted";
 window.fetch=async(path,options)=>{
+  if(disconnected&&path==="/snapshot")throw Error("模拟主控断线");
   if(path==="/snapshot")return Response.json(sample);
   if(path==="/preference"){
     const payload=JSON.parse(options.body);preferences.push(payload);sample.preferred=payload.target;
@@ -28,7 +30,7 @@ window.fetch=async(path,options)=>{
     {user:false,question:"AAAAAAAA",text:"答复第一问",at:1003}
   ]});
   if(path==="/act"){sent.push(JSON.parse(options.body));throw Error("模拟回执丢失")}
-  if(path==="/receipt")return Response.json({state:"accepted"});
+  if(path==="/receipt"){receipts.push(JSON.parse(options.body).id);return Response.json({state:receiptState})}
   throw Error("unexpected request");
 };
 window.confirm=()=>true;
@@ -116,13 +118,23 @@ const exercise = `
   assert(!document.querySelector("#orders details").open,"stale evidence carried over");
   assert(innerWidth===360&&document.documentElement.scrollWidth<=innerWidth,
     "width "+innerWidth+" content "+document.documentElement.scrollWidth);
+  disconnected=true;
   await find("暂停").onclick();
   assert(sent.length===1&&sent[0].action.revision===2&&!el("check").hidden,"lost receipt");
+  assert(el("console").disabled&&el("notice").innerText.includes("尚未确认送达"),"offline pause reported success");
   offline();
   assert(el("console").disabled,"offline controls enabled");
+  disconnected=false;receiptState="unknown";window.confirm=()=>false;
+  sample.orders[0].costPending=true;sample.orders[0].needsCheck=true;
   await sync();
   await el("check").onclick();
-  assert(el("check").hidden&&sent.length===1,"automatic replay");
+  assert(receipts[0]===sent[0].id&&!el("check").hidden&&sent.length===1,"unknown stop discarded or resent");
+  assert(el("orders").innerText.includes("不能据此认定已停止")&&el("orders").innerText.includes("费用待核对"),"lost recovery warning");
+  sample.orders[0].needsCheck=sample.orders[0].costPending=false;
+  receiptState="accepted";window.confirm=()=>true;
+  await sync();
+  await el("check").onclick();
+  assert(el("check").hidden&&sent.length===1&&receipts[1]===sent[0].id,"automatic replay");
   sample.permissions.push("inbox","request");
   sample.targets[0].runtimes=[{id:"rt",name:"执行器"}];
   await sync();
@@ -150,6 +162,18 @@ const exercise = `
   sample.inbox=[{...sample.inbox[0],revision:3}];
   await sync();
   assert(!el("inbox").contains(answer)&&!el("inbox").querySelector("textarea").value,"stale answer transferred");
+  sample.permissions.push("review","steps","dotControl");
+  sample.dotControls=[{label:"项目助手",id:"dot-1",ticket:"version",choice:"resume"}];
+  sample.orders[0].onController=false;
+  sample.orders[0].steps=[{id:"s1",title:"独立核对",kind:"review",status:"pending",dependsOn:["s0"],dispatch:true,write:false}];
+  sample.orders[0].criteria=[{id:"new",status:"pending",title:"核对"}];
+  await sync();
+  assert(find("s1 · 独立核对 · 申请只读派发 · 执行器")&&!find("s1 · 独立核对 · 申请工作区写入 · 执行器")&&!find("验收通过"),"step authority");
+  assert(el("dotControls").innerText.includes("申请恢复整个 Dot"),"missing dot setting");
+  sample.orders[0].steps[0].dispatch=false;sample.orders[0].steps[0].status="done";
+  sample.dotControls=[];
+  await sync();
+  assert(find("验收通过")&&find("验收失败")&&!el("dotControls").children.length,"review controls or stale grant");
   parent.document.body.dataset.verdict="pass";
 })().catch(e=>{parent.document.body.dataset.verdict=e.message});
 `;
