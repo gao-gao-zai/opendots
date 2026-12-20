@@ -19,7 +19,7 @@ function RecordView({ entry, reload }: { entry: OwnerMemory; reload: () => void 
   const [open, setOpen] = useState(false);
   const [confirm, setConfirm] = useState(false);
   const { id, version, workOrderId, revision, sessionId, dotId } = entry;
-  const context = workOrderId && revision && sessionId && entry.state === "current" ?
+  const context = !entry.sourceId && workOrderId && revision && sessionId && entry.state === "current" ?
     { workOrderId, revision, sessionId, dotId } : null;
   const path = "/managed-memories/" + encodeURIComponent(id);
   const history = useQuery({
@@ -47,11 +47,11 @@ function RecordView({ entry, reload }: { entry: OwnerMemory; reload: () => void 
       <ErrorBox error={action.error ?? history.error} />
       {context ? <>
         <EditMemory context={context} entry={entry} change={change} pending={action.isPending} />
-        {!shared && <ShareMemory source={entry} context={context} dotName={entry.dotName}
+        <ShareMemory source={entry} context={context} dotName={entry.dotName}
           resource={entry.scopeKind === "project" ? "项目 " + entry.resourceId : entry.scopeKind === "host" ? "设备 " + (entry.resourceId ?? "本机") : null}
-          change={change} pending={action.isPending} />}
+          change={change} pending={action.isPending} />
       </> : <>
-        <p>只可查阅和删除。</p>
+        <p>{shared ? "副本不能直接修改。请撤销共享后从来源重新预览并确认。" : "只可查阅和删除。"}</p>
         {history.isFetching && <Loading />}
         {!history.error && history.data?.map(v => <details key={v.version}>
           <summary>第 {v.version} 版 · {v.title}</summary>

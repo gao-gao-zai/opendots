@@ -67,6 +67,23 @@ export const CONFIG_FIELDS = {
   },
 } satisfies Record<ConfigField, { label: string; unit: string; impact: string }>;
 
+/** 只识别完整的单字段变更要求。匹配不会授予字段权限，服务端仍须检查本轮授权。 */
+export function requestedConfigChange(raw: string): { field: ConfigField; value: number | null } | null {
+  const text = raw.trim().replace(/[。！!]+$/u, "").replace(/^(?:请|麻烦)?(?:帮我|帮忙|给我|替我)?(?:把|将)?\s*/u, "");
+  const match = /^(.{1,80}?)\s*(?:改为|改成|修改为|设为|设成|设置为|设置成|调为|调到|调成|调整为|调整到|恢复为?)\s*(继承(?:全局(?:值)?)?|默认值|\d{1,16})\s*(分钟|次|个|页|字|token)?$/u.exec(text);
+  if (!match) return null;
+  const target = match[1]!.replace(/\s+/gu, "");
+  const field = ConfigField.options.find(k => k === target || CONFIG_FIELDS[k].label.replace(/\s+/gu, "") === target) ??
+    (/^(?:(?:当前|这个|本单|本单的|负责本单的)?(?:专业)?(?:Dot|助手|负责人)?的?)?巡检(?:间隔)?$/iu.test(target) ? "patrolIntervalMin" :
+      /^(?:全局|全局默认|默认)巡检(?:间隔)?$/u.test(target) ? "patrol.intervalMin" :
+      /^全局(?:Agent)?并发(?:上限)?$/iu.test(target) ? "maxConcurrentAgents" :
+      /^本机(?:电脑任务)?并发(?:上限)?$/u.test(target) ? "maxConcurrentHostAgents" : null);
+  if (!field || (match[3] && match[3] !== CONFIG_FIELDS[field].unit)) return null;
+  if (!/^\d+$/u.test(match[2]!)) return field === "patrolIntervalMin" && !match[3] ? { field, value: null } : null;
+  const value = Number(match[2]);
+  return Number.isSafeInteger(value) ? { field, value } : null;
+}
+
 const id = z.uuid();
 export const ConfigChange = z.discriminatedUnion("action", [
   z.strictObject({ action: z.literal("grant"), workOrderId: z.string().min(1).max(256), revision: z.int().positive(), field: ConfigField }),

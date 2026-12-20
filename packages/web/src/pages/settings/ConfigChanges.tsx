@@ -112,6 +112,7 @@ function Changes({ initialOrder }: { initialOrder: string | null }) {
         ...available.map(w => ({ value: w.id, label: name(w.dotId) + " · " + w.title + " · " + w.id })),
       ]} />
       <SelectField<ConfigField> label="只允许这个字段" value={field} onChange={choose} options={options} />
+      <p>单独发一条「把 {field} 设为 目标数字」，将目标数字换成所需值。只询问原因或当前值时不会生成提议。</p>
       <p>{CONFIG_FIELDS[field].impact}{field !== "patrolIntervalMin" && "每次批准或恢复都需要本人验证密钥库口令。"}</p>
       {order && <p><a href={links.workOrder(order.id)}>返回任务单</a> · {order.dotId} · 第 {m?.revision} 版</p>}
       {orderId && !allowed && view && <p>请选择可用的本机受管任务，确认未暂停、材料有效，且负责人已配置 API 大脑。远程派发许可不能用于代改。</p>}

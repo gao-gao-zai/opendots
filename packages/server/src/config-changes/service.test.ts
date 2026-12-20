@@ -79,7 +79,9 @@ async function setup(file = ":memory:") {
   };
   const run = async (args: Parameters<typeof fauxToolCall>[1], name = "config_propose", cookie = h.cookie, managed = address) => {
     faux.setResponses([call(name, args)]);
-    await send(cookie, managed);
+    await send(cookie, managed, name === "config_propose"
+      ? "把 " + String(args?.field) + " 设为 " + (args?.value === null ? "继承" : String(args?.value))
+      : "只查询本单状态");
     await runtime.drain();
     expect(errors).toEqual([]);
     return contexts.read(dot.id, managed).messages.at(-1)?.text;
@@ -120,6 +122,31 @@ describe("配置差异与本人授权", () => {
     expect(inputs.at(-1)).toContain("queue_diagnose");
     expect(inputs.at(-1)).not.toContain("config_propose");
     expect(service.view().operations).toEqual([]);
+  });
+
+  it("只查和诊断仍可读授权字段，只有本人明确指定的字段和值才允许提议", async () => {
+    const { send, inputs, faux, grant, service, latest } = await setup();
+    await grant(patrol);
+    faux.setResponses([call("config_read", { field: patrol })]);
+    await send(undefined, address, "只查巡检间隔");
+    await runtime.drain();
+    expect(inputs.at(-1)).toContain("config_read");
+    expect(inputs.at(-1)).not.toContain("config_propose");
+    for (const text of ["任务一直卡住，是什么原因", "不要把巡检间隔改为 30 分钟", "把巡检间隔改为 30 分钟会如何？", "同名助手改为 30 分钟"]) {
+      faux.setResponses([call("config_propose", { field: patrol, value: 30 })]);
+      await send(undefined, address, text);
+      await runtime.drain();
+      expect(inputs.at(-1)).not.toContain("config_propose");
+    }
+    expect(service.view().operations).toEqual([]);
+    for (const value of [29, 30]) {
+      faux.setResponses([call("config_propose", { field: patrol, value })]);
+      await send(undefined, address, "请把巡检间隔改为 30 分钟");
+      await runtime.drain();
+      expect(inputs.at(-1)).toContain("config_propose");
+      if (value === 29) expect(service.view().operations).toEqual([]);
+    }
+    expect(latest()).toMatchObject({ field: patrol, after: 30, status: "pending" });
   });
 
   it("沿用默认巡检已满足目标时不创建对象覆盖", async () => {
@@ -528,7 +555,7 @@ describe("配置差异与本人授权", () => {
     faux.setResponses([gated(gate, fauxAssistantMessage("ok")), call("config_propose", { field: global, value: 3 })]);
     await send();
     await gate.entered;
-    await send();
+    await send(undefined, address, "把全局并发设为 3");
     await grant(global);
     gate.open();
     await runtime.drain();

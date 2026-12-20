@@ -125,7 +125,6 @@ export function EditMemory({ entry, context, change, pending }: {
       </details>)}
       <ConfirmDialog open={!!confirm} title={"更新" + layers[entry.layer] + "记忆"} confirmLabel="确认保存" pending={pending}
         onCancel={() => setConfirm(null)} onConfirm={() => { if (confirm) void change(confirm).then(() => setConfirm(null), () => setConfirm(null)); }}>
-        {entry.sourceId && <p>{entry.shareTarget === "resource" ? "此 Dot 在本项目或设备内的其他任务也能使用此副本。" : "此 Dot 在所有已授权项目与任务中均能使用此副本。"}请去除私有资料。</p>}
         <strong>{previous?.title ?? title}</strong><p className="msg-text">{previous?.body ?? body}</p>
       </ConfirmDialog>
     </div>}

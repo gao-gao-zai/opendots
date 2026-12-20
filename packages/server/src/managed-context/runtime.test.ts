@@ -146,7 +146,8 @@ describe("受管会话", () => {
     expect(() => contexts.change(dotId, a, "stale-window", { ...edit, version: 3, body: needle })).toThrow("记忆已更新");
     expect(() => contexts.change(dotId, a, "stale-restore", { kind: "restore", id, from: 1, version: 3 })).toThrow("记忆已更新");
     expect(contexts.read(dotId, a, needle).memories).toEqual([]);
-    contexts.change(dotId, a, "delete", { kind: "delete", id });
+    expect(() => contexts.change(dotId, a, "old-delete", { kind: "delete", id, version: 3 })).toThrow("记忆已更新");
+    contexts.change(dotId, a, "delete", { kind: "delete", id, version: 4 });
     expect(db.all("SELECT * FROM managed_memory_history")).toEqual([]);
     expect(db.all("SELECT * FROM managed_memory_fts")).toEqual([]);
     await runtime.stop();
@@ -225,7 +226,7 @@ describe("受管会话", () => {
     expect(contexts.read(dotId, b, "共享副本").memories).toEqual([]);
     expect(contexts.read(dotId, b, "资源").memories).toEqual([]);
     expect(() => contexts.history(dotId, b, copy.id)).toThrow();
-    expect(() => contexts.change(dotId, b, "other", { kind: "delete", id: copy.id })).toThrow();
+    expect(() => contexts.change(dotId, b, "other", { kind: "delete", id: copy.id, version: 1 })).toThrow();
     contexts.ownerDelete(source.id, 1, "clear-source");
     expect(contexts.read(dotId, next).memories).toEqual([]);
     expect(contexts.ownerPage(dotId, "", 0).items).toEqual([]);
@@ -258,17 +259,27 @@ describe("受管会话", () => {
     expect(ManagedMemoryAction.safeParse({ ...share, confirmed: false }).success).toBe(false);
     expect(() => contexts.change(dotId, b, "bad", share)).toThrow();
     expect(() => contexts.change(dotId, b, "save", save)).toThrow();
-    expect(() => contexts.change(dotId, b, "bad-delete", { kind: "delete", id: source.id })).toThrow();
+    expect(() => contexts.change(dotId, b, "bad-delete", { kind: "delete", id: source.id, version: 1 })).toThrow();
     expect(contexts.read(dotId, b, needle).memories).toEqual([]);
-    contexts.change(dotId, a, "share", share);
-    expect(contexts.read(dotId, b, "中文").memories).toHaveLength(1);
+    const { id } = contexts.change(dotId, a, "share", share);
+    expect(contexts.read(dotId, b, "中文").memories).toMatchObject([{ id, editable: false }]);
+    // Simulate a pre-upgrade copy with a restorable version. Even its original author
+    // must revoke and create a freshly reviewed copy rather than updating it in place.
+    db.run("INSERT INTO managed_memory_history VALUES (?,?,?,?)", id, 1, "历史", "旧副本");
+    db.run("UPDATE managed_memories SET version=2 WHERE id=?", id);
+    for (const addr of [a, b]) {
+      expect(() => contexts.change(dotId, addr, "edit-copy", { kind: "edit", id, version: 2, title: "改写", body: needle })).toThrow("撤销共享");
+      expect(() => contexts.change(dotId, addr, "restore-copy", { kind: "restore", id, version: 2, from: 1 })).toThrow("撤销共享");
+    }
+    expect(() => contexts.change(dotId, b, "old-copy", { kind: "delete", id, version: 1 })).toThrow("记忆已更新");
+    expect(contexts.read(dotId, b).memories).toMatchObject([{ id, body: "偏好中文", version: 2 }]);
     expect(store.searchMemories(dotId, needle, { limit: 5 }).hits).toEqual([]);
     purgeLeak(db, { reveal: () => null, values: () => [] }, { outputsDir: "missing", reportsDir: "missing" }, { values: [needle], secretNames: [] });
     expect(JSON.stringify(db.all("SELECT * FROM managed_memories"))).not.toContain(needle);
     expect(contexts.read(dotId, b, "中文").memories).toEqual([]);
     expect(() => contexts.change(dotId, a, "old-share", { ...share, body: needle })).toThrow("来源记忆已变化");
     expect(contexts.read(dotId, b, needle).memories).toEqual([]);
-    contexts.change(dotId, a, "delete", { kind: "delete", id: source.id });
+    contexts.change(dotId, a, "delete", { kind: "delete", id: source.id, version: 2 });
     expect(contexts.read(dotId, b).memories).toEqual([]);
     await runtime.stop();
   });
@@ -303,7 +314,9 @@ it("本人核对脱敏候选，旧版本、撤权和归档记忆只能查阅及�
   expect(listing.headers.get("cache-control")).toContain("no-store");
   expect(await listing.json()).toMatchObject({ items: [{ id, state: "archived", version: 2, sessionId: null }] });
   expect(await (await h.request("GET", archive + "/" + id + "/history")).json()).toMatchObject([{ version: 1 }]);
-  const remove = (version: number) => h.request("POST", archive + "/" + id + "/delete", { body: { version, commandId: "rm" } });
+  const remove = (version?: number) => h.request("POST", archive + "/" + id + "/delete", { body: { version, commandId: "rm" } });
+  expect((await remove()).status).toBe(400);
+  expect((await remove(0)).status).toBe(400);
   expect((await remove(1)).status).toBe(409);
   expect((await remove(2)).status).toBe(200);
   expect((await remove(2)).status).toBe(200);
@@ -326,6 +339,12 @@ it("owner HTTP reads and sends only within the selected order and revision", asy
   }
   expect(store.find("deliveries", {})).toEqual([]);
   expect((await h.request("POST", path, { body: { ...a, action: save, commandId: "x" } })).status).toBe(200);
+  const saved = contexts.read(dotId, a).memories[0]!;
+  for (const version of [undefined, 0, -1, 1.5]) {
+    const action = { kind: "delete", id: saved.id, version };
+    expect((await h.request("POST", path, { body: { ...a, action, commandId: "delete-invalid" } })).status).toBe(400);
+  }
+  expect(contexts.read(dotId, a).memories).toHaveLength(1);
   faux.setResponses([fauxAssistantMessage("answer-A")]);
   expect((await h.request("POST", API + "/dots/" + dotId + "/messages", {
     body: { managed: a, text: needle, commandId: "y" },

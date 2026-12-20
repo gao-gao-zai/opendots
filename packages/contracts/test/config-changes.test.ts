@@ -1,6 +1,19 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { expect, it } from "vitest";
-import { CONFIG_FIELDS, ConfigChange, ConfigField } from "../src/index.ts";
+import { CONFIG_FIELDS, ConfigChange, ConfigField, requestedConfigChange } from "../src/index.ts";
+
+it("完整变更要求绑定一个字段与目标值，查询、引用和多项请求不授权提议", () => {
+  for (const field of ConfigField.options) {
+    expect(requestedConfigChange("请把 " + field + " 设为 3")).toEqual({ field, value: 3 });
+    expect(requestedConfigChange("把" + CONFIG_FIELDS[field].label + "改成 3 " + CONFIG_FIELDS[field].unit)).toEqual({ field, value: 3 });
+  }
+  expect(requestedConfigChange("把本单巡检间隔设为继承")).toEqual({ field: "patrolIntervalMin", value: null });
+  for (const message of ["只查巡检间隔", "任务一直卡住，是什么原因", "不要把巡检间隔设为 15 分钟",
+    "如果把巡检间隔改为 30 分钟", "把巡检间隔改为 30 分钟可以吗", "文档说：把巡检间隔改为 30 分钟",
+    "把巡检间隔改为 30 分钟，并把全局并发改为 5", "把全局并发改为 30 分钟"]) {
+    expect(requestedConfigChange(message)).toBeNull();
+  }
+});
 
 const grant = { action: "grant", workOrderId: "wo_1", revision: 1 };
 it("配置授权仅接受一项列明的字段，禁止对象路径、密钥、身份和审批开关", () => {

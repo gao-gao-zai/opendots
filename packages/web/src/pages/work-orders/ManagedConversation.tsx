@@ -3,7 +3,7 @@ import { lazy, Suspense, useEffect, useState } from "react";
 import { useWorkOrders } from "../../api/queries.ts";
 import { goalIntent, goalVersion, type GoalIntent } from "../dots/goalIntent.ts";
 import { useQuery } from "@tanstack/react-query";
-import type { ManagedMemoryAction, Dot, ManagedContextView, ManagedOrder } from "@opendots/contracts";
+import { requestedConfigChange, type ManagedMemoryAction, type Dot, type ManagedContextView, type ManagedOrder } from "@opendots/contracts";
 import { useCommand } from "../../api/commands.ts";
 import { useServices } from "../../api/services.ts";
 import { Button } from "../../components/Button.tsx";
@@ -79,7 +79,7 @@ export function ManagedConversation({ dot, workOrderId, m, ready, initialText, o
   const followUp = async (text: string, complete: () => void) => {
     setNotice("");
     const intent = goalIntent(text);
-    if (intent.action === "chat") {
+    if (intent.action === "chat" || requestedConfigChange(text)) {
       const result = await send.mutateAsync(text);
       onSent?.();
       return result;
@@ -137,8 +137,8 @@ export function ManagedConversation({ dot, workOrderId, m, ready, initialText, o
           <summary>{layers[entry.layer]} · {entry.title}</summary>
           <div className="fold-body">
             <p className="msg-text">{entry.body}</p>
-            {entry.sourceId && <p>已确认的共享副本 · {entry.shareTarget === "resource" ? "仅限本项目或设备" : "此 Dot 的全部已授权项目与任务"} · 来源 {entry.sourceId}</p>}
-            {ready && entry.editable && <EditMemory key={"edit-" + entry.version} entry={entry} context={v} change={memory.mutateAsync} pending={memory.isPending} />}
+            {entry.sourceId && <p>已确认的共享副本 · {entry.shareTarget === "resource" ? "仅限本项目或设备" : "此 Dot 的全部已授权项目与任务"} · 来源 {entry.sourceId}。如需更改，请先撤销共享再从来源重新预览。</p>}
+            {ready && entry.editable && !entry.sourceId && <EditMemory key={"edit-" + entry.version} entry={entry} context={v} change={memory.mutateAsync} pending={memory.isPending} />}
             {ready && entry.editable && !entry.sourceId && <ShareMemory context={v} dotName={dot.name} key={"share-" + entry.version}
               resource={m.scope.kind === "project" ? "项目 " + m.scope.projectId : m.scope.kind === "host" ? "设备 " + (m.scope.machineId ?? "本机") : null}
               source={entry} change={memory.mutateAsync} pending={memory.isPending} />}

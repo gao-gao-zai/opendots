@@ -105,6 +105,7 @@ export class ManagedContexts {
   }
 
   private remove(id: string, version: number) {
+    if (!Number.isSafeInteger(version) || version < 1) throw new HttpError("bad_request", "需要记忆版本");
     if (!this.db.run("DELETE FROM managed_memories WHERE id=? AND version=?", id, version).changes)
       throw new HttpError("conflict", "记忆已更新或删除，请刷新后重新核对");
     // A normal FTS DELETE leaves old trigrams in shadow segments. Rebuild after cascades.
@@ -173,7 +174,7 @@ export class ManagedContexts {
     const terms = searchTerms(q);
     const memories = b.audience ? [] : this.visible(b, null, terms).filter(m => matchesAll({ ...m, description: "" }, terms)).slice(0, 100);
     if (!beforeId) {
-      for (const memory of memories) memory.editable = this.currentOrigin(dotId, memory.id);
+      for (const memory of memories) memory.editable = !memory.sourceId && this.currentOrigin(dotId, memory.id);
     }
     const rows = this.store.find("deliveries", { dotId, sessionId: b.sessionId }, { orderBy: "createdAt" });
     const end = beforeId ? rows.findIndex(row => row.id === beforeId) + 1 : rows.length;
@@ -215,10 +216,11 @@ export class ManagedContexts {
       if (action.kind === "delete") {
         const old = this.visible(b, id)[0];
         if (!old) throw new HttpError("not_found", "找不到可访问的记忆");
-        this.remove(id, action.version ?? old.version);
+        this.remove(id, action.version);
       } else if (action.kind === "edit" || action.kind === "restore") {
         const old = this.visible(b, id)[0];
         if (!old || !this.currentOrigin(dotId, id)) throw new HttpError("not_found", "找不到可编辑的记忆");
+        if (old.sourceId) throw new HttpError("forbidden", "请先撤销共享，再从来源重新预览并确认副本");
         if (old.version !== action.version) throw new HttpError("conflict", "记忆已更新，请重新核对");
         const next = action.kind === "edit" ? action : this.history(dotId, b, id).find(h => h.version === action.from);
         if (!next) throw new HttpError("not_found", "找不到这个历史版本");

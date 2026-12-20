@@ -19,7 +19,7 @@ export const ManagedMemoryAction = z.discriminatedUnion("kind", [
   MemoryShareDraft.omit({ content: true }).extend({ kind: z.literal("share"), confirmed: z.literal(true), preview: id, ...text }),
   z.strictObject({ kind: z.literal("edit"), id, version: z.number().int().positive(), ...text }),
   z.strictObject({ kind: z.literal("restore"), id, version: z.number().int().positive(), from: z.number().int().positive() }),
-  z.strictObject({ kind: z.literal("delete"), id, version: z.number().int().positive().optional() }),
+  z.strictObject({ kind: z.literal("delete"), id, version: z.int().positive() }),
 ]);
 export type ManagedMemoryAction = z.infer<typeof ManagedMemoryAction>;
 export interface ManagedMemory {
