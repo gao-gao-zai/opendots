@@ -32,10 +32,16 @@ function childScript(dir: string): string {
     `import { acquireInstanceLock, InstanceLockedError } from ${JSON.stringify(LOCK_MODULE)};
 const [mode, dataDir] = process.argv.slice(2);
 try {
-  acquireInstanceLock(dataDir);
+  // The running service retains its InstanceLock until shutdown. The test
+  // process must also keep the SQLite connection reachable while it waits.
+  globalThis.instanceLock = acquireInstanceLock(dataDir);
 } catch (e) {
   if (e instanceof InstanceLockedError) { console.log("busy " + (e.holder?.pid ?? "?") + " " + e.message); process.exit(3); }
   throw e;
+}
+if (mode === "hold") {
+  globalThis.gc();
+  await new Promise(resolve => setImmediate(resolve));
 }
 console.log("locked");
 if (mode === "hold") setInterval(() => {}, 1000);
@@ -45,7 +51,7 @@ if (mode === "hold") setInterval(() => {}, 1000);
 }
 
 function run(script: string, mode: "hold" | "try", dataDir: string): { child: ChildProcess; out: Promise<string>; exit: Promise<number | null> } {
-  const child = spawn(process.execPath, [script, mode, dataDir], { stdio: ["ignore", "pipe", "pipe"] });
+  const child = spawn(process.execPath, ["--expose-gc", script, mode, dataDir], { stdio: ["ignore", "pipe", "pipe"] });
   children.push(child);
   let buf = "";
   let err = "";
