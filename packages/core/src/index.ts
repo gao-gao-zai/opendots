@@ -48,6 +48,7 @@ export * from "./model-catalog.ts";
 export { skillSnapshotForDot } from "./handlers/skills-models.ts";
 export { managedSources, mergeProblem } from "./managed-merge.ts";
 export { goalCost, unresolvedCost } from "./goal-cost.ts";
+export { repairScopeCurrent } from "./managed-repair.ts";
 export { managedAgentProblem, managedCheckpointProblem, managedResponseProblem } from "./handlers/goals.ts";
 export { workflowAgentProblem, workflowEffectBlockers, workflowPlanHash, workflowArtifactProblem } from "./handlers/workflow-state.ts";
 // 没有沙箱的服务器上完全访问的 Codex，你认没认过这条风险（m7-spec 8.3）：监工开会话前兜底用同一份。

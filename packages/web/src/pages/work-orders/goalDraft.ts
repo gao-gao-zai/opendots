@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { effectiveNetwork, GoalCreate, mergeCheckpoints, OrderMerge, remoteTargetVersion, type ManagedOrder, type AgentRuntime, type Dot, type GoalScope, type MachineView, type Project, type Workspace, type WorkOrder } from "@opendots/contracts";
+import { GoalCreate, mergeCheckpoints, OrderMerge, rankGoalExecutors, remoteTargetVersion, resourceDefault, supportsGoalExecution, type ManagedOrder, type AgentRuntime, type Dot, type GoalScope, type MachineView, type Project, type Workspace, type WorkOrder } from "@opendots/contracts";
 import { brainRuntimeReason } from "../dots/brainForm.ts";
 import type { PlanDraft } from "./ManagedPlan.tsx";
 
@@ -9,6 +9,8 @@ export interface Directory {
   machines: readonly MachineView[];
   runtimes: readonly AgentRuntime[];
   workspaces: readonly Workspace[];
+  preferredRuntime?: string;
+  queued?: ReadonlyMap<string, number>;
 }
 
 export function mergePreview(workOrderId: string, m: ManagedOrder, sourceBranch: string, targetBranch: string, targetCommit: string,
@@ -79,9 +81,8 @@ export function executors(d: Directory, scope: GoalScope, level: "read_only" | "
   if (scope.kind === "materials" || (scope.kind === "host" && level !== "read_only")) return [];
   const id = scope.kind === "host" ? scope.machineId : d.projects.find((p) => p.id === scope.projectId)?.machineId;
   if (id === undefined || executionTarget(d, scope).blocked) return [];
-  return d.runtimes.filter((rt) => rt.machineId === id && rt.enabled && rt.status.state === "ready"
-    && rt.status.supportedLevels.includes(level) && !effectiveNetwork(rt, level, false)
-    && (scope.kind !== "host" || rt.status.capabilities?.execution.hostReadOnly));
+  const available = d.runtimes.filter(rt => rt.machineId === id && supportsGoalExecution(rt, scope.kind === "host", level));
+  return rankGoalExecutors(available, d.preferredRuntime, d.queued);
 }
 
 // 只计算建议。提案中的编号必须在已授权候选中，指定或续办对象不可用时不换人。
@@ -95,8 +96,7 @@ export function recommend(d: Directory, scope: GoalScope, choice: {
     const reason = dot ? candidateProblem(dot, scope, d) : "指定负责人不存在或已归档";
     return { dot: reason ? undefined : dot, reason: reason ?? (choice.explicit ? "已明确指定" : "沿用原负责人") };
   }
-  const byResource = eligible.filter(({ responsibility: r }) => scope.kind === "project" ? r?.defaultProjects.includes(scope.projectId)
-    : scope.kind === "host" && r?.defaultMachines.includes(scope.machineId));
+  const byResource = eligible.filter(dot => resourceDefault(dot, scope));
   const duty = choice.duty?.trim();
   const levels: [Dot[], string][] = [
     [byResource, "资源默认负责人"],

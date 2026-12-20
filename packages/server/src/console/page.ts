@@ -24,7 +24,13 @@ export const HTML = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-
 <div id="composer"><label>向专业 Dot 追问<textarea id="question" maxlength="1500" rows="3" autocomplete="off"></textarea></label>
 <button id="ask">确认提问</button></div>
 <button id="dismiss">关闭问答</button></section>
-<div id="inbox"></div><h2 id="count">可见任务</h2><div id="orders"></div></fieldset></main></body></html>`;
+<div id="inbox"></div><h2 id="count" aria-live="polite">可见任务</h2>
+<label>查找任务<input id="search" type="search" placeholder="私聊短号、任务、负责人或执行机" autocomplete="off"></label>
+<label>显示范围<select id="filter">
+<option value="all">全部任务</option><option value="active">未结束</option>
+<option value="paused">已暂停</option><option value="check">执行或费用待核对</option>
+</select></label><button id="reset" hidden>清除筛选</button>
+<p id="empty" hidden></p><div id="orders"></div></fieldset></main></body></html>`;
 
 export const CSS = `
 *{box-sizing:border-box}body{margin:0;background:#f3f6f5;color:#17282a;font:16px/1.6 system-ui,sans-serif}
@@ -47,8 +53,8 @@ const text=(id,t)=>{el(id).textContent=t};
 const ui=(tag,t,parent)=>{const n=document.createElement(tag);n.textContent=t;parent.append(n);return n};
 const setNotice=t=>text("notice",t);
 let online=false,busy=false,seq=0,last=null,instance=null,deviceId=null,topic=null,threadSeq=0,expiry;
-let orderView="",targetView="",threadView="";
-const pendingViews=new Map();
+let targetView="",threadView="";
+const pendingViews=new Map(),orderViews=new Map();
 function lock(){el("console").disabled=busy||!online}
 function offline(){
   ++seq;++threadSeq;
@@ -72,7 +78,8 @@ function clearDraft(){
   for(const id of ["name","description","criteria","budget","prompt"])el(id).value="";
 }
 function pairing(){
-  orderView=targetView="";pendingViews.clear();el("inbox").replaceChildren();
+  targetView="";pendingViews.clear();el("inbox").replaceChildren();
+  orderViews.clear();resetFilters();
   ++seq;clearTimeout(expiry);deviceId=null;closeThread();clearDraft();el("target").replaceChildren();
   online=false;lock();el("console").hidden=true;el("orders").replaceChildren();el("join").hidden=false;
   el("check").hidden=true;
@@ -130,12 +137,12 @@ el("ask").onclick=guard(async()=>{
 });
 function card(w,d){
   const target=d.targets.find(t=>t.id===w.target);
-  const p=ui("section","",el("orders"));
-  ui("small","版本 "+w.revision+" · "+(w.paused?"暂停":w.status)+" · "+(target.ready?"目标就绪":"目标离线，状态待核对"),p);
+  const p=document.createElement("section");
+  ui("small","短号 "+w.code+" · 版本 "+w.revision+" · "+(w.paused?"暂停":w.status)+" · "+(target.ready?"目标就绪":"目标离线，状态待核对"),p);
   const heading=ui("h2",w.title,p);heading.tabIndex=-1;p.dataset.order=w.id;
   ui("p",target.label,p);
   ui("small","发起端 "+w.source+" · 已计量 USD "+w.spent.toFixed(4)+" · 预算 USD "+(w.budget??"未设")+" · "+w.id,p);
-  if(w.agent)ui("p","执行器 · "+(({stopping:"正在停止，等待回执",stopped:"已停止",running:"运行中",interrupted:"已中断",finishing:"收尾中",queued:"已排队",archived:"已归档"})[w.agent]||w.agent),p);
+  if(w.agent&&target.ready&&!w.needsCheck)ui("p","执行器 · "+(w.agentLabel||w.agent),p);
   if(w.needsCheck||!target.ready)ui("p","执行机或收尾状态待核实。请在主控核对进程和检查点，不能据此认定已停止。",p);
   if(w.costPending)ui("p","费用待核对，已计量金额不代表最终支出。",p);
   if(w.accepted)ui("p","本版已接单",p);
@@ -147,7 +154,7 @@ function card(w,d){
   for(const c of w.criteria){
     const item=ui("li",c.status+" · "+c.title,list);
     if(!c.evidence&&!c.check&&!c.commit&&!c.tree)continue;
-    const detail=ui("details","",item);
+    const detail=ui("details","",item);detail.dataset.criterion=c.id;
     ui("summary","查看验收依据 · "+c.id,detail);
     ui("small",[target.label,"版本 "+w.revision,c.source==="owner"?"本人核对":c.source==="check"?"自动检查":"",c.reviewedAt&&new Date(c.reviewedAt).toLocaleString()].filter(Boolean).join(" · "),detail);
     if(c.evidence)ui("p",c.evidence,detail);
@@ -159,7 +166,7 @@ function card(w,d){
     topic={...addr,target:w.target};showThread(w,d);el("conversation").scrollIntoView();
     el(el("composer").hidden?"dismiss":"question").focus();
   });
-  if(w.closed)return;
+  if(w.closed)return p;
   const act=(op,more={})=>send({...addr,op,...more});
   if(!w.paused&&!w.accepted&&w.ready&&!w.agent&&target.ready&&w.budget&&w.budget<=d.maxUsd&&d.permissions.includes("accept"))
     button(p,"确认接单",()=>{if(confirm("确认 "+target.label+" 接手第 "+w.revision+" 版？不会启动执行器。更换材料需先修订。"))return act("accept",{target:w.target})});
@@ -181,6 +188,60 @@ function card(w,d){
       if(w.reserve&&!(reserveUsd>0&&reserveUsd<=w.budget))return alert("请填写不超过本单预算的正数。");
       if(confirm("由 "+d.label+" 调度，在 "+target.label+" 仅以只读、执行器断网方式执行。预算 USD "+w.budget+(w.reserve?"，预留 USD "+reserveUsd:"")+"，需主控本人独立核验。"))return act("request",{runtime:r.id,reserveUsd});
     });
+  return p;
+}
+function filterOrders(){
+  const query=el("search").value.trim().toLowerCase(),filter=el("filter").value;
+  let visible=0;
+  for(const view of orderViews.values()){
+    const show=view.search.includes(query)&&(filter==="all"||view[filter]);
+    view.element.hidden=!show;
+    if(show)visible++;
+  }
+  const count="可见任务 · "+visible+" / "+orderViews.size;
+  if(el("count").textContent!==count)text("count",count);
+  el("reset").hidden=!query&&filter==="all";
+  el("empty").hidden=!!visible;
+  if(!visible)text("empty",orderViews.size?"没有符合条件的任务，请检查短号或筛选范围。":"当前授权范围内没有任务。");
+}
+function resetFilters(){el("search").value="";el("filter").value="all";filterOrders()}
+el("search").oninput=el("filter").onchange=filterOrders;
+el("reset").onclick=()=>{resetFilters();el("search").focus()};
+function syncOrders(d){
+  const list=el("orders"),focused=document.activeElement,order=focused?.closest("[data-order]")?.dataset.order;
+  const targets=new Map(d.targets.map(t=>[t.id,t]));
+  const remaining=new Set(orderViews.keys());
+  let index=0;
+  for(const w of d.orders){
+    remaining.delete(w.id);
+    const target=targets.get(w.target);
+    // 卡片只保留授权的当前任务和对应的目标，避免长期开着的页面持有旧快照。
+    const context={label:d.label,permissions:d.permissions,maxUsd:d.maxUsd,targets:[target]};
+    const key=JSON.stringify([d.instance,d.deviceId,w.target,w.revision]);
+    const stamp=JSON.stringify([key,context,w]);
+    let view=orderViews.get(w.id);
+    if(view?.stamp!==stamp){
+      const element=card(w,context);
+      if(view?.key===key){
+        const opened=new Set(Array.from(view.element.querySelectorAll("details[open]"),n=>n.dataset.criterion));
+        for(const detail of element.querySelectorAll("details"))detail.open=opened.has(detail.dataset.criterion);
+      }
+      view?.element.remove();
+      view={element,key,stamp,search:[w.code,w.id,w.title,target.label].join(" ").toLowerCase(),
+        active:!w.closed,paused:w.paused&&!w.closed,check:w.needsCheck||w.costPending||!target.ready};
+      orderViews.set(w.id,view);
+    }
+    const next=list.children[index++];
+    if(next!==view.element)list.insertBefore(view.element,next||null);
+  }
+  for(const id of remaining){orderViews.get(id).element.remove();orderViews.delete(id)}
+  filterOrders();
+  if(order){
+    const section=orderViews.get(order)?.element;
+    // 保留原节点的焦点。变更后只定位标题，不把焦点转交给替换后的操作。
+    const next=!section||section.hidden?el("search"):section.contains(focused)?focused:section.querySelector("h2");
+    if(document.activeElement!==next)next.focus({preventScroll:true});
+  }
 }
 function pending(r,d){
   const p=ui("section","",el("inbox"));
@@ -224,6 +285,7 @@ async function sync(){
     const d=await api("/snapshot");
     if(seq!==ticket)return;
     if(instance&&instance!==d.instance){closeThread();clearDraft();if(ids().length)setNotice("主控入口已重启。原操作请在主控核查，不能据此认定已停止。")}
+    if(instance!==d.instance||deviceId!==d.deviceId)resetFilters();
     deviceId=d.deviceId;clearTimeout(expiry);expiry=setTimeout(pairing,Math.max(0,d.expires-d.at));
     el("check").hidden=!ids().length;
     instance=d.instance;last=new Date(d.at).toLocaleTimeString();
@@ -244,19 +306,7 @@ async function sync(){
     if(!d.canPlan)el("proposal").replaceChildren();
     el("new").hidden=el("registration").hidden&&!d.canPlan;
     syncInbox(d);
-    const view=JSON.stringify([d.deviceId,d.label,d.permissions,d.maxUsd,d.targets,d.orders]);
-    if(view!==orderView){
-      // Keep keyboard focus and open evidence across identical background polls.
-      // After a revision never transfer focus directly to a replacement action.
-      const focused=document.activeElement?.closest("[data-order]")?.dataset.order;
-      text("count","可见任务 · "+d.orders.length);el("orders").replaceChildren();
-      for(const w of d.orders)card(w,d);
-      orderView=view;
-      if(focused){
-        const section=Array.from(el("orders").children).find(s=>s.dataset.order===focused);
-        (section?.querySelector("h2")||el("sync")).focus({preventScroll:true});
-      }
-    }
+    syncOrders(d);
     if(topic){
       const w=d.orders.find(w=>w.id===topic.id&&w.target===topic.target&&w.revision===topic.revision);
       if(w&&d.permissions.includes("ask"))showThread(w,d);

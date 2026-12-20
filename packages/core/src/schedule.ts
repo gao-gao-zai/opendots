@@ -8,6 +8,7 @@ import type { Draft } from "./draft.ts";
 import { hostWriteBlockers, idleHostWritersToSuspend } from "./host-write.ts";
 import { noSandboxLevelProblem, staleSpawnReason } from "./handlers/agent.ts";
 import { workOrderBudgetReached } from "./handlers/budget.ts";
+import { maybeRepair } from "./managed-repair.ts";
 import { managedAgentProblem } from "./handlers/goals.ts";
 import { accountLimited, freeSlots, isResumableIdle, setAgent, writeLockFree } from "./handlers/helpers.ts";
 import { startInfoTask } from "./handlers/info.ts";
@@ -290,6 +291,7 @@ function startInfoTasks(d: Draft): void {
 
 export function schedule(d: Draft): void {
   startAgents(d);
+  if (d.failedRepairCheck) maybeRepair(d, d.failedRepairCheck, a => blocker(d, a, costMemo(d)));
   steerAgents(d);
   startMerges(d);
   startInfoTasks(d);

@@ -1,11 +1,19 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { z } from "zod";
 
+/** 新建信息搜集任务时固定的限额。修改全局值不影响已登记的任务。 */
+export const INFO_TASK_CONFIG_FIELDS = [
+  "info.maxModelRequests", "info.maxToolCalls", "info.maxPages", "info.maxCharsRead",
+  "info.maxInputTokens", "info.resultMaxChars",
+] as const;
+
 export const ConfigField = z.enum([
   "patrolIntervalMin", "patrol.intervalMin", "maxConcurrentAgents", "maxConcurrentHostAgents",
-  "info.maxConcurrent", "info.maxQueuedPerDot",
+  "info.maxConcurrent", "info.maxQueuedPerDot", ...INFO_TASK_CONFIG_FIELDS,
 ]);
 export type ConfigField = z.infer<typeof ConfigField>;
+
+const newTask = "只影响之后新建的信息搜集任务。调高可能增加费用。";
 
 /** 这些标识是固定选项。带点的标识也不能作为任意配置路径使用。 */
 export const CONFIG_FIELDS = {
@@ -32,6 +40,30 @@ export const CONFIG_FIELDS = {
   "info.maxQueuedPerDot": {
     label: "全局每个 Dot 的信息搜集在途上限", unit: "个",
     impact: "所有 Dot 下次申请信息搜集时各自计数，含待审批、排队和运行中任务。调高可能增加费用，调低不取消已有任务。",
+  },
+  "info.maxModelRequests": {
+    label: "全局每次信息搜集的模型请求上限", unit: "次",
+    impact: newTask + "重试和模型自带搜索也计入模型请求。",
+  },
+  "info.maxToolCalls": {
+    label: "全局每次信息搜集的工具调用上限", unit: "次",
+    impact: newTask + "提交结果不计入工具调用，不改变可用工具和审批要求。",
+  },
+  "info.maxPages": {
+    label: "全局每次联网搜集的网页抓取上限", unit: "页",
+    impact: newTask + "每个新网址计一页。设为 0 会阻止抓取新网页，仍可联网搜索，联网审批要求不变。",
+  },
+  "info.maxCharsRead": {
+    label: "全局每次信息搜集的读取字数上限", unit: "字",
+    impact: newTask + "最后一次读取可能超过上限，不改变允许读取的范围。",
+  },
+  "info.maxInputTokens": {
+    label: "全局每次信息搜集的累计输入上限", unit: "token",
+    impact: newTask + "累计输入含缓存读写，按请求结算后触发收尾，实际用量可能超过上限。",
+  },
+  "info.resultMaxChars": {
+    label: "全局每次信息搜集的结果投递字数上限", unit: "字",
+    impact: newTask + "调低会缩短投递给 Dot 的长结果，已保存的结果不会被改写。",
   },
 } satisfies Record<ConfigField, { label: string; unit: string; impact: string }>;
 
@@ -62,11 +94,24 @@ export interface ConfigOperation extends ConfigGrant {
   effectiveBefore: number;
   effectiveAfter: number;
   status: "pending" | "expired" | "rejected" | "conflict" | "saved";
-  /** 已提交且当前调度读取的配置仍等于写后版本。 */
+  /** 已提交且当前配置仍等于写后版本。 */
   verified: boolean;
-  /** 与保存回执分离。只有当前进程调度检查观察到写后版本才能标为匹配。 */
+  /** 与保存回执分离。只有当前进程在实际使用时观察到写后版本才能标为匹配。 */
   runtime?: "waiting" | "matched" | "mismatch";
   restoreOf: string | null;
+}
+
+/** 主控与隔离会话使用同一份核验说明，避免把登记或调度误报为任务已执行。 */
+export function configRuntimeMessage({ field, runtime }: Pick<ConfigOperation, "field" | "runtime">): string {
+  if (INFO_TASK_CONFIG_FIELDS.some(key => key === field)) {
+    const subject = field === "info.maxPages" ? "新建联网搜集任务" : "新建信息搜集任务";
+    if (runtime === "matched") return subject + "已采用新限额，尚不能据此判断是否执行";
+    if (runtime === "mismatch") return subject + "的限额不一致，请核对或另行批准恢复";
+    return "等待" + subject + "采用新限额";
+  }
+  if (runtime === "matched") return "调度检查已读到新值";
+  if (runtime === "mismatch") return "调度检查值不一致，请核对或另行批准恢复";
+  return "等待调度检查";
 }
 
 export interface ConfigView {

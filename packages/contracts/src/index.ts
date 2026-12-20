@@ -2,6 +2,7 @@
 export * from "./enums.ts";
 export * from "./responsibility.ts";
 export * from "./goals.ts";
+export * from "./goal-routing.ts";
 export * from "./goal-coordination.ts";
 export * from "./builtin-suggestion.ts";
 export * from "./ids.ts";

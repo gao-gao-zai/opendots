@@ -140,6 +140,26 @@ function setup(host = false, opts: { headCommit?: (ws: { path: string }) => Prom
 }
 
 describe("AgentSupervisor", () => {
+  it("T13 未收到受管首轮回执时不重发", async () => {
+    const t = setup();
+    try {
+      const { sim, sup, session } = t;
+      const { dotId, workspaceId } = sim.get("agents", t.agentId);
+      const projectId = sim.get("workspaces", workspaceId!).projectId;
+      sim.run("user", { type: "settings.update", payload: { patch: { maxConcurrentAgents: 2 } } });
+      const { workOrderIds: [id] } = sim.run("user", { type: "goal.create", payload: { title: "复查", items: [{
+        dotId: dotId!, title: "复查", description: "核对提交", criteria: ["通过"],
+        scope: { kind: "project", projectId, workspaceId: workspaceId! },
+      }] } }).result as { workOrderIds: [string] };
+      sim.run("user", { type: "work_order.dispatch", payload: { workOrderId: id, revision: 1, runtimeId: "rt:codex", preset: "read_only" } });
+      const agentId = sim.get("workOrders", id).managed!.agentId!;
+      const effect = sim.one("agent.start", e => "agentId" in e.body.payload && e.body.payload.agentId === agentId);
+      const start = vi.spyOn(session, "startTurn").mockRejectedValue(new Error("after acceptance"));
+      await expect(sup.handlers()["agent.start"](effect as never, { attempt: 1, signal: new AbortController().signal }))
+        .rejects.toMatchObject({ name: "EffectFatalError", failureKind: "workflow_outcome_unknown" });
+      expect(start).toHaveBeenCalledTimes(1);
+    } finally { rmSync(t.dataDir, { recursive: true, force: true }); }
+  });
   it.each(["changed", "missing", "during-open", "stable"])("T10 核对已确认的步骤提交，变化时不发送付费轮次 (%s)", async variant => {
     let reads = 0;
     const t = setup(false, { headCommit: async () => {

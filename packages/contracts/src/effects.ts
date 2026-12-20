@@ -28,7 +28,7 @@ export const EffectBody = z.discriminatedUnion("type", [
     z.object({ agentId: S, generation: z.number().int(), turn: z.object({ turnId: S, text: S }).nullable() }),
   ),
   /** 进程在、没有进行中的轮次：开新一轮发消息。 */
-  eff("agent.send", z.object({ agentId: S, turnId: S, text: S, outboxIds: z.array(S) })),
+  eff("agent.send", z.object({ agentId: S, turnId: S, text: S, outboxIds: z.array(S), repair: z.literal(true).optional() })),
   /** 插话：执行时把同一个 Agent 排队中的几条合并成一次 turn/steer（4.4）。 */
   eff("agent.steer", z.object({ agentId: S, turnId: S, text: S, outboxIds: z.array(S) })),
   eff("agent.interrupt", z.object({ agentId: S, turnId: S })),

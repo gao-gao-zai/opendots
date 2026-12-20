@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 重启对账（5.8）：runtime.reconcile 一次性产生所有事件。
 import { isProcessBound, type OutboxMessage } from "@opendots/contracts";
+import { markUnconfirmed } from "../managed-repair.ts";
 import { workflowTurnFinished } from "./workflow-state.ts";
 import type { HandlerMap } from "../decide.ts";
 import type { Draft } from "../draft.ts";
@@ -74,6 +75,13 @@ export const reconcileHandlers: H = {
       const agentId = "agentId" in b.payload ? b.payload.agentId : null;
       const agent = agentId ? d.get("agents", agentId) : null;
       if (!agent || agent.pendingIntent === "limit_resume") continue;
+      const pendingTurn = b.type === "agent.start" || b.type === "agent.send" ? b.payload.turnId :
+        b.type === "agent.ensure_session" ? b.payload.turn?.turnId : undefined;
+      if (pendingTurn && (rec.status === "running" || rec.attemptCount > 0) && agent.workOrderId &&
+          d.get("workOrders", agent.workOrderId)?.managed) {
+        markUnconfirmed(d, agent, pendingTurn, rec.effectId);
+        continue;
+      }
       if (b.type === "agent.send") addUnsent(agent.id, b.payload.text);
       else if (b.type === "agent.ensure_session" && b.payload.turn) addUnsent(agent.id, b.payload.turn.text);
       else if (b.type === "agent.start") {

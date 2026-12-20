@@ -19,7 +19,7 @@ import {
   type TerminateReason,
   type Workspace,
 } from "@opendots/contracts";
-import { managedAgentProblem, managedResponseProblem, noSandboxRiskCleared } from "@opendots/core";
+import { repairScopeCurrent, managedAgentProblem, managedResponseProblem, noSandboxRiskCleared } from "@opendots/core";
 import { isMachineUnavailableError, MachineUnavailableError } from "../remote/errors.ts";
 import type { Logger } from "../runtime/basics.ts";
 import { ensureDir, tmpName } from "../runtime/tmp.ts";
@@ -649,6 +649,25 @@ export class AgentSupervisor {
     });
   }
 
+  private async verifyRepair(agentId: string, turnId: string, live: Live) {
+    const { store, clock } = this.deps;
+    const a = store.get("agents", agentId);
+    const order = a?.workOrderId ? store.get("workOrders", a.workOrderId) : null;
+    const permit = order?.managed?.repair;
+    if (permit?.state !== "used" || permit.retryTurn !== turnId)
+      throw new EffectFatalError("config_mismatch", "本次返工授权已失效");
+    const ws = a?.workspaceId ? store.get("workspaces", a.workspaceId) : null;
+    const checkout = ws && await this.deps.workflowWorkspaceState?.(ws.path);
+    const current = store.get("agents", agentId);
+    const w = order && store.get("workOrders", order.id);
+    if (!checkout || checkout.trackedDirty || !permit.head || checkout.head !== permit.head ||
+        !w || w.managed?.repair?.retryTurn !== turnId || !current || this.live.get(agentId) !== live ||
+        current.currentTurnId !== turnId || current.status !== "running" || current.generation !== permit.generation ||
+        live.generation !== current.generation || !current.sessionLoaded || !repairScopeCurrent(store, w, current, permit, clock.now()) ||
+        managedAgentProblem(store, current, clock.now()))
+      throw new EffectFatalError("config_mismatch", "返工前提交、授权、会话或费用发生变化，未自动重试");
+  }
+
   private async verifyManagedStep(a: Agent, initialHead?: string | null): Promise<void> {
     const order = a.workOrderId ? this.deps.store.get("workOrders", a.workOrderId) : null;
     if (!order?.managed || !order.plan.length) return;
@@ -700,13 +719,14 @@ export class AgentSupervisor {
   }
 
   /** 原生调用发出后未确认结果，不能让通用 Effect 重试再开一个付费轮次。准备/验证须在调用本方法前完成。 */
-  private async workflowNativeCall<T>(agentId: string, send: () => Promise<T>): Promise<T> {
-    const workflowId = this.deps.store.get("agents", agentId)?.workflowId;
+  private async workflowNativeCall<T>(agentId: string, send: () => Promise<T>, newTurn = true): Promise<T> {
+    const agent = this.deps.store.get("agents", agentId);
+    const guarded = agent?.workflowId || (newTurn && agent?.workOrderId && this.deps.store.get("workOrders", agent.workOrderId)?.managed);
     try {
       return await send();
     } catch (error) {
       if (error instanceof EffectFatalError) throw error;
-      if (workflowId) throw new EffectFatalError("workflow_outcome_unknown", "工作流请求发送后未得到原生 Agent 确认，原请求可能已经执行；已停止自动重试，请先核对结果");
+      if (guarded) throw new EffectFatalError("workflow_outcome_unknown", "受管请求发送后未得到原生 Agent 确认，原请求可能已经执行；已停止自动重试，请先核对结果");
       throw error;
     }
   }
@@ -743,7 +763,12 @@ export class AgentSupervisor {
       "agent.send": async (e) => {
         const text = await this.workflowText(e.body.payload.agentId, e.body.payload.text);
         const l = this.need(e.body.payload.agentId);
-        await this.workflowNativeCall(e.body.payload.agentId, () => l.session.startTurn({ turnId: e.body.payload.turnId, text }));
+        const { agentId, turnId } = e.body.payload;
+        if (e.body.payload.repair) {
+          await this.verifyRepair(agentId, turnId, l);
+          try { await l.session.startTurn({ turnId, text }); }
+          catch { throw new EffectFatalError("workflow_outcome_unknown", "返工请求可能已经发出，未获确认，请核对已有结果和费用"); }
+        } else await this.workflowNativeCall(agentId, () => l.session.startTurn({ turnId, text }));
         return {};
       },
       "agent.followup_report": async (e) => {
@@ -757,7 +782,7 @@ export class AgentSupervisor {
         const l = this.live.get(p.agentId);
         if (!l) return { steerResult: "no_active_turn" as const, outboxIds: p.outboxIds };
         const text = await this.workflowText(p.agentId, p.text);
-        const steerResult = await this.workflowNativeCall(p.agentId, () => l.session.steer({ turnId: p.turnId, text }));
+        const steerResult = await this.workflowNativeCall(p.agentId, () => l.session.steer({ turnId: p.turnId, text }), false);
         return { steerResult, outboxIds: p.outboxIds };
       },
       "agent.interrupt": async (e) => {

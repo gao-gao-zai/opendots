@@ -199,9 +199,24 @@ it.each(["telegram", "qq"])("private %s through real authenticated HTTP, vault, 
     const staleQuestion = button("确认提问");
     await send("/use " + second);
     expect((await send({ ...event("/status"), replyTo: accepted.id })).card.lines.join(" ")).toContain(dots[0]!.name);
+    const short = accepted.card.title.split(" ").at(-1)!;
+    expect(short).toMatch(/^[0-9A-F]{8}$/);
+    for (const text of ["进度如何？", "看看验收证据", "费用多少？"]) {
+      const read = await send({ ...event(text), replyTo: accepted.id });
+      expect(read.card.title).toContain(short);
+      expect(read.card.lines.join(" ")).toContain(dots[0]!.name);
+      expect(read.card.lines.join(" ")).toContain(text.includes("证据") ? "说明未验证项" : "已计量 USD");
+    }
+    expect((await send({ ...event("进度如何？"), thread: "other", replyTo: accepted.id })).card.title).toContain("无法确认引用");
+    const locator = await send("/open " + short.toLowerCase());
+    expect(locator.card.lines.join(" ")).toContain("私网浏览器可搜索短号 " + short);
+    expect(JSON.stringify(locator.card)).not.toMatch(/https?:\/\//);
+    expect(app.store.get("workOrders", id)?.managed).toMatchObject({ revision: 1, paused: false });
+    expect(inputs).toHaveLength(1);
     await send(pause);
     expect(app.store.get("workOrders", id)?.managed?.paused).toBe(true);
     const resume = button("恢复");
+    expect((await send({ ...event("进度如何？"), replyTo: accepted.id })).card.title).toContain("版本不一致");
     expect((await send(staleQuestion)).card.title).toContain("失效");
     const browser = await app.run("user", { type: "work_order.control", payload: { workOrderId: id, revision: 2, action: "resume" } });
     expect(browser.status).toBe("accepted");
@@ -262,6 +277,8 @@ it.each(["telegram", "qq"])("private %s through real authenticated HTTP, vault, 
     expect(withSteps.status, JSON.stringify(withSteps)).toBe("accepted");
     const plannedId = app.store.find("workOrders", { title: "分步核对" })[0]!.id;
     const stepsCard = (await send("/status " + plannedId)).card;
+    expect(stepsCard.lines.join(" ")).toMatch(/离线样本.*工作区.*主控本机/);
+    expect(stepsCard.lines.join(" ")).not.toContain(root);
     expect(stepsCard.lines.join(" ")).toContain("主控逐步核对");
     expect(stepsCard.buttons.some(b => b.label.includes("执行器"))).toBe(false);
     expect((await send("/dis")).card.lines).toEqual(["/help"]);
@@ -282,6 +299,12 @@ it.each(["telegram", "qq"])("private %s through real authenticated HTTP, vault, 
     await send(button("取消任务"));
     expect(app.store.get("workOrders", independent.id)?.status).toBe("canceled");
     expect(app.store.get("workOrders", stale.id)?.status).toBe("working");
+    const redirect = app.store.find("workOrders", { title: "旧记录2" })[0]!;
+    const originalCard = await send("/status " + redirect.id);
+    const revision = await send({ ...event("进度如何？只排查，别改文件"), replyTo: originalCard.id });
+    expect(revision.card.title).toContain("已暂停，确认修订");
+    expect(app.store.get("workOrders", redirect.id)?.managed).toMatchObject({ revision: 2, paused: true });
+    expect(app.store.get("workOrders", redirect.id)?.description).toBe("测试");
     await send("/use " + chiefId);
     await vi.waitFor(() => expect(app.store.get("dots", chiefId)?.rotating).toBe(false));
     const item = { title: "列清单", description: "列出事实", criteria: ["有来源"], candidate: 0, dependsOn: [] };
@@ -473,6 +496,9 @@ it.each(["telegram", "qq"])("private %s through real authenticated HTTP, vault, 
       expect(JSON.stringify(notice)).not.toContain("核验依据不在通知中");
       await vi.advanceTimersByTimeAsync(30_000);
       expect(mock.sent).toHaveLength(count + 1);
+      const proof = await send("/evidence " + task.id);
+      expect(proof.card.lines.join(" ")).toContain("本人核对");
+      expect(proof.card.lines.join(" ")).toContain("核验依据不在通知中");
     } finally { vi.useRealTimers(); }
     await send("/cancel " + id);
     const cancel = button("取消任务");
@@ -483,6 +509,7 @@ it.each(["telegram", "qq"])("private %s through real authenticated HTTP, vault, 
     await send({ ...cancel, eventId: "old-auth" });
     expect(app.store.get("workOrders", id)?.status).toBe("working");
     expect((await send("/tasks")).card.buttons).toHaveLength(0);
+    expect(JSON.stringify((await send("/open " + short)).card)).not.toContain("只做离线检查");
     await api({ action: "unbind" });
     const before = mock.sent.length;
     await send("/help");

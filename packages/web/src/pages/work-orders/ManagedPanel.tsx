@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { useState } from "react";
 import type { ManagedOrder, WorkOrderDetail } from "@opendots/contracts";
-import { evidenceCleared, OrderControl, OrderDispatch, OrderReview, satisfied } from "@opendots/contracts";
+import { selectChecks, evidenceCleared, OrderControl, OrderDispatch, OrderReview, satisfied } from "@opendots/contracts";
 import { PlanFields, PlanSummary, type PlanDraft } from "./ManagedPlan.tsx";
 import { useCommand } from "../../api/commands.ts";
 import { qk } from "../../api/keys.ts";
-import { useWorkOrders } from "../../api/queries.ts";
+import { useCommandConfigs, useWorkOrders } from "../../api/queries.ts";
 import { useServices } from "../../api/services.ts";
 import { Button } from "../../components/Button.tsx";
 import { ConfirmDialog } from "../../components/Dialog.tsx";
@@ -14,6 +14,7 @@ import { FormRows, TextRow, SelectRow, TextAreaRow, PickRow } from "../../compon
 import { ErrorBox } from "../../components/ui.tsx";
 import { links } from "../../lib/router.ts";
 import { WORK_ORDER_DONE } from "../../lib/status.ts";
+import { RecoveryGuide } from "./RecoveryGuide.tsx";
 import { AttemptEvidence, ProofReferences, useAttemptEvidence } from "./AcceptanceChecks.tsx";
 import { Reassign } from "./Reassign.tsx";
 import { DeliveryInputs } from "./DeliveryInputs.tsx";
@@ -92,6 +93,8 @@ function Review({ wo, m, c, blocked }: Props & { c: Criterion; blocked: string |
 function Dispatch({ wo, m, d, step }: Props & { d: Directory; step?: WorkOrderDetail["plan"][number] }) {
   const [preset, setPreset] = useState<"read_only" | "workspace_write">("read_only");
   const [defer, setDefer] = useState(false);
+  const [repairMode, setRepairMode] = useState<"" | "implementation" | "compatibility">("");
+  const configs = useCommandConfigs(preset === "workspace_write" && m.scope.kind === "project" && !step ? m.scope.projectId : null);
   const [runtimeId, setRuntimeId] = useState("");
   const [model, setModel] = useState("");
   const [reserve, setReserve] = useState("");
@@ -116,15 +119,24 @@ function Dispatch({ wo, m, d, step }: Props & { d: Directory; step?: WorkOrderDe
   const canDefer = !step && s.kind === "project" && d.projects.some(p => p.id === s.projectId && p.machineId === null)
     && preset === "read_only" && !m.inputs?.length && !!wo.budget.costUsd && wo.budget.costUsd <= 1;
   const requireApproval = canDefer && defer;
-  const fingerprint = JSON.stringify([requireApproval, m.revision, m.goalBudgetUsd, reserve, owner.updatedAt, rt?.id, rt?.updatedAt, rt?.accountId, preset, model, rt?.defaultModel, executionTarget(d, s).version]);
+  const checks = selectChecks(configs.data?.items.filter(c => c.status === "approved") ?? [],
+    { when: "after_report", preset });
+  const check = checks.length === 1 ? checks[0] : undefined;
+  const offer = !step && !m.repairUsed && !m.repair && !m.allowMerge && !m.inputs?.length && !m.strictBudget &&
+    !m.goalBudgetUsd && !!wo.budget.costUsd && preset === "workspace_write" && rt?.kind === "codex" &&
+    s.kind === "project" && d.workspaces.some(w => w.id === s.workspaceId && w.kind === "worktree" && !w.machineId);
+  const canRepair = offer && check && !configs.error && m.criteria.some(c => c.rule?.checkName === check.name && !c.rule.applicableWhen);
+  const repair = canRepair && check && repairMode ? { strategy: repairMode, expectedExit: 1,
+    budgetUsd: wo.budget.costUsd, checkId: check.id, checkVersion: check.updatedAt } : undefined;
+  const fingerprint = JSON.stringify([repair, requireApproval, m.revision, m.goalBudgetUsd, reserve, owner.updatedAt, rt?.id, rt?.updatedAt, rt?.accountId, preset, model, rt?.defaultModel, executionTarget(d, s).version]);
   return <details className="fold">
     <summary>{step?.managed?.kind === "review" ? "选择审查执行器并只读派发" : "选择执行器并派发"}</summary>
     <div className="fold-body">
       <FormRows>
         {m.goalBudgetUsd && <TextRow label="本次预留（美元）" hint="填写正数。若有未核对费用，需先回到原单对账。" value={reserve} onChange={setReserve} />}
-        <SelectRow label="本次权限" value={preset} onChange={(p) => { setPreset(p); setRuntimeId(""); setModel(""); }}
+        <SelectRow label="本次权限" value={preset} onChange={(p) => { setPreset(p); setRuntimeId(""); setModel(""); setRepairMode(""); }}
           options={canWrite ? [{ value: "read_only", label: "只读" }, { value: "workspace_write", label: "工作区写入" }] : [{ value: "read_only", label: "只读" }]} />
-        <SelectRow label="执行器" value={runtimeId} onChange={(v) => { setRuntimeId(v); setModel(""); }}
+        <SelectRow label="执行器" value={runtimeId} onChange={(v) => { setRuntimeId(v); setModel(""); setRepairMode(""); }}
           options={[{ value: "", label: choices.length ? "请选择" : "没有就绪的执行器" }, ...choices.map((x) => ({ value: x.id, label: x.name + " · " + x.id }))]} />
         {rt && <SelectRow label="模型" value={model} onChange={setModel}
           options={[{ value: "", label: rt.defaultModel ?? "使用条目默认值" }, ...rt.status.models.map((v) => ({ value: v, label: v }))]} />}
@@ -132,13 +144,22 @@ function Dispatch({ wo, m, d, step }: Props & { d: Directory; step?: WorkOrderDe
       {!choices.length && <p className="notice">当前目标没有同时满足所选权限、已就绪和禁止联网条件的执行器。</p>}
       {rt && <p>已在指定机器就绪，支持所选权限并可阻止联网。使用 {rt.name} · {rt.accountId}，费用以实际计量为准。</p>}
       {canDefer && <PickRow label="先放入待办，等本人另行批准再派发" checked={defer} onChange={setDefer} />}
+      {offer && <details className="fold">
+        <summary>可选 · 检查失败后允许一次返工</summary>
+        {canRepair && check ? <>
+          <p>仅当你确认「{check.name}」退出码 1 表示需要修正的测试失败时启用。原会话将按所选策略修改并复验，可能增加费用。30 分钟内有效，暂停即撤销。</p>
+          <FormRows><SelectRow label="返工策略" value={repairMode} onChange={setRepairMode}
+            options={[{ value: "", label: "关闭" }, { value: "implementation", label: "按失败断言修正实现" },
+              { value: "compatibility", label: "对照旧行为修复兼容问题" }]} /></FormRows>
+        </> : <p>需要唯一获准的报告后检查，并在一项必需验收条件中指定其名称。</p>}
+      </details>}
       <Button disabled={!valid} onClick={() => setConfirm(fingerprint)}>核对派发</Button>
-      <ConfirmDialog open={confirm !== null} title={"派发第 " + m.revision + " 版"} confirmLabel={requireApproval ? "提交本人审批" : "确认派发一次"} confirmVariant="primary"
+      <ConfirmDialog open={confirm !== null} title={"派发第 " + m.revision + " 版"} confirmLabel={requireApproval ? "提交本人审批" : repair ? "确认派发并授权一次返工" : "确认派发一次"} confirmVariant="primary"
         confirmDisabled={!valid || confirm !== fingerprint} pending={action.isPending} error={action.error}
         onCancel={() => setConfirm(null)} onConfirm={() => {
           if (!valid || confirm !== fingerprint || !rt) return;
           const { workOrderId: _id, ...body } = OrderDispatch.parse({ workOrderId: wo.id, revision: m.revision, runtimeId, preset,
-            ...(requireApproval && { requireApproval: true }),
+            ...(requireApproval && { requireApproval: true }), ...(repair && { repair }),
             runtimeVersion: { accountId: rt.accountId, updatedAt: rt.updatedAt }, stepId: step?.id,
             ...(m.goalBudgetUsd && { reserveUsd }), ...(model && { model }) });
           action.send(body);
@@ -149,6 +170,7 @@ function Dispatch({ wo, m, d, step }: Props & { d: Directory; step?: WorkOrderDe
         {m.goalBudgetUsd && <p>本次预留 {reserveUsd} 美元，目标共享预算 {m.goalBudgetUsd} 美元。实际费用可能超出预留。</p>}
         <p>{rt?.name} · {model || rt?.defaultModel || "默认模型"} · {preset === "read_only" ? "只读" : "允许写入此工作区"} · 禁止联网</p>
         {m.inputs?.map(i => <p className="msg-text" key={i.workOrderId}>同时发送获准摘要 · {i.workOrderId} 第 {i.revision} 版 · {i.summary}</p>)}
+        {repair && <p>授权 30 分钟 · {check?.name} 退出码 1 时允许一次{repair.strategy === "compatibility" ? "兼容修复" : "实现修正"}。单项预算 {repair.budgetUsd} 美元，在途费用可能超出。超时、余额不足、计量不明或执行环境变化时不返工。</p>}
         {requireApproval && <p>本次只生成待办，不启动执行器。可在主控或获准的私网设备核对。</p>}
         <p>会将本项要求与验收清单交给执行器，可能产生费用。沿用任务单、Dot 和平台预算，仍需满足平台审批。</p>
         {confirm !== fingerprint && <p role="alert">配置已变化，请返回核对。</p>}
@@ -303,7 +325,8 @@ export function ManagedPanel({ wo, m, compact = false }: Props & { compact?: boo
     !x.managed.changedHead && !evidenceCleared(x.managed, lookup) && x.managed.criteria.every(satisfied)));
   const settled = m.criteria.filter((c) => c.status === "passed").length;
   const expired = !!m.accepted && (m.accepted.revision !== m.revision || (!!owner && m.accepted.generation !== (owner.contextGeneration ?? 1)));
-  const ready = active && !cleared && !disconnected && !m.paused && !m.blockedBy && !expired && !waiting.length && !orders.error;
+  const pendingRecovery = !!m.recovery && !m.recovery.confirmedAt;
+  const ready = active && !pendingRecovery && !cleared && !disconnected && !m.paused && !m.blockedBy && !expired && !waiting.length && !orders.error;
   const processing = ready && (!!m.accepted || !!m.agentId || m.criteria.some(c => c.status !== "pending"));
   const version = [wo.id, m.revision, owner?.contextGeneration ?? 1, cleared, m.agentId].join("/");
   return <section className="goal-summary">
@@ -314,8 +337,8 @@ export function ManagedPanel({ wo, m, compact = false }: Props & { compact?: boo
       <GoalControls m={m} items={siblings} compact={compact} />}
     <div className="goal-actions">
       <DotChip dotId={wo.dotId} />
-      <strong>{!active ? "已结束" : m.paused ? "已暂停" : waiting.length ? "等待前置项" : m.criteria.some((c) => c.status === "failed") ? "验收未通过" : m.agentId ? "已派发" : m.accepted ? "已接单" : "待接单"}</strong>
-      {active && !m.blockedBy && <Button disabled={control.isPending || (m.paused && disconnected)} onClick={() => control.send({ revision: m.revision, action: m.paused ? "resume" : "pause" })}>
+      <strong>{!active ? "已结束" : pendingRecovery ? "执行结果待核实" : m.paused ? "已暂停" : waiting.length ? "等待前置项" : m.criteria.some((c) => c.status === "failed") ? "验收未通过" : m.agentId ? "已派发" : m.accepted ? "已接单" : "待接单"}</strong>
+      {active && !m.blockedBy && <Button disabled={control.isPending || (m.paused && (disconnected || pendingRecovery))} onClick={() => control.send({ revision: m.revision, action: m.paused ? "resume" : "pause" })}>
         {m.paused ? "恢复任务" : "暂停并停止执行"}
       </Button>}
     </div>
@@ -329,6 +352,20 @@ export function ManagedPanel({ wo, m, compact = false }: Props & { compact?: boo
     {expired && active && !m.paused && <p role="alert">原接单已过期，请核对当前权限和执行结果后修订。</p>}
     {!compact && !m.supersededBy && <DeliveryInputs key={version} wo={wo} m={m} d={d} siblings={siblings}
       ready={ready && !d.error && !d.pending} pending={control.isPending} send={control.send} />}
+    {active && m.recovery && !m.recovery.confirmedAt && <section className="notice" role="alert">
+      <h3>上次执行可能已发出，未收到确认</h3>
+      <p>原轮次 <code>{m.recovery.turnId}</code> · <DayTime iso={m.recovery.detectedAt} />。核对原进程、实际产物与完整账单后再确认。此操作不会重发、恢复或判定通过。</p>
+      {!compact && !disconnected && <Button disabled={control.isPending || attempt.turn?.id !== m.recovery.turnId ||
+        !attempt.turn.spend || !!wo.goalCost?.pending.some(p => p.turnId === m.recovery?.turnId)}
+        onClick={() => {
+          const rec = m.recovery;
+          if (rec && attempt.turn?.id === rec.turnId && attempt.turn.spend &&
+              window.confirm("已核实原执行停止、产物、外部操作与账单？仅记录核对，不会重新执行。"))
+            control.send({ action: "confirm_recovery", checked: true, revision: m.revision, turnId: rec.turnId,
+              effectId: rec.effectId, expectedSeq: attempt.turn.spend.seq });
+        }}>我已核实原轮次</Button>}
+    </section>}
+    {active && <RecoveryGuide m={m} attempt={attempt} pendingBills={wo.goalCost?.pending.length ?? 0} />}
     {m.agentId && <AttemptEvidence agentId={m.agentId} attempt={attempt} />}
     {!compact && workflowId && <WorkOrderWorkflows workOrder={wo} />}
     {(workflowStarted || !!m.workflowTurnsUsed) && active && <p>原分工已占用 {m.workflowTurnsUsed ?? workflow.data?.operations.length} 次。修订或改派后仍需专用审批。改派请使用本机独立工作树，留空通用步骤。</p>}
@@ -359,7 +396,7 @@ export function ManagedPanel({ wo, m, compact = false }: Props & { compact?: boo
         {!m.agentId && wo.executionPolicy.strategy === "undecided" && m.criteria.every(c => c.status === "pending") &&
           <WorkflowProposal wo={wo} m={m} d={d} />}
       </>}
-      {active && !disconnected && <Revise key={version} wo={wo} m={m} />}
+      {active && !pendingRecovery && !disconnected && <Revise key={version} wo={wo} m={m} />}
       {active && !disconnected && m.paused && m.members?.includes(wo.id) && !d.error && !d.pending && (
         <Reassign key={version} d={d} currentId={wo.dotId} workOrderId={wo.id} revision={m.revision} />
       )}

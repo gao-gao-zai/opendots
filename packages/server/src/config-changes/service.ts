@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { randomUUID } from "node:crypto";
 import {
-  CACHE_TTL_MARGIN_MIN, cacheTtlMin, CONFIG_FIELDS, PATROL_MIN_INTERVAL_MIN, patrolIntervalProblem, WORK_ORDER_OPEN,
+  CACHE_TTL_MARGIN_MIN, cacheTtlMin, CONFIG_FIELDS, configRuntimeMessage, PATROL_MIN_INTERVAL_MIN, patrolIntervalProblem, WORK_ORDER_OPEN,
   type CommandBody, type ConfigChange, type ConfigField, type ConfigGrant, type ConfigOperation, type ConfigView,
   type Delivery, type ManagedAddress, type Settings,
 } from "@opendots/contracts";
@@ -51,6 +51,24 @@ const globalFields = {
   },
   "info.maxQueuedPerDot": {
     read: s => s.info.maxQueuedPerDot, patch: n => ({ info: { maxQueuedPerDot: n } }),
+  },
+  "info.maxModelRequests": {
+    read: s => s.info.maxModelRequests, patch: n => ({ info: { maxModelRequests: n } }),
+  },
+  "info.maxToolCalls": {
+    read: s => s.info.maxToolCalls, patch: n => ({ info: { maxToolCalls: n } }),
+  },
+  "info.maxPages": {
+    read: s => s.info.maxPages, patch: n => ({ info: { maxPages: n } }),
+  },
+  "info.maxCharsRead": {
+    read: s => s.info.maxCharsRead, patch: n => ({ info: { maxCharsRead: n } }),
+  },
+  "info.maxInputTokens": {
+    read: s => s.info.maxInputTokens, patch: n => ({ info: { maxInputTokens: n } }),
+  },
+  "info.resultMaxChars": {
+    read: s => s.info.resultMaxChars, patch: n => ({ info: { resultMaxChars: n } }),
   },
 } satisfies Record<GlobalField, { read: (s: Settings) => number; patch: (n: number) => Record<string, unknown> }>;
 
@@ -147,7 +165,8 @@ export class ConfigChanges {
     const effective = value ?? settings.patrol.intervalMin;
     const ttl = cacheTtlMin(dot.model);
     return { version, settingsVersion, value, effective, model: dot.model, interval: settings.patrol.intervalMin,
-      min: interval(g.field) ? PATROL_MIN_INTERVAL_MIN : 1, max: dotOverride(g.field) && ttl !== null ? ttl - CACHE_TTL_MARGIN_MIN : null };
+      min: interval(g.field) ? PATROL_MIN_INTERVAL_MIN : g.field === "info.maxPages" ? 0 : 1,
+      max: dotOverride(g.field) && ttl !== null ? ttl - CACHE_TTL_MARGIN_MIN : null };
   }
 
   /** 全局巡检涉及其他继承者。配置改后改回也要重新预览，不能把对象清单发给本任务。 */
@@ -179,8 +198,7 @@ export class ConfigChanges {
     const label = (value: number | null, effective: number) => value === null ? "继承全局值 " + effective : String(value);
     const check = op.status !== "saved" ? "未应用这项提议" :
       !op.verified ? "当前配置或版本与写后记录不一致" :
-      "当前配置与写后版本一致，" + (op.runtime === "matched" ? "调度检查已读到新值" :
-        op.runtime === "mismatch" ? "调度检查值不一致，请核对或另行批准恢复" : "等待调度检查");
+      "当前配置与写后版本一致，" + configRuntimeMessage(op);
     return "操作 " + id + " · " + field + " · " + state[op.status] + "。提议值 " + label(op.after, op.effectiveAfter) +
       "，当前读回 " + label(actual.value, actual.effective) + "。" + check + "。";
   }

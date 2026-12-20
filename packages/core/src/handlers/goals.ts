@@ -2,11 +2,12 @@
 import { protectedBranch, revokeMerges } from "../managed-merge.ts";
 import { cancelAtRevision, creationCoordination } from "./goal-coordination.ts";
 import { validatePlan } from "./plan.ts";
-import { goalBudgetProblem } from "../goal-cost.ts";
+import { authorizeRepair } from "../managed-repair.ts";
+import { goalBudgetProblem, unresolvedCost } from "../goal-cost.ts";
 import { acceptance, rememberVersion, revokeInput, shareInput } from "./managed-delivery.ts";
 import { dependenciesReady, executionHead, executionProofCurrent, managedBinding, remoteTarget } from "../managed-context.ts";
 import {
-  AGENT_HOLDS_SLOT, Command, PRESET_RANK, WORK_ORDER_TERMINAL, satisfied,
+  AGENT_HOLDS_SLOT, Command, PRESET_RANK, WORK_ORDER_TERMINAL, previewGoalRouting, satisfied,
   type CommandOf, type CriterionRule, type ManagedStep, type PlanStep,
   type Agent, type GoalScope, type ManagedOrder, type Request, type WorkOrder,
 } from "@opendots/contracts";
@@ -73,6 +74,7 @@ export function managedAgentProblem(d: StateView, a: Agent, now: string): string
   const wo = a.workOrderId ? d.get("workOrders", a.workOrderId) : null;
   const m = wo?.managed;
   if (!wo || !m) return null;
+  if (m.recovery && !m.recovery.confirmedAt) return "上次执行结果待本人核实";
   if (m.changedHead) return "工作区提交已变化，请重新核对任务";
   if (wo.plan.length) {
     const step = wo.plan.find(s => s.agentIds.includes(a.id));
@@ -129,7 +131,7 @@ export function managedResponseProblem(d: StateView, a: Agent, requestId: string
        a.generation !== liveGeneration || !a.sessionLoaded || request.turnId !== a.currentTurnId))) return "原请求或会话已失效";
   if (refusesRequest(a, request, optionId)) return null;
   if (!m.executionSessionId || dispatchSession(d, order, m) !== m.executionSessionId ||
-      m.agentId !== a.id || m.paused || m.blockedBy || order.status !== "working") return "原执行授权已失效";
+      (m.recovery && !m.recovery.confirmedAt) || m.agentId !== a.id || m.paused || m.blockedBy || order.status !== "working") return "原执行授权已失效";
   return dependenciesReady(d, m) ? null : "前置交付尚未通过验收或验收依据已清除";
 }
 
@@ -233,6 +235,7 @@ function active(d: Draft, workOrderId: string, revision: number, allowStop = fal
 }
 
 function ready(d: Draft, wo: WorkOrder, m: ManagedOrder) {
+  if (m.recovery && !m.recovery.confirmedAt) reject("conflict", "请在主控核对未确认的原轮次");
   if (m.blockedBy) reject("invalid_state", m.blockedBy);
   if (m.paused || wo.status !== "working" || d.get("dots", wo.dotId)?.status === "paused") reject("invalid_state", "任务或负责人已暂停");
   if (!dependenciesReady(d, m)) reject("invalid_state", "前置交付尚未通过验收或验收依据已清除");
@@ -324,7 +327,20 @@ function requireNamedCheck(d: Draft, m: ManagedOrder, proof: ReturnType<typeof f
 
 export const goalHandlers: H = {
   "goal.create"(d, cmd) {
-    const { items, title } = cmd.body.payload;
+    const { items, title, routing } = cmd.body.payload;
+    if (routing) {
+      if (cmd.actor !== "user" || d.viaClient || /^cmd:(bot|console):/.test(cmd.commandId))
+        reject("forbidden", "离线选人预演仅供本人在主控核对");
+      const scope = items[0]?.scope;
+      const project = scope?.kind === "project" && d.get("projects", scope.projectId);
+      const workspace = scope?.kind === "project" && scope.workspaceId && d.get("workspaces", scope.workspaceId);
+      const current = previewGoalRouting({
+        dots: d.find("dots", {}), projects: project ? [project] : [],
+        workspaces: workspace ? [workspace] : [], runtimes: d.find("agentRuntimes", {}),
+      }, cmd.body.payload, { enabled: true, intent: "read_only", source: "owner" });
+      if (current.routing?.fingerprint !== routing.fingerprint)
+        reject("conflict", "只读预演不再适用，负责人、范围或执行资格已变化，请重新核对");
+    }
     const coordination = creationCoordination(d, cmd.body.payload);
     if (cmd.body.payload.strictBudget && !cmd.body.payload.budgetUsd) reject("bad_request", "严格预算需要填写金额");
     const goalTitle = checkTitle(title, "任务单");
@@ -382,6 +398,7 @@ export const goalHandlers: H = {
   "work_order.reassign"(d, cmd) {
     const { workOrderId, revision, item } = cmd.body.payload;
     const { wo, m } = active(d, workOrderId, revision, true);
+    if (m.recovery && !m.recovery.confirmedAt) reject("conflict", "改派前请先核对原轮次");
     const prior = wo.executionPolicy.workflowId ? must(d, "workflows", wo.executionPolicy.workflowId, "原分工") : null;
     const workflowTurnsUsed = m.workflowTurnsUsed ?? (prior?.operations.length || undefined);
     if (workflowTurnsUsed) {
@@ -426,7 +443,7 @@ export const goalHandlers: H = {
       id, dotId: dot.id, title: checkTitle(item.title, "任务单"), description: item.description,
       status: "working", plan: executionPlan(item.steps, item.scope), origin: "user", createdAt: d.now, updatedAt: d.now,
       managed: { ...pinRemote(d, item.scope, item.expectedRemoteTarget), goalBudgetUsd: m.goalBudgetUsd, strictBudget: m.strictBudget, allowMerge: item.allowMerge,
-        goalId: m.goalId, goalTitle: m.goalTitle, members, replaces: wo.id, revision: 1, coordination, workflowTurnsUsed,
+        goalId: m.goalId, goalTitle: m.goalTitle, members, replaces: wo.id, revision: 1, coordination, workflowTurnsUsed, repairUsed: m.repairUsed,
         paused: false, history: [], scope: item.scope, criteria: criteriaFor(item.criteria, 1, item.criterionRules), dependsOn: m.dependsOn },
       acceptanceCriteria: item.criteria.join("\n"), executionPolicy: newExecutionPolicy(d, dot.id),
       budget: { costUsd: item.budgetUsd ?? null, warned: false, reached: false },
@@ -480,6 +497,24 @@ export const goalHandlers: H = {
     }
     if (p.action === "revoke") return revokeInput(d, p);
     const { wo, m } = active(d, p.workOrderId, p.revision, p.action === "pause");
+    if (p.action === "confirm_recovery") {
+      const turn = must(d, "agentTurns", p.turnId, "原轮次");
+      const recovery = m.recovery;
+      if (d.viaClient || /^cmd:(bot|console):/.test(cmd.commandId) || !recovery || recovery.confirmedAt ||
+          recovery.turnId !== turn.id || recovery.effectId !== p.effectId || turn.agentId !== m.agentId ||
+          turn.workOrderId !== wo.id || turn.status === "running" || unresolvedCost(turn) ||
+          turn.spend?.seq !== p.expectedSeq || !p.checked)
+        reject("conflict", "请在主控核对原轮次和最新账单后再确认");
+      requireSettled(d, wo);
+      if (d.count("processes", { agentId: turn.agentId, status: "running" }) ||
+          d.effects({ queueKey: "agent:" + turn.agentId, status: ["pending", "running"], type: ["checkpoint.commit"] }).length)
+        reject("conflict", "原执行器或检查点尚未收尾");
+      d.update("workOrders", wo.id, { managed: { ...m, recovery: { ...recovery, confirmedAt: d.now } }, updatedAt: d.now });
+      d.result = { workOrderId: wo.id, turnId: turn.id, confirmed: true };
+      return;
+    }
+    if (m.recovery && !m.recovery.confirmedAt && p.action !== "pause")
+      reject("conflict", "原执行结果待核实，请在主控先核对原轮次");
     if (p.action === "workflow") {
       ready(d, wo, m);
       requireSettled(d, wo);
@@ -544,6 +579,7 @@ export const goalHandlers: H = {
     }
     const revision = m.revision + 1;
     let next = { ...m, revision };
+    if (next.repair?.state !== "used") delete next.repair;
     const workflow = wo.executionPolicy.workflowId && d.get("workflows", wo.executionPolicy.workflowId);
     if (p.action === "revise" && p.reuseWorkflowId) {
       if (!workflow || workflow.id !== p.reuseWorkflowId || workflow.state !== "completed" || p.retireWorkflowId ||
@@ -684,7 +720,8 @@ export const goalHandlers: H = {
     const runtimeHash = runtimeConfigurationHash(rt, d);
     const originPermits = /^cmd:(bot|console):/.test(cmd.commandId) ? [cmd.commandId] : undefined;
     if (originPermits && !d.permitCurrent(cmd.commandId, wo.dotId)) reject("forbidden", "远程操作端授权已失效");
+    const repair = p.repair ? authorizeRepair(d, wo, m, a, p.repair, cmd.commandId) : m.repair;
     const plan = wo.plan.map((s): PlanStep => s === step ? { ...s, status: "in_progress", agentIds: [a.id] } : s);
-    d.update("workOrders", wo.id, { plan, managed: { ...m, accepted, agentId: a.id, runtimeHash, executionSessionId, originPermits }, acceptedAt: accepted.at, updatedAt: d.now });
+    d.update("workOrders", wo.id, { plan, managed: { ...m, repair, accepted, agentId: a.id, runtimeHash, executionSessionId, originPermits }, acceptedAt: accepted.at, updatedAt: d.now });
   },
 };

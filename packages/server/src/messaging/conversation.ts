@@ -7,6 +7,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { noSecrets, remoteQuestion, sensitiveAnswer, pages as splitPages } from "./render.ts";
 import { HttpError } from "../http/errors.ts";
 import { remoteCancellation } from "../managed-context/cancel.ts";
+import { executionState, shortCode as code } from "../console/order-summary.ts";
 import type { Binding, BotDeps } from "./service.ts";
 import type { Proposal } from "../http/goal-preview.ts";
 
@@ -31,9 +32,17 @@ type Pending = NonNullable<BotView["verification"]> & {
 };
 const ref = () => randomBytes(12).toString("base64url");
 const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
-const code = (id: string) => hash(id).slice(0, 8).toUpperCase();
 const expired = "操作已失效，请重新查询";
 const clip = (s: string, n = 64) => s.length > n ? Array.from(s).slice(0, n).join("") + "…" : s;
+
+// 只匹配整句，避免“进度如何？别改文件”被当成查询，漏掉停写要求。
+function quotedQuery(text: string) {
+  const query = text.replace(/[？?！!。\s]+$/u, "").replace(/^(?:请|麻烦)?(?:查看|看看|查一下|看一下|看下|查)?(?:当前|现在)?(?:任务)?/, "");
+  if (/^(?:进度|状态|费用|预算)(?:如何|怎样了?|怎么样了?|呢|多少|是多少|到哪了|到哪一步了)?$/.test(query) ||
+      /^(?:到哪一步了|做完了吗|完成了吗|怎么样了|花了多少钱)$/.test(query)) return "status";
+  if (/^(?:验收依据|验收证据|验收结果|证据)$/.test(query)) return "evidence";
+  return "";
+}
 
 // 只渲染已完成的字段。分片先合并再做密钥匹配，拒绝从模型或日志直接转发流。
 export function safeField(parts: string[], redact: (text: string) => string) {
@@ -373,32 +382,56 @@ export class Conversation {
       return expectedRemoteTarget === null ? [] : [{ ...choice, expectedRemoteTarget }];
     });
   }
+  private execution(w: WorkOrder) {
+    const { store } = this.deps;
+    const { scope } = w.managed!;
+    const project = scope.kind === "project" ? store.get("projects", scope.projectId) : null;
+    const machineId = scope.kind === "host" ? scope.machineId : scope.kind === "materials" ? null : project?.machineId;
+    const machine = machineId ? store.get("machines", machineId) : null;
+    const host = machineId === null ? "主控本机" : machine ? machine.name + " · " + code(machine.id) : "执行机待核实";
+    const location = scope.kind === "materials" ? "资料任务 · 不执行" : scope.kind === "host" ? "电脑任务 · " + host :
+      ["项目", project?.name, code(scope.projectId), "工作区", scope.workspaceId ? code(scope.workspaceId) : "未指定", host].join(" · ");
+    const offline = machineId !== null && (!machine || machine.link.state !== "ready" || !!machine.pendingCleanup);
+    const state = executionState(store, w, machineId === null ? "local" : machineId ?? "");
+    return { location, ...state, offline, uncertain: offline || state.needsCheck || state.costPending };
+  }
   private status(ctx: Context, w: WorkOrder, prefix = "任务", evidence = false, edit?: string) {
     const m = w.managed;
     const dot = this.dot(w.dotId);
     if (!dot || !m || !this.readable(w)) return this.say(ctx, expired);
     const key = code(w.id);
     const actions: Action[] = [];
-    const lines = [dot.name + " · " + w.title, "版本 " + m.revision + " · " + (m.paused ? "暂停" : w.status),
+    const state = this.execution(w);
+    const lines = [dot.name + " · " + w.title, state.location, "版本 " + m.revision + " · " + (m.paused ? "暂停" : w.status),
       "验收通过 " + m.criteria.filter(c => c.status === "passed").length + "/" + m.criteria.length];
+    if (state.agentLabel && !state.offline && !state.needsCheck) lines.push("执行器 · " + state.agentLabel);
+    if (state.offline || state.needsCheck) lines.push("执行机或收尾状态待核实，请在主控核对进程和检查点，不能据此认定已停止。");
     lines.push("已计量 USD " + workOrderCost(this.deps.store, w.id).toFixed(4) + " · 预算 USD " + (w.budget.costUsd ?? "未设"));
+    if (state.costPending) lines.push("费用待核对，已计量金额不代表最终支出。");
     if (m.accepted) lines.push("已接单 · 第 " + m.accepted.revision + " 版");
     const ready = !m.blockedBy && dependenciesReady(this.deps.store, m);
     if (!ready) lines.push("前置交付未完成或已失效，请在主控核对。");
-    if (evidence) for (const c of m.criteria) lines.push([c.id, c.status, c.title,
-      c.evidenceClearedAt ? "证据已清除，当前无法复核" : c.evidence].filter(Boolean).join(" · "));
+    if (evidence) for (const c of m.criteria) {
+      lines.push([c.id, c.status, c.title].join(" · "));
+      if (c.evidenceClearedAt) { lines.push("证据已清除，当前无法复核"); continue; }
+      if (c.source) lines.push([c.source === "owner" ? "本人核对" : "自动检查", c.reviewedAt].filter(Boolean).join(" · "));
+      if (c.evidence) lines.push(c.evidence);
+      if (c.checkRunId) lines.push("检查编号 " + c.checkRunId);
+      if (c.checkpointCommit) lines.push("提交 " + c.checkpointCommit);
+      if (c.checkTree) lines.push("检查树 " + c.checkTree);
+    }
     else actions.push({ label: "查看验收证据", run: c => this.status(c, w, prefix, true) });
     if ((m.members?.length ?? 0) > 1) actions.push({ label: "交付汇总", run: c => this.goal(c, w) });
     if (!WORK_ORDER_TERMINAL.includes(w.status)) {
       const onController = w.plan.length > 0 || w.executionPolicy.strategy === "workflow";
       if (onController) lines.push("请在主控逐步核对计划、修订和派发。");
       const op = m.paused ? "resume" : "pause";
-      if (!m.paused || !m.blockedBy) actions.push({ label: m.paused ? "恢复" : "暂停", run: c => this.control(c, w, op, "") });
+      if (!m.paused || (!m.blockedBy && !state.uncertain)) actions.push({ label: m.paused ? "恢复" : "暂停", run: c => this.control(c, w, op, "") });
       if (!m.accepted && ready && !m.paused && !m.agentId && m.criteria.every(c => c.status === "pending")) {
         lines.push("接单 /accept " + key);
         actions.push({ label: "核对接单", run: c => this.control(c, w, "accept", "") });
       }
-      if (!onController && ready && !m.agentId && !m.paused && !w.budget.reached && m.criteria.every(c => c.status === "pending") && m.scope.kind !== "materials") {
+      if (!state.uncertain && !onController && ready && !m.agentId && !m.paused && !w.budget.reached && m.criteria.every(c => c.status === "pending") && m.scope.kind !== "materials") {
         if (m.strictBudget) lines.push("严格限额下，当前执行器不可派发。");
         else if (m.goalBudgetUsd !== undefined) lines.push("需预留美元金额 · /dispatch " + key + " 金额");
         else actions.push({ label: "选择执行器", run: c => this.dispatch(c, w) });
@@ -438,11 +471,16 @@ export class Conversation {
     const terminal = WORK_ORDER_TERMINAL.includes(w.status);
     const waiting = !terminal && (w.status === "input_required" || !!a && store.find("requests", {
       agentId: a.id, status: "pending" }).some(r => r.dotId === w.dotId));
+    const execution = this.execution(w);
     const state = terminal ? w.status : waiting ? "等待本人处理" : m.paused ? "暂停" :
-      m.blockedBy ? "前置项已失效" : a ? "执行器 · " + a.status : w.status;
+      m.blockedBy ? "前置项已失效" : a && !execution.needsCheck && !execution.offline ? "执行器 · " + execution.agentLabel : w.status;
     const summary = "验收通过 " + m.criteria.filter(c => c.status === "passed").length + "/" + m.criteria.length;
+    const lines = [state, summary];
+    if (execution.offline || execution.needsCheck) lines.push("执行机或收尾状态待核实");
+    if (execution.costPending) lines.push("费用待核对");
+    lines.push(waiting ? "/inbox" : "/status " + code(id));
     const card: BotCard = { title: "任务 " + code(id) + " · 版本 " + m.revision,
-      lines: [state, summary, waiting ? "/inbox" : "/status " + code(id)], buttons: [] };
+      lines, buttons: [] };
     return { id, revision: m.revision, session: binding.sessionId, card, terminal, waiting, stamp: hash(card) };
   }
   private readable(w: WorkOrder) {
@@ -509,6 +547,7 @@ export class Conversation {
     if (w.plan.length || w.executionPolicy.strategy === "workflow")
       return this.say(ctx, "请在主控逐步核对计划与派发");
     const m = w.managed!;
+    if (this.execution(w).uncertain) return this.say(ctx, "请先在主控核对执行机、收尾和费用");
     const scope = m.scope;
     const machine = scope.kind === "host" ? scope.machineId : scope.kind === "project" ?
       this.deps.store.get("projects", scope.projectId)?.machineId : undefined;
@@ -534,7 +573,7 @@ export class Conversation {
           scope.kind === "project" && scope.workspaceId && this.deps.store.get("workspaces", scope.workspaceId)]);
         const before = stamp();
         const orderValid = this.guard(w);
-        const valid = () => orderValid() && stamp() === before;
+        const valid = () => orderValid() && stamp() === before && !this.execution(w).uncertain;
         actions.push({ label, run: c => {
           if (!valid()) return this.say(c, expired);
           const body: CommandBody = { type: "work_order.dispatch",
@@ -556,7 +595,9 @@ export class Conversation {
     this.list(ctx, "选择本次执行器 · " + code(w.id), actions, 0, this.guard(w));
   }
   private async control(ctx: Context, w: WorkOrder, op: string, text: string): Promise<void> {
-    const valid = this.guard(w);
+    const current = this.guard(w);
+    const valid = () => current() && (op !== "resume" || !this.execution(w).uncertain);
+    if (op === "resume" && !valid()) return this.say(ctx, "请先在主控核对执行机、收尾和费用");
     const m = w.managed!;
     const address = { workOrderId: w.id, revision: m.revision };
     if (op === "revise" && (w.plan.length || w.executionPolicy.strategy === "workflow"))
@@ -697,12 +738,13 @@ export class Conversation {
       new: specialist, plan: !!this.deps.plan && chief && specialist, tasks: !!dots.length, status: !!dots.length,
       evidence: !!orders.length, open: !!orders.length, goal: orders.some(w => w.managed!.members?.every(id => orders.some(o => o.id === id))),
       ask: ready.some(askable), reply: orders.some(askable),
-      pause: active.some(w => !w.managed!.paused), resume: active.some(w => w.managed!.paused && !w.managed!.blockedBy),
+      pause: active.some(w => !w.managed!.paused),
+      resume: active.some(w => w.managed!.paused && !w.managed!.blockedBy && !this.execution(w).uncertain),
       cancel: !!active.length, revise: active.some(simple), inbox: this.deps.store.find("requests", { status: "pending" }).some(r => this.mayReadRequest(r)),
       review: this.deps.vault.mode() === "passphrase" && ready.some(w => simple(w) && w.managed!.criteria.some(c => c.status === "pending")),
       accept: ready.some(w => !w.managed!.accepted && !w.managed!.agentId && w.managed!.criteria.every(c => c.status === "pending")),
       dispatch: ready.some(w => simple(w) && !w.managed!.agentId && !w.managed!.strictBudget && !w.budget.reached &&
-        w.managed!.scope.kind !== "materials" && w.managed!.criteria.every(c => c.status === "pending")),
+        w.managed!.scope.kind !== "materials" && w.managed!.criteria.every(c => c.status === "pending") && !this.execution(w).uncertain),
     };
     return Object.fromEntries(Object.entries(BOT_MENU).filter(([k]) => allowed[k as keyof typeof BOT_MENU]));
   }
@@ -758,7 +800,7 @@ export class Conversation {
     const matches = orders.filter(w => id ? w.id === id || code(w.id) === id.toUpperCase() : quoted && w.id === quoted.target);
     if (matches.length !== 1 || cmd === "tasks") {
       const visible = orders.filter(w => !w.managed?.supersededBy &&
-        (cmd !== "tasks" || !arg || w.title.includes(arg) || code(w.id).includes(arg)));
+        (cmd !== "tasks" || !arg || w.title.includes(arg) || code(w.id).includes(arg.toUpperCase())));
       const guards = visible.map(w => this.guard(w));
       return this.list(ctx, "选择任务，查看后再操作", visible
         .map(w => ({ label: code(w.id) + " · " + w.title, run: c => this.status(c, w) })), 0, () => guards.every(check => check()));
@@ -766,7 +808,10 @@ export class Conversation {
     const w = matches[0]!;
     if (quoted && (quoted.target !== w.id || quoted.revision !== w.managed!.revision))
       return this.say(ctx, "引用或版本不一致，请重新查询 /status " + code(w.id));
-    if (cmd === "open") return this.say(ctx, "主控 → 任务单", [w.id, w.title], [], this.guard(w));
+    if (cmd === "open") return this.say(ctx, "定位任务 " + code(w.id), [w.title, "主控 → 任务单 · " + w.id,
+      "已配对的私网浏览器可搜索短号 " + code(w.id) + "，核对名称和执行机后再操作。"], [], this.guard(w), w);
+    const query = !cmd && quoted && quotedQuery(text);
+    if (query) return this.status(ctx, w, "任务", query === "evidence");
     if (cmd === "dispatch") return this.dispatch(ctx, w, args);
     if (cmd === "goal") return this.goal(ctx, w);
     if (cmd === "review") return this.review(ctx, w, args);

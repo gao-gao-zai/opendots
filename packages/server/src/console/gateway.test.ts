@@ -7,7 +7,7 @@ import { TEST_CERT, TEST_KEY } from "../info/testing/tls-fixture.ts";
 import { Script } from "node:vm";
 import { describe, expect, it, vi } from "vitest";
 import { fauxAssistantMessage } from "@earendil-works/pi-ai";
-import { CommandBody, type ConsolePermission } from "@opendots/contracts";
+import { CommandBody, type BotCard, type ConsolePermission } from "@opendots/contracts";
 import { decide } from "@opendots/core";
 import { SqliteEffectStore } from "../executor/store.ts";
 import { openDatabase } from "../db/database.ts";
@@ -17,6 +17,7 @@ import { createFaux, Gate, gated } from "../dot/testing/faux.ts";
 import { planGoal } from "../http/goal-preview.ts";
 import { ManagedRuntime } from "../managed-context/runtime.ts";
 import { ManagedContexts } from "../managed-context/store.ts";
+import { Conversation } from "../messaging/conversation.ts";
 import { Projector } from "../store/projector.ts";
 import { fx } from "../store/fixtures.ts";
 import type { VaultManager } from "../secrets/manager.ts";
@@ -50,10 +51,12 @@ async function setup(reportedUsd?: number) {
       }
       return stream;
     }) satisfies typeof streamSimple };
-  const access = new Access({ db, store, bus, clock, open: () => true, redact,
+  const deps = { db, store, bus, clock, open: () => true, redact,
+    vault: { mode: () => "passphrase", verifyBotOwner: async (v: string) => { if (v !== "test") throw new Error("rejected"); } } as VaultManager };
+  const access = new Access({ ...deps,
     plan: (prompt, commandId, scope, signal, authorized, chief) => planGoal(
       { store, clock, sink: bus, ids, goalPlanner: planner }, { prompt, commandId, scope }, signal, authorized, id => id === chief),
-    vault: { mode: () => "passphrase", verifyBotOwner: async (v: string) => { if (v !== "test") throw new Error("rejected"); } } as VaultManager }, "测试主控");
+  }, "测试主控");
   const app = restrictedApp(origin, access);
   const post = (path: string, body: unknown, cookie = "", headers = {}) => app.request(origin + path, {
     method: "POST", headers: { host: new URL(origin).host, origin, "x-od-console": "1", "content-type": "application/json", cookie, ...headers },
@@ -91,7 +94,7 @@ async function setup(reportedUsd?: number) {
     submitConsoleReply: (command, guard) => bus.submitGuarded(command, guard),
     onError: () => { throw new Error("问答轮次意外失败"); },
   });
-  return { db, store, bus, access, post, action, pair, projector, runtime, inputs, faux, close: () => { access.close(); db.close(); } };
+  return { db, store, bus, deps, access, post, action, pair, projector, runtime, inputs, faux, close: () => { access.close(); db.close(); } };
 }
 
 // The project and available owner are offline fixtures. Orders, queued spawns,
@@ -155,7 +158,7 @@ describe("独立的私网控制台", () => {
     } finally { gate.open(); close(); }
   });
   it("同名项目仅在获准远端登记，失联和待核账单独展示，不能恢复或换机续用旧授权", async () => {
-    const { store, access, post, action, pair, projector, close } = await setup();
+    const { store, deps, access, post, action, pair, projector, close } = await setup();
     try {
       const dot = store.find("dots", { name: "项目助手" })[0]!;
       const machine = fx.machine({ name: "server-a", identity: { machineIdHash: "a".repeat(64), uid: 1000 },
@@ -177,14 +180,36 @@ describe("独立的私网控制台", () => {
       const order = store.find("workOrders", {})[0]!;
       expect(order.managed?.scope).toEqual({ kind: "project", projectId: "remote", workspaceId: "ws_remote" });
       const snapshot = async () => (await post("/snapshot", {}, phone.cookie)).json();
-      expect(await snapshot()).toMatchObject({
+      const initial = await snapshot();
+      expect(initial).toMatchObject({
         targets: [{ id: target, ready: true, label: expect.stringContaining(machine.id) }],
-        orders: [{ id: order.id, target, source: "手机 · " + phone.id.slice(0, 8), costPending: false }],
+        orders: [{ id: order.id, code: expect.stringMatching(/^[0-9A-F]{8}$/), target, source: "手机 · " + phone.id.slice(0, 8), costPending: false }],
       });
+      // 用手机拿到的短号向私聊查询。两条入口仍分别检查其获准的资源。
+      const code = (initial as { orders: { code: string }[] }).orders[0]!.code;
+      const bot = new Conversation(deps, { platform: "telegram", account: "owner", botId: "1", epoch: randomUUID(),
+        features: { buttons: false, markdown: false, stream: false, template: "" },
+        enabled: true, since: 0, secretName: "", defaultDot: dot.id, allow: [dot.id] }, () => true, () => {});
+      const read = async (command = "/status") => {
+        const cards: BotCard[] = [];
+        bot.onSend = (_event, _key, output) => { if (output.visible()) cards.push(output.card); };
+        await bot.run({ kind: "message", eventId: randomUUID(), account: "owner", thread: "", at: Date.now(),
+          text: command + " " + code }, randomUUID());
+        expect(cards).toHaveLength(1);
+        return cards[0]!;
+      };
+      const status = (await read()).lines.join(" ");
+      expect(status).toMatch(/同名.*工作区.*server-a/);
+      expect(status).not.toMatch(/主控本机|ws_local|SHA256:|手机/);
       projector.upsert("machines", { ...machine, link: { ...machine.link, state: "offline" } });
       expect((await send({ ...action, target })).status).toBe(403);
       expect(await snapshot()).toMatchObject({ targets: [{ id: target, ready: false }] });
+      expect((await read()).lines.join(" ")).toContain("不能据此认定已停止");
+      const progress = bot.progress(order.id)!.card;
+      expect(progress.lines).toContain("执行机或收尾状态待核实");
+      expect(JSON.stringify(progress)).not.toMatch(/server-a|同名|ws_remote/);
       expect(await (await send({ op: "pause", id: order.id, revision: 1 })).json()).toMatchObject({ state: "accepted" });
+      expect((await read()).buttons.some(b => b.label === "恢复")).toBe(false);
       const resume = { op: "resume", id: order.id, revision: 2 };
       expect((await send(resume)).status).toBe(403);
       projector.upsert("machines", machine);
@@ -192,9 +217,29 @@ describe("独立的私网控制台", () => {
       const recovered = await snapshot();
       expect(recovered).toMatchObject({ targets: [{ id: target, ready: true }], orders: [{ costPending: true }] });
       expect(JSON.stringify(recovered)).not.toMatch(/不可见日志|ws_local/);
+      const accounting = await read();
+      expect(accounting.lines.join(" ")).toContain("费用待核对");
+      expect(bot.progress(order.id)?.card.lines).toContain("费用待核对");
+      expect(JSON.stringify(accounting)).not.toContain("不可见日志");
+      expect((await read("/resume")).title).toContain("主控核对");
       expect((await send(resume)).status).toBe(403);
+      const paused = store.get("workOrders", order.id)!;
+      const managed = paused.managed!;
+      const proof = { ...managed.criteria[0]!, source: "check" as const, status: "passed" as const,
+        evidence: "已核对 SECRET", checkRunId: "check-demo", checkpointCommit: "commit-demo", checkTree: "tree-demo" };
+      projector.upsert("workOrders", { ...paused, managed: { ...managed, criteria: [proof] } });
+      const evidence = (await read("/evidence")).lines.join(" ");
+      expect(evidence).toMatch(/自动检查.*已核对 隐藏.*检查编号 check-demo.*提交 commit-demo.*检查树 tree-demo/);
+      expect(evidence).not.toMatch(/SECRET|不可见日志/);
+      projector.upsert("workOrders", { ...paused, managed: { ...managed,
+        criteria: [{ ...proof, evidenceClearedAt: new Date().toISOString() }] } });
+      for (const view of [await snapshot(), await read("/evidence")]) {
+        expect(JSON.stringify(view)).toContain("证据已清除");
+        expect(JSON.stringify(view)).not.toMatch(/SECRET|check-demo|commit-demo|tree-demo/);
+      }
       projector.upsert("machines", { ...machine, identity: { machineIdHash: "b".repeat(64), uid: 1000 } });
       expect(await snapshot()).toMatchObject({ targets: [], orders: [] });
+      expect(JSON.stringify(await read())).not.toMatch(/同名|server-a/);
       expect(store.find("workOrders", {})).toHaveLength(1);
     } finally { close(); }
   });

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { useEffect, useRef, useState } from "react";
-import { CONFIG_FIELDS, type ConfigChange, ConfigField, type ConfigOperation, type ConfigView, WORK_ORDER_OPEN } from "@opendots/contracts";
+import { CONFIG_FIELDS, type ConfigChange, ConfigField, type ConfigOperation, configRuntimeMessage, type ConfigView, WORK_ORDER_OPEN } from "@opendots/contracts";
 import { useDots, useWorkOrder, useWorkOrders } from "../../api/queries.ts";
 import { useServices } from "../../api/services.ts";
 import { Button } from "../../components/Button.tsx";
@@ -45,9 +45,7 @@ export function ChangeCard({ item, name, busy, canRestore, send }: {
       <Button disabled={busy} onClick={() => { setSecret(""); void send({ action: "reject", id: item.id }); }}>拒绝</Button>
     </>}
     {item.status === "saved" && <><p>{item.verified
-      ? item.runtime === "matched" ? "已保存，调度检查已读到新值。"
-        : item.runtime === "mismatch" ? "已保存，但调度检查值不一致。请核对或重新批准恢复。"
-        : "已保存，等待调度检查。稍后刷新查看。"
+      ? "已保存，" + configRuntimeMessage(item) + "。" + (item.runtime === "waiting" ? "稍后刷新查看。" : "")
       : "尚未核实当前配置或配置已有变化。请核对后再操作。"}</p>
       <Button disabled={busy || !canRestore} onClick={() => send({ action: "restore", id: item.id })}>预览恢复差异</Button>
       {!canRestore && <p>恢复前请为同一任务版本和字段重新授权。</p>}

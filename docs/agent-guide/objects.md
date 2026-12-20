@@ -21,6 +21,7 @@
 ## Dot
 
 - **入口和命令**　从 Dot 对话页新建，或到「设置 → Dot」修改。对应 `dot.create`、`dot.update`。总 Dot 可提出新增专业 Dot 的建议（`dot.propose`），主人在收件箱处理。
+- **信息搜集范围**　[每次搜集限额](settings.md)全局共用，即使授权从一张任务单发起，也会影响其他 Dot 之后新建的搜集任务。若用户只想调整一个 Dot 的额度，请说明此限制。额度授权不能修改项目绑定、可读目录或联网审批。
 - **范围和样例**　专业 Dot 按职责和项目分工，可配置 `charter`、`responsibility`、`projectIds: ["<项目 ID>"]`、`permissionCeiling: "workspace_write"`、`allowHostAgents: false`、`hostMachineIds`、`skillIds`、`workflowPolicy: "ask_before_design_build"`。电脑任务还受执行机及运行环境限制。总 Dot 每人至多一个，统筹专业 Dot，能只读查看各项目，固定只读上限且无项目绑定，不能直接派 Agent 或归档。角色 `chief` 或 `specialist` 只在创建时确定。
 - **影响和核验**　API 大脑使用 `brain: {kind: "api"}` 和 `model` 模型引用。外部大脑使用相应条目，模型写在 `brain.model`，顶层 `model` 为 `null`。更换大脑在空闲时走会话接替。保存后重开详情核对范围和大脑，等待接替完成后查看会话状态。权限上限和机器名单由主人核对，已有任务按各自状态和权限核验。
 - **恢复**　恢复原范围或大脑，并检查接替结果。需要暂时停止可由主人点暂停，之后按状态恢复（`dot.pause`、`dot.resume`）。归档专业 Dot（`dot.archive`）前处理请求、任务和交接，并归档 Agent，归档后可查看历史。 [Dot 决策实现](../../packages/core/src/handlers/dot.ts)

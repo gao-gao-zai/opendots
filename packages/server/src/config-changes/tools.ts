@@ -7,7 +7,9 @@ import type { ConfigChanges } from "./service.ts";
 
 const read = z.strictObject({ field: ConfigField });
 const receipt = read.extend({ id: z.uuid() });
-const propose = read.extend({ value: z.int().positive().nullable() });
+const propose = read.extend({ value: z.int().nonnegative().nullable() }).refine(
+  ({ field, value }) => value === null ? field === "patrolIntervalMin" : value > 0 || field === "info.maxPages",
+);
 const denied = "无法执行该请求。每轮仅可查手册或操作一个获准字段。请在主控核对任务、授权和参数。";
 
 /** 受管 API 轮次只允许一次调用，按当前任务裁剪定义，执行前重新校验。没有工具循环或附加模型请求。 */
@@ -20,12 +22,15 @@ export function managedTools(dl: Delivery, service?: ConfigChanges) {
   if (fields.length) {
     const field = z.enum(fields);
     const canInherit = fields.includes("patrolIntervalMin");
+    const canZero = fields.includes("info.maxPages");
+    const value = z.int().min(canZero ? 0 : 1);
     const choices = fields.map(key => key + "（" + CONFIG_FIELDS[key].label + "，单位" + CONFIG_FIELDS[key].unit + "）").join("、");
     tools.push(tool("config_read", "查看本次授权的实际生效值、来源、约束和版本。", read.extend({ field })),
       tool("config_receipt", "仅凭用户提供的操作编号核对本任务、本版本和本字段的提议、保存状态与当前读回值。", receipt.extend({ field })),
       tool("config_propose", "仅用户明确要求更改且目标唯一时提议一项：" + choices +
-        (canInherit ? "。仅 patrolIntervalMin 可用 null 恢复继承" : "") + "。只生成差异，需主控本人确认。",
-        propose.extend({ field, value: canInherit ? propose.shape.value : propose.shape.value.unwrap() })));
+        (canInherit ? "。仅 patrolIntervalMin 可用 null 恢复继承" : "") +
+        (canZero ? "。仅 info.maxPages 可以设为 0" : "") + "。只生成差异，需主控本人确认。",
+        read.extend({ field, value: canInherit ? value.nullable() : value })));
   }
   return {
     tools,

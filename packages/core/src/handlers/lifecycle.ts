@@ -237,7 +237,7 @@ export function outboxText(msgs: readonly OutboxMessage[]): string {
  * 开新一轮（4.9）：进程在就 agent.send；有原生线程就先恢复会话；从没开过线程的按 agent.start 重新启动。
  * 待发列表里的消息全部拼进这一轮。
  */
-export function beginTurn(d: Draft, agentId: string, kind: AgentTurn["kind"], prefix: string | null): Agent {
+export function beginTurn(d: Draft, agentId: string, kind: AgentTurn["kind"], prefix: string | null, repair = false): Agent {
   const a = must(d, "agents", agentId);
   const answers = answersToSend(d, a.id);
   // 任务简报从没送到过（比如第一次启动就失败了）：重新开线程时把简报放在最前面。
@@ -283,7 +283,7 @@ export function beginTurn(d: Draft, agentId: string, kind: AgentTurn["kind"], pr
   // 空闲关闭已经排上了（5.6）：还没开始的取消掉，进程留着用；已经在关的，上面已经当作进程不在。
   for (const rec of d.effects({ queueKey: `agent:${a.id}`, type: ["agent.close_idle"], status: ["pending"] })) d.cancelEffect(rec);
   if (loaded) {
-    d.effect({ type: "agent.send", payload: { agentId: a.id, turnId: turn.id, text, outboxIds } });
+    d.effect({ type: "agent.send", payload: { agentId: a.id, turnId: turn.id, text, outboxIds, ...(repair && { repair: true as const }) } });
     return setAgent(d, a.id, { ...common, status: "running" });
   }
   const generation = a.generation + 1;

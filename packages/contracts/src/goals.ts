@@ -43,6 +43,10 @@ const CriterionRule = z.strictObject({
 export type CriterionRule = z.infer<typeof CriterionRule>;
 const criterionRules = z.array(CriterionRule).max(20).optional();
 export const GoalCreate = z.strictObject({
+  // 本人已核对的离线选人预演。仅添加一致性检查，不授予任何执行或审批权限。
+  routing: z.strictObject({
+    kind: z.literal("preview_read_only"), fingerprint: z.string().regex(/^[a-f0-9]{64}$/),
+  }).optional(),
   origin: GoalOrigin.optional(),
   budgetUsd: z.number().positive().optional(), strictBudget: z.boolean().optional(),
   title,
@@ -67,6 +71,8 @@ export const OrderReview = z.strictObject({
 const reference = z.strictObject({ ...address, criterionId: id });
 const summary = z.string().trim().min(1).max(1500);
 export const OrderControl = z.discriminatedUnion("action", [
+  z.strictObject({ ...address, action: z.literal("confirm_recovery"), turnId: id, effectId: id,
+    expectedSeq: z.int().nonnegative(), checked: z.literal(true) }),
   z.strictObject({ ...address, action: z.literal("workflow"), runtimeId: id, designModel: id, implementationModel: id,
     priorWorkflowTurns: z.int().positive().optional(),
     reserveUsd: z.number().positive().optional() }),
@@ -93,13 +99,19 @@ export const OrderReconcileCost = z.strictObject({
   ...address, turnId: id, expectedSeq: z.number().int().nonnegative().nullable(),
   costUsd: z.number().nonnegative(), evidence: z.string().trim().min(1).max(500),
 });
+const RepairPermit = z.strictObject({
+  checkId: id, checkVersion: id, budgetUsd: z.number().positive(), expectedExit: z.literal(1),
+  strategy: z.enum(["implementation", "compatibility"]),
+});
 export const OrderDispatch = z.strictObject({
+  repair: RepairPermit.optional(),
   requireApproval: z.literal(true).optional(),
   stepId: id.optional(),
   runtimeVersion: z.strictObject({ accountId: id, updatedAt: id }).optional(),
   reserveUsd: z.number().positive().optional(),
   ...address, runtimeId: id, preset: z.enum(["read_only", "workspace_write"]), model: id.optional(),
 });
+export type OrderDispatch = z.infer<typeof OrderDispatch>;
 const Criterion = z.object({
   rule: CriterionRule.optional(),
   proofHead: id.optional(),
@@ -122,6 +134,13 @@ const SharedInput = Receipt.extend({ summary, scopeId: id, generation: revision,
 export type SharedInput = z.infer<typeof SharedInput>;
 
 export const ManagedOrder = z.object({
+  recovery: z.object({ turnId: id, effectId: id, detectedAt: z.string(), confirmedAt: z.string().optional() }).optional(),
+  repairUsed: z.literal(true).optional(),
+  repair: RepairPermit.extend({
+    revision, agentId: id, expiresAt: z.string(), state: z.enum(["armed", "held", "used"]),
+    reason: z.string().optional(), failedTurn: id.optional(), failedCheck: id.optional(), head: id.optional(),
+    retryTurn: id.optional(), generation: revision.optional(),
+  }).optional(),
   coordination: GoalCoordination.optional(),
   /** 建单时的 SSH 身份、项目与目录指纹。旧单缺失时仍核对接单凭据。 */
   remoteTarget: z.string().length(64).optional(),

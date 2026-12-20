@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { dependenciesReady, managedBinding, remoteTarget, unresolvedCost, workOrderCost } from "@opendots/core";
+import { dependenciesReady, managedBinding, remoteTarget, workOrderCost } from "@opendots/core";
 import { randomBytes, randomUUID } from "node:crypto";
 import { z } from "zod";
 import { WORK_ORDER_TERMINAL, type CommandBody, type ConsoleAdmin, type ConsoleAudit, type ConsoleInfo,
@@ -13,7 +13,7 @@ import type { CommandBus } from "../bus/command-bus.ts";
 import { noSecrets, remoteQuestion, sensitiveAnswer } from "../messaging/render.ts";
 import { remoteCancellation } from "../managed-context/cancel.ts";
 import { HttpError } from "../http/errors.ts";
-import { unconfirmedOnMachine } from "../remote/workspace-machine.ts";
+import { executionState, shortCode } from "./order-summary.ts";
 import { fingerprint, inScope, resources, type Target } from "./resources.ts";
 
 export interface ConsoleDeps {
@@ -265,19 +265,6 @@ export class Access {
     });
     return { messages };
   }
-  private execution(w: WorkOrder, t: Target) {
-    const { store } = this.deps;
-    const m = w.managed!;
-    const agent = m.agentId ? store.get("agents", m.agentId) : null;
-    const current = agent && agent.workOrderId === w.id && agent.dotId === w.dotId ? agent : null;
-    const turns = store.find("agentTurns", { workOrderId: w.id });
-    const needsCheck = !!m.changedHead || !!current?.stopping?.timedOut ||
-      (!!m.agentId && (!current || (current.machineId ?? "local") !== t.machine)) ||
-      turns.some(turn => turn.agentId === current?.id && (turn.finishLost || turn.recoveryCheckpointEffectId)) ||
-      (!!current && store.find("processes", { agentId: current.id }).some(p => p.abandoned ||
-        (p.status === "running" && !!p.machineId && unconfirmedOnMachine(store.get("machines", p.machineId), p))));
-    return { agent: current?.status ?? null, needsCheck, costPending: turns.some(unresolvedCost) };
-  }
   // Never project request.data, runtime parameters or the raw executor brief.
   private pending(d: Device, targets: Target[], r: Request, expires = (Math.floor(Date.now() / 60_000) + 3) * 60_000) {
     const { store, redact } = this.deps;
@@ -303,7 +290,7 @@ export class Access {
           a.allowSharedWrite || a.machineId || t.scope.kind !== "project" || !a.workspaceId ||
           a.workspaceId !== t.scope.workspaceId || data?.noSandboxRisk || w.budget.costUsd > 1 ||
           m.strictBudget || m.inputs?.length || !t.runtimes.some(rt => rt.id === a.runtimeId)) return;
-      const status = this.execution(w, t);
+      const status = executionState(store, w, t.machine);
       if (status.needsCheck || status.costPending) return;
       summary = ["本机项目 · 只读 · 执行器断网", a.id, a.runtimeId, w.description,
         "验收 · " + m.criteria.map(c => c.title).join("；")].join("\n");
@@ -330,17 +317,19 @@ export class Access {
         "SELECT label,device FROM console_audit WHERE operation='create' AND target=? AND outcome='accepted' ORDER BY seq DESC LIMIT 1", w.id);
       const dot = store.get("dots", w.dotId);
       return [{
-        id: w.id, title: redact(w.title), target: t.id, revision: m.revision, status: w.status, paused: m.paused,
+        id: w.id, code: shortCode(w.id), title: redact(w.title), target: t.id, revision: m.revision, status: w.status, paused: m.paused,
         onController: w.plan.length > 0 || w.executionPolicy.strategy === "workflow",
         closed: WORK_ORDER_TERMINAL.includes(w.status), spent: workOrderCost(store, w.id), budget: w.budget.costUsd,
         source: source ? redact(source.label) + " · " + source.device.slice(0, 8) : "主控或其他入口",
         canAsk: d.permissions.includes("ask") && dot?.brain.kind === "api" && !!dot.model,
-        ...this.execution(w, t),
+        ...executionState(store, w, t.machine),
         accepted: !!m.accepted, blocked: !!m.blockedBy,
         ready: !m.blockedBy && dependenciesReady(store, m), reserve: m.goalBudgetUsd !== undefined, strict: !!m.strictBudget,
         criteria: m.criteria.map(c => ({ id: c.id, title: redact(c.title), status: c.status,
-          evidence: c.evidenceClearedAt ? "证据已清除，当前无法复核" : c.evidence && redact(c.evidence).slice(0, 500),
-          source: c.source, reviewedAt: c.reviewedAt, commit: c.checkpointCommit, tree: c.checkTree, check: c.checkRunId })),
+          ...(c.evidenceClearedAt ? { evidence: "证据已清除，当前无法复核" } : {
+            evidence: c.evidence && redact(c.evidence).slice(0, 500),
+            source: c.source, reviewedAt: c.reviewedAt, commit: c.checkpointCommit, tree: c.checkTree, check: c.checkRunId,
+          }) })),
       }];
     });
     return {
@@ -411,7 +400,7 @@ export class Access {
       if ((action.op === "request" || action.op === "revise") && (order.plan.length || order.executionPolicy.strategy === "workflow"))
         deny("请在主控逐步核对计划、修订和派发");
       if (action.op === "resume" || action.op === "request") {
-        const status = this.execution(order, t);
+        const status = executionState(this.deps.store, order, t.machine);
         if (status.needsCheck || status.costPending) deny("请先在主控核对执行机、收尾和费用");
       }
       if (action.op === "ask") {

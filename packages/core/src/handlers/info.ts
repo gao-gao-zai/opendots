@@ -494,6 +494,14 @@ export const infoHandlers: H = {
         data: { infoTaskId: id, mode: p.mode, searchSources: sources, mcpServers: mcp, sources: [...sources, ...mcp] },
       }).id;
     }
+    // 只观察新登记任务实际持有的快照。旧任务去重、重新调度和批准时都不重新取值。
+    const limits = limitsOf(s);
+    d.scheduling["info.maxModelRequests"] = limits.maxModelRequests;
+    d.scheduling["info.maxToolCalls"] = limits.maxToolCalls;
+    if (p.mode === "web") d.scheduling["info.maxPages"] = limits.maxPages;
+    d.scheduling["info.maxCharsRead"] = limits.maxCharsRead;
+    d.scheduling["info.maxInputTokens"] = limits.maxInputTokens;
+    d.scheduling["info.resultMaxChars"] = limits.resultMaxChars;
     d.put("infoTasks", {
       id,
       dotId: dot.id,
@@ -504,7 +512,7 @@ export const infoHandlers: H = {
       status: needsApproval ? "awaiting_approval" : "queued",
       approvalRequestId,
       model: s.model,
-      limits: limitsOf(s),
+      limits,
       result: null,
       failure: null,
       usage: emptyInfoUsage(),

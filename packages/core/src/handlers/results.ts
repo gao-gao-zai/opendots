@@ -15,6 +15,7 @@ import {
   type EffectType,
 } from "@opendots/contracts";
 import { observeDeliveryHead, recordFailedChecks } from "./managed-delivery.ts";
+import { markUnconfirmed } from "../managed-repair.ts";
 import { managedCheckpointProblem } from "./goals.ts";
 import { workflowCaptureResult } from "./workflow.ts";
 import { applyApprovalReview } from "./approval-review.ts";
@@ -418,6 +419,9 @@ function checkRunResult(d: Draft, x: Ctx<"check_run.execute">): void {
   if (r?.headCommit && cr.kind === "check" && a?.status === "finishing" && a.finishing?.checkRunId === cr.id)
     observeDeliveryHead(d, cr.workspaceId, r.headCommit);
   recordFailedChecks(d, cr.id);
+  if (a?.status === "finishing" && a.finishing?.endKind === "normal" && a.finishing.checkRunId === cr.id &&
+      cr.kind === "check" && status === "failed" && x.outcome === "succeeded" && r?.tree)
+    d.failedRepairCheck = cr.id;
   if (artifacts.length > 0) {
     const ws = d.get("workspaces", cr.workspaceId);
     if (ws) d.update("workspaces", ws.id, { artifacts: [...new Set([...ws.artifacts, ...artifacts])] });
@@ -767,10 +771,16 @@ export const resultHandlers: H = {
       note: (s: string) => notes.push(s),
     };
     const unknownAgent = failure?.failureKind === "workflow_outcome_unknown" && body.type.startsWith("agent.") && "agentId" in body.payload && typeof body.payload.agentId === "string" ? d.get("agents", body.payload.agentId) : null;
-    if (unknownAgent?.workflowId && unknownAgent.workflowOperationId) {
+    const lostTurn = body.type === "agent.start" || body.type === "agent.send" || body.type === "agent.followup_report" ?
+      body.payload.turnId : body.type === "agent.ensure_session" ? body.payload.turn?.turnId : undefined;
+    const managed = !!unknownAgent?.workOrderId && !!d.get("workOrders", unknownAgent.workOrderId)?.managed;
+    if (managed && lostTurn && unknownAgent?.currentTurnId !== lostTurn) {
+      notes.push("忽略其他轮次的迟到异常");
+    } else if (unknownAgent && ((unknownAgent.workflowId && unknownAgent.workflowOperationId) || (managed && lostTurn))) {
+      if (managed && lostTurn) markUnconfirmed(d, unknownAgent, lostTurn, rec.effectId);
       const turn = unknownAgent.currentTurnId ? d.get("agentTurns", unknownAgent.currentTurnId) : null;
       if (turn?.status === "running") d.put("agentTurns", { ...turn, status: "failed", completedAt: d.now, failure: { kind: "other", message: "模型可能已接受操作，结果未确认；不自动重试" } });
-      updateWorkflowOperation(d, unknownAgent.workflowId, unknownAgent.workflowOperationId, { status: "uncertain" }, { state: "blocked", error: failure?.message ?? error ?? "模型操作结果未确认" });
+      if (unknownAgent.workflowId && unknownAgent.workflowOperationId) updateWorkflowOperation(d, unknownAgent.workflowId, unknownAgent.workflowOperationId, { status: "uncertain" }, { state: "blocked", error: failure?.message ?? error ?? "模型操作结果未确认" });
       setAgent(d, unknownAgent.id, { status: "failed", sessionLoaded: false, briefSent: true, pendingIntent: null, outbox: [], pendingAnswerRequestIds: [], failReason: failure?.message ?? error ?? "模型操作结果未确认" });
       d.effect({ type: "process.terminate", payload: { processId: null, ownerKind: "agent", ownerId: unknownAgent.id, reason: "stop" } });
       notes.push("模型操作结果未知，已保留轮次证据并阻止自动重放");

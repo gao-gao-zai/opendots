@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
-import type { CommandBody, ConfigField, ConfigOperation } from "@opendots/contracts";
+import { type CommandBody, ConfigField, type ConfigOperation } from "@opendots/contracts";
 import { decide, patrolDueAt } from "@opendots/core";
 import { afterEach, describe, expect, it } from "vitest";
 import { CommandBus } from "../bus/command-bus.ts";
@@ -300,6 +300,85 @@ describe("配置差异与本人授权", () => {
         .not.toMatch(/private-model|foreign-secret|private-vault-test-only/);
     });
   }
+
+  for (const [key, before, after] of [
+    ["maxModelRequests", 25, 1], ["maxToolCalls", 50, 1], ["maxPages", 20, 0],
+    ["maxCharsRead", 500_000, 1], ["maxInputTokens", 1_500_000, 1], ["resultMaxChars", 8000, 1],
+  ] as const) {
+    const field = `info.${key}` as const;
+    it(field + " 单字段调至下限再恢复，只核验新登记任务的限额，保留联网审批", async () => {
+      const { run, grant, change, post, latest, service, store, projector, inputs } = await setup();
+      await change({ type: "settings.update", payload: { patch: { info: {
+        webRequiresApproval: true, model: { provider: "faux", modelId: "m", apiKeySecret: "private-model" },
+      } } } });
+      const original = store.settings();
+      const start = async (dedupeKey: string, mode: "web" | "local" = "web") => {
+        await change({ type: "info.start", payload: {
+          dotId: "dot_1", mode, question: "核对资料", workspaceIds: [], paths: [], workOrderId: null, dedupeKey,
+        } });
+        return store.find("infoTasks", { dedupeKey })[0]!;
+      };
+      const old = await start("old");
+      expect(old.limits[key]).toBe(before);
+      expect(await grant(field)).toBe(200);
+      expect(await run({ field }, "config_read")).toContain("最小值 " + after);
+      expect(inputs.at(-1)).not.toContain("info.webRequiresApproval");
+      for (const value of [after - 1, 1.5, null]) expect(await run({ field, value })).toContain("无法执行");
+      expect(await run({ field, value: after, webRequiresApproval: false })).toContain("无法执行");
+      expect(service.view().operations).toHaveLength(0);
+      expect(await run({ field, value: after })).toContain("已生成提议");
+      const op = latest();
+      expect(op).toMatchObject({ field, before, after, status: "pending" });
+      expect(await post(approve(op))).toBe(403);
+      expect(await post({ ...approve(op), passphrase: "wrong" })).toBe(403);
+      expect(store.settings()).toEqual(original);
+      expect(await post({ ...approve(op), passphrase })).toBe(200);
+      expect(await post({ ...approve(op), passphrase })).toBe(409);
+      expect(store.settings()).toEqual({ ...original, info: { ...original.info, [key]: after } });
+      expect(latest()).toMatchObject({ status: "saved", verified: true, runtime: "waiting" });
+      expect(await start("old")).toMatchObject({ id: old.id, limits: old.limits });
+      if (key === "maxPages") {
+        projector.upsert("projects", fx.project());
+        projector.upsert("workspaces", fx.workspace());
+        await start("local", "local");
+      }
+      expect(latest().runtime).toBe("waiting");
+      expect(await run({ field, id: op.id }, "config_receipt")).toContain("等待新建");
+      const next = await start("next");
+      expect(next).toMatchObject({ status: "awaiting_approval", limits: { ...old.limits, [key]: after } });
+      expect(latest().runtime).toBe("matched");
+      expect(await run({ field, id: op.id }, "config_receipt")).toContain("已采用新限额");
+      expect(await post({ action: "restore", id: op.id })).toBe(200);
+      const restore = latest();
+      expect(restore).toMatchObject({ field, before: after, after: before, restoreOf: op.id });
+      expect(await post(approve(restore))).toBe(403);
+      expect(await post({ ...approve(restore), passphrase })).toBe(200);
+      expect(store.settings()).toEqual(original);
+      expect(latest().runtime).toBe("waiting");
+      expect(store.get("infoTasks", next.id)?.limits[key]).toBe(after);
+      expect((await start("restored")).limits).toEqual(old.limits);
+      expect(latest().runtime).toBe("matched");
+      expect(JSON.stringify([inputs, service.view(), db.all("SELECT * FROM config_changes")]))
+        .not.toMatch(/private-model|foreign-secret|private-vault-test-only/);
+    });
+  }
+
+  it("同时授权多个字段也只有网页抓取允许 0，恢复能写回原有零值", async () => {
+    const { change, grant, run, latest, service, post, store } = await setup();
+    await change({ type: "settings.update", payload: { patch: { info: { maxPages: 0 } } } });
+    for (const field of ConfigField.options) expect(await grant(field)).toBe(200);
+    for (const field of ConfigField.options) {
+      if (field !== "info.maxPages") expect(await run({ field, value: 0 })).toContain("无法执行");
+    }
+    expect(service.view().operations).toHaveLength(0);
+    await run({ field: "info.maxPages", value: 4 });
+    const op = latest();
+    expect(await post({ ...approve(op), passphrase })).toBe(200);
+    expect(await post({ action: "restore", id: op.id })).toBe(200);
+    expect(latest()).toMatchObject({ before: 4, after: 0, effectiveAfter: 0 });
+    expect(await post({ ...approve(latest()), passphrase })).toBe(200);
+    expect(store.settings().info.maxPages).toBe(0);
+  });
 
   it("信息搜集下调并发后按新名额调度，恢复时重新调度队列", async () => {
     const { run, grant, latest, post, store, projector } = await setup();

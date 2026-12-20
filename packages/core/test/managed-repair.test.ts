@@ -1,0 +1,132 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+import { expect, it } from "vitest";
+import { boot, endTurn, report, setup, worktree } from "./regress/helpers.ts";
+import type { OrderDispatch } from "@opendots/contracts";
+
+function fixture() {
+  const { s, dotId, projectId } = setup();
+  const workspaceId = worktree(s, dotId, projectId);
+  const { requestId } = s.run("user", { type: "command_config.propose", payload: {
+    projectId, kind: "check", name: "audit", commandLine: "run audit",
+  } }).result as { requestId: string };
+  s.run("user", { type: "request.respond", payload: { requestId, by: "user", optionId: "approve" } });
+  const cfg = s.state.find("commandConfigs", { projectId, kind: "check", status: "approved" })[0]!;
+  const { workOrderIds: [workOrderId] } = s.run("user", { type: "goal.create", payload: { title: "修复", items: [{
+    title: "任务", dotId, description: "修正兼容问题", scope: { kind: "project", projectId, workspaceId }, budgetUsd: 1,
+    criteria: ["检查通过"], criterionRules: [{ checkName: "audit" }],
+  }] } }).result as { workOrderIds: [string] };
+  const address = { workOrderId, revision: 1 };
+  const repair = { checkId: cfg.id, checkVersion: cfg.updatedAt, expectedExit: 1, budgetUsd: 1, strategy: "compatibility" } as const;
+  const dispatch = (opts: Partial<OrderDispatch> = {}) => ({ type: "work_order.dispatch", payload: {
+    ...address, runtimeId: "rt:codex", preset: "workspace_write", repair, ...opts,
+  } } as const);
+  const managed = () => s.get("workOrders", workOrderId).managed!;
+  const start = (enabled = true) => {
+    s.run("user", dispatch(enabled ? {} : { repair: undefined }));
+    const a = s.get("agents", managed().agentId!);
+    if (a.spawnApprovalRequestId)
+      s.run("user", { type: "request.respond", payload: { requestId: a.spawnApprovalRequestId, by: "user", optionId: "approve" } });
+    boot(s, a.id);
+  };
+  const finish = (outcome: "passed" | "failed" | "timed_out", variant = "") => {
+    const id = managed().agentId!;
+    const turnId = s.get("agents", id).currentTurnId!;
+    const commit = (managed().repairUsed ? "b" : "a").repeat(40);
+    report(s, id);
+    if (variant !== "unknown") s.run("runtime", { type: "agent.spend.record", payload: { agentId: id, turnId, spend: {
+      seq: 1, requests: 1, inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0, cacheWrite1hTokens: 0,
+      model: "test", costUsd: variant === "spent" ? 1 : 0.1, source: "token_estimate", priceRef: "meter", complete: true,
+    } } });
+    endTurn(s, id);
+    s.succeed(s.one("checkpoint.commit"), { commit, head: commit, skipped: null, excludedLarge: [], excludedArtifacts: [] });
+    if (variant === "expired") s.advance(1_900_000);
+    s.succeed(s.one("check_run.execute"), { status: outcome, results: [{ commandConfigId: cfg.id, name: cfg.name,
+      commandLine: cfg.commandLine, status: outcome, exitCode: outcome === "passed" ? 0 : variant === "other" ? 2 : 1,
+      durationMs: 20, outputTail: "不可信输出", outputFile: null }], artifacts: [],
+      tree: variant === "dirty" ? null : "tree", headCommit: variant === "moved" ? "new" : commit });
+    return turnId;
+  };
+  return { s, start, address, dispatch, managed, finish, repair };
+}
+
+it("T13 a restart with a claimed repair remembers the uncertain action across repeated reconciliation", () => {
+  const { s, managed, start, finish } = fixture();
+  start();
+  finish("failed");
+  const send = s.one("agent.send");
+  Object.assign(send, { status: "running", attemptCount: 1 });
+  for (let i = 0; i < 2; i++) {
+    s.run("startup", { type: "runtime.reconcile", payload: { firstStart: false, startedAt: s.now } });
+    expect(managed().recovery).toMatchObject({ turnId: managed().repair?.retryTurn, effectId: send.effectId });
+    expect(s.pending("agent.send")).toHaveLength(0);
+  }
+});
+
+it("T13 lost replies freeze the original turn until the owner reconciles it, without resending", () => {
+  const { s, address, dispatch, managed } = fixture();
+  s.run("user", dispatch());
+  const a = s.get("agents", managed().agentId!);
+  if (a.spawnApprovalRequestId)
+    s.run("user", { type: "request.respond", payload: { requestId: a.spawnApprovalRequestId, by: "user", optionId: "approve" } });
+  const effect = s.one("agent.start");
+  const turnId = s.get("agents", a.id).currentTurnId!;
+  s.fail(effect, "timeout", { failureKind: "workflow_outcome_unknown", message: "outcome unknown" });
+  expect(managed().recovery).toMatchObject({ turnId, effectId: effect.effectId });
+  expect(s.pending("process.terminate")).toHaveLength(1);
+  const revise = { type: "work_order.control" as const, payload: { ...address, action: "revise" as const,
+    description: "本人重新核对", criteria: ["检测"] } };
+  expect(s.try("user", revise).ok).toBe(false);
+  const confirm = { type: "work_order.control", payload: { ...address, action: "confirm_recovery",
+    turnId, effectId: effect.effectId, checked: true, expectedSeq: 0 } } as const;
+  expect(s.try("user", confirm).ok).toBe(false);
+  s.run("user", { type: "work_order.reconcile_cost", payload: { ...address, turnId, expectedSeq: null, costUsd: 0.3, evidence: "已核对" } });
+  expect(s.try("user", { ...confirm, payload: { ...confirm.payload, effectId: "wrong" } }).ok).toBe(false);
+  expect(s.try("user", { ...confirm, payload: { ...confirm.payload, expectedSeq: 1 } }).ok).toBe(false);
+  s.run("user", confirm);
+  expect(s.try("user", confirm).ok).toBe(false);
+  s.run("user", revise);
+  expect(managed().revision).toBe(2);
+  expect(s.pending("agent.start")).toHaveLength(0);
+  expect(s.pending("agent.send")).toHaveLength(0);
+});
+
+it.each(["disabled", "unknown", "expired", "dirty", "moved", "other", "timeout", "spent", "success"])("T12 does not repair %s", variant => {
+  const { start, finish, s, managed } = fixture();
+  start(variant !== "disabled");
+  finish(variant === "success" ? "passed" : variant === "timeout" ? "timed_out" : "failed", variant);
+  expect(s.pending("agent.send")).toHaveLength(0);
+  expect(managed().repairUsed).toBeUndefined();
+});
+it("rejects stale check identity, changed budget or read-only dispatch", () => {
+  const { s, dispatch, repair } = fixture();
+  for (const patch of [{ checkId: "other" }, { checkVersion: "old" }, { budgetUsd: 2 }])
+    expect(s.try("user", dispatch({ repair: { ...repair, ...patch } })).ok).toBe(false);
+  expect(s.try("user", dispatch({ preset: "read_only" })).ok).toBe(false);
+  expect(s.pending("agent.start")).toHaveLength(0);
+});
+it.each(["passed", "failed", "restart"])("T12 consumes one attempt before sending and requires fresh proof (%s)", variant => {
+  const { s, managed, address, start, finish, dispatch } = fixture();
+  start();
+  const first = finish("failed");
+  const id = managed().agentId!;
+  expect(managed().repair).toMatchObject({ state: "used", failedTurn: first });
+  const send = s.one("agent.send");
+  expect(send.body.payload).toMatchObject({ repair: true, turnId: managed().repair?.retryTurn });
+  expect(JSON.stringify(send.body.payload)).not.toContain("不可信输出");
+  if (variant === "restart") {
+    for (let n = 0; n < 2; n++)
+      s.run("startup", { type: "runtime.reconcile", payload: { firstStart: false, startedAt: s.now } });
+  } else {
+    s.succeed(send);
+    s.ingest(id, { type: "turn.updated", turnId: managed().repair!.retryTurn!, nativeTurnId: "t1", status: "running" });
+    finish(variant === "passed" ? "passed" : "failed");
+  }
+  expect(managed().repairUsed).toBe(true);
+  expect(s.pending("agent.send")).toHaveLength(0);
+  const review = s.try("user", { type: "work_order.review", payload: { ...address, criterionId: "r1-c1", status: "passed", evidence: "本轮检查" } });
+  expect(review.ok).toBe(variant === "passed");
+  if (variant === "failed") {
+    s.run("user", { type: "work_order.control", payload: { ...address, action: "revise", description: "重核对", criteria: ["检查通过"] } });
+    expect(s.try("user", dispatch({ revision: 2 })).ok).toBe(false);
+  }
+});

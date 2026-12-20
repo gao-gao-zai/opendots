@@ -13,7 +13,7 @@ const fixtures = `
 const sample={label:"主控",instance:"one",device:"离线页",deviceId:"dev",maxUsd:5,
   at:1000,expires:3601000,permissions:["ask","control"],canPlan:false,
   targets:[{id:"fixed",label:"目标"+"x".repeat(180),ready:true,runtimes:[]}],
-  orders:[{title:"测试",id:"wo",revision:1,target:"fixed",budget:1,spent:0,ready:true,
+  orders:[{title:"测试",id:"wo",code:"ABCDEF01",revision:1,target:"fixed",budget:1,spent:0,ready:true,
     status:"working",canAsk:true,criteria:[{status:"passed",title:"检查",id:"item",evidence:"本版依据"}]}]};
 const sent=[];
 window.fetch=async(path,options)=>{
@@ -41,6 +41,27 @@ const exercise = `
   ask.focus();
   await sync();
   assert(document.activeElement===ask&&details.open,"poll discarded focus or evidence");
+  const other={...sample.orders[0],id:"wo2",code:"10000000",title:"另一项",paused:true,costPending:true};
+  sample.orders.unshift(other);
+  await sync();
+  assert(document.activeElement===ask&&details.open&&details.isConnected,"sibling insertion discarded focus or evidence");
+  const visible=()=>Array.from(el("orders").children).filter(s=>!s.hidden).map(s=>s.dataset.order).join();
+  el("search").value="abcdef01";el("search").oninput();
+  assert(visible()==="wo"&&el("orders").innerText.includes("ABCDEF01"),"short code search");
+  el("filter").value="check";el("filter").onchange();
+  assert(!visible()&&!el("empty").hidden,"filter intersection");
+  el("search").value="目标";el("search").oninput();
+  assert(visible()==="wo2","target and accounting filter");
+  other.costPending=false;
+  await sync();
+  assert(!visible()&&!el("empty").hidden,"stale accounting filter");
+  el("filter").value="paused";el("filter").onchange();
+  assert(visible()==="wo2","pause filter");
+  el("reset").click();
+  assert(visible()==="wo2,wo"&&!sent.length,"reset search");
+  sample.orders.shift();
+  await sync();
+  assert(!el("orders").textContent.includes("另一项")&&details.isConnected,"stale card after revocation");
   await ask.onclick();
   const q=el("question");
   assert(document.activeElement===q,"composer focus");
@@ -49,12 +70,15 @@ const exercise = `
     el("messages").querySelectorAll("p.user")[1].nextElementSibling.innerText.includes("暂未收到"),"reply pairing");
   q.value="中文选词";
   q.dispatchEvent(new KeyboardEvent("keydown",{key:"Enter",isComposing:true,bubbles:true}));
+  sample.orders[0].spent=0.25;
   await sync();
   assert(q.value==="中文选词"&&document.activeElement===q&&!sent.length,"IME or draft changed");
+  assert(document.querySelector("#orders details").open,"same revision evidence collapsed");
   find("暂停").focus();
   sample.orders[0].revision++;
   await sync();
   assert(el("conversation").hidden&&!q.value&&document.activeElement.tagName==="H2","stale revision");
+  assert(!document.querySelector("#orders details").open,"stale evidence carried over");
   assert(innerWidth===360&&document.documentElement.scrollWidth<=innerWidth,
     "width "+innerWidth+" content "+document.documentElement.scrollWidth);
   await find("暂停").onclick();

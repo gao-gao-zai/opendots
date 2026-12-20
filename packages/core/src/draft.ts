@@ -8,6 +8,7 @@ import {
   type EffectRecord,
   type EventBody,
   type IdKind,
+  type INFO_TASK_CONFIG_FIELDS,
   type Delivery,
   type Settings,
   type SystemStatus,
@@ -46,7 +47,8 @@ export interface NewEffect {
 
 export interface DecideOutput {
   /** Internal observation only, never persisted in a command result. */
-  scheduling?: Partial<Record<"maxConcurrentAgents" | "maxConcurrentHostAgents" | "info.maxConcurrent" | "info.maxQueuedPerDot", number>>;
+  scheduling?: Partial<Record<"maxConcurrentAgents" | "maxConcurrentHostAgents" | "info.maxConcurrent" | "info.maxQueuedPerDot"
+    | (typeof INFO_TASK_CONFIG_FIELDS)[number], number>>;
   events: EventBody[];
   effects: NewEffect[];
   cancelEffectIds: string[];
@@ -127,6 +129,8 @@ export class Draft implements StateView {
   viaClient: { tokenId: string; name: string } | null = null;
   /** Set only by the local managed dispatch handler for a single nested spawn. */
   requireOwnerApproval = false;
+  // Eligible only in the transaction receiving the original check result. Never replay this trigger.
+  failedRepairCheck?: string;
   readonly scheduling: NonNullable<DecideOutput["scheduling"]> = {};
 
   constructor(base: StateView, ctx: DecideContext) {

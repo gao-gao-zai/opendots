@@ -49,8 +49,18 @@ export function recordFailedChecks(d: Draft, checkRunId: string) {
   if (!run || !turn || !order || !m || run.kind !== "check" || run.agentId !== m.agentId ||
       turn.agentId !== m.agentId || turn.checkRunId !== run.id || m.accepted?.revision !== m.revision ||
       m.scope.kind !== "project" || m.scope.workspaceId !== run.workspaceId || order.status !== "working") return;
+  const repair = m.repair;
+  const agent = repair && d.get("agents", turn.agentId);
+  const verified = agent && repair?.state === "used" && repair.revision === m.revision && repair.retryTurn === turn.id &&
+    run.status === "passed" && !!run.tree && !!run.headCommit && run.headCommit === executionHead(agent, turn)
+    && run.results.length === 1 && run.results[0]?.commandConfigId === repair.checkId &&
+    run.results[0].status === "passed" && run.results[0].exitCode === 0 &&
+    d.get("commandConfigs", repair.checkId)?.updatedAt === repair.checkVersion;
   const criteria = m.criteria.map((c): typeof c => {
     const name = c.rule?.checkName;
+    if (verified && c.status === "failed" && c.source === "check" && !c.evidenceClearedAt &&
+        c.checkRunId === repair.failedCheck && c.turnId === repair.failedTurn && name === run.results[0]?.name)
+      return { id: c.id, title: c.title, rule: c.rule, status: "pending" };
     if (!name || c.status !== "pending") return c;
     const failure = run.results.find(r => r.name === name && (r.status === "failed" || r.status === "timed_out"));
     return failure ? { ...c, status: "failed", source: "check", turnId: turn.id, checkRunId: run.id,

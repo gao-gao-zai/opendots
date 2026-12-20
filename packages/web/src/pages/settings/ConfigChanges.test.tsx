@@ -33,6 +33,12 @@ it("每项全局设置都显示真实单位和影响范围，恢复卡同样要�
     ["maxConcurrentHostAgents", "个", "不改变远端机器上限"],
     ["info.maxConcurrent", "个", "与 Agent 名额分开计算"],
     ["info.maxQueuedPerDot", "个", "含待审批、排队和运行中任务"],
+    ["info.maxModelRequests", "次", "重试和模型自带搜索"],
+    ["info.maxToolCalls", "次", "提交结果不计入"],
+    ["info.maxPages", "页", "仍可联网搜索"],
+    ["info.maxCharsRead", "字", "不改变允许读取的范围"],
+    ["info.maxInputTokens", "token", "实际用量可能超过上限"],
+    ["info.resultMaxChars", "字", "投递给 Dot"],
   ] as const) {
     for (const restoreOf of [null, "original"]) {
       const card = render({ field, before: 15, restoreOf });
@@ -43,4 +49,13 @@ it("每项全局设置都显示真实单位和影响范围，恢复卡同样要�
     }
     expect(render({ field, before: 15, status: "saved" })).not.toContain('type="password"');
   }
+});
+
+it("网页抓取零值正常显示，保存、采用限额和任务执行分开说明", () => {
+  const item = { field: "info.maxPages", before: 20, after: 0, effectiveBefore: 20, effectiveAfter: 0 } as const;
+  expect(render(item)).toContain("20 页 → 0 页");
+  const saved = { ...item, status: "saved", verified: true } as const;
+  expect(render({ ...saved, runtime: "waiting" })).toContain("等待新建联网搜集任务采用新限额");
+  expect(render({ ...saved, runtime: "matched" })).toContain("已采用新限额，尚不能据此判断是否执行");
+  expect(render({ ...saved, runtime: "mismatch" })).toContain("限额不一致");
 });

@@ -3,11 +3,11 @@ import { useEffect, useRef, useState } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { useServices } from "../../api/services.ts";
 import { useReadOnly } from "../../lib/readOnly.ts";
-import { GoalScope, type GoalOrigin } from "@opendots/contracts";
+import { GoalScope, previewGoalRouting, type GoalOrigin } from "@opendots/contracts";
 import { useCommand } from "../../api/commands.ts";
 import { qk } from "../../api/keys.ts";
 import { useMachines } from "../../api/machines.ts";
-import { useDots, useProjects, useWorkspaces } from "../../api/queries.ts";
+import { useAgents, useDots, useProjects, useSettings, useWorkspaces } from "../../api/queries.ts";
 import { useRuntimes } from "../../api/runtimes.ts";
 import { Button } from "../../components/Button.tsx";
 import { ConfirmDialog } from "../../components/Dialog.tsx";
@@ -25,6 +25,11 @@ export function useDirectory() {
   const machines = useMachines();
   const runtimes = useRuntimes();
   const workspaces = useWorkspaces();
+  // 排序提示不可用时仍允许手动选择。排队数不代表精确等待时间。
+  const preferences = useSettings();
+  const waiting = useAgents({ status: "queued" });
+  const queued = new Map<string, number>();
+  for (const a of waiting.data?.items ?? []) queued.set(a.runtimeId, (queued.get(a.runtimeId) ?? 0) + 1);
   const queries = [dots, projects, machines, runtimes, workspaces];
   return {
     pending: queries.some((q) => q.isPending),
@@ -33,6 +38,8 @@ export function useDirectory() {
     projects: projects.data?.items ?? [],
     machines: machines.data?.items ?? [],
     runtimes: runtimes.data?.items ?? [],
+    preferredRuntime: preferences.data?.agents?.defaultRuntime,
+    queued: waiting.data ? queued : undefined,
     workspaces: workspaces.data?.items ?? [],
   };
 }
@@ -157,11 +164,20 @@ export function GoalEditor({ owner, scope, close, origin, request = "", onSaved 
     } }) },
   }) };
   const budgetUsd = Number(budget);
-  const preview = !budget.trim() ? draft : draft && Number.isFinite(budgetUsd) && budgetUsd > 0
+  const registration = !budget.trim() ? draft : draft && Number.isFinite(budgetUsd) && budgetUsd > 0
     ? { ...draft, budgetUsd, strictBudget: strict } : null;
   const [draftGeneration, setDraftGeneration] = useState(0);
   const [questions, setQuestions] = useState<string[]>([]);
   const proposalScope = items.length === 1 ? items[0]?.scope ?? null : null;
+  const [routingEnabled, setRoutingEnabled] = useState(false);
+  const [readOnlyFor, setReadOnlyFor] = useState<string | null>(null);
+  const resource = JSON.stringify(proposalScope);
+  const routing = previewGoalRouting(d, registration, {
+    enabled: routingEnabled, intent: readOnlyFor === resource ? "read_only" : "manual",
+    source: origin ? "conversation" : draftGeneration ? "proposal" : "owner",
+  });
+  const preview = registration && routing.routing ? { ...registration, routing: routing.routing } : registration;
+  const ranked = routing.routing && proposalScope ? executors(d, proposalScope, "read_only") : [];
   const [confirmation, setConfirmation] = useState<typeof preview>(null);
   const [versions, setVersions] = useState("");
   const version = JSON.stringify(preview?.items.map((x) => {
@@ -206,6 +222,25 @@ export function GoalEditor({ owner, scope, close, origin, request = "", onSaved 
           <h2>交付项 {i + 1}</h2>
           <ItemFields item={item} earlier={items.slice(0, i)} d={d} owner={owner} change={(v) => setItems(items.map((x, j) => j === i ? v : x))} />
         </section>)}
+        <section className="goal-summary">
+          <FormRows>
+            <PickRow label="预演低风险自动分派" checked={routingEnabled}
+              hint="仅对本次草稿生效。离线选人不调用模型、不计费、不外发，仍须本人核对建单。"
+              onChange={on => { setRoutingEnabled(on); setReadOnlyFor(null); }} />
+            {routingEnabled && <PickRow label="本人只登记这一项只读任务" disabled={!proposalScope}
+              checked={readOnlyFor === resource} onChange={on => setReadOnlyFor(on ? resource : null)}
+              hint="预演仅限本机固定工作区或本机只读电脑任务。执行器、费用与审批仍需另行确认。" />}
+          </FormRows>
+          {routingEnabled && <p role="status">{routing.routing ? "预演通过" : "保留人工确认"} · {
+            !proposalScope ? items.length > 1 ? "多项任务需要本人核对。" : "请先选择一项任务的范围。" : routing.message
+          }</p>}
+          {!!ranked.length && <>
+            <p>只读执行器按默认偏好、默认模型匹配、等量输入输出单价和排队数排序。未自动选定执行器。</p>
+            <ol>{ranked.map(rt => <li key={rt.id}>{rt.name}{rt.id === d.preferredRuntime && " · 默认"}
+              {" · "}{rt.price ? "每百万输入 / 输出 " + rt.price.inputPerM + " / " + rt.price.outputPerM + " 美元" : "单价未知"}
+              {" · "}{d.queued ? "排队 " + (d.queued.get(rt.id) ?? 0) : "排队数未知"}</li>)}</ol>
+          </>}
+        </section>
         <div className="goal-actions">
           <Button viewOnly disabled={items.length >= 16} onClick={() => setItems([...items, blankItem(owner)])}>添加交付项</Button>
           {items.length > 1 && <Button viewOnly onClick={() => setItems(items.slice(0, -1))}>移除最后一项</Button>}
@@ -223,6 +258,7 @@ export function GoalEditor({ owner, scope, close, origin, request = "", onSaved 
         onCancel={() => { if (!create.isPending) setConfirmation(null); }}
         onConfirm={() => { if (!changed && confirmation && !create.isPending) create.mutate(confirmation); }}>
         {transfer && <p>由总 Dot「{chief?.name}」协调。各负责人只接收对应交付项的要求和验收清单，不转发原会话或其他项的材料。</p>}
+        {confirmation?.routing && <p>只读选人预演通过。创建时将再次核对唯一负责人、授权范围和执行器资格。</p>}
         <p>只登记任务单。请在详情页确认接单，派发前还需单独确认执行器和权限，费用暂未知，沿用 Dot 与平台预算。</p>
         {questions.map((q, i) => <p className="notice" key={i}>请确认已澄清 · {q}</p>)}
         {confirmation?.budgetUsd && <p>共享预算 {confirmation.budgetUsd} 美元 · {confirmation.strictBudget ? "严格限额，当前无法派发" : "派发前预留，实际费用可能超过预留"}</p>}
