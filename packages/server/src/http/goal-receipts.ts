@@ -1,0 +1,66 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+import { createHash, hkdfSync, randomBytes } from "node:crypto";
+import type { Db } from "../db/database.ts";
+import { defaultCipher, NONCE_BYTES } from "../secrets/crypto.ts";
+import { sessionHashOf } from "./auth.ts";
+import { HttpError } from "./errors.ts";
+
+const expired = () => new HttpError("conflict", "找不到仍有效的原回执，请核对任务与费用。未重复请求。");
+type Row = { session_hash: string; expires_ms: number; nonce: Uint8Array; ciphertext: Uint8Array };
+
+/** Recover a lost response only with the original random web cookie. Never persist the cookie,
+ * request text, plaintext answer or derived key. A replay cannot extend the original deadline. */
+export class GoalReceipts {
+  private generation = 0;
+  private readonly db: Db;
+  private readonly clock: { nowMs(): number };
+
+  constructor(db: Db, clock: { nowMs(): number }) {
+    this.db = db;
+    this.clock = clock;
+    this.prune();
+  }
+
+  prune() {
+    this.db.run("DELETE FROM goal_receipts WHERE expires_ms <= ?", this.clock.nowMs());
+  }
+
+  invalidate() {
+    this.generation++;
+    this.db.run("DELETE FROM goal_receipts");
+  }
+
+  open(token: string | null, key: string, payload: unknown, only: boolean) {
+    if (!token) throw expired();
+    const generation = this.generation;
+    const id = createHash("sha256").update(key).digest("hex");
+    const session = sessionHashOf(token);
+    const fingerprint = createHash("sha256").update(JSON.stringify(payload)).digest("hex");
+    const crypt = (nonce: Uint8Array, expires: number, mode: "encrypt" | "decrypt", data: Uint8Array) => {
+      const secret = Buffer.from(hkdfSync("sha256", token, nonce, "opendots/goal-receipt/v1", 32));
+      const aad = Buffer.from(JSON.stringify([id, session, fingerprint, expires]));
+      try { return defaultCipher(secret, nonce, aad)[mode](data); }
+      finally { secret.fill(0); }
+    };
+    const row = this.db.get<Row>("SELECT * FROM goal_receipts WHERE request_hash = ?", id);
+    let result: string | undefined;
+    if (row) {
+      if (row.session_hash !== session || row.expires_ms <= this.clock.nowMs()) throw expired();
+      try { result = Buffer.from(crypt(row.nonce, row.expires_ms, "decrypt", row.ciphertext)).toString("utf8"); }
+      catch { throw expired(); }
+    } else if (only) throw expired();
+    return {
+      valid: () => this.generation === generation,
+      result,
+      save: (value: string) => {
+        if (this.generation !== generation) throw expired();
+        const expires = this.clock.nowMs() + 180_000;
+        const nonce = randomBytes(NONCE_BYTES);
+        const ciphertext = crypt(nonce, expires, "encrypt", Buffer.from(value));
+        this.prune();
+        this.db.run(`INSERT INTO goal_receipts(request_hash, session_hash, expires_ms, nonce, ciphertext)
+          VALUES(?, ?, ?, ?, ?)`, id, session, expires, nonce, ciphertext);
+      },
+    };
+  }
+}

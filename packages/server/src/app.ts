@@ -115,6 +115,7 @@ import { PrivateConsole } from "./console/gateway.ts";
 import { ConfigChanges } from "./config-changes/service.ts";
 import { createMessaging } from "./messaging/service.ts";
 import { planGoal, type GoalPlanner } from "./http/goal-preview.ts";
+import { GoalReceipts } from "./http/goal-receipts.ts";
 import { GateController } from "./runtime/gate.ts";
 import { DataDirService, type DataDirContext } from "./runtime/data-dir/service.ts";
 import { installInfo, layout as processLayout, layoutLogFields, type Layout } from "./runtime/layout.ts";
@@ -1487,7 +1488,10 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
     const bot = /^cmd:bot:(bot:[a-f0-9]{64}):[a-f0-9]{64}$/.exec(commandId);
     return bot ? messaging.isBotAudienceCurrent(dotId, bot[1]!) : privateConsole.permitCurrent(commandId, dotId);
   };
+  const goalReceipts = new GoalReceipts(db, clock);
+  let receiptCleanup: ReturnType<typeof setInterval> | undefined;
   const goalPlanner: GoalPlanner = {
+    receipts: goalReceipts,
     disableNewGoals,
     resolveModel: opts.dot?.resolveModel ?? ((ref) => resolveDotModel(ref, { vault, settings })),
     streamSimple: opts.dot?.streamSimple, redact: redactText,
@@ -1571,7 +1575,7 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
           // 和下方数据库改写同步进行，中间不让新卡片或提案读到清除前的内容。
           messaging.invalidateContent();
           privateConsole.invalidateContent();
-          goalPlanner.receipts = new Map();
+          goalReceipts.invalidate();
           return purgeLeakEverywhere(db, vault, paths, input, memoryRepos, logger);
         }),
       purgeSettled: (commandId) => dots.purgeSettled(commandId),
@@ -1741,6 +1745,11 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
     stillStarting();
     executor.start();
     timers.start();
+    receiptCleanup = setInterval(() => {
+      if (!sessionWritesAllowed()) return;
+      try { goalReceipts.prune(); }
+      catch { logger.warn("清理过期规划回执失败，将在下一次重试"); }
+    }, 60_000).unref();
     watchdog?.start();
     // 里程碑 7（m7-spec 2.8、4.10）：重启前记成连着的服务器先记成连不上，再自动连。不等连上。
     stillStarting();
@@ -1768,6 +1777,7 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
     // 密钥库正在切换的（改口令、开启、关闭、轮换）：写 .next、提交、改名那一段等它做完；还在算 Argon2 的算完自己放弃。
     // 之后不再开始新的解锁、切换、重置（审查 E1-KF-1）。要在 bus.idle() 之前：那一段还要提交命令。
     await vault.settle();
+    clearInterval(receiptCleanup);
     watchdog?.stop();
     timers.stop();
     for (const off of offs.splice(0)) off();
@@ -1803,6 +1813,7 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
     gate.stopped();
     privateConsole.stop();
     messaging.stop();
+    clearInterval(receiptCleanup);
     watchdog?.stop();
     timers.stop();
     for (const off of offs.splice(0)) off();

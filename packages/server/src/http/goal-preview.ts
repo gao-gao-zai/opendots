@@ -14,7 +14,7 @@ import { chiefActions, ChiefRequest } from "../managed-context/chief-tools.ts";
 
 export interface GoalPlanner {
   disableNewGoals?: boolean;
-  receipts?: Map<string, { fingerprint: string; result: string; expires: number }>;
+  receipts?: import("./goal-receipts.ts").GoalReceipts;
   resolveModel: (ref: ModelRef) => Promise<{ model: Model<any>; apiKey?: string }>;
   streamSimple?: StreamFn;
   redact: (value: string) => string;
@@ -45,26 +45,6 @@ function profile(dot: Dot, index: number) {
   };
 }
 
-// Only owner HTTP requests can use these short-lived results. The durable turn
-// record still prevents a second charge after eviction, purge or restart.
-function ownerReceipt(planner: GoalPlanner, clock: HttpAppDeps["clock"], key: string, payload: unknown, only = false) {
-  const receipts = planner.receipts ??= new Map();
-  const fingerprint = createHash("sha256").update(JSON.stringify(payload)).digest("hex");
-  const now = clock.nowMs();
-  for (const [id, value] of receipts) if (value.expires <= now) receipts.delete(id);
-  const cached = receipts.get(key);
-  if (cached ? cached.fingerprint !== fingerprint : only)
-    throw new HttpError("conflict", "找不到仍有效的原回执，请核对任务与费用。未重复请求。");
-  return {
-    valid: () => planner.receipts === receipts,
-    result: cached?.result,
-    save(result: string) {
-      if (receipts.size >= 64) receipts.delete(receipts.keys().next().value!);
-      receipts.set(key, { fingerprint, result, expires: clock.nowMs() + 180_000 });
-    },
-  };
-}
-
 export function registerGoalPreview(app: Hono, deps: HttpAppDeps) {
   app.post(API_PREFIX + "/goals/preview", async c => {
     if (clientOf(c)) throw new HttpError("web_only", "需要主控网页");
@@ -88,7 +68,8 @@ export function registerGoalPreview(app: Hono, deps: HttpAppDeps) {
     const planner = deps.goalPlanner;
     if (!planner) throw new HttpError("invalid_state", "未配置规划模型");
     const actions = chiefActions(deps.store, req);
-    const receipt = ownerReceipt(planner, deps.clock, "coordinate:" + req.commandId, [token, req, actions.stamp], receiptOnly);
+    if (!planner.receipts) throw new HttpError("invalid_state", "主控回执不可用");
+    const receipt = planner.receipts.open(token, "coordinate:" + req.commandId, [req, actions.stamp], !!receiptOnly);
     const guard = () => {
       if (!receipt.valid() || signal.aborted || (deps.gate?.() ?? "open") !== "open" ||
           !verifyWebSession(deps.sessions, deps.clock, token) || deps.store.platformState("paused"))
@@ -141,8 +122,9 @@ export async function planGoal(
     const directory = candidates(runtimes);
     const describe = (dots: Dot[]) => JSON.stringify(dots.map((d, i) => [d.id, d.contextGeneration, profile(d, i)]));
     const stamp = describe(directory);
-    const receipt = owner && commandId ? ownerReceipt(planner, deps.clock, "plan:" + commandId,
-      [owner.token, request, chief.id, chief.currentSessionId, chief.contextGeneration, chief.model, stamp],
+    if (owner && commandId && !planner.receipts) throw new HttpError("invalid_state", "主控回执不可用");
+    const receipt = owner && commandId ? planner.receipts!.open(owner.token, "plan:" + commandId,
+      [request, chief.id, chief.currentSessionId, chief.contextGeneration, chief.model, stamp],
       owner.receiptOnly) : undefined;
     const check = () => {
       guard();

@@ -122,6 +122,36 @@ function checkHistory(db: Db) {
 }
 
 describe("T19：019 旧库升级和独立快照恢复", () => {
+  it("T01 keeps two project specialists distinct across upgrade and projection rebuild", () => {
+    const { db } = oldInstance();
+    const second = fx.dot({ id: "dot_2", name: "另一个助手", currentSessionId: "dss_2", projectIds: ["prj_2"] });
+    const additional: EventBody[] = [
+      { type: "project.created", payload: fx.project({ id: "prj_2", rootPath: "/repo/second", name: "second" }) },
+      { type: "dot.created", payload: second },
+      { type: "dot_session.started", payload: fx.dotSession({ id: "dss_2", dotId: second.id }) },
+    ];
+    db.tx(() => {
+      const projector = new Projector(db);
+      additional.forEach((body, i) => projector.apply(appendEvent(db, {
+        body, eventId: `evt_second_${i}`, commandId: `cmd_second_${i}`, occurredAt: T,
+      })));
+    });
+    const store = new SqliteStore(db);
+    const original = store.find("dots", {}).sort((a, b) => a.id.localeCompare(b.id));
+    expect(original).toHaveLength(3);
+    expect(original.filter(d => !d.archivedAt)).toMatchObject([
+      { id: "dot_1", projectIds: ["prj_1"], permissionCeiling: "read_only" },
+      { id: "dot_2", projectIds: ["prj_2"], permissionCeiling: "workspace_write" },
+    ]);
+    runMigrations(db);
+    for (let i = 0; i < 2; i++) {
+      rebuildProjections(db);
+      expect(store.find("dots", {}).sort((a, b) => a.id.localeCompare(b.id))).toEqual(original);
+      expect(store.get("workOrders", "wo_1")?.dotId).toBe("dot_1");
+      expect(store.get("dotSessions", "dss_2")?.dotId).toBe(second.id);
+    }
+  });
+
   it("从 021 升级只为现有记忆建立索引，不会将历史投递加入恢复队列", () => {
     const { db, migrationsDir } = oldInstance();
     for (const m of listMigrations()) {
@@ -129,7 +159,7 @@ describe("T19：019 旧库升级和独立快照恢复", () => {
     }
     runMigrations(db, { dir: migrationsDir });
     db.run("INSERT INTO managed_memories VALUES ('id','dot',1,'task','session',NULL,'升级记录','offline-search')");
-    expect(runMigrations(db)).toEqual(["022_managed_recovery.sql", "023_managed_memory_origin.sql"]);
+    expect(runMigrations(db)).toEqual(["022_managed_recovery.sql", "023_managed_memory_origin.sql", "024_goal_receipts.sql"]);
     expect(db.get("SELECT version FROM managed_memories WHERE id='id'")).toEqual({ version: 1 });
     expect(db.get("SELECT memory_id FROM managed_memory_fts WHERE managed_memory_fts MATCH 'offline'")).toEqual({ memory_id: "id" });
     expect(db.all("SELECT * FROM managed_pending")).toEqual([]);
@@ -161,7 +191,7 @@ describe("T19：019 旧库升级和独立快照恢复", () => {
     const effects = db.all("SELECT * FROM effects ORDER BY effect_id");
     const events = db.all("SELECT * FROM events ORDER BY sequence");
 
-    expect(runMigrations(db)).toEqual(["020_managed_context.sql", "021_config_changes.sql", "022_managed_recovery.sql", "023_managed_memory_origin.sql"]);
+    expect(runMigrations(db)).toEqual(["020_managed_context.sql", "021_config_changes.sql", "022_managed_recovery.sql", "023_managed_memory_origin.sql", "024_goal_receipts.sql"]);
     expect(runMigrations(db)).toEqual([]);
     expect(db.get("SELECT managed_request_hash FROM command_receipts")).toEqual({ managed_request_hash: null });
     for (const table of ["managed_memories", "managed_memory_receipts", "config_changes"]) {

@@ -2,6 +2,71 @@
 import { expect, test } from "vitest";
 import { Scenario, webClient, fauxAssistantMessage, fauxToolCall } from "../src/index.ts";
 
+test("T01 a new owner can configure a computer specialist without a project or implicit host access", async () => {
+  const sc = await Scenario.create({ bare: true });
+  try {
+    const { dotId } = await sc.run("user", { type: "dot.create", payload: {
+      name: "电脑助手", charter: "整理电脑上的资料", model: { provider: "faux", modelId: "m" }, projectIds: [],
+    } }) as { dotId: string };
+    await sc.settle();
+    expect(sc.app.store.find("projects", {})).toEqual([]);
+    expect(sc.app.store.find("dots", {})).toMatchObject([
+      { id: dotId, projectIds: [], allowHostAgents: false, status: "idle", rotating: false },
+    ]);
+    const title = "检查本机";
+    const result = await sc.try("user", { type: "goal.create", payload: { title, items: [
+      { dotId, title, description: title, criteria: ["列出资料"], scope: { kind: "host", machineId: null } },
+    ] } });
+    expect(result).toMatchObject({ status: "rejected", message: expect.stringContaining("无权操作这台机器") });
+    expect(sc.app.store.find("workOrders", {})).toEqual([]);
+    expect(sc.app.store.find("agents", {})).toEqual([]);
+    expect(sc.model.requests).toHaveLength(0);
+  } finally { await sc.close(); }
+});
+
+test("T13 only the original live session can recover a paid proposal after a crash, without a second send", async () => {
+  let sc = await Scenario.create({ http: true, dots: [{ name: "总管", role: "chief", charter: "统筹" }] });
+  try {
+    const paired = await fetch(sc.app.pairing!.issue(), { redirect: "manual" });
+    const cookie = paired.headers.getSetCookie().map(c => c.split(";")[0]).join("; ");
+    const path = "/goals/preview";
+    const input = { commandId: crypto.randomUUID(), prompt: "只读核对" };
+    const post = async (extra = {}) => {
+      const origin = `http://127.0.0.1:${sc.app.http!.port}`;
+      const r = await fetch(origin + "/api/v1" + path, { method: "POST",
+        headers: { cookie, origin, "content-type": "application/json" }, body: JSON.stringify({ ...input, ...extra }) });
+      return { status: r.status, body: await r.json() };
+    };
+    const answer = { title: "私有回执内容", questions: [], items: [
+      { title: "准备", description: "核对清单", criteria: ["有出处"], dependsOn: [], candidate: null },
+    ] };
+    sc.model.script(fauxAssistantMessage(JSON.stringify(answer)), fauxAssistantMessage("没有可靠结果"));
+    const paid = await post();
+    expect(paid.status).toBe(200);
+    expect(paid.body).toMatchObject({ title: answer.title });
+    sc = await sc.restart({ crash: true, app: { port: 0 } });
+    const db = sc.app.db;
+    const row = db.get<{ ciphertext: Uint8Array }>("SELECT * FROM goal_receipts")!;
+    expect(Buffer.from(row.ciphertext).toString()).not.toContain(answer.title);
+    expect(JSON.stringify(row)).not.toContain(cookie.split("=")[1]);
+    expect((await (await webClient(sc)).post(path, input)).status).toBe(409);
+    expect((await post({ prompt: "换需求" })).status).toBe(409);
+    expect(await post({ receiptOnly: true })).toEqual(paid);
+    expect(await post()).toEqual(paid);
+    db.run("UPDATE goal_receipts SET ciphertext=zeroblob(length(ciphertext))");
+    expect((await post()).status).toBe(409);
+    expect(sc.model.requests).toHaveLength(1);
+    const unknown = { commandId: crypto.randomUUID() };
+    expect((await post(unknown)).status).toBe(409);
+    expect((await post(unknown)).status).toBe(409);
+    expect(sc.model.requests).toHaveLength(2);
+    db.run("DELETE FROM web_sessions WHERE session_hash IN (SELECT session_hash FROM goal_receipts)");
+    expect(db.all("SELECT * FROM goal_receipts")).toEqual([]);
+    expect((await post()).status).not.toBe(200);
+    expect(sc.model.requests).toHaveLength(2);
+  } finally { await sc.close(); }
+});
+
 test("owner goal controls survive restart and reject changed, partial and stale requests atomically", async () => {
   let sc = await Scenario.create({ http: true });
   try {
@@ -80,6 +145,12 @@ test("chief coordination binds the full current group, meters once and never gra
     expect(sc.app.store.find("workOrders", {})).toHaveLength(2);
     expect(sc.app.store.find("agents", {})).toHaveLength(0);
     expect(sc.app.store.find("dotTurns", { dotId: chief.id }).filter(t => t.purpose === "goal_preview" && t.endedAt)).toHaveLength(3);
+    expect(sc.app.db.all("SELECT request_hash FROM goal_receipts")).toHaveLength(2);
+    const purge = await client.post("/maintenance/purge-leak", { values: ["privateMarker734"] });
+    expect(purge.status, JSON.stringify(purge.body)).toBe(200);
+    expect(sc.app.db.all("SELECT * FROM goal_receipts")).toEqual([]);
+    expect((await client.post(path, { ...request, receiptOnly: true })).status).toBe(409);
+    expect(sc.model.requests).toHaveLength(3);
   } finally { await sc.close(); }
 });
 
