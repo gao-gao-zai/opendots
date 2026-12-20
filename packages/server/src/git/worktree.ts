@@ -7,6 +7,7 @@
 import { existsSync } from "node:fs";
 import { rename, stat } from "node:fs/promises";
 import path from "node:path";
+import { workspacePathKey } from "@opendots/core";
 import type { Host } from "../host/api.ts";
 import { isMachineUnavailableError } from "../remote/errors.ts";
 import type { Git, GitRepo } from "./git.ts";
@@ -54,6 +55,35 @@ export async function checkedOutAt(repo: GitRepo, branch: string): Promise<strin
   const ref = branch.startsWith("refs/") ? branch : `refs/heads/${branch}`;
   const e = (await listWorktrees(repo)).find((w) => !w.bare && w.branch === ref);
   return e ? e.path : null;
+}
+
+/** An existing_dir may already be a linked worktree, or a user may have
+ * switched branches since registration. Check all live checkouts, including
+ * duplicate checkouts created with Git's --force. */
+export async function verifyOrderCheckouts(repo: GitRepo, branches: readonly string[], excludedPaths: readonly string[]): Promise<void> {
+  if (!excludedPaths.length) return;
+  const refs = new Set(branches.map(name => "refs/heads/" + name.toLowerCase()));
+  const entries = (await listWorktrees(repo)).filter(e => !e.bare && e.branch && refs.has(e.branch.toLowerCase()));
+  if (!entries.length) return;
+  const host = repo.git.host;
+  const key = (p: string) => workspacePathKey(p, host.machineId) ?? host.pathApi.normalize(p);
+  const canonical = async (p: string) => {
+    try { return key(await host.fs.realpath(p)); }
+    catch (err) {
+      if (isMachineUnavailableError(err)) throw err;
+      if ((err as NodeJS.ErrnoException).code === "ENOENT") return key(p);
+      throw new GitError("failed", "无法核对分支签出目录的任务归属");
+    }
+  };
+  const paths = new Set<string>();
+  for (const e of entries) {
+    paths.add(key(e.path));
+    paths.add(await canonical(e.path));
+  }
+  for (const p of excludedPaths) {
+    if (paths.has(key(p)) || paths.has(await canonical(p)))
+      throw new GitError("failed", "分支签出目录与当前任务单不匹配");
+  }
 }
 
 /**
