@@ -237,7 +237,7 @@ function card(w,d){
   if(w.lockedRules&&!w.closed)ui("p","含指定检查或适用条件，请在主控修订验收规则。",p);
   if(w.strict)ui("p","严格限额下，当前执行器不可派发。",p);
   const steps=w.steps||[];
-  const reviewable=!w.closed&&!w.onController&&!w.paused&&w.ready&&target.ready&&w.ownerReady!==false&&!w.needsCheck&&!w.costPending&&d.permissions.includes("review");
+  const reviewable=w.status==="working"&&!w.closed&&!w.onController&&!w.paused&&w.ready&&target.ready&&w.ownerReady!==false&&!w.needsCheck&&!w.costPending&&!w.reviewPending&&d.permissions.includes("review");
   const addr={id:w.id,revision:w.revision};
   const act=(op,more={})=>send({...addr,op,...more});
   for(const s of steps){

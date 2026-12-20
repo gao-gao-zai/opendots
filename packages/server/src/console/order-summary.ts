@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { unresolvedCost } from "@opendots/core";
-import type { WorkOrder } from "@opendots/contracts";
+import { AGENT_HOLDS_SLOT, type WorkOrder } from "@opendots/contracts";
 import { unconfirmedOnMachine } from "../remote/workspace-machine.ts";
 import type { Db } from "../db/database.ts";
 import type { ReadStore } from "../types.ts";
@@ -38,17 +38,28 @@ export function recoveryPending(w: WorkOrder) {
   return !!w.managed?.recovery && !w.managed.recovery.confirmedAt;
 }
 
+// 工单修订号不会随报告、轮次或检查结果更新，验收卡必须另行绑定这些依据。
+export function reviewProof(store: ReadStore, order: WorkOrder) {
+  const agentId = order.managed?.artifactAgentId ?? order.managed?.agentId;
+  const turn = agentId && store.find("agentTurns", { agentId }, { orderBy: "ordinal", desc: true, limit: 1 })[0];
+  return { turn, check: turn && turn.checkRunId && store.get("checkRuns", turn.checkRunId) };
+}
+
 export function executionState(store: ReadStore, w: WorkOrder, machine: string) {
   const m = w.managed!;
   const agent = m.agentId ? store.get("agents", m.agentId) : null;
   const current = agent && agent.workOrderId === w.id && agent.dotId === w.dotId ? agent : null;
   const turns = store.find("agentTurns", { workOrderId: w.id });
+  const processes = current ? store.find("processes", { agentId: current.id }) : [];
   const pending = recoveryPending(w);
+  const reviewPending = !!current && (current.status === "queued" || current.status === "limited" ||
+    AGENT_HOLDS_SLOT.includes(current.status) || turns.some(t => t.status === "running") ||
+    (!current.sessionLoaded && processes.some(p => p.status === "running")));
   const needsCheck = pending || !!m.changedHead || !!current?.stopping?.timedOut ||
     (!!m.agentId && (!current || (current.machineId ?? "local") !== machine)) ||
     turns.some(turn => turn.agentId === current?.id && (turn.finishLost || turn.recoveryCheckpointEffectId)) ||
-    (!!current && store.find("processes", { agentId: current.id }).some(p => p.abandoned ||
-      (p.status === "running" && !!p.machineId && unconfirmedOnMachine(store.get("machines", p.machineId), p))));
+    processes.some(p => p.abandoned ||
+      (p.status === "running" && !!p.machineId && unconfirmedOnMachine(store.get("machines", p.machineId), p)));
   return { agent: current?.status ?? null, agentLabel: current && agentLabels[current.status],
-    needsCheck, recoveryPending: pending, costPending: turns.some(unresolvedCost) };
+    needsCheck, recoveryPending: pending, costPending: turns.some(unresolvedCost), reviewPending };
 }

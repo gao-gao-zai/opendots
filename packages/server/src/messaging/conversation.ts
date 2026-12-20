@@ -8,7 +8,8 @@ import { noSecrets, remoteQuestion, sensitiveAnswer, pages as splitPages } from 
 import { HttpError } from "../http/errors.ts";
 import { remoteCancellation } from "../managed-context/cancel.ts";
 import { dispatchSteps, remoteStepAttempt, remoteSteps, stepWritable } from "../managed-context/steps.ts";
-import { executionState, recoveryPending, shortCode as code, initOrderSources, recordOrderSources, orderSource, questionPhase } from "../console/order-summary.ts";
+import { executionState, recoveryPending, reviewProof, shortCode as code, initOrderSources, recordOrderSources, orderSource, questionPhase } from "../console/order-summary.ts";
+import { privateRuntime } from "../console/resources.ts";
 import type { Binding, BotDeps } from "./service.ts";
 import type { Proposal } from "../http/goal-preview.ts";
 
@@ -308,7 +309,8 @@ export class Conversation {
       lines.push((d.role === "chief" ? "总 Dot" : "专业 Dot") + " · " + d.status);
       const resume = d.status === "paused" && d.pauseReason === "user" && !d.pausedPeriod && !d.pausedUntil &&
         !d.platformHeldFrom && !this.deps.store.platformState("paused");
-      if (resume || d.status === "idle" || d.status === "running") {
+      if (resume && this.deps.vault.mode() !== "passphrase") lines.push("请在主控设置独立验证后再恢复。");
+      else if (resume || d.status === "idle" || d.status === "running") {
         const action = (resume ? "恢复" : "暂停") + " Dot " + name(d);
         const detail = ["影响该 Dot 在全部入口的工作，包含私聊中不可见的任务。", resume ?
           "将唤醒积压工作，可能恢复巡检、调用模型并产生费用。需独立验证。" :
@@ -470,18 +472,34 @@ export class Conversation {
   }
   private canReview(w: WorkOrder) {
     const m = w.managed!;
-    return readyDot(this.dot(w.dotId)) && w.status === "working" && !m.paused &&
-      !m.blockedBy && dependenciesReady(this.deps.store, m) && !this.execution(w).uncertain &&
+    const state = this.execution(w);
+    return this.deps.vault.mode() === "passphrase" && readyDot(this.dot(w.dotId)) && w.status === "working" && !m.paused &&
+      !m.blockedBy && dependenciesReady(this.deps.store, m) && !state.uncertain && !state.reviewPending &&
       remoteSteps(w) !== null && w.plan.every(s => s.status === "done" && s.managed?.proof?.revision === m.revision) &&
       m.criteria.some(c => c.status === "pending");
   }
-  private canDispatch(w: WorkOrder) {
+  private stepAttempt(w: WorkOrder) {
     const m = w.managed!;
-    return readyDot(this.dot(w.dotId)) && w.status === "working" && !m.paused && !m.blockedBy &&
-      !m.strictBudget && !w.budget.reached && dependenciesReady(this.deps.store, m) &&
-      m.scope.kind !== "materials" && (m.scope.kind !== "project" || !!m.scope.workspaceId) &&
-      remoteSteps(w) !== null && !this.execution(w).uncertain &&
-      (w.plan.length ? dispatchSteps(w).length > 0 : !m.agentId && m.criteria.every(c => c.status === "pending"));
+    if (this.deps.vault.mode() !== "passphrase" || !readyDot(this.dot(w.dotId)) || w.status !== "working" ||
+        m.paused || m.blockedBy || !dependenciesReady(this.deps.store, m)) return null;
+    const state = this.execution(w);
+    return state.uncertain || state.reviewPending ? null : remoteStepAttempt(this.deps.store, w);
+  }
+  private dispatchOptions(w: WorkOrder) {
+    const m = w.managed!;
+    const { scope } = m;
+    const { store, vault, clock } = this.deps;
+    if (!readyDot(this.dot(w.dotId)) || w.status !== "working" || m.paused || m.blockedBy ||
+        m.strictBudget || w.budget.reached || !dependenciesReady(store, m) || scope.kind === "materials" ||
+        (scope.kind === "project" && !scope.workspaceId) || !remoteSteps(w) || this.execution(w).uncertain ||
+        (w.plan.length ? !dispatchSteps(w).length : m.agentId || m.criteria.some(c => c.status !== "pending"))) return;
+    const machine = scope.kind === "host" ? scope.machineId : store.get("projects", scope.projectId)?.machineId;
+    if (machine === undefined) return;
+    const verify = vault.mode() === "passphrase";
+    const direct = scope.kind === "project" && machine === null && !!w.budget.costUsd && w.budget.costUsd <= 1;
+    if (!verify && !direct) return;
+    const runtimes = listRuntimes(store, clock.now()).filter(rt => privateRuntime(rt, scope, machine, store));
+    return runtimes.length ? { machine, runtimes, direct, verify } : undefined;
   }
   private canRevise(w: WorkOrder) {
     return remoteSteps(w) !== null && !recoveryPending(w) &&
@@ -527,7 +545,7 @@ export class Conversation {
       const onController = remoteSteps(w) === null;
       if (state.recoveryPending) lines.push("请先在主控核实原轮次，再修订或验收。");
       if (onController) lines.push("请在主控逐步核对计划、修订和派发。");
-      else if (remoteStepAttempt(this.deps.store, w) && !m.paused && !state.uncertain)
+      else if (w.plan.length && this.stepAttempt(w))
         lines.push("核对已结束步骤 /step " + key);
       const op = m.paused ? "resume" : "pause";
       if (!m.paused || (!m.blockedBy && !state.uncertain)) actions.push({ label: m.paused ? "恢复" : "暂停", run: c => this.control(c, w, op, "") });
@@ -536,7 +554,7 @@ export class Conversation {
         actions.push({ label: "核对接单", run: c => this.control(c, w, "accept", "") });
       }
       if (m.strictBudget) lines.push("严格限额下，当前执行器不可派发。");
-      if (this.canDispatch(w)) {
+      if (this.dispatchOptions(w)) {
         if (m.goalBudgetUsd !== undefined) lines.push("需预留美元金额 · /dispatch " + key + " 金额");
         else actions.push({ label: w.plan.length ? "选择执行步骤" : "选择执行器", run: c => this.dispatch(c, w) });
       }
@@ -652,11 +670,10 @@ export class Conversation {
       } }, valid) }], valid, w);
   }
   private step(ctx: Context, w: WorkOrder, args: string[]) {
-    const { store } = this.deps;
-    const attempt = remoteStepAttempt(store, w);
+    const attempt = this.stepAttempt(w);
     const step = attempt && w.plan.find(s => s.id === attempt.stepId);
     const m = w.managed!;
-    if (!attempt || !step || m.paused || this.execution(w).uncertain || !readyDot(this.dot(w.dotId)))
+    if (!attempt || !step)
       return this.say(ctx, "没有可核对的已结束步骤，请先查进度");
     const [id, verdict, ...reason] = args;
     const failure = reason.join(" ").trim();
@@ -665,8 +682,7 @@ export class Conversation {
       ...[attempt.report && "报告 " + attempt.report, attempt.checkStatus && "检查 " + attempt.checkStatus,
         attempt.checkRunId, attempt.checkpointCommit, attempt.proofHead, attempt.checkTree].filter((s): s is string => !!s)];
     const orderValid = this.guard(w);
-    const valid = () => orderValid() && !this.execution(w).uncertain && readyDot(this.dot(w.dotId)) &&
-      hash(remoteStepAttempt(store, w)) === hash(attempt);
+    const valid = () => orderValid() && hash(this.stepAttempt(w)) === hash(attempt);
     const command = "/step " + code(w.id) + " " + step.id;
     if (!args.length) return this.say(ctx, "核对当前步骤", [...lines, command + " 通过", command + " 失败 原因"], [], valid, w);
     if (id !== step.id || (verdict === "失败" ? !failure || failure.length > 500 : verdict !== "通过" || !!failure))
@@ -690,7 +706,9 @@ export class Conversation {
     if (!criterion || !["通过", "失败"].includes(verdict ?? "") || !evidence || evidence.length > 500)
       return this.say(ctx, "请核对验收项", ["使用 /evidence " + code(w.id) + " 查看编号。核对依据为 1 到 500 字。"]);
     const orderValid = this.guard(w);
-    const valid = () => orderValid() && this.canReview(w);
+    const proof = () => hash(reviewProof(this.deps.store, w));
+    const initial = proof();
+    const valid = () => orderValid() && this.canReview(w) && proof() === initial;
     const summary = ["人工验收", w.id, w.title, this.execution(w).location, "版本 " + m.revision,
       criterion.id, criterion.title, criterion.rule?.checkName, verdict!, evidence].filter(Boolean).join(" · ");
     const body: CommandBody = { type: "work_order.review", payload: { workOrderId: w.id, revision: m.revision,
@@ -704,10 +722,9 @@ export class Conversation {
     const m = w.managed!;
     if (this.execution(w).uncertain) return this.say(ctx, "请先在主控核对执行机、收尾和费用");
     const scope = m.scope;
-    const machine = scope.kind === "host" ? scope.machineId : scope.kind === "project" ?
-      this.deps.store.get("projects", scope.projectId)?.machineId : undefined;
-    if (machine === undefined || !this.canDispatch(w))
-      return this.say(ctx, "当前任务不可派发");
+    const options = this.dispatchOptions(w);
+    if (!options) return this.say(ctx, "当前任务不可派发，请核对执行器、授权和独立验证设置");
+    const { machine, runtimes, direct, verify } = options;
     const reserveUsd = amounts.length === 1 && /^\d+(?:\.\d{1,6})?$/.test(amounts[0]!) ? Number(amounts[0]) : undefined;
     if (m.goalBudgetUsd === undefined ? amounts.length > 0 : !reserveUsd || reserveUsd > m.goalBudgetUsd ||
         (w.budget.costUsd !== null && reserveUsd > w.budget.costUsd))
@@ -721,10 +738,9 @@ export class Conversation {
     const step = candidates.find(s => s.id === stepId);
     if (stepId && !step) return this.say(ctx, expired);
     const actions: Action[] = [];
-    for (const rt of listRuntimes(this.deps.store, this.deps.clock.now()).filter(r => r.enabled)) {
-      if (rt.machineId !== machine) continue;
+    for (const rt of runtimes) {
       for (const preset of ["read_only", "workspace_write"] as const) {
-        if (preset === "workspace_write" && (!stepWritable(w, stepId) || scope.kind !== "project" ||
+        if (preset === "workspace_write" && (!verify || !stepWritable(w, stepId) || scope.kind !== "project" ||
           !["workspace_write", "full_access"].includes(this.dot(w.dotId)?.permissionCeiling ?? ""))) continue;
         const label = (preset === "read_only" ? "只读" : "工作区写入") + " · " + rt.name;
         const stamp = () => hash([this.dot(w.dotId), remoteRuntimeVersion(this.deps, rt.id),
@@ -733,7 +749,12 @@ export class Conversation {
           scope.kind === "project" && scope.workspaceId && this.deps.store.get("workspaces", scope.workspaceId)]);
         const before = stamp();
         const orderValid = this.guard(w);
-        const valid = () => orderValid() && stamp() === before && this.canDispatch(w);
+        const high = preset !== "read_only" || !direct;
+        const valid = () => {
+          if (!orderValid() || stamp() !== before) return false;
+          const current = this.dispatchOptions(w);
+          return !!current && (high ? current.verify : current.direct) && current.runtimes.some(r => r.id === rt.id);
+        };
         actions.push({ label, run: c => {
           if (!valid()) return this.say(c, expired);
           const body: CommandBody = { type: "work_order.dispatch",
@@ -747,7 +768,6 @@ export class Conversation {
           if (lines.some(s => noSecrets.test(s) || this.deps.redact(s) !== s))
             return this.say(c, "无法完整显示派发依据，请回主控核对");
           if (reserveUsd) lines.push("本次预留 USD " + reserveUsd + "，实际费用可能更高。");
-          const high = preset !== "read_only" || scope.kind === "host" || machine !== null || !w.budget.costUsd || w.budget.costUsd > 1;
           this.say(c, "批准本次派发", lines, [{ label: (high ? "发起验证 · " : "允许派发 · ") + label,
             run: next => high ? this.challenge(next, lines.join(" · "), body, valid) : this.execute(next, body, valid) }], valid, w);
         } });
@@ -900,7 +920,6 @@ export class Conversation {
       const d = this.dot(w.dotId);
       return d?.brain.kind === "api" && !!d.model;
     };
-    const verify = this.deps.vault.mode() === "passphrase";
     const allowed: Record<keyof typeof BOT_MENU, boolean> = {
       help: true, settings: true, verification: !!this.pending() && (!this.verification || thread === undefined || this.verification.ctx.e.thread === thread),
       dots: !!dots.length, use: !!dots.length, default: !!dots.length,
@@ -913,10 +932,10 @@ export class Conversation {
       resume: active.some(w => w.managed!.paused && !w.managed!.blockedBy && !this.execution(w).uncertain),
       cancel: active.some(w => remoteCancellation(this.deps.store, w, o => this.readable(o))),
       revise: active.some(w => this.canRevise(w)), inbox: this.deps.store.find("requests", { status: "pending" }).some(r => this.mayReadRequest(r)),
-      review: verify && ready.some(w => this.canReview(w)),
-      step: verify && ready.some(w => !!remoteStepAttempt(this.deps.store, w) && !this.execution(w).uncertain),
+      review: ready.some(w => this.canReview(w)),
+      step: ready.some(w => w.plan.length && this.stepAttempt(w)),
       accept: ready.some(w => !w.managed!.accepted && !w.managed!.agentId && w.managed!.criteria.every(c => c.status === "pending")),
-      dispatch: ready.some(w => this.canDispatch(w)),
+      dispatch: ready.some(w => this.dispatchOptions(w)),
     };
     return Object.fromEntries(Object.entries(BOT_MENU).filter(([k]) => allowed[k as keyof typeof BOT_MENU]));
   }

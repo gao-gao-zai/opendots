@@ -172,6 +172,10 @@ const exercise = `
   assert(el("dotControls").innerText.includes("申请恢复整个 Dot"),"missing dot setting");
   sample.orders[0].steps[0].dispatch=false;sample.orders[0].steps[0].status="done";
   sample.dotControls=[];
+  sample.orders[0].reviewPending=true;
+  await sync();
+  assert(!find("验收通过")&&!find("验收失败"),"review before execution settled");
+  sample.orders[0].reviewPending=false;
   await sync();
   assert(find("验收通过")&&find("验收失败")&&!el("dotControls").children.length,"review controls or stale grant");
   parent.document.body.dataset.verdict="pass";

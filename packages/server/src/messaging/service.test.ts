@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fauxAssistantMessage } from "@earendil-works/pi-ai";
 import { expect, it, vi } from "vitest";
-import type { BotCard, BotEvent, BotView } from "@opendots/contracts";
+import { CODEX_CAPABILITIES, type BotCard, type BotEvent, type BotView } from "@opendots/contracts";
 import { Projector } from "../store/projector.ts";
 import { createOpenDots } from "../app.ts";
 import { createFaux, Gate, gated } from "../dot/testing/faux.ts";
@@ -49,7 +49,10 @@ it.each(["telegram", "qq"])("private %s through real authenticated HTTP, vault, 
   const app = createOpenDots({
     dataDir: join(root, "data"), masterKeyFile: join(root, "keys", "master.key"), port: 0,
     hostEnv: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: join(root, "home") },
-    watchdog: false, createDriver: () => ({}) as never,
+    watchdog: false, createDriver: () => ({
+      capabilities: CODEX_CAPABILITIES,
+      probe: async () => ({ version: "fixture", loggedIn: true, models: [], windowsSandbox: null, message: null }),
+    }) as never,
     dot: {
       resolveModel: async () => ({ model: faux.getModel() }),
       streamSimple: (model, context, options) => {

@@ -16,7 +16,7 @@ import { noSecrets, remoteQuestion, sensitiveAnswer } from "../messaging/render.
 import { remoteCancellation } from "../managed-context/cancel.ts";
 import { remoteSteps, dispatchSteps, remoteStepAttempt, stepWritable } from "../managed-context/steps.ts";
 import { HttpError } from "../http/errors.ts";
-import { executionState, recoveryPending, shortCode, orderSource, recordOrderSources, initOrderSources, questionPhase } from "./order-summary.ts";
+import { executionState, recoveryPending, reviewProof, shortCode, orderSource, recordOrderSources, initOrderSources, questionPhase } from "./order-summary.ts";
 import { fingerprint, inScope, resources, type Target } from "./resources.ts";
 
 export interface ConsoleDeps {
@@ -499,6 +499,7 @@ export class Access {
       if (action.op === "resume" || action.op === "request" || reviewing) {
         const status = executionState(this.deps.store, order, t.machine);
         if (!target.ready || status.needsCheck || status.costPending) deny("请先在主控核对执行机、收尾和费用");
+        if (reviewing && status.reviewPending) deny("请等本次执行结束后再核对");
         if ((reviewing || action.op === "request") && (!this.ready(t) || order.status !== "working")) deny();
       }
       if (reviewing) {
@@ -549,15 +550,10 @@ export class Access {
     }
     // 内置执行器可能没有独立记录。仍绑定模型设置和密钥变化，不沿用旧批准。
     const execution = body.type === "work_order.dispatch" && remoteRuntimeVersion(this.deps, body.payload.runtimeId);
-    const proof = order && (action.op === "review" || action.op === "confirmStep") && this.reviewProof(order);
+    const proof = order && (action.op === "review" || action.op === "confirmStep") &&
+      { attempt: remoteStepAttempt(this.deps.store, order), ...reviewProof(this.deps.store, order) };
     const stamp = fingerprint([target.id, order, body, execution, proof, this.deps.store.get("dots", target.dotId)?.contextGeneration]);
     return { target, body, stamp, order };
-  }
-  private reviewProof(order: WorkOrder) {
-    const { store } = this.deps;
-    const agentId = order.managed?.artifactAgentId ?? order.managed?.agentId;
-    const turn = agentId && store.find("agentTurns", { agentId }, { orderBy: "ordinal", desc: true, limit: 1 })[0];
-    return { attempt: remoteStepAttempt(store, order), turn, check: turn && turn.checkRunId && store.get("checkRuns", turn.checkRunId) };
   }
   private finish(command: string, result: Result) {
     const receipt = this.receipts.get(command);

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { createHash } from "node:crypto";
-import { allRuntimes, managedBinding } from "@opendots/core";
-import type { GoalScope, WorkOrder } from "@opendots/contracts";
+import { allRuntimes, fallbackCapabilities, managedBinding, unusableReason } from "@opendots/core";
+import { builtinHostTaskProblem, effectiveNetwork, supportedLevels, type AgentRuntime, type GoalScope, type WorkOrder } from "@opendots/contracts";
 import type { ReadStore } from "../types.ts";
 
 export const fingerprint = (data: unknown) => createHash("sha256").update(JSON.stringify(data)).digest("hex");
@@ -9,6 +9,16 @@ export type Target = {
   id: string; label: string; dotId: string; scope: GoalScope;
   machine: string; ready: boolean; runtimes: { id: string; name: string }[];
 };
+
+// 私用入口只提供可断网的执行器。已知停用、缺失、登录失败及不支持电脑任务的候选不能进入菜单。
+export function privateRuntime(rt: AgentRuntime, scope: GoalScope, machineId: string | null, store: ReadStore) {
+  if (scope.kind === "materials" || rt.machineId !== machineId || unusableReason(rt) ||
+      !supportedLevels(rt).includes("read_only") || effectiveNetwork(rt, "read_only", false)) return false;
+  if (machineId && rt.kind === "codex" && store.get("machines", machineId)?.facts?.sandbox?.state === "unavailable") return false;
+  if (scope.kind !== "host") return true;
+  return rt.kind === "builtin" ? !builtinHostTaskProblem(rt, "read_only", false) :
+    !!(rt.status.capabilities ?? fallbackCapabilities(rt.kind)).execution?.hostReadOnly;
+}
 
 /** 目标编号绑定实际工作区、机器身份和授权代次。名称相同、重建、换机、重配均不能继承。 */
 export function resources(store: ReadStore, now: string): Target[] {
@@ -26,7 +36,7 @@ export function resources(store: ReadStore, now: string): Target[] {
       out.push({
         id, label: dot.name + " · " + label + " · " + host, dotId: dot.id, scope,
         machine: machineId ?? "local", ready: ready && (!machine || (machine.link.state === "ready" && !machine.pendingCleanup)),
-        runtimes: scope.kind === "materials" ? [] : runtimes.filter(rt => rt.enabled && rt.machineId === machineId)
+        runtimes: scope.kind === "materials" ? [] : runtimes.filter(rt => privateRuntime(rt, scope, machineId, store))
           .map(({ id, name }) => ({ id, name })),
       });
     };

@@ -10,7 +10,7 @@ import { fauxAssistantMessage } from "@earendil-works/pi-ai";
 import { CODEX_CAPABILITIES, CommandBody, remoteProcessContainer, remoteRuntimeId, TOOLSET_VERSION,
   type Command, type BotCard, type ConsolePermission } from "@opendots/contracts";
 import { sampleFacts } from "../remote/test-fixtures.ts";
-import { decide, managedAgentProblem } from "@opendots/core";
+import { builtinRuntime, decide, managedAgentProblem } from "@opendots/core";
 import { SqliteEffectStore } from "../executor/store.ts";
 import { openDatabase } from "../db/database.ts";
 import { SqliteStore } from "../store/sqlite-store.ts";
@@ -481,6 +481,81 @@ describe("独立的私网控制台", () => {
         managed: { criteria: [{ status: "passed", evidence: "已核对", source: "owner" }] } });
       expect(access.recent().filter(r => r.operation === "review" && r.outcome === "accepted")).toHaveLength(1);
       expect(store.find("agents", {})).toHaveLength(0);
+    } finally { close(); }
+  });
+
+  it.each(["telegram", "qq"] as const)("T47 %s 菜单、补全与任务卡只提供当前可用的派发和验收", async platform => {
+    const env = await setup();
+    const { projector, deps, close } = env;
+    const mode = vi.spyOn(deps.vault, "mode").mockReturnValue("default");
+    try {
+      const { w, dot } = await localTask(env);
+      projector.upsert("dots", { ...dot, permissionCeiling: "workspace_write" });
+      const { bot, cards, send } = privateChat(env, platform, dot.id);
+      const dispatch = "/dispatch " + w.id;
+      await send(dispatch);
+      expect(cards.at(-1)?.buttons.map(b => b.label)).toEqual(["只读 · codex"]);
+      expect(bot.menu()).not.toHaveProperty("review");
+      await send("/evidence " + w.id);
+      expect(cards.at(-1)?.lines.join(" ")).not.toContain("/review");
+      const unavailable = async () => {
+        expect(bot.menu()).not.toHaveProperty("dispatch");
+        await send("/dis");
+        expect(cards.at(-1)?.lines).toEqual(["/help"]);
+        await send("/status " + w.id);
+        expect(cards.at(-1)?.buttons.some(b => b.label === "选择执行器")).toBe(false);
+        await send(dispatch);
+        expect(cards.at(-1)?.title).toContain("不可派发");
+        expect(cards.at(-1)?.buttons).toHaveLength(0);
+      };
+      projector.upsert("workOrders", { ...w, budget: { ...w.budget, costUsd: null } });
+      await unavailable();
+      mode.mockReturnValue("passphrase");
+      expect(bot.menu()).toHaveProperty("dispatch");
+      await send(dispatch);
+      expect(cards.at(-1)?.buttons.some(b => b.label.includes("工作区写入"))).toBe(true);
+      const rt = builtinRuntime("rt:codex", deps.clock.now())!;
+      projector.upsert("agentRuntimes", { ...rt, enabled: false });
+      await unavailable();
+      projector.upsert("agentRuntimes", { ...rt, status: { ...rt.status, state: "needs_auth" } });
+      await unavailable();
+      expect(bot.pending()).toBeUndefined();
+    } finally { mode.mockRestore(); close(); }
+  });
+
+  it.each(["telegram", "qq"] as const)("T43 %s 和浏览器不能提前验收，报告变化后旧核验失效", async platform => {
+    const env = await setup();
+    const { pair, post, access, store, projector, close } = env;
+    try {
+      const { w, dot, target, dispatch } = await localTask(env);
+      const device = await pair(["review"], target);
+      const { bot, cards, send, click } = privateChat(env, platform, dot.id);
+      const action = { op: "review", id: w.id, revision: 1, criterionId: w.managed!.criteria[0]!.id, status: "passed", evidence: "已检查" };
+      const review = "/review " + w.id + " " + action.criterionId + " 通过 已检查";
+      const submit = () => post("/act", { id: randomUUID(), action }, device.cookie);
+      await dispatch();
+      const execution = await startOnce(env);
+      expect(bot.menu()).not.toHaveProperty("review");
+      await send(review);
+      expect(cards.at(-1)?.title).toContain("当前不可验收");
+      expect((await submit()).status).toBe(403);
+      expect(await (await post("/snapshot", {}, device.cookie)).json()).toMatchObject({ orders: [{ reviewPending: true }] });
+      await execution.finish();
+      expect(bot.menu()).toHaveProperty("review");
+      await send(review);
+      await click("发起验证");
+      const challenge = bot.pending()!.challenge;
+      expect(await (await submit()).json()).toEqual({ state: "pending" });
+      const approval = access.info(origin).approvals[0]!;
+      const turn = store.get("agentTurns", execution.turnId)!;
+      projector.upsert("agentTurns", { ...turn, report: { ...turn.report!, summary: "核对依据已变化" } });
+      await expect(bot.verify(challenge, "test", () => true)).rejects.toThrow();
+      await expect(access.verify(approval.id, "test", () => true)).rejects.toThrow();
+      expect(store.get("workOrders", w.id)?.managed?.criteria[0]?.status).toBe("pending");
+      await send(review);
+      await click("发起验证");
+      await bot.verify(bot.pending()!.challenge, "test", () => true);
+      expect(store.get("workOrders", w.id)?.status).toBe("completed");
     } finally { close(); }
   });
 
