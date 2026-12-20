@@ -44,6 +44,27 @@ it("rejects group, business, forwarded, channel, proxy and foreign callbacks", (
   for (const bad of [{ scene: "group" }, { group_openid: "x" }, { guild_id: "g" }, { application_id: "456" }, { chat_type: 1 }])
     expect(qqEvent("INTERACTION_CREATE", { ...i, ...bad }, "123")).toBeNull();
 });
+it("T47 Telegram 同批较慢的前序操作不阻塞后续回调接收", async () => {
+  const m = { message_id: 1, date: 12, chat: { type: "private", id: 111 }, from: { is_bot: false, id: 111 }, text: "/help" };
+  const callback_query = { message: { ...m, from: { id: 123, is_bot: true } }, from: m.from, id: "cb", data: "k" };
+  const calls = responses({ ok: true, result: { id: 123, is_bot: true } }, { ok: true, result: true },
+    { ok: true, result: [{ update_id: 1, message: m }, { update_id: 2, callback_query }] });
+  const controller = new AbortController();
+  const gate = Promise.withResolvers<void>();
+  const seen: string[] = [];
+  const listening = telegramBot().listen({ signal: controller.signal, ready() {}, accept: async e => {
+    seen.push(e.kind);
+    if (e.kind === "message") await gate.promise;
+  } });
+  try {
+    await vi.waitFor(() => expect(seen).toEqual(["message", "callback"]));
+    expect(calls.map(c => c.url.split("/").pop())).toEqual(["getMe", "setMyCommands", "getUpdates"]);
+  } finally {
+    controller.abort();
+    gate.resolve();
+    await listening;
+  }
+});
 it("keeps a formal Telegram result, literal entities and opaque callback data", async () => {
   const calls = responses({ ok: true, result: true }, { ok: true, result: { message_id: 3 } });
   await expect(telegramBot().send(event, { ...card, buttons: [{ label: "查看", ref: "short" }] }, signal)).resolves.toEqual({ state: "sent", id: "3" });

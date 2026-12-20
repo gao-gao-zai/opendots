@@ -69,11 +69,18 @@ export function telegram(config: Endpoint, credential: string, owner: string | n
             const batch = z.array(z.looseObject({ update_id: z.int() })).parse(await call("getUpdates",
               { allowed_updates: ["message", "callback_query"], offset, timeout: 25 }, h.signal));
             retry = 1000;
+            const pending: Promise<void>[] = [];
             for (const raw of batch) {
               const event = telegramEvent(raw, config.botId);
-              if (event) await h.accept(event);
-              offset = raw.update_id + 1;
+              if (!event) continue;
+              // Let the service acknowledge later callbacks in this batch
+              // before the first command finishes. Binding stays sequential.
+              if (owner) pending.push(h.accept(event));
+              else await h.accept(event);
             }
+            const failed = (await Promise.allSettled(pending)).find(r => r.status === "rejected");
+            if (failed) throw failed.reason;
+            if (batch.length) offset = batch.at(-1)!.update_id + 1;
             await refreshMenu();
           }
         } catch (e) {

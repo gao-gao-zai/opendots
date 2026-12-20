@@ -52,9 +52,10 @@ export function goalDraftKey(dotId: string, sessionId: string | null, generation
 }
 
 export function goalVersion(orders: readonly WorkOrder[]) {
-  return JSON.stringify({ members: goalMembers(orders), state: orders.map(o => [o.id, o.managed?.revision, o.status, o.managed?.paused,
+  return JSON.stringify({ members: goalMembers(orders), state: orders.map(o => [o.id, o.title, o.managed?.revision, o.status, o.managed?.paused,
     o.managed?.agentId, o.managed?.mergeVersion, o.managed?.blockedBy, o.managed?.accepted, o.managed?.changedHead,
     o.managed?.recovery, o.managed?.coordination?.coordinatorId,
+    o.managed?.inputs?.map(i => [i.workOrderId, i.revision, i.criterionId, i.summaryClearedAt]),
     o.managed?.criteria.map(c => [c.id, c.status, c.reviewedAt, c.evidenceClearedAt, c.checkRunId]),
     o.plan.map(step => [step.id, step.status])]).sort() });
 }

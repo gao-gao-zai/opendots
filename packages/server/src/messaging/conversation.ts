@@ -34,6 +34,8 @@ type Pending = NonNullable<BotView["verification"]> & {
 const ref = () => randomBytes(12).toString("base64url");
 const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 const expired = "操作已失效，请重新查询";
+const readyDot = (dot: Dot | null): dot is Dot => !!dot && !dot.rotating && !dot.compacting &&
+  (dot.status === "idle" || dot.status === "running");
 const clip = (s: string, n = 64) => s.length > n ? Array.from(s).slice(0, n).join("") + "…" : s;
 
 // 只匹配整句，避免“进度如何？别改文件”被当成查询，漏掉停写要求。
@@ -310,13 +312,18 @@ export class Conversation {
   private plan(ctx: Context, prompt: string) {
     const chief = this.dot(this.chosen.get(ctx.e.thread) ?? this.binding.defaultDot);
     const request = this.deps.plan;
-    if (!chief || chief.role !== "chief" || chief.brain.kind !== "api" || !chief.model || !request)
+    if (!readyDot(chief) || chief.status !== "idle" || chief.role !== "chief" || chief.brain.kind !== "api" || !chief.model || !request)
       return this.say(ctx, "请先用 /use 切换到已授权的 API 总 Dot");
+    if (!this.binding.allow.some(id => {
+      const owner = this.dot(id);
+      return readyDot(owner) && owner.role === "specialist";
+    })) return this.say(ctx, "没有可用的专业负责人，未调用模型");
     if (!prompt || prompt.length > 900) return this.say(ctx, "请在 /plan 后填写需求，最多 900 字");
     const permitted = (id: string) => !!this.dot(id);
     const stamp = () => hash(this.binding.allow.map(id => {
       const dot = this.dot(id);
-      return [id, dot?.contextGeneration, dot?.responsibility?.version, dot?.name, dot?.model, dot?.brain.kind];
+      return [id, dot?.contextGeneration, dot?.responsibility?.version, dot?.name, dot?.model, dot?.brain.kind,
+        readyDot(dot), dot?.role === "chief" && dot.status === "idle"];
     }));
     const initial = stamp();
     const valid = () => this.current() && this.chosen.get(ctx.e.thread) === chief.id && stamp() === initial;
@@ -353,7 +360,7 @@ export class Conversation {
       }
       const title = "第 " + (selected.length + 1) + "/" + proposal.items.length + " 项 · " + item.title;
       const candidates = this.binding.allow.map(id => this.dot(id)).filter((d): d is Dot =>
-        !!d && d.role === "specialist" && d.status !== "paused" && d.status !== "error");
+        readyDot(d) && d.role === "specialist");
       if (!candidates.length) return this.say(c, "没有可用的专业负责人，未建单");
       const lines = [item.description, "验收 · " + item.criteria.join("、"),
         "前置项 · " + (item.dependsOn.map(i => i + 1).join("、") || "无")];
@@ -385,9 +392,10 @@ export class Conversation {
   }
   private begin(ctx: Context, text: string, specialist?: string): void {
     const d = this.dot(specialist ?? this.chosen.get(ctx.e.thread) ?? this.binding.defaultDot);
-    if (!d || d.status === "paused") return this.say(ctx, "当前负责人不可用，请用 /use 重新选择");
+    if (!readyDot(d)) return this.say(ctx, "当前负责人不可用，请用 /use 重新选择");
     if (d.role === "chief") {
-      const options = this.binding.allow.map(id => this.dot(id)).filter((v): v is Dot => !!v && v.role !== "chief");
+      const options = this.binding.allow.map(id => this.dot(id)).filter((v): v is Dot => readyDot(v) && v.role === "specialist");
+      if (!options.length) return this.say(ctx, "没有可用的专业负责人，未建单");
       return this.list(ctx, "总 Dot 无权直接执行 · 请选择获准的专业负责人", options.map(v => ({
         label: v.name + " · " + code(v.id), run: c => this.begin(c, text, v.id),
       })));
@@ -401,7 +409,10 @@ export class Conversation {
     if (!description || criteria.length > 20 || criteria.some(x => !x || x.length > 1000)) return this.say(ctx, "请补充需求及验收条件，每项不超过 1000 字");
     const title = clip(description, 70);
     const choices = this.scopes(d);
-    const valid = () => this.dot(d.id)?.updatedAt === d.updatedAt && hash(this.scopes(d)) === hash(choices);
+    const valid = () => {
+      const current = this.dot(d.id);
+      return readyDot(current) && current.updatedAt === d.updatedAt && hash(this.scopes(current)) === hash(choices);
+    };
     this.list(ctx, "选择目标 · " + d.name, choices.map(({ name, scope, expectedRemoteTarget }) => ({
       label: name, run: c => {
         const item = { title, description, criteria, scope, dotId: d.id, budgetUsd, expectedRemoteTarget };
@@ -790,9 +801,9 @@ export class Conversation {
   menu(thread?: string) {
     if (!this.current() || !this.binding.account) return {};
     const dots = this.binding.allow.map(id => this.dot(id)).filter((d): d is Dot => !!d);
-    const available = dots.filter(d => d.status !== "paused" && d.status !== "error");
+    const available = dots.filter(readyDot);
     const selected = thread === undefined ? undefined : this.chosen.get(thread) ?? this.binding.defaultDot;
-    const chief = available.some(d => d.role === "chief" && (!selected || selected === d.id) && d.brain.kind === "api" && d.model);
+    const chief = available.some(d => d.role === "chief" && d.status === "idle" && (!selected || selected === d.id) && d.brain.kind === "api" && d.model);
     const specialist = available.some(d => d.role === "specialist");
     const orders = this.deps.store.find("workOrders", {}).filter(w => this.readable(w) && !w.managed?.supersededBy);
     const active = orders.filter(w => !WORK_ORDER_TERMINAL.includes(w.status));

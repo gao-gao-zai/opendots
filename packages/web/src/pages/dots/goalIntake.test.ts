@@ -15,6 +15,20 @@ it("同一修订的验收进度会作废旧协调汇总，保留同一对象的�
   expect(samePauseTarget(version, [next])).toBe(true);
 });
 
+it("T20 只清除前置摘要或脱敏标题也要隐藏原协调结果，同一任务仍能暂停", () => {
+  const input = { workOrderId: "prev", revision: 1, criterionId: "a", sharedAt: "then",
+    scopeId: "scope", generation: 1, sourceSessionId: "source", summary: "前置内容" };
+  const before = { ...order, title: "交付原题", managed: { ...order.managed!, inputs: [input] } };
+  const version = goalVersion([before]);
+  expect(version).not.toContain(input.summary);
+  for (const next of [{ ...before, title: "已脱敏" }, { ...before, managed: { ...before.managed, inputs: [
+    { ...input, summary: "已清除", summaryClearedAt: "now" },
+  ] } }]) {
+    expect(goalVersion([next])).not.toBe(version);
+    expect(samePauseTarget(version, [next])).toBe(true);
+  }
+});
+
 it("T02 自由输入和指定任务均直接查现有记录，打包与发布分开，撤销的旧证据不采信", () => {
   for (const entry of ["new", "existing"] as const) {
     for (const text of ["刚才那个版本发了吗？", "进度怎么样了", "部署了没", "上线了吗？", "任务做到哪了"]) {

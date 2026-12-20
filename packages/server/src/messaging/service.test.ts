@@ -108,8 +108,7 @@ it.each(["telegram", "qq"])("private %s through real authenticated HTTP, vault, 
       await new Promise<void>(resolve => setImmediate(resolve));
       return mock.sent.at(-1)!;
     };
-    const button = (label: string) => {
-      const latest = mock.sent.at(-1)!;
+    const button = (label: string, latest = mock.sent.at(-1)!) => {
       const action = latest.card.buttons.find(b => b.label.includes(label));
       expect(action, JSON.stringify(latest.card)).toBeDefined();
       return { ...event(""), kind: "callback" as const, ref: action!.ref, replyTo: latest.id };
@@ -176,19 +175,33 @@ it.each(["telegram", "qq"])("private %s through real authenticated HTTP, vault, 
     });
     mock.ack.mockClear();
     const creating = send(create);
+    let nextCallback: Promise<void> | undefined;
     try {
       await gateCreate.entered;
       expect(mock.ack).toHaveBeenCalledExactlyOnceWith(create, hooks().signal);
+      if (platform === "telegram") {
+        const count = mock.sent.length;
+        const follow = { ...create, eventId: "same-batch", ref: "expired" };
+        nextCallback = hooks().accept(follow);
+        expect(mock.ack).toHaveBeenLastCalledWith(follow, hooks().signal);
+        await new Promise<void>(resolve => setImmediate(resolve));
+        expect(mock.sent).toHaveLength(count);
+      }
       expect(app.store.find("workOrders", {})).toHaveLength(0);
     } finally { gateCreate.open(); stalled.mockRestore(); }
     await creating;
+    if (nextCallback) {
+      await nextCallback;
+      await vi.waitFor(() => expect(mock.sent.at(-1)?.card.title).toContain("失效"));
+    }
     expect(app.store.find("workOrders", {})).toHaveLength(1);
-    const accepted = mock.sent.at(-1)!;
+    const accepted = mock.sent.at(nextCallback ? -2 : -1)!;
     expect(accepted.card.lines.join(" ")).toContain(platform === "telegram" ? "Telegram 本人私聊" : "QQ 本人私聊");
-    const pause = button("暂停");
+    const pause = button("暂停", accepted);
+    const beforeDuplicate = mock.sent.length;
     await send(create);
-    expect(mock.ack).toHaveBeenCalledTimes(1);
-    expect(mock.sent.at(-1)).toBe(accepted);
+    expect(mock.ack).toHaveBeenCalledTimes(nextCallback ? 2 : 1);
+    expect(mock.sent).toHaveLength(beforeDuplicate);
     await send({ ...create, eventId: "duplicate" });
     expect(app.store.find("workOrders", {})).toHaveLength(1);
     const id = app.store.find("workOrders", {})[0]!.id;

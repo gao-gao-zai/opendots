@@ -388,6 +388,21 @@ describe("独立的私网控制台", () => {
         features: { buttons: false, markdown: false, stream: false, template: "" },
         enabled: true, since: 0, secretName: "", defaultDot: dot.id, allow: [dot.id] }, () => true, () => {});
       const qq = new Conversation(deps, { ...bot.binding, platform: "qq", epoch: randomUUID() }, () => true, () => {});
+      const owner = store.get("dots", dot.id)!;
+      for (const channel of [bot, qq]) {
+        expect(channel.menu()).toHaveProperty("new");
+        for (const change of [{ rotating: true }, { compacting: true }, { status: "paused" as const }]) {
+          projector.upsert("dots", { ...owner, ...change });
+          expect(channel.menu()).not.toHaveProperty("new");
+          const replies: BotCard[] = [];
+          channel.onSend = (_event, _key, output) => { if (output.visible()) replies.push(output.card); };
+          await channel.run({ kind: "message", eventId: randomUUID(), account: "owner", thread: "", at: Date.now(),
+            text: "/new 创建任务" }, randomUUID());
+          expect(replies[0]?.title).toContain("负责人不可用");
+          expect(replies[0]?.buttons).toHaveLength(0);
+        }
+        projector.upsert("dots", owner);
+      }
       const read = async (command = "/status", suffix = "", channel = bot) => {
         const cards: BotCard[] = [];
         channel.onSend = (_event, _key, output) => { if (output.visible()) cards.push(output.card); };

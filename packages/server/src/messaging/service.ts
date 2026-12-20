@@ -302,6 +302,7 @@ class Bot {
     this.status = "正在连接";
     this.transport = transport;
     this.invalidateContent();
+    let ordered = Promise.resolve();
     const accept = async (event: BotEvent) => {
       if (!current() || !Number.isFinite(event.at) || Date.now() - event.at > 300_000 ||
           event.at > Date.now() + 30_000 || event.at + 999 < c.since) return;
@@ -319,7 +320,15 @@ class Bot {
       db.run("DELETE FROM bot_receipts WHERE at < ?", Date.now() - 30 * 86400_000);
       if (!db.run("INSERT OR IGNORE INTO bot_receipts(key,epoch,thread,at,state) VALUES(?,?,?,?,'unknown')", key, c.epoch, event.thread, Date.now()).changes) return;
       if (event.kind !== "message") void transport.ack(event, signal).catch(() => {});
-      await this.conversation?.run(event, key);
+      if (c.platform !== "telegram") return this.conversation?.run(event, key);
+      // Receipt and ACK are immediate. Preserve update order for commands, and
+      // never carry queued input across a purge, disconnect or account change.
+      const target = this.conversation;
+      const next = ordered.then(async () => {
+        if (current() && target && this.conversation === target) await target.run(event, key);
+      });
+      ordered = next.catch(() => {});
+      await next;
     };
     void transport.listen({ signal, accept, menu: () => this.conversation?.menu() ?? {},
       ready: (connected, status) => { if (current()) { this.connected = connected; this.status = status; } },
