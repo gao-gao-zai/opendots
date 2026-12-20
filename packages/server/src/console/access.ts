@@ -334,7 +334,7 @@ export class Access {
   }
   private selectable(d: Device, target: Target) {
     const dot = this.deps.store.get("dots", target.dotId);
-    return target.ready && !!dot && (dot.status === "idle" || dot.status === "running") &&
+    return target.ready && !!dot && !dot.rotating && !dot.compacting && (dot.status === "idle" || dot.status === "running") &&
       (d.permissions.includes("create") || (!!d.chief && d.chief === this.chief()?.key));
   }
   // 限本次配对，只记目标指纹。建单、提案和受管问答仍各自核验完整请求。

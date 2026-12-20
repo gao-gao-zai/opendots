@@ -55,7 +55,7 @@ export function chiefActions(store: ReadStore, req: z.infer<typeof ChiefRequest>
     tool("goal_draft", "按用户请求草拟跨职责追加项和验收要求，不执行", draft),
   ];
   return {
-    chief: initial.chief, items: initial.items, tools, check,
+    chief: initial.chief, items: initial.items, stamp: initial.stamp, tools, check,
     invoke(name: string, args: unknown) {
       check();
       const { rows, state } = initial.report;

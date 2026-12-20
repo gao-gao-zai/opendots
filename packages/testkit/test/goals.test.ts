@@ -64,11 +64,16 @@ test("chief coordination binds the full current group, meters once and never gra
     const result = await client.post(path, request);
     expect(result.status, JSON.stringify(result.body)).toBe(200);
     expect(result.body.result).toContain("共 2 项，交付 0");
-    expect((await client.post(path, request)).status).toBe(409);
+    expect((await client.post(path, request)).body).toEqual(result.body);
+    expect((await client.post(path, { ...request, receiptOnly: true })).body).toEqual(result.body);
+    expect((await client.post(path, { ...request, receiptOnly: true, commandId: crypto.randomUUID() })).status).toBe(409);
+    expect((await client.post(path, { ...request, prompt: "换个请求" })).status).toBe(409);
+    expect((await (await webClient(sc)).post(path, request)).status).toBe(409);
     expect(sc.model.requests).toHaveLength(1);
     const first = sc.model.requests[0]!;
     expect(JSON.stringify(first.messages)).not.toMatch(/原始目标|内部|核查/);
-    expect(first.tools?.map(t => t.name)).toEqual(["goal_current", "goal_evidence", "goal_summary", "goal_propose", "goal_draft"]);
+    const tools = first.messages.flatMap(m => m.role === "system" ? m.toolsAdded ?? [] : []);
+    expect(tools.map(t => t.name)).toEqual(["goal_current", "goal_evidence", "goal_summary", "goal_propose", "goal_draft"]);
     const draft = await client.post(path, { ...request, commandId: crypto.randomUUID() });
     expect(draft.body.result).toContain("文档 · 验收要求 有索引");
     expect((await client.post(path, { ...request, commandId: crypto.randomUUID() })).status).toBe(409);
@@ -96,6 +101,6 @@ test("chief suggests only eligible specialists without tools, old messages or wo
     expect(sc.app.store.find("workOrders", {})).toHaveLength(0);
     expect(sc.app.store.find("dotTurns", { dotId: sc.chiefDotId }).filter(t => t.purpose === "goal_preview" && t.endedAt)).toHaveLength(2);
     expect(sc.model.requests.at(-1)?.messages.map(m => m.role)).toEqual(["system", "user"]);
-    expect(sc.model.requests.at(-1)).not.toHaveProperty("tools.0");
+    expect(sc.model.requests.at(-1)!.messages.flatMap(m => m.role === "system" ? m.toolsAdded ?? [] : [])).toEqual([]);
   } finally { await sc.close(); }
 });

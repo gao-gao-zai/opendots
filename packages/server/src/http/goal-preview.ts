@@ -14,6 +14,7 @@ import { chiefActions, ChiefRequest } from "../managed-context/chief-tools.ts";
 
 export interface GoalPlanner {
   disableNewGoals?: boolean;
+  receipts?: Map<string, { fingerprint: string; result: string; expires: number }>;
   resolveModel: (ref: ModelRef) => Promise<{ model: Model<any>; apiKey?: string }>;
   streamSimple?: StreamFn;
   redact: (value: string) => string;
@@ -57,21 +58,28 @@ export function registerGoalPreview(app: Hono, deps: HttpAppDeps) {
   });
   app.post(API_PREFIX + "/goals/coordinate", async c => {
     if (clientOf(c)) throw new HttpError("web_only", "需要主控网页");
-    const parsed = ChiefRequest.safeParse(await readJsonObject(c));
+    const parsed = ChiefRequest.extend({ receiptOnly: z.boolean().optional() }).safeParse(await readJsonObject(c));
     if (!parsed.success) throw badRequest("请核对总 Dot 和当前目标");
-    const req = parsed.data;
+    const { receiptOnly, ...req } = parsed.data;
     const token = readSessionToken(c.req.header("cookie"));
     const signal = AbortSignal.any([c.req.raw.signal, AbortSignal.timeout(60_000)]);
     const planner = deps.goalPlanner;
     if (!planner) throw new HttpError("invalid_state", "未配置规划模型");
     const actions = chiefActions(deps.store, req);
+    const receipts = planner.receipts ??= new Map();
+    const fingerprint = createHash("sha256").update(JSON.stringify([token, req, actions.stamp])).digest("hex");
     const guard = () => {
-      if (signal.aborted || (deps.gate?.() ?? "open") !== "open" ||
+      if (receipts !== planner.receipts || signal.aborted || (deps.gate?.() ?? "open") !== "open" ||
           !verifyWebSession(deps.sessions, deps.clock, token) || deps.store.platformState("paused"))
         throw new HttpError("conflict", "请重新核对主控会话");
       actions.check();
     };
     guard();
+    const now = deps.clock.nowMs();
+    for (const [id, value] of receipts) if (value.expires <= now) receipts.delete(id);
+    const cached = receipts.get(req.commandId);
+    if (cached?.fingerprint === fingerprint) return c.json({ result: planner.redact(cached.result) });
+    if (cached || receiptOnly) throw new HttpError("conflict", "找不到仍有效的原回执，请核对任务与费用。未重复请求。");
     const context = normalizeContext({
       systemPrompt: "协助本人协调这一个目标。只选择一个工具。交付项从 1 编号。仅可起草，不得声称执行、批准或验收。",
       tools: actions.tools as unknown as Parameters<typeof normalizeContext>[0]["tools"],
@@ -84,6 +92,8 @@ export function registerGoalPreview(app: Hono, deps: HttpAppDeps) {
       return planner.redact(actions.invoke(calls[0]!.name, calls[0]!.arguments));
     });
     guard();
+    if (receipts.size >= 64) receipts.delete(receipts.keys().next().value!);
+    receipts.set(req.commandId, { fingerprint, result, expires: deps.clock.nowMs() + 180_000 });
     return c.json({ result });
   });
 }

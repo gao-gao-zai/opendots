@@ -191,6 +191,10 @@ describe("独立的私网控制台", () => {
       projector.upsert("dots", { ...dot, status: "paused", pauseReason: "user" });
       expect(await read(a.cookie)).toMatchObject({ preferred: null, preferenceLost: true, targets: [{ dotStatus: "paused", selectable: false }] });
       expect((await preference(a.cookie, action.target)).status).toBe(403);
+      for (const change of [{ rotating: true }, { compacting: true }]) {
+        projector.upsert("dots", { ...dot, ...change });
+        expect((await preference(a.cookie, action.target)).status).toBe(403);
+      }
       projector.upsert("dots", dot);
       expect(await read(a.cookie)).toMatchObject({ preferred: null });
       expect(store.find("workOrders", {})).toHaveLength(0);

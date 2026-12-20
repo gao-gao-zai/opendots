@@ -46,8 +46,8 @@ export function GoalAction({ request, origin, orders, current, close, done }: {
   const [requestId] = useState(() => crypto.randomUUID());
   const coordination = useMutation({
     retry: false,
-    mutationFn: () => api.post<{ result: string }>("/goals/coordinate", {
-      commandId: requestId, origin, generation: coordinator?.contextGeneration ?? 1,
+    mutationFn: (receiptOnly: boolean) => api.post<{ result: string }>("/goals/coordinate", {
+      commandId: requestId, receiptOnly, origin, generation: coordinator?.contextGeneration ?? 1,
       goalId: m.goalId, prompt: request.text,
       revisions: report!.rows.map(row => ({ workOrderId: row.id, revision: row.revision })),
     }),
@@ -125,8 +125,10 @@ export function GoalAction({ request, origin, orders, current, close, done }: {
       {intent.action === "chat" && coordinator && <section className="goal-summary">
         <strong>由总 Dot 协调这个目标</strong>
         <p>仅向「{coordinator.name}」的 API 模型发送上方输入、各项序号、版本、状态、依赖和验收数量。可能计费。只核对本目标或起草建议，不会改动任务。</p>
-        <Button disabled={!coordination.isIdle || orders.some(o => !!o.managed?.paused || !!o.managed?.blockedBy || !!o.managed?.changedHead)}
-          onClick={() => coordination.mutate()}>确认请求总 Dot 一次</Button>
+        <Button disabled={coordination.isPending || coordination.isSuccess ||
+          orders.some(o => !!o.managed?.paused || !!o.managed?.blockedBy || !!o.managed?.changedHead)}
+          onClick={() => coordination.mutate(coordination.isError)}>{coordination.isError ? "只核对原回执" : "确认请求总 Dot 一次"}</Button>
+        {coordination.isError && <p role="alert">送达或结果未确认。可在此核对三分钟内的回执。关闭后再次发起可能重复计费。</p>}
         <ErrorBox error={coordination.error} />
         {coordination.data && <p className="msg-text" role="status">{coordination.data.result}</p>}
       </section>}

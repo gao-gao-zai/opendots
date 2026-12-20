@@ -8,6 +8,13 @@ const order = workOrder({ id: "a", managed: { members: ["a"], goalId: "g", goalT
   criteria: [{ id: "c", title: "打包", source: "check", reviewedAt: "now", checkRunId: "check1", status: "passed" }],
 } });
 
+it("同一修订的验收进度会作废旧协调汇总，保留同一对象的暂停能力", () => {
+  const version = goalVersion([order]);
+  const next = { ...order, managed: { ...order.managed!, criteria: [{ id: "c", title: "打包", status: "pending" as const }] } };
+  expect(goalVersion([next])).not.toEqual(version);
+  expect(samePauseTarget(version, [next])).toBe(true);
+});
+
 it("T02 自由输入和指定任务均直接查现有记录，打包与发布分开，撤销的旧证据不采信", () => {
   for (const entry of ["new", "existing"] as const) {
     for (const text of ["刚才那个版本发了吗？", "进度怎么样了", "部署了没", "上线了吗？", "任务做到哪了"]) {
