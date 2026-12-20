@@ -53,12 +53,29 @@
 
 ## 维护入口
 
-- [契约](../../packages/contracts/src/goals.ts)和[核心处理](../../packages/core/src/handlers/goals.ts)定义多项依赖、任务版本、改派及验收。现有事件存储沿用任务单投影。迁移 [020](../../packages/server/src/db/migrations/020_managed_context.sql) 增加受管记忆、投递查询索引和命令指纹。升级旧库应保留升级前的完整备份。
+- [契约](../../packages/contracts/src/goals.ts)和[核心处理](../../packages/core/src/handlers/goals.ts)定义多项依赖、任务版本、改派及验收。现有事件存储沿用任务单投影。迁移 [020](../../packages/server/src/db/migrations/020_managed_context.sql) 增加受管记忆、投递查询索引和命令指纹。[021](../../packages/server/src/db/migrations/021_config_changes.sql) 记录配置提议与决定，并为配置版本核对增加索引。升级旧库应保留升级前的完整备份。
 - [提案调用](../../packages/server/src/http/goal-preview.ts)只返回结构化建议。模型拿不到执行工具。主控和私聊使用同一验证规则，私聊候选限制在已授权名单内。主控与各私聊的问答使用不同会话，机器人不读取本机记忆和原始 Agent 报告。
 - [受管对话](../../packages/server/src/managed-context/runtime.ts)、[私聊](../../packages/server/src/messaging/conversation.ts)和[私网控制台](../../packages/server/src/console/access.ts)分别复核可见性。撤销操作端后，尚未使用的派发许可不能用于新启动。已经执行的动作无法撤回，需要另行停止和核对。
 - [验收矩阵](04-acceptance.md)保留产品目标和正式发布条件。离线测试只覆盖实际执行的用例，不能替代真实平台与机器验收。
 
+## 本轮审查和回归依据
+
+独立审查在 `4b17f092` 上发现三项问题。修复见 `bd4983da` 和 `73b96f0c`。再次审查覆盖修改涉及的中断路径、计费和验收逻辑。下列测试可按文件复跑，编号对应[验收矩阵](04-acceptance.md)中的相关场景。
+
+| 场景 | 复核的行为 | 重点测试 |
+| --- | --- | --- |
+| T14 核账 | 人工核账和代理累计金额分开保存，迟到估算触发重新核对。服务重启和第二次核账后仍可追溯 | [计量与预算](../../packages/testkit/test/managed-spend.test.ts) |
+| T10、T22 证据 | 验收前观察到新提交时拒绝旧证据，验收后发现变化则暂停使用旧证据的下游任务。无关项仍可继续 | [任务版本](../../packages/core/test/goals.test.ts)、[主控提示](../../packages/web/src/pages/work-orders/goalDraft.test.ts) |
+| T08、T09、T32 中断 | 暂停、取消、单轮中断、重启或进程退出后，有相同基线且确认无改动时才解除对无关分支的阻塞。缺失回执、遗漏文件、残留进程和手动放弃均不算已清理 | [执行与合并](../../packages/core/test/managed-execution.test.ts)、[连接与放弃进程](../../packages/core/test/m7-k4-link.test.ts) |
+| T16–T18 隔离 | 同名项目之间不复用旧会话，撤权阻止在途回答回传，已知编号与管理令牌不能读取受管正文 | [会话与共享](../../packages/server/src/managed-context/runtime.test.ts) |
+| T29–T39、T43–T48 远程入口 | 私网配对、撤权和回环 HTTPS。模拟私聊身份、卡片、重复操作、流式结束和纯文本回退 | [浏览器](../../packages/server/src/console/gateway.test.ts)、[私聊服务](../../packages/server/src/messaging/service.test.ts)、[消息收发](../../packages/server/src/messaging/transport.test.ts) |
+| T50–T56 手册与配置 | 章节和契约漂移、指定字段授权、单独验证、拒绝过期提交、重启后按回执核对及重新批准恢复 | [手册](../../packages/server/src/agent-guide/guide.test.ts)、[配置服务](../../packages/server/src/config-changes/service.test.ts) |
+
+**仍需观察的边界**　旧记录缺少无改动证据时仍可能阻塞合并。SSH 在中断轮次收尾时断开，重连后也可能无法确认原检查点。此时保留保护，不能凭重连成功或手动放弃进程推断远端写入已经结束。该场景仍需单独演练。
+
 ## 离线检查记录
+
+### 上轮基线
 
 开发提交 `b2a7515d` 经隔离构建机验证。不同测试范围有重叠，计数不能相加。
 
