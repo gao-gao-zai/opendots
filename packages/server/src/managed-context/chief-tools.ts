@@ -1,0 +1,81 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+import { z } from "zod";
+import { goalReport, GoalControl, GoalConversation } from "@opendots/contracts";
+import { managedBinding } from "@opendots/core";
+import type { ReadStore } from "../types.ts";
+import { HttpError } from "../http/errors.ts";
+
+export const ChiefRequest = GoalControl.omit({ action: true }).extend({
+  origin: GoalConversation, generation: z.int().positive(), commandId: z.string().uuid(),
+  prompt: z.string().trim().min(1).max(6000),
+});
+
+function stale(): never {
+  throw new HttpError("conflict", "协调者、授权或任务状态已变化，请重新核对");
+}
+
+/** Owner-only, single-use toolset. No lookup by model-supplied IDs. No command sink. */
+export function chiefActions(store: ReadStore, req: z.infer<typeof ChiefRequest>) {
+  const snapshot = () => {
+    const chief = store.get("dots", req.origin.dotId);
+    if (!chief || chief.role !== "chief" || chief.archivedAt || chief.status !== "idle" ||
+        chief.rotating || chief.compacting || chief.brain.kind !== "api" || !chief.model ||
+        chief.currentSessionId !== req.origin.sessionId || (chief.contextGeneration ?? 1) !== req.generation) stale();
+    const orders = req.revisions.map(address => {
+      const order = store.get("workOrders", address.workOrderId);
+      const m = order?.managed;
+      const owner = order && store.get("dots", order.dotId);
+      if (!order || !owner || !m || m.goalId !== req.goalId || m.coordination?.coordinatorId !== chief.id ||
+          m.supersededBy || m.paused || m.blockedBy || m.changedHead || !managedBinding(store, owner, address)) stale();
+      return order;
+    });
+    const report = goalReport(orders);
+    if (!report || orders.some((o, i) => report.rows[i]?.id !== o.id)) stale();
+    const items = report.rows.map((row, i) => ({
+      number: i + 1, revision: row.revision, status: row.status, passed: row.passed, total: row.total,
+      dependencies: orders[i]!.managed!.dependsOn.map(id => orders.findIndex(o => o.id === id) + 1),
+    }));
+    const stamp = JSON.stringify([chief.model, orders.map(o => [o, store.get("dots", o.dotId)?.contextGeneration])]);
+    return { chief, items, report, stamp };
+  };
+  const initial = snapshot();
+  const check = () => { if (snapshot().stamp !== initial.stamp) stale(); };
+  const empty = z.strictObject({});
+  const note = z.string().trim().min(1).max(1000);
+  const change = z.strictObject({ item: z.int().min(1).max(initial.items.length), proposal: note, reason: note });
+  const draft = z.strictObject({ additions: z.array(z.strictObject({ title: note, criterion: note })).min(1).max(16) });
+  const tool = (name: string, description: string, schema: z.ZodType) => ({
+    name, description, parameters: z.toJSONSchema(schema, { target: "draft-7" }),
+  });
+  const tools = [
+    tool("goal_current", "查看当前目标的各单版本和状态", empty),
+    tool("goal_evidence", "核对当前各单的验收结果及来源统计", empty),
+    tool("goal_summary", "汇总全部交付项，包括未通过或待核实的结果", empty),
+    tool("goal_propose", "为指定序号的交付项草拟变更和原因", change),
+    tool("goal_draft", "按用户请求草拟跨职责追加项和验收要求，不执行", draft),
+  ];
+  return {
+    chief: initial.chief, items: initial.items, tools, check,
+    invoke(name: string, args: unknown) {
+      check();
+      const { rows, state } = initial.report;
+      if (name === "goal_current" && empty.safeParse(args).success)
+        return rows.map((r, i) => `${i + 1}. ${r.title} · 第 ${r.revision} 版 · ${r.status}`).join("\n");
+      if (name === "goal_evidence" && empty.safeParse(args).success)
+        return rows.map((r, i) => `${i + 1}. ${r.status} · 通过 ${r.passed}/${r.total} · 平台检查 ${r.checks} · 未通过 ${r.failed.length} · 待核对 ${r.unchecked.length}`).join("\n");
+      if (name === "goal_summary" && empty.safeParse(args).success)
+        return `共 ${state.total} 项，交付 ${state.completed}，失败 ${state.failed}，取消 ${state.canceled}，待核实 ${state.unconfirmed}。\n` +
+          rows.map((r, i) => `${i + 1}. ${r.status} · 通过 ${r.passed}/${r.total}`).join("\n");
+      if (name === "goal_propose") {
+        const p = change.parse(args);
+        return `第 ${p.item} 项变更草稿 · ${p.proposal}\n原因 · ${p.reason}\n未修改任务，请本人另行核对。`;
+      }
+      if (name === "goal_draft") {
+        const { additions } = draft.parse(args);
+        if (additions.length + rows.length > 16) throw new HttpError("invalid_state", "追加后将超过 16 项上限");
+        return "跨单草稿，未建单、未授权或派发。\n" + additions.map(x => x.title + " · 验收要求 " + x.criterion).join("\n");
+      }
+      throw new HttpError("invalid_state", "只允许核对本目标或起草变更");
+    },
+  };
+}

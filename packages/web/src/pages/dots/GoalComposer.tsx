@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { useEffect, useRef, useState } from "react";
+import { useMutation } from "@tanstack/react-query";
 import { goalReport, WORK_ORDER_TERMINAL, type Dot, type GoalOrigin, type WorkOrder } from "@opendots/contracts";
 import { useCommand, type CommandSpec } from "../../api/commands.ts";
 import { useWorkOrder, useWorkOrders } from "../../api/queries.ts";
@@ -33,13 +34,24 @@ export function GoalAction({ request, origin, orders, current, close, done }: {
   }, []);
   const d = useDirectory();
   const stale = useGoalDisconnected();
-  const { queryClient } = useServices();
+  const { queryClient, api } = useServices();
   const { intent } = request;
   const m = current.managed!;
   const edit = intent.action === "revise" || intent.action === "reassign";
   const detail = useWorkOrder(edit ? current.id : null);
   const owner = d.dots.find(dot => dot.id === current.dotId);
   const report = goalReport(orders);
+  const coordinator = d.dots.find(dot => dot.id === origin.dotId && dot.id === m.coordination?.coordinatorId &&
+    dot.role === "chief" && dot.brain.kind === "api" && dot.model);
+  const [requestId] = useState(() => crypto.randomUUID());
+  const coordination = useMutation({
+    retry: false,
+    mutationFn: () => api.post<{ result: string }>("/goals/coordinate", {
+      commandId: requestId, origin, generation: coordinator?.contextGeneration ?? 1,
+      goalId: m.goalId, prompt: request.text,
+      revisions: report!.rows.map(row => ({ workOrderId: row.id, revision: row.revision })),
+    }),
+  });
   const [frozenAt, setFrozenAt] = useState<number | null>(null);
   const versionChanged = frozenAt === null ? request.version !== goalVersion(orders) :
     !m.paused || m.revision !== frozenAt;
@@ -110,8 +122,16 @@ export function GoalAction({ request, origin, orders, current, close, done }: {
       {active && m.paused && intent.action === "reassign" &&
         <Reassign d={d} currentId={current.dotId} workOrderId={current.id} revision={m.revision} requested={intent.text}
           onSaved={request.complete} />}
+      {intent.action === "chat" && coordinator && <section className="goal-summary">
+        <strong>由总 Dot 协调这个目标</strong>
+        <p>仅向「{coordinator.name}」的 API 模型发送上方输入、各项序号、版本、状态、依赖和验收数量。可能计费。只核对本目标或起草建议，不会改动任务。</p>
+        <Button disabled={!coordination.isIdle || orders.some(o => !!o.managed?.paused || !!o.managed?.blockedBy || !!o.managed?.changedHead)}
+          onClick={() => coordination.mutate()}>确认请求总 Dot 一次</Button>
+        <ErrorBox error={coordination.error} />
+        {coordination.data && <p className="msg-text" role="status">{coordination.data.result}</p>}
+      </section>}
       {intent.action === "chat" && owner && <>
-        <p>尚未发送。将只发给「{owner.name}」的本版隔离会话，确认内容后在下方发送。</p>
+        <p>单独追问「{owner.name}」时，只会发送到该项的本版隔离会话。请在下方确认内容后发送。</p>
         <ManagedConversation dot={owner} workOrderId={current.id} m={m} initialText={request.text} onSent={request.complete}
           ready={active && !m.paused && !m.blockedBy} />
       </>}

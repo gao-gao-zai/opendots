@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { expect, test } from "vitest";
-import { Scenario, webClient, fauxAssistantMessage } from "../src/index.ts";
+import { Scenario, webClient, fauxAssistantMessage, fauxToolCall } from "../src/index.ts";
 
 test("owner goal controls survive restart and reject changed, partial and stale requests atomically", async () => {
   let sc = await Scenario.create({ http: true });
@@ -38,6 +38,44 @@ test("owner goal controls survive restart and reject changed, partial and stale 
   } finally {
     await sc.close();
   }
+});
+
+test("chief coordination binds the full current group, meters once and never grants approval or sends order content", async () => {
+  const sc = await Scenario.create({ http: true, dots: [{ name: "总管", role: "chief", charter: "统筹" },
+    { name: "核查", charter: "核对服务" }] });
+  try {
+    const client = await webClient(sc);
+    const chief = sc.get("dots", sc.chiefDotId!);
+    const origin = { dotId: chief.id, sessionId: chief.currentSessionId };
+    const item = { dotId: sc.dots["核查"], title: "内部标题", description: "内部材料", criteria: ["内部标准"], scope: { kind: "materials" } };
+    const r = await client.post("/goals", { title: "原始目标", origin, items: [item, { ...item, dependsOn: [0] }] });
+    expect(r.status, JSON.stringify(r.body)).toBe(200);
+    const { goalId, workOrderIds } = r.body.result as { goalId: string; workOrderIds: string[] };
+    const revisions = workOrderIds.map(workOrderId => ({ workOrderId, revision: 1 }));
+    const request = { origin, goalId, revisions, generation: chief.contextGeneration ?? 1,
+      commandId: crypto.randomUUID(), prompt: "概括各项交付" };
+    const path = "/goals/coordinate";
+    const call = (name: string, args: Parameters<typeof fauxToolCall>[1]) =>
+      fauxAssistantMessage([fauxToolCall(name, args)], { stopReason: "toolUse" });
+    sc.model.script(call("goal_summary", {}), call("goal_draft", { additions: [{ title: "文档", criterion: "有索引" }] }),
+      call("work_order.dispatch", {}));
+    expect((await client.post(path, { ...request, revisions: revisions.slice(1) })).status).toBe(409);
+    expect((await client.post(path, { ...request, generation: request.generation + 1 })).status).toBe(409);
+    const result = await client.post(path, request);
+    expect(result.status, JSON.stringify(result.body)).toBe(200);
+    expect(result.body.result).toContain("共 2 项，交付 0");
+    expect((await client.post(path, request)).status).toBe(409);
+    expect(sc.model.requests).toHaveLength(1);
+    const first = sc.model.requests[0]!;
+    expect(JSON.stringify(first.messages)).not.toMatch(/原始目标|内部|核查/);
+    expect(first.tools?.map(t => t.name)).toEqual(["goal_current", "goal_evidence", "goal_summary", "goal_propose", "goal_draft"]);
+    const draft = await client.post(path, { ...request, commandId: crypto.randomUUID() });
+    expect(draft.body.result).toContain("文档 · 验收要求 有索引");
+    expect((await client.post(path, { ...request, commandId: crypto.randomUUID() })).status).toBe(409);
+    expect(sc.app.store.find("workOrders", {})).toHaveLength(2);
+    expect(sc.app.store.find("agents", {})).toHaveLength(0);
+    expect(sc.app.store.find("dotTurns", { dotId: chief.id }).filter(t => t.purpose === "goal_preview" && t.endedAt)).toHaveLength(3);
+  } finally { await sc.close(); }
 });
 
 test("chief suggests only eligible specialists without tools, old messages or work order creation", async () => {

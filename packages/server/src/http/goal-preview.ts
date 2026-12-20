@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { createHash } from "node:crypto";
-import { normalizeContext, type Model } from "@earendil-works/pi-ai";
+import { normalizeContext, type AssistantMessage, type Model } from "@earendil-works/pi-ai";
 import type { StreamFn } from "@earendil-works/pi-agent-core";
 import { Command, goalCandidateProblem, GoalScope, type Dot, type ModelRef } from "@opendots/contracts";
 import type { Hono } from "hono";
@@ -10,6 +10,7 @@ import { clientOf, readSessionToken, verifyWebSession } from "./auth.ts";
 import { API_PREFIX, readJsonObject } from "./commands.ts";
 import type { HttpAppDeps } from "./deps.ts";
 import { badRequest, HttpError } from "./errors.ts";
+import { chiefActions, ChiefRequest } from "../managed-context/chief-tools.ts";
 
 export interface GoalPlanner {
   disableNewGoals?: boolean;
@@ -54,6 +55,37 @@ export function registerGoalPreview(app: Hono, deps: HttpAppDeps) {
       () => verifyWebSession(deps.sessions, deps.clock, token), () => true);
     return c.json(proposal);
   });
+  app.post(API_PREFIX + "/goals/coordinate", async c => {
+    if (clientOf(c)) throw new HttpError("web_only", "需要主控网页");
+    const parsed = ChiefRequest.safeParse(await readJsonObject(c));
+    if (!parsed.success) throw badRequest("请核对总 Dot 和当前目标");
+    const req = parsed.data;
+    const token = readSessionToken(c.req.header("cookie"));
+    const signal = AbortSignal.any([c.req.raw.signal, AbortSignal.timeout(60_000)]);
+    const planner = deps.goalPlanner;
+    if (!planner) throw new HttpError("invalid_state", "未配置规划模型");
+    const actions = chiefActions(deps.store, req);
+    const guard = () => {
+      if (signal.aborted || (deps.gate?.() ?? "open") !== "open" ||
+          !verifyWebSession(deps.sessions, deps.clock, token) || deps.store.platformState("paused"))
+        throw new HttpError("conflict", "请重新核对主控会话");
+      actions.check();
+    };
+    guard();
+    const context = normalizeContext({
+      systemPrompt: "协助本人协调这一个目标。只选择一个工具。交付项从 1 编号。仅可起草，不得声称执行、批准或验收。",
+      tools: actions.tools as unknown as Parameters<typeof normalizeContext>[0]["tools"],
+      messages: [{ role: "user", content: planner.redact(JSON.stringify({ input: req.prompt, items: actions.items })),
+        timestamp: deps.clock.nowMs() }],
+    });
+    const result = await chiefTurn(deps, planner, actions.chief, "coordinate:" + req.commandId, signal, context, guard, response => {
+      const calls = response.content.filter(x => x.type === "toolCall");
+      if (response.stopReason !== "toolUse" || calls.length !== 1) throw Error();
+      return planner.redact(actions.invoke(calls[0]!.name, calls[0]!.arguments));
+    });
+    guard();
+    return c.json({ result });
+  });
 }
 
 export type Proposal = Awaited<ReturnType<typeof planGoal>>;
@@ -88,6 +120,32 @@ export async function planGoal(
     const content = planner.redact(JSON.stringify({
       prompt, scope: scope?.kind ?? "未定", directory: directory.map(profile),
     }));
+    const context = normalizeContext({ systemPrompt, messages: [{ role: "user", content, timestamp: deps.clock.nowMs() }] });
+    return chiefTurn(deps, planner, chief, commandId, signal, context, guard, response => {
+      if (response.stopReason !== "stop" || response.content.some(x => x.type === "toolCall")) throw Error();
+      const text = response.content.filter(x => x.type === "text").map(x => x.text).join("");
+      const result = answer.parse(JSON.parse(planner.redact(text)));
+      const afterReply = deps.store.find("agentRuntimes", {});
+      const items = result.items.map(({ candidate, ...item }, i) => {
+        if (item.dependsOn.some(n => n >= i) || new Set(item.dependsOn).size !== item.dependsOn.length ||
+          new Set(item.criteria).size !== item.criteria.length) throw Error();
+        const target = candidate === null ? null : directory[candidate];
+        return { ...item, scope: scope ?? null, dotId: target && stillEligible(target, afterReply) ? target.id : null };
+      });
+      return { ...result, items };
+    }, () => {
+      const beforeSend = deps.store.find("agentRuntimes", {});
+      if (!directory.every(d => stillEligible(d, beforeSend))) throw new HttpError("conflict", "候选或权限已变化，请重新核对");
+    });
+}
+
+// Both chief surfaces are single-request, metered and never enter an ordinary Dot session.
+async function chiefTurn<T>(
+    deps: Pick<HttpAppDeps, "clock" | "ids" | "sink">, planner: GoalPlanner, chief: Dot, commandId: string | undefined,
+    signal: AbortSignal, context: ReturnType<typeof normalizeContext>, guard: () => void,
+    consume: (response: AssistantMessage) => T, beforeSend?: () => void,
+) {
+    if (!chief.model) throw new HttpError("invalid_state", "请先配置总 Dot 的模型");
     const dotTurnId = commandId ? "preview-" + createHash("sha256").update(commandId).digest("hex") : deps.ids.newId("dotTurn");
     const sessionId = "managed:preview:" + dotTurnId;
     const record = async (phase: "start" | "end", extra = {}) => {
@@ -105,28 +163,18 @@ export async function planGoal(
     try {
       const { model, apiKey } = await planner.resolveModel(chief.model);
       const stream = planner.streamSimple ?? (await import("@earendil-works/pi-ai/compat")).streamSimple;
-      const context = normalizeContext({ systemPrompt, messages: [{ role: "user", content, timestamp: deps.clock.nowMs() }] });
       guard();
-      const beforeSend = deps.store.find("agentRuntimes", {});
-      if (!directory.every(d => stillEligible(d, beforeSend))) throw new HttpError("conflict", "候选或权限已变化，请重新核对");
+      beforeSend?.();
       requests++;
       const response = await (await stream(model, context, { signal, cacheRetention: "none", maxTokens: 4096, sessionId, apiKey })).result();
       const u = response.usage;
       if (u) usage = { inputTokens: u.input, outputTokens: u.output, cacheReadTokens: u.cacheRead, cacheWriteTokens: u.cacheWrite,
+        toolCalls: response.content.filter(x => x.type === "toolCall").length,
         costUsd: u.cost?.total > 0 || Object.values(model.cost).some(n => typeof n === "number" && n > 0) ? costOf(model, u) : null };
       guard();
-      if (response.stopReason !== "stop" || response.content.some(x => x.type === "toolCall")) throw Error();
-      const text = response.content.filter(x => x.type === "text").map(x => x.text).join("");
-      const result = answer.parse(JSON.parse(planner.redact(text)));
-      const afterReply = deps.store.find("agentRuntimes", {});
-      const items = result.items.map(({ candidate, ...item }, i) => {
-        if (item.dependsOn.some(n => n >= i) || new Set(item.dependsOn).size !== item.dependsOn.length ||
-          new Set(item.criteria).size !== item.criteria.length) throw Error();
-        const target = candidate === null ? null : directory[candidate];
-        return { ...item, scope: scope ?? null, dotId: target && stillEligible(target, afterReply) ? target.id : null };
-      });
+      const result = consume(response);
       success = true;
-      return { ...result, items };
+      return result;
     } catch (e) {
       if (e instanceof HttpError) throw e;
       throw new HttpError("invalid_state", "没有得到有效提案，未创建任务，请手动规划或重新请求");
