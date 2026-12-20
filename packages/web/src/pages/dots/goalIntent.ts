@@ -15,12 +15,21 @@ export function goalIntent(raw: string, entry: "new" | "existing" = "existing"):
   if (append) return { action: text.startsWith("新建目标") ? "create" : "extend", text: append[1]!.trim() };
   if (/^(?:不要|别|不用|不再)发布了?[，,、\s]+只打包(?:就好|即可)?$/u.test(text)) return { action: "revise", text };
   const signal = /别继续|别做|别再继续|暂停|停下|停止|取消|恢复|继续执行|改为|改成|修改|修订|改派|换人|转交|追加|加一项|再加|顺便|新建目标|不(?:要|再)发布|别发布/u;
-  const question = /进度|进展|状态|到哪|怎么样了|如何了|做完没|完成了|是否已|有没有(?:发|上线|完成)|(?:发|发布|发版|上线|部署|打包|通过|合并|做好|做完|完成|修好|跑完)(?:了?吗|了?没|没有|了么)|^(?:查看|查询|看一下)?(?:当前|这个|本次)?计划[?？]?$/u;
-  if (question.test(text) && !signal.test(text)) return { action: "query" };
+  const question = /到哪|怎么样了|如何了|做完没|完成了|是否已|有没有(?:发|上线|完成)|(?:发|发布|发版|上线|部署|打包|通过|合并|做好|做完|完成|修好|跑完)(?:了?吗|了?没|没有|了么)/u;
+  const status = /进度(?!条)|进展|状态(?!栏|条|码|机|图标|按钮)|^(?:查看|查询|看一下)?(?:当前|这个|本次)?计划[?？]?$/u;
   // Only unselected, direct action requests seed a managed draft. Never infer a resource or permission.
   const task = /^(?:帮我|给我|替我|帮忙|先)?(?:把.{1,60}?(?:修好|整理|改成|修改|修复|做成)|修复|修一下|修改|实现|开发|重构|新增|添加|创建|编写|写一|整理|排查|调查|查明|检查|清理|删除|发布|部署|打包|合并|生成|准备|测试|复现|更新|升级|安装|做一|构建|运行|执行)/u;
-  if (entry === "new" && task.test(text) && !/^(?:修改|改成)(?:本单|这项任务|当前任务|要求|计划)/u.test(text)) {
-    if (/[？?「」“”]|例如|示例|引用|假设|如果|假如|能否|可否|是否|暂停|停止|取消|改派/u.test(text)) return { action: "clarify" };
+  const query = question.test(text) || status.test(text);
+  const uncertain = /[「」“”"'‘’\x60]|例如|示例|引用|假设|如果|假如|能否|可否/u;
+  if (uncertain.test(text) && (query || text.split(uncertain).some(part => task.test(part.trim())))) return { action: "clarify" };
+  const actionRequest = entry === "new" && task.test(text);
+  if (query && ((signal.test(text) && !actionRequest) ||
+      text.split(/[，,。？?；;\n]|然后|同时|以及/u).slice(1).some(part =>
+        task.test(part.trim()) || (actionRequest && question.test(part))))) return { action: "clarify" };
+  if (query && (!task.test(text) || /(?:吗|没|没有|么|如何|怎么样|到哪|完成了)[了呢]?[?？]?$/u.test(text) ||
+      /^(?:检查(?:一下)?|发布|打包|部署)(?:任务)?(?:进度|状态|进展)[?？]?$/u.test(text))) return { action: "query" };
+  if (actionRequest && !/^(?:修改|改成)(?:本单|这项任务|当前任务|要求|计划)/u.test(text)) {
+    if (uncertain.test(text) || /[？?]|是否|暂停|停止|取消|改派|然后|以及|同时/u.test(text)) return { action: "clarify" };
     return { action: "create", text: raw.trim() };
   }
   if (!signal.test(text)) return { action: "chat" };

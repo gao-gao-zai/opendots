@@ -47,10 +47,19 @@ export function useDirectory() {
 }
 
 export function switchDraft(drafts: Map<string, ItemDraft>, item: ItemDraft, owner: string, scope: GoalScope | null) {
-  if (item.scope) drafts.set(JSON.stringify(item.scope), item);
-  // An unscoped proposal may be assigned once. Clearing a selection never carries text to a different resource.
+  const from = item.scope;
+  if (from) drafts.set(JSON.stringify(from), item);
   const saved = scope && drafts.get(JSON.stringify(scope));
-  return saved ?? (item.scope ? blankItem(owner, scope) : { ...item, scope });
+  if (saved) return saved;
+  // Consume the unpinned project draft on first binding. Undoing the selection
+  // must not expose it to a second workspace through the project-level option.
+  const firstPin = scope?.kind === "project" && !!scope.workspaceId &&
+    from?.kind === "project" && from.projectId === scope.projectId && !from.workspaceId &&
+    ![...drafts.values()].some(x => x.scope?.kind === "project" && x.scope.projectId === scope.projectId && x.scope.workspaceId);
+  if (from && !firstPin) return blankItem(owner, scope);
+  if (firstPin) drafts.delete(JSON.stringify(from));
+  const { allowMerge: _permission, ...draft } = item;
+  return { ...draft, scope };
 }
 
 export function ItemFields({ item, earlier, d, change, owner, reassign = false }: {
@@ -96,7 +105,8 @@ export function ItemFields({ item, earlier, d, change, owner, reassign = false }
           options={[{ value: "", label: "不指定" }, ...duties.map((v) => ({ value: v, label: v }))]} />}
         <SelectRow label="调整负责人" ariaLabel="调整负责人" value={item.dotId} onChange={(dotId) => set({ dotId })}
           options={[{ value: "", label: reassign ? "明确选择新负责人" : "按范围和职责推荐" }, ...d.dots.filter((x) => x.role === "specialist" && !x.archivedAt).map((x) => ({
-            value: x.id, label: [x.name, x.charter.split("\n")[0], x.id, candidateProblem(x, s, d)].filter(Boolean).join(" · "),
+            value: x.id, label: [x.name, x.charter.trim().split("\n")[0] || "未填职责，仅可手选", x.id,
+              candidateProblem(x, s, d, "manual")].filter(Boolean).join(" · "),
           }))]} />
         <div className="notice info goal-summary" aria-live="polite">
           <strong>{dot?.name ?? "待选择"} · {choice?.reason}</strong>
@@ -165,7 +175,7 @@ export function GoalEditor({ owner, scope, close, origin, request = "", onSaved 
   const transfer = !!origin && !!owner && resolved?.items.some(item => item.dotId !== owner);
   const chief = d.dots.find(x => x.role === "chief" && !x.archivedAt && !x.rotating && ["idle", "running"].includes(x.status));
   const resourceEntry = !origin && !!scope;
-  const coordinator = resourceEntry && resolved ? resourceOrigin(d, resolved.items) : undefined;
+  const coordinator = resourceEntry && resolved ? resourceOrigin(d, resolved.items, items) : undefined;
   const source = origin && transfer && chief ? { ...origin, transfer: {
     chiefId: chief.id, generation: chief.contextGeneration ?? 1, confirmed: true as const,
   } } : origin ?? coordinator;

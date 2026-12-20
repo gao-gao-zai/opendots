@@ -32,10 +32,11 @@ function chiefFor(d: Draft, consent: GoalExtend["consent"]) {
 }
 
 // Session and resource previews are untrusted by the time they reach the command queue.
-function checkRecipients(d: Draft, items: CommandOf<"goal.create">["payload"]["items"], mode: "recommend" | "manual") {
+function checkRecipients(d: Draft, items: CommandOf<"goal.create">["payload"]["items"], manualItems?: readonly number[]) {
   const runtimes = d.find("agentRuntimes", {});
-  for (const item of items) {
+  for (const [i, item] of items.entries()) {
     const dot = must(d, "dots", item.dotId, "负责人");
+    const mode = !manualItems || manualItems.includes(i) ? "manual" : "recommend";
     const problem = goalCandidateProblem(dot, item.scope, runtimes, mode);
     if (problem) reject("conflict", "负责人资格已变化，请重新核对 · " + problem);
   }
@@ -43,16 +44,18 @@ function checkRecipients(d: Draft, items: CommandOf<"goal.create">["payload"]["i
 
 export function creationCoordination(d: Draft, p: CommandOf<"goal.create">["payload"], cmd: Command): GoalCoordination | undefined {
   if (!p.origin) return;
-  const { transfer, resourceGeneration, ...origin } = p.origin;
+  const { transfer, resourceGeneration, manualItems, ...origin } = p.origin;
   const source = conversation(d, origin);
-  // Older, explicitly addressed orders can still be registered without a charter.
-  checkRecipients(d, p.items, resourceGeneration === undefined ? "manual" : "recommend");
+  if (manualItems && (resourceGeneration === undefined || new Set(manualItems).size !== manualItems.length ||
+      manualItems.some(i => i >= p.items.length))) reject("bad_request", "请核对资源入口手选的交付项");
   const crossRole = source.role === "specialist" && p.items.some(item => item.dotId !== source.id);
   if (resourceGeneration !== undefined) {
     requireLocal(d, cmd);
     available(d, source.id, resourceGeneration);
     if (transfer || crossRole) reject("forbidden", "请重新核对资源入口的协调者");
   }
+  // Older, explicitly addressed orders can still be registered without a charter.
+  checkRecipients(d, p.items, resourceGeneration === undefined ? undefined : manualItems ?? []);
   if (!crossRole) {
     if (transfer) reject("bad_request", "当前计划无需转交，请重新核对");
     return { origin, coordinatorId: source.id, consents: [] };
@@ -124,7 +127,7 @@ export const coordinationHandlers: Pick<HandlerMap, "goal.extend"> = {
         p.dependsOn.some(key => !group.some(o => o.id === key && !["failed", "rejected", "canceled"].includes(o.status))))
       reject("bad_request", "前置项无效或重复");
     available(d, p.item.dotId, p.ownerGeneration);
-    checkRecipients(d, [p.item], "manual");
+    checkRecipients(d, [p.item]);
     const id = d.newId("workOrder");
     const coordination: GoalCoordination = { ...prior, coordinatorId: chief.id,
       consents: [...prior.consents, { at: d.now, chiefId: chief.id, fromDotId: source.id, addedOrderId: id }] };

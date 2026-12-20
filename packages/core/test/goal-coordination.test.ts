@@ -51,6 +51,27 @@ it("核对期间职责或模型失效，转交与当前会话建单都重新检�
   expect(s.state.find("workOrders", {})).toHaveLength(1);
 });
 
+it("只将本人明确手选的资源项按人工资格核对，标记不进入协调身份，模型与授权仍须有效", () => {
+  const { s, spec, chief, dev, item } = fixture();
+  const old = { ...s.get("dots", spec), charter: "" };
+  s.state.applyEvent({ type: "dot.updated", payload: old });
+  const origin = { dotId: chief, sessionId: s.get("dots", chief).currentSessionId };
+  const create = (manualItems: number[], resource = true) => ({
+    type: "goal.create" as const, payload: { title: "混合派单", items: [item, dev], origin: {
+      ...origin, manualItems, ...(resource && { resourceGeneration: 1 }),
+    } },
+  });
+  for (const invalid of [[0], [1, 1], [1, 2]]) expect(s.try("user", create(invalid)).ok).toBe(false);
+  expect(s.try("user", create([1], false)).ok).toBe(false);
+  expect(s.try("user", create([1]), "cmd:console:manual").ok).toBe(false);
+  const { workOrderIds } = s.run("user", create([1])).result as { workOrderIds: string[] };
+  expect(s.get("workOrders", workOrderIds[0]!).managed?.coordination?.origin).toEqual(origin);
+  for (const invalid of [{ ...old, model: null }, { ...old, projectIds: [] }]) {
+    s.state.applyEvent({ type: "dot.updated", payload: invalid });
+    expect(s.try("user", create([1])).ok).toBe(false);
+  }
+});
+
 it("T26 同意后保留开发单、原修订和预算，只追加一项，不转交私有内容或自动运行", () => {
   const { s, extend, spec, pc, id, chief, goalId, roster } = fixture();
   const { workOrderId } = s.run("user", extend({ dependsOn: [id] })).result as { workOrderId: string };

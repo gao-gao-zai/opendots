@@ -42,15 +42,17 @@ export function availableWorkspaces(d: Directory, projectId: string) {
     w.status === "ready" && w.kind !== "merge_temp" && !w.workOrderId);
 }
 
-export function candidateProblem(dot: Dot, scope: GoalScope, d: Directory) {
-  return goalCandidateProblem(dot, scope, d.runtimes);
+export function candidateProblem(dot: Dot, scope: GoalScope, d: Directory, mode: "recommend" | "manual" = "recommend") {
+  return goalCandidateProblem(dot, scope, d.runtimes, mode);
 }
 
-export function resourceOrigin(d: Directory, items: readonly { dotId: string }[]): GoalOrigin | undefined {
+export function resourceOrigin(d: Directory, items: readonly { dotId: string }[], drafts: readonly ItemDraft[] = []): GoalOrigin | undefined {
   const ids = new Set(items.map(item => item.dotId));
   const source = d.dots.find(x => (ids.size === 1 ? ids.has(x.id) : x.role === "chief") &&
     !x.archivedAt && !x.rotating && !x.compacting && ["idle", "running"].includes(x.status));
-  if (source) return { dotId: source.id, sessionId: source.currentSessionId, resourceGeneration: source.contextGeneration ?? 1 };
+  const manualItems = items.flatMap((item, i) => drafts[i]?.dotId === item.dotId ? [i] : []);
+  if (source) return { dotId: source.id, sessionId: source.currentSessionId, resourceGeneration: source.contextGeneration ?? 1,
+    ...(manualItems.length && { manualItems }) };
 }
 
 export function executionTarget(d: Directory, scope: GoalScope) {
@@ -86,7 +88,7 @@ export function recommend(d: Directory, scope: GoalScope, choice: {
   const requested = choice.explicit || choice.previous;
   if (requested) {
     const dot = d.dots.find((x) => x.id === requested);
-    const reason = dot ? candidateProblem(dot, scope, d) : "指定负责人不存在或已归档";
+    const reason = dot ? candidateProblem(dot, scope, d, "manual") : "指定负责人不存在或已归档";
     return { dot: reason ? undefined : dot, reason: reason ?? (choice.explicit ? "已明确指定" : "沿用原负责人") };
   }
   const byResource = eligible.filter(dot => resourceDefault(dot, scope));
@@ -105,6 +107,8 @@ export function recommend(d: Directory, scope: GoalScope, choice: {
 }
 
 export interface ItemDraft extends PlanDraft {
+  // Dependencies on existing orders are held with the rest of an extension draft.
+  waitFor?: string[];
   scope: GoalScope | null;
   dotId: string;
   title: string;

@@ -28,6 +28,19 @@ it("T03 明确的执行请求进入受管预览，保留原始禁止事项，不
   expect(goalIntent("你好", "new").action).toBe("chat");
 });
 
+it("交付物里的状态、进度与真实进度查询分开，疑问、引文、混合指令不创建任务", () => {
+  for (const text of ["修复状态栏闪烁", "添加进度条", "更新进度显示", "请帮我修复订单状态错误"]) {
+    expect(goalIntent(text, "new")).toEqual({ action: "create", text });
+  }
+  for (const text of ["发布进度", "查看任务状态", "发布了吗？", "发布了没有", "打包了没", "进展怎么样了？", "发布状态如何？"]) {
+    expect(goalIntent(text, "new").action).toBe("query");
+  }
+  for (const text of ["修复状态栏闪烁？", "添加“进度条”", "引用“添加进度条”", "进度怎么样，然后部署",
+    "查看状态，同时取消", "修复状态栏然后发布", "修复进度条，发布了吗？"]) {
+    expect(goalIntent(text, "new").action).toBe("clarify");
+  }
+});
+
 it("T20 旧暂停预览只允许同一目标的现有成员，改派和追加均使确认失效", () => {
   const before = goalVersion([order]);
   const next = { ...order, managed: { ...order.managed!, revision: 2 } };

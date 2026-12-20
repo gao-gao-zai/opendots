@@ -16,7 +16,7 @@ export function GoalTransfer({ d, orders, origin, request, done }: {
 }) {
   const { queryClient } = useServices();
   const [item, setItem] = useState({ ...blankItem(), description: request });
-  const [dependsOn, setDependsOn] = useState<string[]>([]);
+  const dependsOn = item.waitFor ?? [];
   const [confirm, setConfirm] = useState("");
   const chief = d.dots.find(x => x.role === "chief" && !x.archivedAt && !x.rotating && ["idle", "running"].includes(x.status));
   const root = orders[0]!.managed!;
@@ -47,13 +47,10 @@ export function GoalTransfer({ d, orders, origin, request, done }: {
   if (orders.length >= 16) return <p>已达同一目标 16 项上限，原任务保持不变。</p>;
   return <>
     <p>新事项由总 Dot「{chief.name}」协调，原有 {orders.length} 单保留。请只填写允许交给新负责人的内容，不会附带原会话、报告或记忆。</p>
-    <ItemFields item={item} earlier={[]} d={d} owner="" reassign change={next => {
-      if (next.scope !== item.scope) setDependsOn([]);
-      setItem(next);
-    }} />
+    <ItemFields item={item} earlier={[]} d={d} owner="" reassign change={setItem} />
     <FormRows>{orders.filter(o => !["failed", "rejected", "canceled"].includes(o.status)).map(o =>
       <PickRow key={o.id} label={"等待验收 · " + o.title + " · " + o.id} checked={dependsOn.includes(o.id)}
-        onChange={checked => setDependsOn(checked ? [...dependsOn, o.id] : dependsOn.filter(id => id !== o.id))} />)}</FormRows>
+        onChange={checked => setItem({ ...item, waitFor: checked ? [...dependsOn, o.id] : dependsOn.filter(id => id !== o.id) })} />)}</FormRows>
     <Button disabled={!payload || !owner} onClick={() => { submit.reset(); setConfirm(fingerprint); }}>核对转交内容</Button>
     <ConfirmDialog open={!!confirm} title="同意在原目标追加一项？" pending={submit.isPending}
       confirmLabel="同意转交并追加" cancelLabel="返回修改" confirmVariant="primary"

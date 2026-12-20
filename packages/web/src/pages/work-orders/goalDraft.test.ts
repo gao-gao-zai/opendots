@@ -12,7 +12,7 @@ import { handoverWorkOrders } from "../agents/handover.ts";
 import { filterWorkOrders, matchesWorkOrderSearch } from "./workOrders.ts";
 import { ManagedPanel } from "./ManagedPanel.tsx";
 import { ManagedSettlement } from "./ManagedSettlement.tsx";
-import { availableWorkspaces, scopeLabel, mergePreview, blankItem, executionTarget, executors, goalPreview, proposalItems, recommend, replacementPreview, type Directory } from "./goalDraft.ts";
+import { availableWorkspaces, scopeLabel, mergePreview, blankItem, executionTarget, executors, goalPreview, proposalItems, recommend, replacementPreview, resourceOrigin, type Directory } from "./goalDraft.ts";
 
 const first = dot({ responsibility: { ...blankProfile, defaultDuty: "开发" } });
 const second = dot({ id: "dot_2", responsibility: { ...blankProfile, defaultProjects: ["prj_1"] } });
@@ -92,10 +92,28 @@ describe("职责建档与范围推荐", () => {
     expect(recommend(d, materials, { duty: "开发", proposed: [second.id] }).dot).toBe(first);
     expect(recommend(d, materials, { proposed: [second.id] }).dot).toBe(second);
     expect(recommend(d, materials, {}).dot).toBeUndefined();
-    for (const invalid of [dot({ charter: "" }), dot({ archivedAt: "yesterday" }), dot({ status: "paused" }), dot({ role: "chief" })]) {
+    for (const invalid of [dot({ archivedAt: "yesterday" }), dot({ status: "paused" }), dot({ role: "chief" })]) {
       expect(recommend({ ...d, dots: [invalid, second] }, project, { explicit: invalid.id }).dot).toBeUndefined();
     }
     expect(recommend(d, { kind: "host", machineId: null }, { explicit: first.id }).dot).toBeUndefined();
+  });
+
+  it("旧助手可手选或续办，自动推荐和提案不能代选，资源入口只标记明确指定的项", () => {
+    const old = dot({ charter: "" });
+    const only = { ...d, dots: [old] };
+    expect(recommend(only, project, { explicit: old.id }).dot).toBe(old);
+    expect(recommend(only, project, { previous: old.id }).dot).toBe(old);
+    expect(recommend(only, project, { proposed: [old.id] }).dot).toBeUndefined();
+    expect(recommend(only, project, {}).dot).toBeUndefined();
+    for (const bad of [{ ...old, model: null }, { ...old, projectIds: [] }, { ...old, status: "paused" as const }]) {
+      expect(recommend({ ...only, dots: [bad] }, project, { explicit: old.id }).dot).toBeUndefined();
+      expect(recommend({ ...only, dots: [bad] }, project, { previous: old.id }).dot).toBeUndefined();
+    }
+    const mixed = { ...d, dots: [old, second, dot({ id: "chief", role: "chief" })] };
+    const drafts = ["", old.id].map(id => ({ ...blankItem(id, project), description: "保留原要求", criteria: "有回归" }));
+    const resolved = goalPreview(mixed, "交付", drafts)!;
+    expect(resolved.items.map(item => item.dotId)).toEqual([second.id, old.id]);
+    expect(resourceOrigin(mixed, resolved.items, drafts)).toMatchObject({ dotId: "chief", manualItems: [1] });
   });
 
   it("模型提案不能暗选资源或替代用户指定，明确后仍可调整", () => {

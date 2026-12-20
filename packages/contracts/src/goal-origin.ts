@@ -10,6 +10,8 @@ export const GoalOrigin = GoalConversation.extend({
   transfer: ChiefConsent.optional(),
   // 本人从资源页明确核对的协调者。仅用于绑定当前代次，不代替授权。
   resourceGeneration: z.int().positive().optional(),
+  // 仅供资源入口本次核对，按交付项索引区分本人手选和自动推荐。
+  manualItems: z.array(z.int().min(0).max(15)).min(1).max(16).optional(),
 });
 export type GoalOrigin = z.infer<typeof GoalOrigin>;
 

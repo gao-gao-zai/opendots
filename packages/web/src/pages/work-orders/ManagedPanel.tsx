@@ -108,7 +108,7 @@ function Dispatch({ wo, m, d, step }: Props & { d: Directory; step?: WorkOrderDe
   if (s.kind === "project" && !s.workspaceId) return <p>本单未固定工作区。需要执行时请新建目标并指定工作区。</p>;
   if (s.kind === "project" && !d.workspaces.some((w) => w.id === s.workspaceId && w.projectId === s.projectId && w.status === "ready"))
     return <p>指定的工作区暂不可用。</p>;
-  const issue = owner ? candidateProblem(owner, s, d) : "找不到负责人";
+  const issue = owner ? candidateProblem(owner, s, d, "manual") : "找不到负责人";
   if (!owner || issue) return <p>{issue}</p>;
   const canWrite = s.kind === "project" && owner.permissionCeiling !== "read_only" && step?.managed?.kind !== "review" &&
     !wo.plan.some(s => s.managed?.kind === "review" && s.status === "done");
