@@ -7,6 +7,7 @@ import type { HandlerMap } from "../decide.ts";
 import type { Draft } from "../draft.ts";
 import { escapeEnvelope } from "../envelope.ts";
 import { workspaceOrderProblem } from "../managed-context.ts";
+import { workspacePathKey } from "../workspace-path.ts";
 import { staleSpawnReason, userActedOnAgent } from "./agent.ts";
 import { newRequest, accountLimited, callerDot, clip, deliver, deliverToAgentDot, must, oneLine, reject, requireOwnedBy, requireRole, setAgent, writeLockFree } from "./helpers.ts";
 import { respondInfoApproval } from "./info.ts";
@@ -170,10 +171,25 @@ function respondPlatform(d: Draft, r: Request, optionId: string | null, text: st
         // 这个目录已经是一个在用的工作区（比如项目目录本身）：直接告诉 Dot 用它。
         // 里程碑 7（m7-spec 12.5）：按机器找，别的机器上的同一个路径不是同一个目录。项目或它的机器不在了就拒绝，不回落本机。
         const machineId = projectMachineId(d, projectId);
-        const same = d.find("workspaces", { path: String(data.path), machineId }).find((w) => w.status !== "removed" && w.status !== "removing");
+        const path = String(data.path);
+        const resolve = machineId === null ? d.ctx.localDirectory : undefined;
+        const key = workspacePathKey(path, machineId);
+        const actual = resolve ? resolve(path) : path;
+        if (!key || !actual || workspacePathKey(actual, machineId) !== key)
+          reject("forbidden", "请核对实际目录并用它的绝对路径重新申请");
+        // Check every matching record. Old instances can already have registered
+        // aliases; taking the first match could return the wrong approval or lock.
+        const matches = d.find("workspaces", { machineId }).filter(w => {
+          if (w.status === "removed") return false;
+          if (workspacePathKey(w.path, machineId) === key) return true;
+          const previous = resolve?.(w.path);
+          return previous && workspacePathKey(previous, machineId) === key;
+        });
+        const same = matches[0];
+        if (matches.length > 1 || (same && (same.status === "removing" || same.kind === "merge_temp" ||
+            same.projectId !== projectId || workspaceOrderProblem(d, same.id, workOrderId, dot.id))))
+          reject("forbidden", "目录与申请的项目或任务单不匹配");
         if (same) {
-          if (same.projectId !== projectId || workspaceOrderProblem(d, same.id, workOrderId, dot.id))
-            reject("forbidden", "目录与申请的项目或任务单不匹配");
           d.put("requests", { ...d.get("requests", r.id)!, data: { ...data, workspaceId: same.id } });
           replyToDot(d, r, `你批准了使用目录 ${String(data.path)}。它已经是工作区 ${same.id}，直接用它。${text ? `\n说明：${text}` : ""}`);
           return;
@@ -182,7 +198,7 @@ function respondPlatform(d: Draft, r: Request, optionId: string | null, text: st
         d.put("workspaces", {
           id: wsId,
           projectId,
-          path: String(data.path),
+          path: actual,
           kind: "existing_dir",
           status: "ready",
           branch: null,

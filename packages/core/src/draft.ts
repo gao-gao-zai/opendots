@@ -32,6 +32,9 @@ import {
 } from "./state.ts";
 
 export interface DecideContext {
+  /** Resolve local identity only when the owner approves an existing directory.
+   * Pure command fixtures supply canonical paths directly. */
+  localDirectory?(path: string): string | null;
   /** 这条命令的处理时间（ISO 8601）。 */
   now: string;
   /** 分配新编号（server 用 UUIDv7，测试里用计数器）。 */

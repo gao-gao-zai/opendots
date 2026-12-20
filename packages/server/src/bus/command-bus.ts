@@ -3,6 +3,8 @@
 // 每条命令：查回执去重 → BEGIN IMMEDIATE → decide → 同一个事务里追加事件、更新投影、写动作、取消动作、写回执 → COMMIT
 // → 提交后按序号同步发布事件给订阅者 → 通知 onCommitted（动作执行器）。
 import { createHash } from "node:crypto";
+import { realpathSync, statSync } from "node:fs";
+import { isAbsolute } from "node:path";
 import {
   Command,
   CommandRejected,
@@ -259,6 +261,15 @@ export class CommandBus implements CommandSink, EventFeed {
 
     const now = clock.now();
     const ctx: DecideContext = { now, newId: (kind) => ids.newId(kind) };
+    if (request?.kind === "workspace_request") {
+      ctx.localDirectory = path => {
+        if (!isAbsolute(path) || (process.platform === "win32" && !/^[a-z]:[\\/]/i.test(path))) return null;
+        try {
+          const canonical = realpathSync.native(path);
+          return statSync(canonical).isDirectory() ? canonical : null;
+        } catch { return null; }
+      };
+    }
     let out: DecideOutput;
     try {
       out = this.deps.decide(store, cmd, ctx);

@@ -61,13 +61,18 @@ it.each(["rejected", "canceled"] as const)("T23 %s 只撤回本单目录申请�
   expect(s.state.find("workspaces", { path: "/private/old" })).toEqual([]);
 });
 
-it("T05 目录等待批准期间已登记给另一单，不能复用或回传其工作区编号", () => {
+it.each([
+  ["/private/b", "/private/b"],
+  ["/private/b", "/private/./b/"],
+  ["C:\\Repo\\B", "c:/repo/b/"],
+  ["C:\\Repo\\B", "C:\\Repo\\B\\"],
+])("T05 目录 %s 已登记给另一单，%s 不能复用或回传其工作区编号", (original, alias) => {
   const { s, spec: dotId, projectId } = setupA();
-  const ask = (workOrderId: string) => (s.run("dot", { type: "workspace.request", payload: {
-    dotId, projectId, kind: "existing_dir", path: "/private/b", workOrderId,
+  const ask = (workOrderId: string, path: string) => (s.run("dot", { type: "workspace.request", payload: {
+    dotId, projectId, kind: "existing_dir", path, workOrderId,
   } }).result as { requestId: string }).requestId;
-  const a = ask(openOrder(s, dotId));
-  const b = ask(openOrder(s, dotId));
+  const a = ask(openOrder(s, dotId), alias);
+  const b = ask(openOrder(s, dotId), original);
   s.run("user", { type: "request.respond", payload: { requestId: b, optionId: "approve", by: "user" } });
   const before = s.state.log.length;
   expect(s.try("user", { type: "request.respond", payload: { requestId: a, optionId: "approve", by: "user" } }))

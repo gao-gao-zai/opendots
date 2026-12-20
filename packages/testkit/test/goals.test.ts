@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { expect, test } from "vitest";
+import { mkdirSync, realpathSync, symlinkSync } from "node:fs";
+import { join } from "node:path";
 import { Scenario, webClient, fauxAssistantMessage, fauxToolCall } from "../src/index.ts";
 
 test("T01 a new owner can configure a computer specialist without a project or implicit host access", async () => {
@@ -21,6 +23,25 @@ test("T01 a new owner can configure a computer specialist without a project or i
     expect(sc.app.store.find("workOrders", {})).toEqual([]);
     expect(sc.app.store.find("agents", {})).toEqual([]);
     expect(sc.model.requests).toHaveLength(0);
+  } finally { await sc.close(); }
+});
+
+test("T05 an approved directory cannot be registered twice via a local alias", async () => {
+  const sc = await Scenario.create();
+  try {
+    const dir = join(realpathSync(sc.root), "owned");
+    const alias = join(realpathSync(sc.root), "alias");
+    mkdirSync(dir);
+    symlinkSync(dir, alias, process.platform === "win32" ? "junction" : "dir");
+    const ask = async (path: string) => {
+      const { requestId } = await sc.run("dot", { type: "workspace.request", payload: {
+        dotId: sc.dotId, projectId: sc.projectId, kind: "existing_dir", path,
+      } }) as { requestId: string };
+      return sc.try("user", { type: "request.respond", payload: { requestId, by: "user", optionId: "approve" } });
+    };
+    expect(await ask(dir)).toMatchObject({ status: "accepted" });
+    expect(await ask(alias)).toMatchObject({ status: "rejected", code: "forbidden" });
+    expect(sc.app.store.find("workspaces", { kind: "existing_dir" })).toMatchObject([{ path: dir }]);
   } finally { await sc.close(); }
 });
 
