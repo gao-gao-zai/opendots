@@ -2,7 +2,7 @@
 import { createHash } from "node:crypto";
 import { normalizeContext, type Model } from "@earendil-works/pi-ai";
 import type { StreamFn } from "@earendil-works/pi-agent-core";
-import { Command, GoalScope, type Dot, type ModelRef } from "@opendots/contracts";
+import { Command, goalCandidateProblem, GoalScope, type Dot, type ModelRef } from "@opendots/contracts";
 import type { Hono } from "hono";
 import { z } from "zod";
 import { costOf } from "../dot/stream.ts";
@@ -35,11 +35,11 @@ const systemPrompt = [
   '{"title":"目标","questions":[],"items":[{"title":"交付","description":"说明","criteria":["验收条件"],"candidate":null,"dependsOn":[]}]}',
 ].join("\n");
 
-function eligible(dot: Dot, scope?: GoalScope) {
-  if (dot.archivedAt || dot.role !== "specialist" || dot.status === "paused" || dot.status === "error") return false;
-  if (scope?.kind === "project") return dot.projectIds.includes(scope.projectId);
-  if (scope?.kind === "host") return dot.allowHostAgents && (scope.machineId === null || dot.hostMachineIds.includes(scope.machineId));
-  return true;
+function profile(dot: Dot, index: number) {
+  return {
+    index, name: dot.name, charter: dot.charter.slice(0, 360), examples: dot.responsibility?.examples.slice(0, 240),
+    exclusions: dot.responsibility?.exclusions.slice(0, 240),
+  };
 }
 
 export function registerGoalPreview(app: Hono, deps: HttpAppDeps) {
@@ -69,16 +69,22 @@ export async function planGoal(
     const guard = () => {
       const current = deps.store.get("dots", chief.id);
       if (signal.aborted || (deps.gate?.() ?? "open") !== "open" || !authorized() || !allowed(chief.id) ||
-          deps.store.platformState("paused") || current?.status !== "idle" || current.archivedAt || current.brain.kind !== "api" ||
+          deps.store.platformState("paused") || current?.status !== "idle" || current.archivedAt || current.rotating ||
+          current.compacting || current.brain.kind !== "api" || current.contextGeneration !== chief.contextGeneration ||
           JSON.stringify(current.model) !== JSON.stringify(chief.model)) throw new HttpError("conflict", "总 Dot 或会话已变化，请核对后重试");
     };
     guard();
-    const directory = deps.store.find("dots", {}).filter(d => allowed(d.id) && eligible(d, scope)).slice(0, 50);
+    const runtimes = deps.store.find("agentRuntimes", {});
+    const directory = deps.store.find("dots", {}).filter(d =>
+      allowed(d.id) && !goalCandidateProblem(d, scope, runtimes)).slice(0, 50);
+    const stillEligible = (target: Dot, currentRuntimes: typeof runtimes) => {
+      const dot = deps.store.get("dots", target.id);
+      return dot && allowed(dot.id) && !goalCandidateProblem(dot, scope, currentRuntimes) &&
+        dot.contextGeneration === target.contextGeneration &&
+        JSON.stringify(profile(dot, 0)) === JSON.stringify(profile(target, 0));
+    };
     const content = planner.redact(JSON.stringify({
-      prompt, scope: scope?.kind ?? "未定", directory: directory.map((d, index) => ({
-        index, name: d.name, charter: d.charter?.slice(0, 360), examples: d.responsibility?.examples.slice(0, 240),
-        exclusions: d.responsibility?.exclusions.slice(0, 240),
-      })),
+      prompt, scope: scope?.kind ?? "未定", directory: directory.map(profile),
     }));
     const dotTurnId = commandId ? "preview-" + createHash("sha256").update(commandId).digest("hex") : deps.ids.newId("dotTurn");
     const sessionId = "managed:preview:" + dotTurnId;
@@ -99,6 +105,8 @@ export async function planGoal(
       const stream = planner.streamSimple ?? (await import("@earendil-works/pi-ai/compat")).streamSimple;
       const context = normalizeContext({ systemPrompt, messages: [{ role: "user", content, timestamp: deps.clock.nowMs() }] });
       guard();
+      const beforeSend = deps.store.find("agentRuntimes", {});
+      if (!directory.every(d => stillEligible(d, beforeSend))) throw new HttpError("conflict", "候选或权限已变化，请重新核对");
       requests++;
       const response = await (await stream(model, context, { signal, cacheRetention: "none", maxTokens: 4096, sessionId, apiKey })).result();
       const u = response.usage;
@@ -108,11 +116,12 @@ export async function planGoal(
       if (response.stopReason !== "stop" || response.content.some(x => x.type === "toolCall")) throw Error();
       const text = response.content.filter(x => x.type === "text").map(x => x.text).join("");
       const result = answer.parse(JSON.parse(planner.redact(text)));
+      const afterReply = deps.store.find("agentRuntimes", {});
       const items = result.items.map(({ candidate, ...item }, i) => {
-        if (item.dependsOn.some(n => n >= i) || new Set(item.criteria).size !== item.criteria.length) throw Error();
+        if (item.dependsOn.some(n => n >= i) || new Set(item.dependsOn).size !== item.dependsOn.length ||
+          new Set(item.criteria).size !== item.criteria.length) throw Error();
         const target = candidate === null ? null : directory[candidate];
-        const dot = target && deps.store.get("dots", target.id);
-        return { ...item, scope: scope ?? null, dotId: dot && allowed(dot.id) && eligible(dot, scope) ? dot.id : null };
+        return { ...item, scope: scope ?? null, dotId: target && stillEligible(target, afterReply) ? target.id : null };
       });
       success = true;
       return { ...result, items };

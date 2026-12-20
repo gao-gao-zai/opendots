@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { dependentOrderIds, type WorkOrder } from "@opendots/contracts";
+import { dependentOrderIds, evidenceCleared, type WorkOrder } from "@opendots/contracts";
 
 export type GoalIntent =
   | { action: "pause" | "resume" | "cancel"; whole: boolean }
@@ -8,14 +8,22 @@ export type GoalIntent =
 
 // Only recognize complete, unambiguous instructions. This is a local preview,
 // never a command, approval, or instruction to the ordinary Dot runtime.
-export function goalIntent(raw: string): GoalIntent {
+export function goalIntent(raw: string, entry: "new" | "existing" = "existing"): GoalIntent {
   const text = raw.trim().replace(/[。！!]+$/u, "").replace(/^(?:请|麻烦)(?:帮我)?\s*/u, "");
   // Preserve prohibitions in drafts. They are part of the new requirement.
   const append = /^(?:追加(?:一项)?|再加(?:一项)?|加一项|顺便|新建目标)[：:\s]*(.*)$/su.exec(text);
   if (append) return { action: text.startsWith("新建目标") ? "create" : "extend", text: append[1]!.trim() };
   if (/^(?:不要|别|不用|不再)发布了?[，,、\s]+只打包(?:就好|即可)?$/u.test(text)) return { action: "revise", text };
   const signal = /别继续|别做|别再继续|暂停|停下|停止|取消|恢复|继续执行|改为|改成|修改|修订|改派|换人|转交|追加|加一项|再加|顺便|新建目标|不(?:要|再)发布|别发布/u;
-  if (!signal.test(text)) return /进度|状态|计划|到哪|完成了|发了吗|发布了吗/u.test(text) ? { action: "query" } : { action: "chat" };
+  const question = /进度|进展|状态|到哪|怎么样了|如何了|做完没|完成了|是否已|有没有(?:发|上线|完成)|(?:发|发布|发版|上线|部署|打包|通过|合并|做好|做完|完成|修好|跑完)(?:了?吗|了?没|没有|了么)|^(?:查看|查询|看一下)?(?:当前|这个|本次)?计划[?？]?$/u;
+  if (question.test(text) && !signal.test(text)) return { action: "query" };
+  // Only unselected, direct action requests seed a managed draft. Never infer a resource or permission.
+  const task = /^(?:帮我|给我|替我|帮忙|先)?(?:把.{1,60}?(?:修好|整理|改成|修改|修复|做成)|修复|修一下|修改|实现|开发|重构|新增|添加|创建|编写|写一|整理|排查|调查|查明|检查|清理|删除|发布|部署|打包|合并|生成|准备|测试|复现|更新|升级|安装|做一|构建|运行|执行)/u;
+  if (entry === "new" && task.test(text) && !/^(?:修改|改成)(?:本单|这项任务|当前任务|要求|计划)/u.test(text)) {
+    if (/[？?「」“”]|例如|示例|引用|假设|如果|假如|能否|可否|是否|暂停|停止|取消|改派/u.test(text)) return { action: "clarify" };
+    return { action: "create", text: raw.trim() };
+  }
+  if (!signal.test(text)) return { action: "chat" };
   if (/[?？\n「」“”"'‘’\x60]|例如|示例|引用|假设|如果|假如|能否|可否|是否|不要|不用|不必|别暂停|别取消|然后|以及|同时/u.test(text))
     return { action: "clarify" };
   const stop = /^(?:先)?(别继续|别再继续|别做|暂停|停下|停止|取消|恢复|继续执行)(?:一下)?\s*(整个目标|全部任务|这个目标|该目标|这项任务|当前任务|这个任务|这项|本单|任务)?(?:吧)?$/u.exec(text);
@@ -35,8 +43,30 @@ export function goalDraftKey(dotId: string, sessionId: string | null, generation
 }
 
 export function goalVersion(orders: readonly WorkOrder[]) {
-  return JSON.stringify(orders.map(o => [o.id, o.managed?.revision, o.status, o.managed?.paused,
-    o.managed?.members, o.managed?.agentId, o.managed?.mergeVersion, o.managed?.blockedBy]).sort());
+  return JSON.stringify({ members: goalMembers(orders), state: orders.map(o => [o.id, o.managed?.revision, o.status, o.managed?.paused,
+    o.managed?.agentId, o.managed?.mergeVersion, o.managed?.blockedBy]).sort() });
+}
+
+function goalMembers(orders: readonly WorkOrder[]) {
+  return JSON.stringify(orders.map(o => [o.id, o.dotId, o.managed?.goalId, o.managed?.members]).sort());
+}
+
+export function samePauseTarget(version: string, orders: readonly WorkOrder[]) {
+  // Only compare local snapshots made by goalVersion. The server checks the command again.
+  return JSON.parse(version).members === goalMembers(orders);
+}
+
+export function statusAnswer(orders: readonly WorkOrder[], question: string) {
+  const records = orders.flatMap(order => {
+    const m = order.managed!;
+    if (m.blockedBy || m.changedHead || evidenceCleared(m, id => orders.find(o => o.id === id)?.managed)) return [];
+    return m.criteria.filter(c => c.status === "passed" && c.reviewedAt && c.source && (c.evidence || c.checkRunId))
+      .map(c => c.title);
+  });
+  const summary = records.length ? "已通过验收的记录包括「" + records.slice(0, 6).map(t => t.slice(0, 80)).join("」、「") + "」。" : "未查到当前可复核的通过记录。";
+  if (!/发了|发布|发版|上线|部署/u.test(question)) return summary;
+  return summary + (records.some(t => /发布|发版|上线|部署/u.test(t)) ?
+    "有涉及发布的验收项，请打开任务核对实际发布回执。" : "未查到发布证据，不能据此确认已发布。");
 }
 
 export function controlPreview(orders: readonly WorkOrder[], target: WorkOrder,

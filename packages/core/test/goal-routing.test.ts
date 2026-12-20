@@ -42,6 +42,24 @@ it("T24 唯一授权默认人选仅能预演，必须另行建单，不能接单
   expect(s.pending("agent.start")).toEqual([]);
 });
 
+it("资源页只读预演绑定原负责人和代次，普通会话、转交、提案和远程入口不可借用", () => {
+  const { s, d, goal, owner } = fixture();
+  const origin = { dotId: owner.id, sessionId: owner.currentSessionId, resourceGeneration: owner.contextGeneration ?? 1 };
+  const resource = { ...goal, origin };
+  const decision = previewGoalRouting(d, resource, input);
+  expect(decision.code).toBe("eligible");
+  for (const changed of [{ ...origin, resourceGeneration: undefined }, { ...origin, resourceGeneration: 99 },
+    { ...origin, transfer: { chiefId: "other", generation: 1, confirmed: true as const } }]) {
+    expect(previewGoalRouting(d, { ...goal, origin: changed }, input).code).toBe("source");
+  }
+  expect(previewGoalRouting(d, resource, { ...input, source: "proposal" }).code).toBe("source");
+  const create = { type: "goal.create" as const, payload: { ...resource, routing: decision.routing! } };
+  expect(s.try("user", create, "cmd:console:test").ok).toBe(false);
+  expect(s.try("user", create, "cmd:bot:test").ok).toBe(false);
+  expect(s.try("user", create).ok).toBe(true);
+  expect(s.pending("agent.start")).toEqual([]);
+});
+
 it("T24 语义建议、付费、非唯一、越权和无法强制只读都回到人工确认", () => {
   const { d, goal, owner, runtime } = fixture();
   const item = goal.items[0]!;

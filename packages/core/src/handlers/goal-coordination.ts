@@ -31,11 +31,16 @@ function chiefFor(d: Draft, consent: GoalExtend["consent"]) {
   return chief;
 }
 
-export function creationCoordination(d: Draft, p: CommandOf<"goal.create">["payload"]): GoalCoordination | undefined {
+export function creationCoordination(d: Draft, p: CommandOf<"goal.create">["payload"], cmd: Command): GoalCoordination | undefined {
   if (!p.origin) return;
-  const { transfer, ...origin } = p.origin;
+  const { transfer, resourceGeneration, ...origin } = p.origin;
   const source = conversation(d, origin);
   const crossRole = source.role === "specialist" && p.items.some(item => item.dotId !== source.id);
+  if (resourceGeneration !== undefined) {
+    requireLocal(d, cmd);
+    available(d, source.id, resourceGeneration);
+    if (transfer || crossRole) reject("forbidden", "请重新核对资源入口的协调者");
+  }
   if (!crossRole) {
     if (transfer) reject("bad_request", "当前计划无需转交，请重新核对");
     return { origin, coordinatorId: source.id, consents: [] };

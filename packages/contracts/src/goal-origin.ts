@@ -6,7 +6,11 @@ export const GoalConversation = z.strictObject({ dotId: id, sessionId: id.nullab
 export const ChiefConsent = z.strictObject({
   chiefId: id, generation: z.int().positive(), confirmed: z.literal(true),
 });
-export const GoalOrigin = GoalConversation.extend({ transfer: ChiefConsent.optional() });
+export const GoalOrigin = GoalConversation.extend({
+  transfer: ChiefConsent.optional(),
+  // 本人从资源页明确核对的协调者。仅用于绑定当前代次，不代替授权。
+  resourceGeneration: z.int().positive().optional(),
+});
 export type GoalOrigin = z.infer<typeof GoalOrigin>;
 
 // The audit trail contains references only. Never copy another order's private

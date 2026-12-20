@@ -22,6 +22,20 @@ function fixture() {
   return { s, goalId, spec, pc, chief, dev, item, id, payload, extend, roster };
 }
 
+it("资源入口核对本人和协调者代次，随后按原单同意转交，禁止远程模拟来源", () => {
+  const { s, spec, chief, dev, payload, extend } = fixture();
+  const origin = { ...payload.conversation, resourceGeneration: 1 };
+  const create = { type: "goal.create" as const, payload: { title: "从工作区交办", items: [dev], origin } };
+  expect(s.try("user", create, "cmd:console:resource").ok).toBe(false);
+  expect(s.try("user", create, "cmd:bot:resource").ok).toBe(false);
+  expect(s.try("user", { ...create, payload: { ...create.payload, origin: { ...origin, resourceGeneration: 2 } } }).ok).toBe(false);
+  const { goalId, workOrderIds: [id] } = s.run("user", create).result as { goalId: string; workOrderIds: [string] };
+  expect(s.get("workOrders", id).managed?.coordination?.coordinatorId).toBe(spec);
+  s.run("user", extend({ goalId, revisions: [{ workOrderId: id, revision: 1 }] }));
+  expect(s.get("workOrders", id).managed?.coordination?.coordinatorId).toBe(chief);
+  expect(s.state.find("agents", {})).toHaveLength(0);
+});
+
 it("T26 同意后保留开发单、原修订和预算，只追加一项，不转交私有内容或自动运行", () => {
   const { s, extend, spec, pc, id, chief, goalId, roster } = fixture();
   const { workOrderId } = s.run("user", extend({ dependsOn: [id] })).result as { workOrderId: string };

@@ -27,6 +27,27 @@ export function resourceDefault(dot: Dot, scope: GoalScope): boolean {
     : scope.kind === "host" && profile.defaultMachines.includes(scope.machineId));
 }
 
+/** 提案目录和人工选人共用。这里核对负责人资格，执行器的权限、预算和版本另在派发前核对。 */
+export function goalCandidateProblem(dot: Dot, scope: GoalScope | undefined, runtimes: readonly AgentRuntime[]) {
+  if (dot.role !== "specialist" || dot.archivedAt) return "已归档或不是专业 Dot";
+  if (!dot.charter.trim()) return "请先补充职责";
+  if (dot.status === "paused") return "已暂停，请检查预算与暂停原因";
+  if (!["idle", "running"].includes(dot.status) || dot.rotating || dot.compacting) return "会话尚未就绪";
+  if (scope?.kind === "project" && !dot.projectIds.includes(scope.projectId)) return "未绑定此项目";
+  if (scope?.kind === "host") {
+    if (!dot.allowHostAgents) return "未启用电脑任务";
+    if (scope.machineId !== null && !dot.hostMachineIds.includes(scope.machineId)) return "未允许这台机器";
+  }
+  const brain = dot.brain;
+  if (brain.kind === "api") return dot.model?.modelId.trim() ? null : "未设置模型";
+  const rt = runtimes.find(x => x.id === brain.runtimeId && x.kind === brain.kind);
+  if (!rt?.enabled || rt.status.state !== "ready") return "大脑条目未就绪，请核对安装、登录与启用状态";
+  if (brain.model && rt.status.models.length && !rt.status.models.includes(brain.model)) return "指定模型不可用";
+  const check = rt.status.dotToolCheck;
+  if (rt.kind === "codex" && (!check?.ok || check.version !== rt.status.version)) return "请先重新核对当前版本的 Codex 工具";
+  return null;
+}
+
 /** 已登记的能力和驱动实际能强制执行的档位都须匹配。仍需派发时单独核对账号、模型和批准。 */
 export function supportsGoalExecution(rt: AgentRuntime, host: boolean, level: "read_only" | "workspace_write") {
   if ((rt.source === "machine") !== (rt.machineId !== null) || !rt.enabled ||
@@ -70,7 +91,8 @@ function manual(code: keyof typeof fallback) {
  */
 export function previewGoalRouting(d: Directory, goal: Goal | null, input: GoalRoutingInput) {
   if (!input.enabled) return manual("disabled");
-  if (input.source !== "owner" || goal?.origin) return manual("source");
+  const origin = goal?.origin;
+  if (input.source !== "owner" || (origin && (!origin.resourceGeneration || origin.transfer))) return manual("source");
   if (goal && goal.items.length !== 1) return manual("complex");
   if (input.intent !== "read_only") return manual("intent");
   if (!goal) return manual("incomplete");
@@ -95,6 +117,8 @@ export function previewGoalRouting(d: Directory, goal: Goal | null, input: GoalR
   if (!dot) return manual("missing");
   if (bound.length !== 1) return manual("conflict");
   if (dot.id !== item.dotId) return manual("owner");
+  if (origin && (origin.dotId !== dot.id || origin.sessionId !== dot.currentSessionId ||
+    origin.resourceGeneration !== (dot.contextGeneration ?? 1))) return manual("source");
   if (!dot.charter.trim() || dot.rotating || dot.compacting || !["idle", "running"].includes(dot.status) ||
       dot.brain.kind !== "api" || !dot.model?.modelId.trim()) return manual("unavailable");
   if (scope.kind === "project" ? !dot.projectIds.includes(scope.projectId) || dot.permissionCeiling !== "read_only"
@@ -108,7 +132,8 @@ export function previewGoalRouting(d: Directory, goal: Goal | null, input: GoalR
   ]);
   const fingerprint = sha256Hex(JSON.stringify(["preview_read_only", goal.title, item.title, item.description,
     item.criteria, target, dot.id, dot.name, dot.charter, dot.responsibility?.version, dot.updatedAt,
-    dot.contextGeneration, dot.permissionCeiling, dot.model.provider, dot.model.modelId, witnesses]));
+    dot.contextGeneration, dot.permissionCeiling, dot.model.provider, dot.model.modelId, witnesses,
+    ...(origin ? [origin.dotId, origin.sessionId, origin.resourceGeneration] : [])]));
   return { code: "eligible" as const, message: "唯一资源绑定与只读资格已核对。真实评估完成前仍需本人确认负责人和建单。",
     routing: { kind: "preview_read_only" as const, fingerprint } };
 }

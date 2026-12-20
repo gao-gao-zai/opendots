@@ -17,7 +17,8 @@ import { links, navigate } from "../../lib/router.ts";
 import { availableWorkspaces, blankItem, candidateProblem, executionTarget, executors, goalPreview, machineLabel, recommend, scopeLabel, proposalItems, selectionFor, type Directory, type ItemDraft, type SuggestedGoal } from "./goalDraft.ts";
 import "./goals.css";
 import { PlanFields, PlanSummary } from "./ManagedPlan.tsx";
-import { lines } from "./goalDraft.ts";
+import { LegacyWork } from "./LegacyWork.tsx";
+import { lines, resourceOrigin } from "./goalDraft.ts";
 
 export function useDirectory() {
   const dots = useDots();
@@ -86,7 +87,10 @@ export function ItemFields({ item, earlier, d, change, owner, reassign = false }
           options={[{ value: "", label: "不指定 · 本单将无法派发" }, ...availableWorkspaces(d, s.projectId)
             .map((w) => ({ value: w.id, label: [w.branch, w.path, w.id].filter(Boolean).join(" · ") }))]} />
       )}
-      {!s && item.description && <p className="goal-summary msg-text">{item.title} · {item.description}</p>}
+      {!s && item.description && <div className="goal-summary">
+        <p className="msg-text">{item.title} · {item.description}</p>
+        <p role="status">这项工作在哪个项目、哪台电脑或哪份资料上进行？同名项目请核对机器、路径和编号。</p>
+      </div>}
       {s && <>
         {!!duties.length && <SelectRow label="默认职责" value={item.duty} onChange={(duty) => set({ duty })}
           options={[{ value: "", label: "不指定" }, ...duties.map((v) => ({ value: v, label: v }))]} />}
@@ -98,6 +102,7 @@ export function ItemFields({ item, earlier, d, change, owner, reassign = false }
           <strong>{dot?.name ?? "待选择"} · {choice?.reason}</strong>
           <p>{scopeLabel(d, s)}</p>
           {dot && <p>不接事项 · {dot.responsibility?.exclusions || "未注明"}。未授权合并、发布、删除或外发。</p>}
+          {dot && <p>{dot.status === "running" && "负责人正在忙，可能需要等待。"}费用暂未知，默认沿用 Dot 和平台预算。</p>}
           {!ready && <p>{executionTarget(d, s).blocked ?? "缺少符合权限的执行器，只能先建单。"}</p>}
           {dot && dot.brain.kind !== "api" && <p>该负责人的大脑不支持隔离对话。仍可登记任务，派发能力单独核对。</p>}
         </div>
@@ -159,16 +164,21 @@ export function GoalEditor({ owner, scope, close, origin, request = "", onSaved 
   const resolved = goalPreview(d, title, items);
   const transfer = !!origin && !!owner && resolved?.items.some(item => item.dotId !== owner);
   const chief = d.dots.find(x => x.role === "chief" && !x.archivedAt && !x.rotating && ["idle", "running"].includes(x.status));
-  const draft = !resolved || (transfer && !chief) ? null : { ...resolved, ...(origin && {
-    origin: { ...origin, ...(transfer && chief && { transfer: {
-      chiefId: chief.id, generation: chief.contextGeneration ?? 1, confirmed: true as const,
-    } }) },
-  }) };
+  const resourceEntry = !origin && !!scope;
+  const coordinator = resourceEntry && resolved ? resourceOrigin(d, resolved.items) : undefined;
+  const source = origin && transfer && chief ? { ...origin, transfer: {
+    chiefId: chief.id, generation: chief.contextGeneration ?? 1, confirmed: true as const,
+  } } : origin ?? coordinator;
+  const draft = !resolved || (transfer && !chief) || (resourceEntry && !coordinator) ? null :
+    { ...resolved, ...(source && { origin: source }) };
   const budgetUsd = Number(budget);
   const registration = !budget.trim() ? draft : draft && Number.isFinite(budgetUsd) && budgetUsd > 0
     ? { ...draft, budgetUsd, strictBudget: strict } : null;
   const [draftGeneration, setDraftGeneration] = useState(0);
   const [questions, setQuestions] = useState<string[]>([]);
+  const [clarified, setClarified] = useState<string | null>(null);
+  const answers = JSON.stringify([questions, items]);
+  const pendingQuestions = questions.length > 0 && clarified !== answers;
   const proposalScope = items.length === 1 ? items[0]?.scope ?? null : null;
   const [routingEnabled, setRoutingEnabled] = useState(false);
   const [readOnlyFor, setReadOnlyFor] = useState<string | null>(null);
@@ -202,7 +212,7 @@ export function GoalEditor({ owner, scope, close, origin, request = "", onSaved 
     el.showModal();
     return () => el.close();
   }, []);
-  const changed = JSON.stringify(preview) !== JSON.stringify(confirmation) || !!d.error || version !== versions;
+  const changed = pendingQuestions || JSON.stringify(preview) !== JSON.stringify(confirmation) || !!d.error || version !== versions;
   return (
     <dialog className="dialog goal-editor" ref={dialog} aria-label="新建目标" onCancel={(e) => { e.preventDefault(); if (!create.isPending) close(); }}>
       <h2>新建目标</h2>
@@ -212,11 +222,12 @@ export function GoalEditor({ owner, scope, close, origin, request = "", onSaved 
           <Proposal key={JSON.stringify(proposalScope)} scope={proposalScope} onApply={(p) => {
             setTitle(p.title);
             setQuestions(p.questions);
+            setClarified(null);
             setDraftGeneration(n => n + 1);
             setItems(proposalItems(p, owner, proposalScope));
           }} />
         )}
-        {questions.map((q, i) => <p className="notice" key={i}>请在具体要求里澄清 · {q}</p>)}
+        {questions.map((q, i) => <p className="notice" key={i}>请只在相关交付项内澄清 · {q}</p>)}
         <FormRows><TextRow label="目标标题" maxLength={160} value={title} onChange={setTitle} />
           <TextRow label="目标共享预算（美元）" value={budget} onChange={setBudget} hint="选填正数。所有交付项、修订和改派共享。预留无法截断已发出的计费调用。" />
           {!!budget.trim() && <PickRow label="严格限额（当前执行器无法保证上限，将禁止派发）" checked={strict} onChange={setStrict} />}
@@ -249,19 +260,25 @@ export function GoalEditor({ owner, scope, close, origin, request = "", onSaved 
           <Button viewOnly disabled={items.length >= 16} onClick={() => setItems([...items, blankItem(owner)])}>添加交付项</Button>
           {items.length > 1 && <Button viewOnly onClick={() => setItems(items.slice(0, -1))}>移除最后一项</Button>}
         </div>
+        {questions.length > 0 && <FormRows><PickRow label="我已逐项核对上述疑问，并在对应交付项中说明需要的答案"
+          checked={!pendingQuestions} onChange={on => setClarified(on ? answers : null)} /></FormRows>}
+        {resourceEntry && resolved && !coordinator && <p role="alert">跨负责人协调需要可用的总 Dot。可先登记同一负责人能办理的交付项。</p>}
         {transfer && <p className="notice">{chief ? "需要由总 Dot「" + chief.name + "」协调。请核对各项可共享的内容。" :
           "没有可用的总 Dot。可先移除跨职责交付项，仅登记当前负责人能办的工作，其他事项待安排。"}</p>}
         {!preview && <p className="muted">请填写目标标题、范围、负责人、具体要求（最多 12000 字）和不重复的验收清单。</p>}
       </>}
       <div className="dialog-actions">
         <Button viewOnly onClick={close}>取消</Button>
-        <Button viewOnly variant="primary" disabled={!preview || !!d.error} onClick={() => { create.reset(); setVersions(version); setConfirmation(preview); }}>核对目标</Button>
+        <Button viewOnly variant="primary" disabled={!preview || pendingQuestions || !!d.error} onClick={() => { create.reset(); setVersions(version); setConfirmation(preview); }}>核对目标</Button>
       </div>
       <ConfirmDialog open={!!confirmation} title={confirmation?.title} confirmLabel={transfer ? "同意转交并创建任务单" : "确认创建任务单"} confirmVariant="primary"
         confirmDisabled={changed} pending={create.isPending} error={create.error}
         onCancel={() => { if (!create.isPending) setConfirmation(null); }}
         onConfirm={() => { if (!changed && confirmation && !create.isPending) create.mutate(confirmation); }}>
+        {confirmation && <LegacyWork items={confirmation.items} />}
         {transfer && <p>由总 Dot「{chief?.name}」协调。各负责人只接收对应交付项的要求和验收清单，不转发原会话或其他项的材料。</p>}
+        {confirmation?.origin?.resourceGeneration && <p>协调者 · {d.dots.find(x => x.id === confirmation.origin!.dotId)?.name} · {confirmation.origin.dotId}。
+          可从该 Dot 继续原任务，追加跨职责工作仍需本人同意。不会发送当前会话的内容。</p>}
         {confirmation?.routing && <p>只读选人预演通过。创建时将再次核对唯一负责人、授权范围和执行器资格。</p>}
         <p>只登记任务单。请在详情页确认接单，派发前还需单独确认执行器和权限，费用暂未知，沿用 Dot 与平台预算。</p>
         {questions.map((q, i) => <p className="notice" key={i}>请确认已澄清 · {q}</p>)}

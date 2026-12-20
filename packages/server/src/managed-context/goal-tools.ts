@@ -1,0 +1,82 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+import type { Delivery, WorkOrder } from "@opendots/contracts";
+import { z } from "zod";
+import type { managedTools } from "../config-changes/tools.ts";
+
+const empty = z.strictObject({});
+const note = z.string().trim().min(1).max(1000);
+const change = z.strictObject({ proposal: note, reason: note });
+const denied = "任务范围或版本不符，请回到本单核对。未修改任何记录。";
+const verdict = { passed: "已通过", failed: "未通过", pending: "待检查", na: "不适用" };
+
+/** 仅限主控本版专业会话。调用端重新核对授权、依赖和会话。这里没有命令总线或其他范围的读取入口。 */
+export function withGoalTools(base: ReturnType<typeof managedTools>, dl: Delivery, current: () => WorkOrder | undefined) {
+  const b = dl.managed;
+  const read = () => {
+    if (!b || b.audience || b.sessionId !== dl.sessionId || b.dotId !== dl.dotId ||
+        dl.userInputSource !== "user" || dl.kind !== "user_message") return;
+    const o = current();
+    const m = o?.managed;
+    if (!m || !o || o.id !== b.workOrderId || o.dotId !== b.dotId || m.revision !== b.revision ||
+        m.goalId !== b.goalId || m.paused || m.blockedBy || m.supersededBy || m.changedHead) return;
+    return { o, m };
+  };
+  const snapshot = read();
+  if (!snapshot) return base;
+  const tool = (name: string, description: string, schema: z.ZodType) => ({
+    name, description, parameters: z.toJSONSchema(schema, { target: "draft-7" }),
+  });
+  const tools = [
+    tool("goal_current", "查看当前任务的目标、版本、范围、步骤与验收清单，不读取其他单。", empty),
+    tool("goal_evidence", "查看本版各项验收状态、来源和可核对的证据编号。", empty),
+    tool("goal_propose", "仅按用户要求草拟本单变更和原因，保留原有禁止事项，不执行。", change),
+  ];
+  const activeStep = (o: WorkOrder) => o.plan.find(s => s.managed && s.status === "in_progress" &&
+    o.managed?.agentId && s.agentIds[0] === o.managed.agentId);
+  const step = activeStep(snapshot.o);
+  const criteria = snapshot.m.criteria;
+  // Use ordinal numbers in the same order as the isolated model input. The user sees trusted titles.
+  const submit = z.strictObject({ criterion: z.int().positive().max(criteria.length), summary: note });
+  if (step && criteria.length) tools.push(tool("step_submit",
+    "为本单正在执行的步骤草拟待验结果。criterion 按输入验收项从 1 编号。不得代替执行回执或判定通过。", submit));
+  return {
+    tools: [...base.tools, ...tools],
+    invoke(name: string, args: unknown): string {
+      if (!tools.some(t => t.name === name)) return base.invoke(name, args);
+      const fresh = read();
+      if (!fresh) return denied;
+      const { o, m } = fresh;
+      const heading = [m.goalTitle, o.title, o.id, "第 " + m.revision + " 版"].join(" · ");
+      if (name === "goal_current" && empty.safeParse(args).success) {
+        return [heading, "仅限本单 · " + JSON.stringify(m.scope),
+          ...o.plan.map(s => "步骤 " + s.id + " · " + s.title + " · " + s.status),
+          ...m.criteria.map((c, i) => (i + 1) + ". " + c.title + " · " + verdict[c.status]),
+        ].join("\n");
+      }
+      if (name === "goal_evidence" && empty.safeParse(args).success) {
+        return [heading, ...m.criteria.map(c => {
+          if (c.evidenceClearedAt) return c.title + " · 证据已清除，无法复核";
+          return [c.title, verdict[c.status], c.source === "owner" ? "本人核对" : c.source === "check" ? "平台检查" : null,
+            c.reviewedAt, c.checkRunId && "检查 " + c.checkRunId, c.checkpointCommit && "提交 " + c.checkpointCommit,
+            c.evidence && "依据 " + c.evidence.slice(0, 300)].filter(Boolean).join(" · ");
+        })].join("\n");
+      }
+      if (name === "goal_propose") {
+        const p = change.safeParse(args);
+        if (p.success) return [heading, "变更草稿，原任务及禁止事项保持不变。请本人在详情中暂停后核对修订。",
+          "提议 · " + p.data.proposal, "原因 · " + p.data.reason].join("\n");
+      }
+      if (name === "step_submit" && step) {
+        const p = submit.safeParse(args);
+        const now = activeStep(o);
+        if (!p.success || now?.id !== step.id || o.managed?.agentId !== snapshot.m.agentId) return denied;
+        const index = p.data.criterion - 1;
+        const c = m.criteria[index];
+        if (!c || c.id !== criteria[index]?.id || c.evidenceClearedAt || c.status !== "pending") return denied;
+        return [heading, "待验草稿 · 步骤 " + now.id + " · " + now.title + " → " + c.title,
+          "模型说明 · " + p.data.summary, "尚未验收。请本人核对执行回执、步骤及验收项，不能将这份说明作为通过依据。"].join("\n");
+      }
+      return denied;
+    },
+  };
+}

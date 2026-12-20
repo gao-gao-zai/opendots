@@ -15,7 +15,7 @@ import { Revise } from "../work-orders/ManagedPanel.tsx";
 import { Reassign } from "../work-orders/Reassign.tsx";
 import { scopeLabel } from "../work-orders/goalDraft.ts";
 import { GoalTransfer } from "./GoalTransfer.tsx";
-import { controlPreview, goalDraftKey, goalIntent, goalVersion, type GoalIntent } from "./goalIntent.ts";
+import { controlPreview, goalDraftKey, goalIntent, goalVersion, samePauseTarget, statusAnswer, type GoalIntent } from "./goalIntent.ts";
 
 type Request = { intent: GoalIntent; text: string; version: string; complete?: () => void; fromChat?: boolean };
 const labels = { pause: "暂停", resume: "恢复", cancel: "取消", extend: "追加任务", reassign: "改派",
@@ -63,13 +63,15 @@ export function GoalAction({ request, origin, orders, current, close, done }: {
     },
   });
   const whole = "whole" in intent && intent.whole;
-  const unavailable = !report || versionChanged || (stale && !["pause", "cancel"].includes(intent.action));
+  const pauseUpdated = versionChanged && intent.action === "pause" && samePauseTarget(request.version, orders);
+  const unavailable = !report || (versionChanged && !pauseUpdated) || (stale && !["pause", "cancel"].includes(intent.action));
   return <dialog ref={dialog} className="dialog goal-editor" aria-label={labels[intent.action]}
     onCancel={event => { event.preventDefault(); if (!submit.isPending) close(); }}>
     <h2>{labels[intent.action]} · {whole ? "整个目标" : current.title}</h2>
     <p>{m.goalTitle} · {m.goalId} · 协调者 {d.dots.find(x => x.id === m.coordination?.coordinatorId)?.name ?? "未登记"}</p>
     {request.text && <p className="msg-text">本次输入 · {request.text}</p>}
     <ErrorBox error={submit.error ?? d.error ?? detail.error} />
+    {report && intent.action === "query" && <p role="status">{statusAnswer(orders, request.text)} 仅查阅本机已有记录，未调用模型或启动任务。</p>}
     {!report ? <p role="alert">计划不完整，请刷新后核对全部交付项。</p> :
       <ol>{report.rows.map(row => {
         const o = orders.find(x => x.id === row.id)!;
@@ -83,7 +85,8 @@ export function GoalAction({ request, origin, orders, current, close, done }: {
           {o.plan.map(step => <p key={step.id}>{step.title} · {step.status}</p>)}
         </li>;
       })}</ol>}
-    {versionChanged && <p role="status">{frozenAt && m.revision < frozenAt ? "暂停已生效，正在更新版本…" : "任务状态或版本已变化，请关闭后重新核对。"}</p>}
+    {versionChanged && <p role="status">{pauseUpdated ? "版本已更新，成员未变。确认后暂停下列当前任务。" :
+      frozenAt && m.revision < frozenAt ? "暂停已生效，正在更新版本…" : "任务状态或版本已变化，请关闭后重新核对。"}</p>}
     {stale && <p role="alert">实时更新已中断，恢复或转交前请先重连。</p>}
     {!unavailable && control && <>
       <p>{edit ? "先暂停原单。确认停止后才能修改或改派，关闭此窗口不会自动恢复。" :
@@ -112,7 +115,6 @@ export function GoalAction({ request, origin, orders, current, close, done }: {
         <ManagedConversation dot={owner} workOrderId={current.id} m={m} initialText={request.text} onSent={request.complete}
           ready={active && !m.paused && !m.blockedBy} />
       </>}
-      {intent.action === "query" && <p>以上为平台记录。验收和发布依据请打开对应任务单核对，没有发布记录不能推断已发布。</p>}
     </>)}
     <div className="dialog-actions"><Button autoFocus viewOnly disabled={submit.isPending} onClick={close}>
       {intent.action === "extend" ? "不转交，保留原计划" : "关闭"}
@@ -130,6 +132,7 @@ export function GoalComposer({ dot, pending, error, send, disabledReason }: {
 }) {
   const orders = useWorkOrders({});
   const [selected, setSelected] = useState("");
+  const [newTask, setNewTask] = useState(false);
   const [drafts] = useState(() => new Map<string, string>());
   const [request, setRequest] = useState<Request | null>(null);
   const [choose, setChoose] = useState<{ complete: () => void } | null>(null);
@@ -139,7 +142,7 @@ export function GoalComposer({ dot, pending, error, send, disabledReason }: {
   const current = options.find(o => o.id === selected);
   const group = current ? managed.filter(o => o.managed!.goalId === current.managed!.goalId) : [];
   const origin = { dotId: dot.id, sessionId: dot.currentSessionId };
-  const draftKey = goalDraftKey(dot.id, dot.currentSessionId, dot.contextGeneration ?? 1, selected, current);
+  const draftKey = goalDraftKey(dot.id, dot.currentSessionId, dot.contextGeneration ?? 1, newTask ? "new" : selected, current);
   const open = (intent: GoalIntent, text = "", complete?: () => void) => {
     setNotice(null);
     setRequest({ intent, text, version: goalVersion(group), complete });
@@ -150,8 +153,29 @@ export function GoalComposer({ dot, pending, error, send, disabledReason }: {
   };
   const done = (message: string, id?: string) => { request?.complete?.(); setRequest(null); setNotice({ message, id }); };
   const onSend = async (text: string, complete: () => void) => {
-    const intent = goalIntent(text);
-    if (!selected && (intent.action === "chat" || intent.action === "query")) return send(text);
+    if (newTask) {
+      open({ action: "create", text: text.trim() }, text, complete);
+      return PREVIEW_ONLY;
+    }
+    const intent = goalIntent(text, selected ? "existing" : "new");
+    if (!selected && intent.action === "chat") return send(text);
+    if (intent.action === "query") {
+      const target = options[0];
+      if (orders.isPending || orders.error) {
+        setNotice({ message: "任务列表尚未就绪，请稍后再查。未发送消息。" });
+        return PREVIEW_ONLY;
+      }
+      if (!selected && target && options.every(o => o.managed!.goalId === target.managed!.goalId)) {
+        const scope = managed.filter(o => o.managed!.goalId === target.managed!.goalId);
+        setSelected(target.id);
+        setRequest({ intent, text, version: goalVersion(scope), fromChat: true });
+        return PREVIEW_ONLY;
+      }
+      if (!selected && !target) {
+        setNotice({ message: "当前助手没有可核对的受管任务，未查到相应证据。没有调用模型或启动任务。" });
+        return PREVIEW_ONLY;
+      }
+    }
     if (intent.action === "clarify" || (!current && intent.action !== "create")) {
       setChoose(intent.action !== "clarify" && options.length > 0 ? { complete } : null);
       setNotice({ message: intent.action === "clarify" ?
@@ -170,14 +194,23 @@ export function GoalComposer({ dot, pending, error, send, disabledReason }: {
         if (value) { drafts.set(draftKey, value); setNotice(null); }
         else drafts.delete(draftKey);
       }}
-      placeholder={current ? "查询进度、先别继续、恢复、取消、修改、改派或追加" : "给 " + dot.name + " 发消息"}
+      placeholder={newTask ? "描述受管任务，发送后先核对范围和负责人" :
+        current ? "查询进度、先别继续、恢复、取消、修改、改派或追加" : "给 " + dot.name + " 发消息、查进度或描述新任务"}
       disabledReason={disabledReason ?? (selected && !current ? "原任务已变化，请重新选择" : null)}
       onSend={onSend} pending={pending} error={error ?? orders.error}
       controls={<>
-        <select aria-label="继续原任务" value={selected} style={{ maxWidth: "48%", minWidth: 0 }}
+        <select aria-label="继续原任务" value={newTask ? "new" : selected} style={{ maxWidth: "48%", minWidth: 0 }}
           disabled={pending || !!disabledReason}
-          onChange={e => { setSelected(e.target.value); setChoose(null); setNotice(null); setRequest(null); }}>
+          onChange={e => {
+            const create = e.target.value === "new";
+            setNewTask(create);
+            setSelected(create ? "" : e.target.value);
+            setChoose(null);
+            setNotice(null);
+            setRequest(null);
+          }}>
           <option value="">普通对话</option>
+          <option value="new">受管新任务 · 先预览</option>
           {selected && !current && <option value={selected}>原任务已变化</option>}
           {options.map(o => <option key={o.id} value={o.id}>{o.managed!.goalTitle} · {o.title} · {o.id}</option>)}
         </select>

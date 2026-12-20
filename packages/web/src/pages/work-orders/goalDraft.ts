@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { GoalCreate, mergeCheckpoints, OrderMerge, rankGoalExecutors, remoteTargetVersion, resourceDefault, supportsGoalExecution, type ManagedOrder, type AgentRuntime, type Dot, type GoalScope, type MachineView, type Project, type Workspace, type WorkOrder } from "@opendots/contracts";
-import { brainRuntimeReason } from "../dots/brainForm.ts";
+import { goalCandidateProblem, GoalCreate, mergeCheckpoints, OrderMerge, rankGoalExecutors, remoteTargetVersion, resourceDefault, supportsGoalExecution, type ManagedOrder, type AgentRuntime, type Dot, type GoalOrigin, type GoalScope, type MachineView, type Project, type Workspace, type WorkOrder } from "@opendots/contracts";
 import type { PlanDraft } from "./ManagedPlan.tsx";
 
 export interface Directory {
@@ -44,21 +43,14 @@ export function availableWorkspaces(d: Directory, projectId: string) {
 }
 
 export function candidateProblem(dot: Dot, scope: GoalScope, d: Directory) {
-  if (dot.role !== "specialist" || dot.archivedAt) return "已归档或不是专业 Dot";
-  if (!dot.charter.trim()) return "请先补充职责";
-  if (dot.status === "paused") return "已暂停，请检查预算与暂停原因";
-  if (dot.status === "error" || dot.status === "context_full" || dot.rotating) return "会话尚未就绪";
-  if (scope.kind === "project" && !dot.projectIds.includes(scope.projectId)) return "未绑定此项目";
-  if (scope.kind === "host") {
-    if (!dot.allowHostAgents) return "未启用电脑任务";
-    if (scope.machineId !== null && !dot.hostMachineIds.includes(scope.machineId)) return "未允许这台机器";
-  }
-  const brain = dot.brain;
-  if (brain.kind === "api") return dot.model?.modelId.trim() ? null : "未设置模型";
-  const rt = d.runtimes.find((x) => x.id === brain.runtimeId && x.kind === brain.kind);
-  if (!rt || rt.status.state !== "ready") return "大脑条目未就绪";
-  if (brain.model && rt.status.models.length && !rt.status.models.includes(brain.model)) return "指定模型不可用";
-  return brainRuntimeReason(rt);
+  return goalCandidateProblem(dot, scope, d.runtimes);
+}
+
+export function resourceOrigin(d: Directory, items: readonly { dotId: string }[]): GoalOrigin | undefined {
+  const ids = new Set(items.map(item => item.dotId));
+  const source = d.dots.find(x => (ids.size === 1 ? ids.has(x.id) : x.role === "chief") &&
+    !x.archivedAt && !x.rotating && !x.compacting && ["idle", "running"].includes(x.status));
+  if (source) return { dotId: source.id, sessionId: source.currentSessionId, resourceGeneration: source.contextGeneration ?? 1 };
 }
 
 export function executionTarget(d: Directory, scope: GoalScope) {

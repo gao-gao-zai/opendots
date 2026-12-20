@@ -32,7 +32,8 @@ test("owner goal controls survive restart and reject changed, partial and stale 
 });
 
 test("chief suggests only eligible specialists without tools, old messages or work order creation", async () => {
-  const sc = await Scenario.create({ http: true, dots: [{ name: "总管", role: "chief", charter: "统筹" }, { name: "后端" }] });
+  const sc = await Scenario.create({ http: true, dots: [{ name: "总管", role: "chief", charter: "统筹" },
+    { name: "未补职责的旧助手" }, { name: "后端", charter: "核对服务" }] });
   try {
     const client = await webClient(sc);
     const item = { title: "准备", description: "核对清单", criteria: ["有出处"], dependsOn: [], candidate: 0 };
@@ -41,7 +42,8 @@ test("chief suggests only eligible specialists without tools, old messages or wo
     const input = { prompt: "核查一下", scope: { kind: "materials" } };
     const r = await client.post("/goals/preview", input);
     expect(r.status, JSON.stringify(r.body)).toBe(200);
-    expect(r.body.items[0].dotId).toBe(sc.app.store.find("dots", { role: "specialist" })[0]!.id);
+    expect(r.body.items[0].dotId).toBe(sc.dots["后端"]);
+    expect(JSON.stringify(sc.model.requests.at(-1)?.messages)).not.toContain("未补职责的旧助手");
     expect(r.body.items[1].dotId).toBeNull();
     expect((await client.post("/goals/preview", input)).status).toBe(409);
     expect(sc.app.store.find("workOrders", {})).toHaveLength(0);
