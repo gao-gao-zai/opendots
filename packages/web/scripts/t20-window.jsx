@@ -98,7 +98,9 @@ function atVersion(doc, revision) {
 }
 
 function editor(doc) {
-  const summary = [...doc.querySelectorAll("summary")].find(el => el.textContent === "修订或重做");
+  const editors = [...doc.querySelectorAll("summary")].filter(el => el.textContent === "修订或重做");
+  if (editors.length !== 1) throw new Error("Expected exactly one live revision editor, got " + editors.length);
+  const [summary] = editors;
   if (!summary.parentElement.open) summary.click();
   return summary.parentElement.querySelector("textarea");
 }
@@ -120,6 +122,7 @@ async function run() {
     const frame = document.createElement("iframe");
     frame.width = 360;
     frame.height = 800;
+    frame.style.cssText = "width:360px;height:800px;border:0;box-sizing:content-box";
     frame.src = "?slot=" + slot;
     document.body.append(frame);
     return frame;

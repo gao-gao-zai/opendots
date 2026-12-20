@@ -364,7 +364,7 @@ export function ManagedPanel({ wo, m, compact = false }: Props & { compact?: boo
     {cleared && <p role="alert">本单或前置交付的依据已清除，当前无法复核。原判定仅供查阅，不能用于新的验收、共享或合并。</p>}
     {m.blockedBy && <p role="alert">{m.blockedBy}</p>}
     {expired && active && !m.paused && <p role="alert">原接单已过期，请核对当前权限和执行结果后修订。</p>}
-    {!compact && !m.supersededBy && <DeliveryInputs key={version} wo={wo} m={m} d={d} siblings={siblings}
+    {!compact && !m.supersededBy && <DeliveryInputs key={"DeliveryInputs:" + version} wo={wo} m={m} d={d} siblings={siblings}
       ready={ready && !d.error && !d.pending} pending={control.isPending} send={control.send} />}
     {active && m.recovery && !m.recovery.confirmedAt && <section className="notice" role="alert">
       <h3>上次执行可能已发出，未收到确认</h3>
@@ -387,7 +387,7 @@ export function ManagedPanel({ wo, m, compact = false }: Props & { compact?: boo
       workflow.data?.runtimeSnapshot.some(s => !s.loginGeneration || s.loginGeneration !== d.runtimes.find(rt => rt.id === s.runtimeId)?.status.loginGeneration)) &&
       <p role="alert">原分工授权或产物待核实。无法核对时请修订要求，重新申请分工。</p>}
     {m.changedHead && <p role="alert">工作区提交已变化，原证据失效。请修订后重新核对。</p>}
-    {!!wo.plan.length && <Steps key={version} wo={wo} m={m} d={d} attempt={attempt}
+    {!!wo.plan.length && <Steps key={"Steps:" + version} wo={wo} m={m} d={d} attempt={attempt}
       editable={!compact && processing && !m.changedHead && !d.error && !d.pending} />}
     {siblings.length > 1 && <details className="fold" open={!!waiting.length}>
       <summary>同一目标与依赖 · {siblings.length} 项</summary>
@@ -399,22 +399,22 @@ export function ManagedPanel({ wo, m, compact = false }: Props & { compact?: boo
     <h3>验收清单 · {settled} / {m.criteria.length} 已通过 · {m.criteria.filter(c => c.status === "na").length} 不适用</h3>
     {m.criteria.map((c) => <div className="card goal-summary" key={c.id}>
       <Evidence c={c} />
-      {!compact && processing && c.status === "pending" && <Review key={version} wo={wo} m={m} c={c}
+      {!compact && processing && c.status === "pending" && <Review key={"Review:" + version} wo={wo} m={m} c={c}
         blocked={m.changedHead ? "工作区提交已变化，请修订任务后重新核对。" : wo.plan.some(s => s.status !== "done")
           ? "请先确认所有执行步骤" : workflowId && workflow.data?.state !== "completed"
           ? "请先完成专用工作流设计、实现和验证" : attempt.blocked} />}
     </div>)}
     {compact ? <a className="link" href={links.workOrder(wo.id)}>打开详情核对与办理</a> : <>
       {!wo.plan.length && !workflowId && processing && !d.error && !d.pending && <>
-        {!m.workflowTurnsUsed && <Dispatch key={version} wo={wo} m={m} d={d} />}
+        {!m.workflowTurnsUsed && <Dispatch key={"Dispatch:" + version} wo={wo} m={m} d={d} />}
         {!m.agentId && wo.executionPolicy.strategy === "undecided" && m.criteria.every(c => c.status === "pending") &&
           <WorkflowProposal wo={wo} m={m} d={d} />}
       </>}
-      {active && !pendingRecovery && !disconnected && <Revise key={version} wo={wo} m={m} />}
+      {active && !pendingRecovery && !disconnected && <Revise key={"Revise:" + version} wo={wo} m={m} />}
       {active && !disconnected && m.paused && m.members?.includes(wo.id) && !d.error && !d.pending && (
-        <Reassign key={version} d={d} currentId={wo.dotId} workOrderId={wo.id} revision={m.revision} />
+        <Reassign key={"Reassign:" + version} d={d} currentId={wo.dotId} workOrderId={wo.id} revision={m.revision} />
       )}
-      {owner && !d.error && <ManagedConversation key={version} dot={owner} workOrderId={wo.id} m={m} ready={ready} />}
+      {owner && !d.error && <ManagedConversation key={"ManagedConversation:" + version} dot={owner} workOrderId={wo.id} m={m} ready={ready} />}
       {m.history.map((h) => <details className="fold" key={h.revision}>
         <summary>历史 · 第 {h.revision} 版 · <DayTime iso={h.changedAt} /></summary>
         <div className="fold-body goal-summary">

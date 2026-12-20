@@ -3,7 +3,13 @@
 import { describe, expect, it } from "vitest";
 import { DEFAULT_SETTINGS, NOTIFY_LINKS, NOTIFY_TEXT, notifyCandidateOf, notifyShownOf } from "@opendots/contracts";
 import type { AgentTurn, Delivery, StoredEvent } from "@opendots/contracts";
-import { QueryClient } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { ServicesContext, type Services } from "../api/services.ts";
+import { applyCacheOps, planCacheOps } from "../api/cacheUpdates.ts";
+import { InboxPage, managedRows } from "../pages/inbox/InboxPage.tsx";
+import { workOrder } from "../test/m2-f-fixtures.ts";
 import { qk } from "../api/keys.ts";
 import type { ApiClient } from "../api/client.ts";
 import { knownInCache, notifySettingsSource, otherTabFocused, FOCUS_KEY, FOCUS_STALE_MS, pushToast, createToastStore, dropToast, TOAST_MAX } from "./browserNotifier.ts";
@@ -198,6 +204,53 @@ function harness(storage: KeyValueStorage = memStorage()): Harness {
 }
 
 describe("通知器", () => {
+  it("T25 重连和负责标签页交接时，筛选计数、详情、决定按钮与系统通知都只出现一次", () => {
+    const shared = memStorage();
+    const first = harness(shared);
+    const second = harness(shared);
+    const qc = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, gcTime: Infinity } } });
+    const services = { queryClient: qc, api: {}, live: { isLive: () => true } } as unknown as Services;
+    const render = () => renderToStaticMarkup(createElement(ServicesContext.Provider, { value: services },
+      createElement(QueryClientProvider, { client: qc }, createElement(InboxPage))));
+    for (const key of [qk.dots(), qk.requests({ status: "pending" }), qk.notifications({ status: "unread" }), qk.workOrders()])
+      qc.setQueryData(key, { items: [], nextCursor: null });
+    const item = workOrder({ title: "发布", managed: {
+      goalId: "g", goalTitle: "交付", members: ["wo_1"], scope: { kind: "materials" }, revision: 1, paused: false,
+      dependsOn: [], criteria: [{ id: "c", title: "核对", status: "pending" }], history: [],
+    } });
+    qc.setQueryData(qk.workOrder(item.id), { id: item.id, agents: [] });
+    const approval = request({ kind: "spawn_approval", agentId: null, title: "请确认派出", body: "只读核对",
+      data: { preset: "read_only", network: false, workspaceId: "ws_1", title: "核对", workOrderId: item.id },
+      options: [{ id: "approve", label: "批准" }, { id: "reject", label: "拒绝" }] });
+    const events = [
+      stored({ type: "work_order.updated", payload: item }),
+      stored({ type: "work_order.updated", payload: { ...item, id: "another", dotId: "other",
+        managed: { ...item.managed!, members: ["another"], goalId: "g2" } } }),
+      stored({ type: "request.updated", payload: approval }),
+    ];
+    const deliver = (h: Harness, e: StoredEvent) => {
+      h.notifier.handleEvent(e);
+      applyCacheOps(qc, planCacheOps(e));
+    };
+    for (const h of [first, first, second, second]) for (const e of events) deliver(h, e);
+    const rows = qc.getQueryData<{ items: typeof item[] }>(qk.workOrders())!.items;
+    expect(rows).toHaveLength(2);
+    expect(managedRows(rows, item.dotId, "g")).toEqual([item]);
+    expect(managedRows(rows, item.dotId, "g2")).toEqual([]);
+    expect(qc.getQueryData(qk.workOrder(item.id))).toMatchObject(item);
+    const html = render();
+    expect(html).toContain("当前 2 项");
+    // The request also links to its parent. Count only rows in the managed inbox.
+    expect(html.match(/href="#\/work-orders\/wo_1">发布 · 第 1 版 · 查看接单条件/g)).toHaveLength(1);
+    expect(html.match(/>批准派出<\/button>/g)).toHaveLength(1);
+    expect([...first.shown, ...second.shown].map(n => n.tag)).toEqual([approval.id]);
+    expect([...first.toasts, ...second.toasts]).toEqual([]);
+    deliver(second, reqEvent({ ...approval, status: "answered" }));
+    expect(render()).not.toContain(">批准派出</button>");
+    expect(second.shown).toEqual([]);
+    qc.clear();
+  });
+
   it("live 之后新出现的请求弹一次系统通知；点击跳到对应页面", () => {
     const h = harness();
     expect(h.notifier.handleEvent(reqEvent({ id: "req_9", title: "要执行 npm test" }))).toBe("system");

@@ -102,7 +102,7 @@ function Panel({ platform }: { platform: BotPlatform }) {
       {view && <>
         <p>本人私聊 · {view.account ?? "未绑定"}　{view.delivery && "最近回复 · " + receipt[view.delivery]}</p>
         <p className="muted">仅回复发起私聊。审批请发 /inbox，进度请发 /status。{platform === "qq" ? "仅在五分钟回复窗口内尝试回复，不主动推送。" : "绑定后为本人注册命令菜单。"}功能取决于平台权限，实机能力待验。自检重连会废止现有按钮。</p>
-        <p className="muted">发送 /settings 查看当前和默认 Dot。暂停整个 Dot 会影响所有入口，不会停止已运行的执行器。恢复手动暂停的 Dot 需在这里独立验证。可在原话题发送 /verification 核对或撤回待验证操作。</p>
+        <p className="muted">发送 /settings 查看当前和默认 Dot。暂停整个 Dot 会影响所有入口，不会停止已运行的执行器。恢复手动暂停的 Dot 需在此验证。专业 Dot 也可在获准的可信私网浏览器用通行密钥验证。发送 <code>/step 任务编号</code> 查看步骤，在原话题发送 /verification 核对或撤回待验证操作。</p>
         <div className="actions">
           {view.enabled && <Button disabled={busy} onClick={() => save({ action: "check" })}>自检并重连</Button>}
           {view.enabled && (view.account ? <Button disabled={busy} onClick={() => save({ action: "unbind" })}>解除绑定</Button> :

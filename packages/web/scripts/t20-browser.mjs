@@ -14,7 +14,7 @@ import { Scenario } from "../../testkit/src/scenario.ts";
 import { webClient } from "../../testkit/src/scenario-memory.ts";
 
 const bundle = await build({
-  configFile: false, envFile: false, publicDir: false, plugins: [react()],
+  configFile: false, envDir: false, publicDir: false, plugins: [react()],
   define: { "process.env.NODE_ENV": '"production"' },
   build: { write: false, lib: { entry: "scripts/t20-window.jsx", formats: ["es"] } },
 });

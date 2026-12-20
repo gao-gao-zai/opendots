@@ -621,14 +621,16 @@ describe("独立的私网控制台", () => {
       await access.trust({ action: "trust", id: device.id, fingerprint: key.fingerprint, passphrase: "test" }, () => true);
       createMessaging(deps).start();
       let bound = true;
-      const bot = new Conversation(deps, { platform, account: "owner", botId: "1", epoch: randomUUID(),
+      const account = "private-sender-735";
+      const thread = "private-thread-692";
+      const bot = new Conversation(deps, { platform, account, botId: "1", epoch: randomUUID(),
         features: { buttons: false, markdown: false, stream: false, template: "" },
         enabled: true, since: 0, secretName: "", defaultDot: dot.id, allow: [dot.id] }, () => bound, () => {});
       chats.push(bot);
       const cards: BotCard[] = [];
       bot.onSend = (_e, _key, output) => { if (output.visible()) { cards.push(output.card); output.register(["id"]); } };
-      const send = (text: string) => bot.run({ kind: "message", eventId: randomUUID(), account: "owner",
-        thread: "first", at: Date.now(), text }, randomUUID());
+      const send = (text: string) => bot.run({ kind: "message", eventId: randomUUID(), account,
+        thread, at: Date.now(), text }, randomUUID());
       const click = (label: string) => {
         const button = cards.at(-1)?.buttons.find(b => b.label.includes(label));
         expect(button, JSON.stringify(cards.at(-1))).toBeDefined();
@@ -641,7 +643,8 @@ describe("独立的私网控制台", () => {
       const action = platform + "." + v.challenge;
       const snapshot = await (await post("/snapshot", {}, device.cookie)).json();
       expect(snapshot).toMatchObject({ passkey: { approvals: [{ id: action }] } });
-      expect(JSON.stringify(snapshot)).not.toMatch(/owner|first/);
+      expect(JSON.stringify(snapshot)).not.toContain(account);
+      expect(JSON.stringify(snapshot)).not.toContain(thread);
       const signed = key.proof(await start(action));
       const result = await post("/confirm", { action, proof: signed }, device.cookie);
       expect(await result.json()).toMatchObject({ state: "accepted" });
