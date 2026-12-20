@@ -136,7 +136,8 @@ function Proposal({ scope, onApply }: { scope: GoalScope | null; onApply: (p: Su
   const { api } = useServices();
   const readOnly = useReadOnly();
   const preview = useMutation({
-    mutationFn: (commandId: string) => api.post<SuggestedGoal>("/goals/preview", { commandId, prompt, ...(scope && { scope }) }),
+    mutationFn: ({ commandId, receiptOnly }: { commandId: string; receiptOnly: boolean }) =>
+      api.post<SuggestedGoal>("/goals/preview", { commandId, prompt, receiptOnly, ...(scope && { scope }) }),
     retry: false, gcTime: 0,
   });
   return <details className="fold">
@@ -145,12 +146,15 @@ function Proposal({ scope, onApply }: { scope: GoalScope | null; onApply: (p: Su
       <FormRows><TextAreaRow label="交给总 Dot 的要求" hint="只写允许共享的内容（最多 6000 字）。可先在下方选择范围，未选时需逐项指定。"
         value={prompt} onChange={(s) => { preview.reset(); setPrompt(s); }} /></FormRows>
       <Button disabled={preview.isPending || !prompt.trim() || prompt.length > 6000} onClick={() => { preview.reset(); setConfirm(crypto.randomUUID()); }}>生成建议</Button>
-      <ConfirmDialog open={!!confirm} title="调用总 Dot 的模型？" confirmLabel="调用一次" confirmVariant="primary"
+      <ConfirmDialog open={!!confirm} title={preview.isError ? "核对分工建议" : "调用总 Dot 的模型？"}
+        confirmLabel={preview.isError ? "只核对原回执" : "调用一次"} confirmVariant="primary"
         pending={preview.isPending} error={preview.error} onCancel={() => { if (!preview.isPending) setConfirm(null); }}
         onConfirm={() => {
-          if (confirm && !readOnly && !preview.isPending) preview.mutate(confirm, { onSuccess: () => setConfirm(null) });
+          if (confirm && !readOnly && !preview.isPending)
+            preview.mutate({ commandId: confirm, receiptOnly: preview.isError }, { onSuccess: () => setConfirm(null) });
         }}>
-        <p>会向总 Dot 的 API 模型发送需求、范围类型和至多 50 位候选的名字、职责、示例与排除事项摘要，可能产生费用。不会创建任务单或启动执行器。</p>
+        {preview.isError ? <p>可在三分钟内查原回执，不会再调用模型。关闭后重新生成可能再次计费。</p> :
+          <p>会向总 Dot 的 API 模型发送需求、范围类型和至多 50 位候选的名字、职责、示例与排除事项摘要，可能产生费用。不会创建任务单或启动执行器。</p>}
       </ConfirmDialog>
       {preview.data && <>
         <strong>{preview.data.title}</strong>

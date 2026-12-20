@@ -45,15 +45,37 @@ function profile(dot: Dot, index: number) {
   };
 }
 
+// Only owner HTTP requests can use these short-lived results. The durable turn
+// record still prevents a second charge after eviction, purge or restart.
+function ownerReceipt(planner: GoalPlanner, clock: HttpAppDeps["clock"], key: string, payload: unknown, only = false) {
+  const receipts = planner.receipts ??= new Map();
+  const fingerprint = createHash("sha256").update(JSON.stringify(payload)).digest("hex");
+  const now = clock.nowMs();
+  for (const [id, value] of receipts) if (value.expires <= now) receipts.delete(id);
+  const cached = receipts.get(key);
+  if (cached ? cached.fingerprint !== fingerprint : only)
+    throw new HttpError("conflict", "找不到仍有效的原回执，请核对任务与费用。未重复请求。");
+  return {
+    valid: () => planner.receipts === receipts,
+    result: cached?.result,
+    save(result: string) {
+      if (receipts.size >= 64) receipts.delete(receipts.keys().next().value!);
+      receipts.set(key, { fingerprint, result, expires: clock.nowMs() + 180_000 });
+    },
+  };
+}
+
 export function registerGoalPreview(app: Hono, deps: HttpAppDeps) {
   app.post(API_PREFIX + "/goals/preview", async c => {
     if (clientOf(c)) throw new HttpError("web_only", "需要主控网页");
-    const parsed = input.safeParse(await readJsonObject(c));
+    const parsed = input.extend({ receiptOnly: z.boolean().optional() }).safeParse(await readJsonObject(c));
     if (!parsed.success) throw badRequest("请核对需求与范围");
+    const { receiptOnly, ...req } = parsed.data;
+    if (receiptOnly && !req.commandId) throw badRequest("请提供原请求编号");
     const token = readSessionToken(c.req.header("cookie"));
     const signal = AbortSignal.any([c.req.raw.signal, AbortSignal.timeout(60_000)]);
-    const proposal = await planGoal(deps, parsed.data, signal,
-      () => verifyWebSession(deps.sessions, deps.clock, token), () => true);
+    const proposal = await planGoal(deps, req, signal,
+      () => verifyWebSession(deps.sessions, deps.clock, token), () => true, { token, receiptOnly: !!receiptOnly });
     return c.json(proposal);
   });
   app.post(API_PREFIX + "/goals/coordinate", async c => {
@@ -66,20 +88,15 @@ export function registerGoalPreview(app: Hono, deps: HttpAppDeps) {
     const planner = deps.goalPlanner;
     if (!planner) throw new HttpError("invalid_state", "未配置规划模型");
     const actions = chiefActions(deps.store, req);
-    const receipts = planner.receipts ??= new Map();
-    const fingerprint = createHash("sha256").update(JSON.stringify([token, req, actions.stamp])).digest("hex");
+    const receipt = ownerReceipt(planner, deps.clock, "coordinate:" + req.commandId, [token, req, actions.stamp], receiptOnly);
     const guard = () => {
-      if (receipts !== planner.receipts || signal.aborted || (deps.gate?.() ?? "open") !== "open" ||
+      if (!receipt.valid() || signal.aborted || (deps.gate?.() ?? "open") !== "open" ||
           !verifyWebSession(deps.sessions, deps.clock, token) || deps.store.platformState("paused"))
         throw new HttpError("conflict", "请重新核对主控会话");
       actions.check();
     };
     guard();
-    const now = deps.clock.nowMs();
-    for (const [id, value] of receipts) if (value.expires <= now) receipts.delete(id);
-    const cached = receipts.get(req.commandId);
-    if (cached?.fingerprint === fingerprint) return c.json({ result: planner.redact(cached.result) });
-    if (cached || receiptOnly) throw new HttpError("conflict", "找不到仍有效的原回执，请核对任务与费用。未重复请求。");
+    if (receipt.result !== undefined) return c.json({ result: planner.redact(receipt.result) });
     const context = normalizeContext({
       systemPrompt: "协助本人协调这一个目标。只选择一个工具。交付项从 1 编号。仅可起草，不得声称执行、批准或验收。",
       tools: actions.tools as unknown as Parameters<typeof normalizeContext>[0]["tools"],
@@ -92,8 +109,7 @@ export function registerGoalPreview(app: Hono, deps: HttpAppDeps) {
       return planner.redact(actions.invoke(calls[0]!.name, calls[0]!.arguments));
     });
     guard();
-    if (receipts.size >= 64) receipts.delete(receipts.keys().next().value!);
-    receipts.set(req.commandId, { fingerprint, result, expires: deps.clock.nowMs() + 180_000 });
+    receipt.save(result);
     return c.json({ result });
   });
 }
@@ -104,6 +120,7 @@ export type Proposal = Awaited<ReturnType<typeof planGoal>>;
 export async function planGoal(
     deps: Pick<HttpAppDeps, "goalPlanner" | "store" | "clock" | "ids" | "sink" | "gate">,
     request: z.infer<typeof input>, signal: AbortSignal, authorized: () => boolean, allowed: (id: string) => boolean,
+    owner?: { token: string | null; receiptOnly: boolean },
 ) {
     const { commandId, prompt, scope } = request;
     const planner = deps.goalPlanner;
@@ -119,8 +136,20 @@ export async function planGoal(
     };
     guard();
     const runtimes = deps.store.find("agentRuntimes", {});
-    const directory = deps.store.find("dots", {}).filter(d =>
-      allowed(d.id) && !goalCandidateProblem(d, scope, runtimes)).slice(0, 50);
+    const candidates = (available: typeof runtimes) => deps.store.find("dots", {}).filter(d =>
+      allowed(d.id) && !goalCandidateProblem(d, scope, available)).slice(0, 50);
+    const directory = candidates(runtimes);
+    const describe = (dots: Dot[]) => JSON.stringify(dots.map((d, i) => [d.id, d.contextGeneration, profile(d, i)]));
+    const stamp = describe(directory);
+    const receipt = owner && commandId ? ownerReceipt(planner, deps.clock, "plan:" + commandId,
+      [owner.token, request, chief.id, chief.currentSessionId, chief.contextGeneration, chief.model, stamp],
+      owner.receiptOnly) : undefined;
+    const check = () => {
+      guard();
+      if (receipt && (!receipt.valid() || deps.store.get("dots", chief.id)?.currentSessionId !== chief.currentSessionId ||
+          describe(candidates(deps.store.find("agentRuntimes", {}))) !== stamp))
+        throw new HttpError("conflict", "候选或会话已变化，请重新核对");
+    };
     const stillEligible = (target: Dot, currentRuntimes: typeof runtimes) => {
       const dot = deps.store.get("dots", target.id);
       return dot && allowed(dot.id) && !goalCandidateProblem(dot, scope, currentRuntimes) &&
@@ -131,10 +160,7 @@ export async function planGoal(
       prompt, scope: scope?.kind ?? "未定", directory: directory.map(profile),
     }));
     const context = normalizeContext({ systemPrompt, messages: [{ role: "user", content, timestamp: deps.clock.nowMs() }] });
-    return chiefTurn(deps, planner, chief, commandId, signal, context, guard, response => {
-      if (response.stopReason !== "stop" || response.content.some(x => x.type === "toolCall")) throw Error();
-      const text = response.content.filter(x => x.type === "text").map(x => x.text).join("");
-      const result = answer.parse(JSON.parse(planner.redact(text)));
+    const proposal = (result: z.infer<typeof answer>) => {
       const afterReply = deps.store.find("agentRuntimes", {});
       const items = result.items.map(({ candidate, ...item }, i) => {
         if (item.dependsOn.some(n => n >= i) || new Set(item.dependsOn).size !== item.dependsOn.length ||
@@ -143,10 +169,24 @@ export async function planGoal(
         return { ...item, scope: scope ?? null, dotId: target && stillEligible(target, afterReply) ? target.id : null };
       });
       return { ...result, items };
+    };
+    if (receipt?.result !== undefined) {
+      check();
+      if (planner.redact(receipt.result) !== receipt.result) throw new HttpError("conflict", "原回执已失效");
+      return proposal(answer.parse(JSON.parse(receipt.result)));
+    }
+    const { result, draft } = await chiefTurn(deps, planner, chief, commandId, signal, context, check, response => {
+      if (response.stopReason !== "stop" || response.content.some(x => x.type === "toolCall")) throw Error();
+      const text = response.content.filter(x => x.type === "text").map(x => x.text).join("");
+      const result = answer.parse(JSON.parse(planner.redact(text)));
+      return { result, draft: proposal(result) };
     }, () => {
       const beforeSend = deps.store.find("agentRuntimes", {});
       if (!directory.every(d => stillEligible(d, beforeSend))) throw new HttpError("conflict", "候选或权限已变化，请重新核对");
     });
+    check();
+    receipt?.save(JSON.stringify(result));
+    return draft;
 }
 
 // Both chief surfaces are single-request, metered and never enter an ordinary Dot session.
