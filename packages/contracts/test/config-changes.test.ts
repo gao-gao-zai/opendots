@@ -16,6 +16,18 @@ it("T51 不能按助手名字或泛称猜对象，明确指向本单的变更保
   }
 });
 
+it("T51 口语时长只能用于澄清，不能换算后直接生成配置提议", () => {
+  for (const duration of ["半小时", "一个小时", "一小时", "2 小时", "三十分钟"]) {
+    const named = "把开发助手的巡检改为" + duration + "。";
+    const current = "把本单巡检间隔改为" + duration;
+    expect(requestedConfigChange(named)).toBeNull();
+    expect(requestedConfigChange(current)).toBeNull();
+    expect(configTargetClarification(named)).toContain("请先确认");
+    expect(configTargetClarification(current)).toContain("分钟数");
+  }
+  expect(configTargetClarification("把开发助手的巡检按钮改为一小时")).toBeUndefined();
+});
+
 it("完整变更要求绑定一个字段与目标值，查询、引用和多项请求不授权提议", () => {
   for (const field of ConfigField.options) {
     expect(requestedConfigChange("请把 " + field + " 设为 3")).toEqual({ field, value: 3 });

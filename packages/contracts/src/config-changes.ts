@@ -90,8 +90,13 @@ export function requestedConfigChange(raw: string): { field: ConfigField; value:
 
 /** 不按名字猜选助手，也不向当前任务透露其他项目中存在多少个同名对象。 */
 export function configTargetClarification(raw: string): string | undefined {
-  const target = changeParts(raw.replace(/半个?小时/u, "30分钟"))?.[1]?.replace(/\s+/gu, "");
-  if (target && /(?:(?:助手|Dot|负责人)的?|的)巡检(?:间隔)?$/iu.test(target) && !requestedConfigChange(raw))
+  // 口语时间只用于识别需要澄清的对象，不换算或授权未明确给出的分钟数。
+  const probe = raw.trim().replace(/(?:半|[零〇一二两三四五六七八九十百千\d]{1,16})\s*(?:个?小时|分钟)[。！!]*$/u, "30分钟");
+  const target = changeParts(probe)?.[1]?.replace(/\s+/gu, "");
+  if (!target || !/巡检(?:间隔)?$/u.test(target) || requestedConfigChange(raw)) return;
+  if (requestedConfigChange(probe))
+    return "请用数字明确巡检间隔的分钟数。未生成提议，未更改配置。";
+  if (/(?:(?:助手|Dot|负责人)的?|的)巡检(?:间隔)?$/iu.test(target))
     return "请先确认要调整哪位助手。若指本单负责人，请明确写“本单巡检间隔”和目标值。其他助手请在对应任务中操作。未生成提议，未更改配置。";
 }
 

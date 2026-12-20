@@ -20,7 +20,7 @@ import { controlPreview, goalDraftKey, goalIntent, goalVersion, samePauseTarget,
 
 type Request = { intent: GoalIntent; text: string; version: string; complete?: () => void; fromChat?: boolean };
 const labels = { pause: "暂停", resume: "恢复", cancel: "取消", extend: "追加任务", reassign: "改派",
-  revise: "修订要求", query: "查看进度", clarify: "核对意图", chat: "隔离追问", create: "新建目标" };
+  revise: "修订要求", query: "查看进度", clarify: "核对意图", chat: "隔离追问", config: "核对配置要求", create: "新建目标" };
 
 export function GoalAction({ request, origin, orders, current, close, done }: {
   request: Request; origin: GoalOrigin; orders: WorkOrder[]; current: WorkOrder;
@@ -132,7 +132,7 @@ export function GoalAction({ request, origin, orders, current, close, done }: {
         <ErrorBox error={coordination.error} />
         {coordination.data && <p className="msg-text" role="status">{coordination.data.result}</p>}
       </section>}
-      {intent.action === "chat" && owner && <>
+      {(intent.action === "chat" || intent.action === "config") && owner && <>
         <p>单独追问「{owner.name}」时，只会发送到该项的本版隔离会话。请在下方确认内容后发送。</p>
         <ManagedConversation dot={owner} workOrderId={current.id} m={m} initialText={request.text} onSent={request.complete}
           ready={active && !m.paused && !m.blockedBy} />
@@ -201,7 +201,9 @@ export function GoalComposer({ dot, pending, error, send, disabledReason }: {
     if (intent.action === "clarify" || (!current && intent.action !== "create")) {
       setChoose(intent.action !== "clarify" && options.length > 0 ? { complete } : null);
       setNotice({ message: intent.action === "clarify" ?
-        "未发送。请只写一项操作，或通过任务详情核对。示例、引文与混合指令不能直接执行。" :
+        intent.message ?? "未发送。请只写一项操作，或通过任务详情核对。示例、引文与混合指令不能直接执行。" :
+        intent.action === "config" ? (options.length ? "未发送。请先选择对应任务，再到该任务的本版隔离会话核对配置要求。" :
+          "未发送。当前助手没有可选任务。请从对应任务的本版隔离会话核对配置要求。") :
         options.length ? "未发送。选择本次指令要核对的任务。" : "没有可用任务。可先新建目标，尚未发送原文。" });
       return PREVIEW_ONLY;
     }

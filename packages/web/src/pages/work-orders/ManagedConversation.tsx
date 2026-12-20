@@ -3,7 +3,7 @@ import { lazy, Suspense, useEffect, useState } from "react";
 import { useWorkOrders } from "../../api/queries.ts";
 import { goalIntent, goalVersion, type GoalIntent } from "../dots/goalIntent.ts";
 import { useQuery } from "@tanstack/react-query";
-import { configTargetClarification, requestedConfigChange, type ManagedMemoryAction, type Dot, type ManagedContextView, type ManagedOrder } from "@opendots/contracts";
+import type { ManagedMemoryAction, Dot, ManagedContextView, ManagedOrder } from "@opendots/contracts";
 import { useCommand } from "../../api/commands.ts";
 import { useServices } from "../../api/services.ts";
 import { Button } from "../../components/Button.tsx";
@@ -78,13 +78,12 @@ export function ManagedConversation({ dot, workOrderId, m, ready, initialText, o
   const send = useCommand((text: string) => ({ method: "POST", path: path + "/messages", body: { text, managed: target } }), { reuseUnknownReceipt: true, onSuccess: reload });
   const followUp = async (text: string, complete: () => void) => {
     setNotice("");
-    const clarify = configTargetClarification(text);
-    if (clarify) {
-      setNotice(clarify);
+    const intent = goalIntent(text);
+    if (intent.action === "clarify" && intent.message) {
+      setNotice(intent.message);
       return PREVIEW_ONLY;
     }
-    const intent = goalIntent(text);
-    if (intent.action === "chat" || requestedConfigChange(text)) {
+    if (intent.action === "chat" || intent.action === "config") {
       const result = await send.mutateAsync(text);
       onSent?.();
       return result;

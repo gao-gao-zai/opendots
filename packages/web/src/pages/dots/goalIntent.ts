@@ -1,14 +1,20 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { dependentOrderIds, evidenceCleared, type WorkOrder } from "@opendots/contracts";
+import { configTargetClarification, dependentOrderIds, evidenceCleared, requestedConfigChange, type WorkOrder } from "@opendots/contracts";
 
 export type GoalIntent =
   | { action: "pause" | "resume" | "cancel"; whole: boolean }
   | { action: "revise" | "reassign" | "extend" | "create"; text: string }
-  | { action: "clarify" | "query" | "chat" };
+  | { action: "clarify"; message?: string }
+  | { action: "config" | "query" | "chat" };
 
 // Only recognize complete, unambiguous instructions. This is a local preview,
 // never a command, approval, or instruction to the ordinary Dot runtime.
 export function goalIntent(raw: string, entry: "new" | "existing" = "existing"): GoalIntent {
+  // Both the Dot composer and an order's isolated conversation accept “把…改为…”.
+  // A configuration request must never seed a revision of the work description.
+  const message = configTargetClarification(raw);
+  if (message) return { action: "clarify", message };
+  if (requestedConfigChange(raw)) return { action: "config" };
   const text = raw.trim().replace(/[。！!]+$/u, "").replace(/^(?:请|麻烦)(?:帮我)?\s*/u, "");
   // Preserve prohibitions in drafts. They are part of the new requirement.
   const append = /^(?:追加(?:一项)?|再加(?:一项)?|加一项|顺便|新建目标)[：:\s]*(.*)$/su.exec(text);

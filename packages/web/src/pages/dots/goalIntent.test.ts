@@ -9,7 +9,7 @@ import { workOrder } from "../../test/m2-f-fixtures.ts";
 import { dot } from "../../test/fixtures.ts";
 import { emptyPage, ssr } from "../../test/ssr.ts";
 import { controlPreview, goalDraftKey, goalIntent, goalVersion } from "./goalIntent.ts";
-import { GoalComposer } from "./GoalComposer.tsx";
+import { GoalAction, GoalComposer } from "./GoalComposer.tsx";
 
 it("R06 仅将明确指令解释为须核对的提案，查询、否定、引文和混合动作不成为操作", () => {
   for (const text of ["先别继续", "先别做", "请暂停一下", "先停下", "停止这个任务"]) {
@@ -36,6 +36,35 @@ const group = members.map((id, i) => workOrder({ id, title: id, dotId: i === 0 ?
   criteria: [{ id: "result", title: "来源", status: "pending" }],
   coordination: { origin: { dotId: "dot_1", sessionId: "session" }, coordinatorId: "chief", consents: [] },
 } }));
+
+it("T51 普通对话、继续原任务和任务详情均先澄清同名配置要求，不误入修单或新建", () => {
+  for (const entry of ["new", "existing"] as const) {
+    for (const text of ["把开发助手的巡检改为 30 分钟", "把开发助手的巡检改成一小时"]) {
+      expect(goalIntent(text, entry)).toEqual({ action: "clarify", message: expect.stringContaining("请先确认") });
+    }
+    expect(goalIntent("把本单巡检间隔改为 30 分钟", entry)).toEqual({ action: "config" });
+    expect(goalIntent("把全局并发设为 4", entry)).toEqual({ action: "config" });
+  }
+  expect(goalIntent("把开发助手的巡检按钮改为蓝色")).toEqual({ action: "revise", text: "蓝色" });
+  expect(goalIntent("修改巡检间隔输入框", "new").action).toBe("create");
+});
+
+it("T51 选定任务的配置请求只引导到负责人的隔离会话，不显示暂停或总管代办", () => {
+  const text = "把本单巡检间隔改为 30 分钟";
+  const render = ssr(qc => {
+    qc.setQueryData(qk.workOrders(), { ...emptyPage, items: group });
+    qc.setQueryData(qk.dots(), { ...emptyPage, items: [dot(), dot({ id: "chief", role: "chief" })] });
+    for (const key of [qk.projects(), qk.machines(), qk.runtimes(), qk.workspaces()]) qc.setQueryData(key, emptyPage);
+  });
+  const html = render(createElement(GoalAction, {
+    request: { intent: goalIntent(text), text, version: goalVersion(group) },
+    origin: { dotId: "chief", sessionId: "session" }, current: group[0]!, orders: group, close: vi.fn(), done: vi.fn(),
+  }));
+  expect(html).toContain("核对配置要求");
+  expect(html).toContain("本版隔离会话与记忆");
+  expect(html).not.toContain("确认暂停");
+  expect(html).not.toContain("确认请求总 Dot");
+});
 
 it("取消预览包括传递依赖，绑定完整版本，与整体控制严格分开", () => {
   const target = group[0]!;
