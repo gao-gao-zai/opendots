@@ -367,6 +367,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\package\build-window
 
 ## 文档
 
+[Agent 操作手册](docs/agent-guide/README.md)介绍开发版运行原理、配置入口、核验与恢复。Agent 目前可以据此给出修改方案，代改配置所需的独立授权功能仍在规划中。
+
 设计文档和实现记录主要是中文。
 
 | 文件 | 内容 |

@@ -1,0 +1,91 @@
+# 对象配置参考
+
+返回 [Agent 操作手册](./README.md)。
+
+本章供 Agent 识别配置对象、核对影响并向主人提出变更建议。当前由主人在本机主控界面执行配置和确认。Agent 直接改配置需要未来由产品提供单独授权。请使用自己的受限身份，避免借用主控网页会话、Cookie、配对码或管理员令牌。下文的命令名和字段片段用于定位实现和拟定变更，示例名称、路径和 ID 均为占位。
+
+建议交给主人的变更说明包括对象名称与 ID、当前值、拟改值、影响范围、核验方法和恢复步骤。涉及后台工作的配置，保存后还要核对运行状态或结果事件。HTTP 映射见 [路由定义](../../packages/contracts/src/routes.ts)，业务字段见 [命令定义](../../packages/contracts/src/commands.ts)。
+
+## 浏览器偏好、启动和数据目录
+
+这些选项各有生效位置，不能放进全局设置补丁。先确认用户操作的是哪个浏览器、哪个系统账户和哪一个主控实例。
+
+| 请求 | 本人操作与核验 | 恢复和限制 |
+| --- | --- | --- |
+| 改主题或按键 | 在目标浏览器的「设置 → 常规」选外观，或到「设置 → 快捷键」选动作、添加组合键，检查冲突。立即生效，刷新该浏览器核对 | 重新选原主题，按动作恢复默认或重录原按键。不会同步其他浏览器。[快捷键界面](../../packages/web/src/pages/settings/ShortcutsSettings.tsx) |
+| 临时停工 | 在「设置 → 常规」或托盘暂停所有工作，查看状态横幅。要停止已运行的命令还要逐个检查 Agent 页 | 恢复前核对在途操作和队列，再选继续。全局暂停和各 Agent 的停止是独立动作 |
+| 登录时启动 | Windows 托盘可用时，在「设置 → 常规」的启动和托盘区域切换，再刷新确认实际注册状态。终端模式核对用户自己的启动方式 | 通过原入口恢复原状态。自启注册、重启和登录实测都需另行确认。未登录验证时只能报告注册状态。[启动界面](../../packages/web/src/pages/settings/StartupSettings.tsx) |
+| 更换主控端口 | 先查启动环境的 `OPENDOTS_PORT`，默认端口为 7787。本人在启动主控的环境改为可用端口，获准重启后核对实际监听地址及主控访问 | 恢复原变量或移除新增覆盖，再按原方式启动。这不会配置私网浏览器入口。[启动过程](../../packages/server/src/main.ts) |
+| 数据目录搬家 | 「设置 → 数据目录」核对实际路径和来源。优先级为 `OPENDOTS_DATA_DIR`、搬家指针、默认主目录下的 `.opendots`。改环境变量只会选择路径。需要搬数据时，由本人确认备份和密钥恢复条件，在页面检查目标、空间、警告和在途任务，确认搬迁 | 等待服务重启重连，检查新路径、历史、任务和密钥库状态。失败先查看维护结果，保留新旧副本。禁止直接切回可能已过期的旧库或自行删除旧目录。系统配置目录中的主密钥需单独保护。[搬迁界面](../../packages/web/src/pages/settings/DataDirSettings.tsx) |
+
+## Dot
+
+- **入口和命令**　从 Dot 对话页新建，或到「设置 → Dot」修改。对应 `dot.create`、`dot.update`。总 Dot 可提出新增专业 Dot 的建议（`dot.propose`），主人在收件箱处理。
+- **范围和样例**　专业 Dot 按职责和项目分工，可配置 `charter`、`responsibility`、`projectIds: ["<项目 ID>"]`、`permissionCeiling: "workspace_write"`、`allowHostAgents: false`、`hostMachineIds`、`skillIds`、`workflowPolicy: "ask_before_design_build"`。电脑任务还受执行机及运行环境限制。总 Dot 每人至多一个，统筹专业 Dot，能只读查看各项目，固定只读上限且无项目绑定，不能直接派 Agent 或归档。角色 `chief` 或 `specialist` 只在创建时确定。
+- **影响和核验**　API 大脑使用 `brain: {kind: "api"}` 和 `model` 模型引用。外部大脑使用相应条目，模型写在 `brain.model`，顶层 `model` 为 `null`。更换大脑在空闲时走会话接替。保存后重开详情核对范围和大脑，等待接替完成后查看会话状态。权限上限和机器名单由主人核对，已有任务按各自状态和权限核验。
+- **恢复**　恢复原范围或大脑，并检查接替结果。需要暂时停止可由主人点暂停，之后按状态恢复（`dot.pause`、`dot.resume`）。归档专业 Dot（`dot.archive`）前处理请求、任务和交接，并归档 Agent，归档后可查看历史。 [Dot 决策实现](../../packages/core/src/handlers/dot.ts)
+
+## 项目和工作区
+
+### 项目
+
+- **入口和命令**　「设置 → 项目 → 登记项目」支持本机目录、服务器现有目录或在服务器克隆。对应 `project.create`、`project.clone`。项目详情的可编辑设置走 `project.update`。本机 `machineId: null`，远端引用已登记机器，项目所在机器登记后固定。
+- **字段和影响**　例如 `{name: "演示", rootPath: "/srv/demo", machineId: "<机器 ID>", defaultBranch: "main", docRules: ["docs/**"], copyIgnoredFiles: ["local.example.json"]}`。`docRules` 命中的文件可供 Dot 直接读，Agent 修改时会提供 diff。`copyIgnoredFiles` 是新建 worktree 时从项目根目录复制的相对路径。主人核对这些文件是否适合跟随工作区，尤其是本地认证和环境文件。
+- **初始化与检查**　`command_config.propose` 提议 `kind: "init"` 或 `"check"`，字段包括 `name`、`commandLine`、`timeoutSec` 和替换旧条目的 `replaces`。检查可指定 `runOn: {afterReport: true, readOnlyAgents: false, beforeMerge: true}`。主人在收件箱确认命令，修改命令需要重新批准。
+- **核验和恢复**　查看登记的机器、根路径、默认分支和命令批准状态。克隆要等结果。初始化或检查失败时查看相应检查记录和输出，恢复原项目值或提议恢复上一条已验证命令并由主人审批。跳过合并前检查属于主人单独决定的操作（`branch.merge.skip_checks`）。 [项目决策实现](../../packages/core/src/handlers/project.ts)
+
+### 工作区
+
+- **入口和命令**　「设置 → 工作区」查看、重新初始化和清理。主人可在新建 Agent 的表单直接新开 Git worktree（`workspace.create`），如 `{projectId: "<项目 ID>", baseRef: "main", shortName: "review"}`。Dot 可发出 `workspace.request`，种类包括 `worktree`、`project_root`、`existing_dir`，登记现有目录时带 `path`。工作区沿用项目所在机器。
+- **影响和核验**　创建可能先显示 `creating`，复制文件或跑已批准初始化命令时显示 `initializing`。分派依赖工作区的任务前核对实际路径、分支、机器和 `ready` 状态。失败后核对初始化日志及排队任务结果。
+- **恢复**　修复原因后由主人点重新初始化（`workspace.reinit`）。这会重试创建失败的 worktree 或重跑初始化。清理（`workspace.remove`）前检查活跃 Agent 和未提交变更，worktree 清理会涉及磁盘，现有目录只解除登记，项目根工作区不可清理。 [工作区决策实现](../../packages/core/src/handlers/workspace.ts)
+
+## 机器
+
+- **入口和命令**　「设置 → 机器」。登记 `machine.create` 例如 `{name: "build", sshAlias: "build-host", port: null, singleUserAck: true}`。机器名固定。更新用 `machine.update`，可调整 SSH 别名、端口、启用开关及 `settings.paths`、`settings.proxy`、`settings.inheritEnv`、`settings.maxConcurrentHostAgents`。更新某个配置组会整体替换该组。
+- **主人确认**　主人确认单人使用、SSH 主机指纹（`machine.confirm_host_key`）、机器身份变化（`machine.confirm_identity`）以及安装 Claude SDK（`machine.install_claude_sdk`）。指纹或身份异常时，先独立核对机器的真实信息，后在主控确认。
+- **影响和核验**　用连接、断开、检测界面操作（`machine.connect`、`machine.disconnect`、`machine.refresh`）核对连接状态、远端探测结果、可用执行器和项目路径。连接中的别名、端口和相关机器设置可延至重连生效。先检查远端在跑的进程，再安排需要断开连接的操作。
+- **恢复**　恢复原 SSH 或设置，重连并复核身份与探测结果。断连后检查待清理进程，主人按显示的进程列表决定是否放弃跟踪（`machine.abandon_processes`）。删除（`machine.delete`）在有运行进程记录时会被拒绝，且服务端实例目录留待主人另行处置。 [机器字段](../../packages/contracts/src/machine.ts)
+
+## 执行器和模型资料
+
+- **执行器**　在「设置 → 外部智能体」维护。对应 `runtime.create`、`runtime.update`、`runtime.install`、`runtime.probe`、`runtime.delete`。如为现有条目设置 `{runtimeId: "<条目 ID>", defaultModel: "<模型 ID>"}`，也可在支持的条目上配置 `launch`、`modelApi`、`price` 或远端条目的 `remote`。新建条目初始停用。主人核对安装源、认证方式和启动命令，缺少校验和的安装由主人单独确认。内置条目和仍被 Agent 引用的条目有删除限制。
+- **执行器核验和恢复**　保存后查看检测状态和认证提示，并在实际目标机器、工作区和档位核验新会话。遇到故障时恢复原模型、启动配置或认证引用，重新检测。也可以先停用故障条目，另行处理正在使用它的任务。
+- **模型资料**　在「设置 → 模型资料」维护，走 `model_profile.upsert`、`model_profile.delete`。同一资料可关联 `provider`、`modelIds`、`runtimeKinds`，例如 `preferredRoles: ["implementation"]`、`avoidRoles: ["research"]`、`requiresSupervision: true`。可附带证据的来源、核对日期、置信度，以及按百万 token 计价的 USD 单价和条件。修改资料会影响后续推荐和匹配，已经批准或运行的分工保留原资料快照。保存后核对资料匹配和新分工的模型、档位及报价。恢复时可重填原资料或调整启用状态。 [技能和模型资料字段](../../packages/contracts/src/skills.ts)
+
+## Skills
+
+- **入口和命令**　「设置 → Skills」导入与启停版本，分别走 `skill.install`、`skill.set_enabled`。在「设置 → Dot」以 `dot.update.skillIds` 选择该 Dot 使用的技能。
+- **字段和范围**　例如 `skillId: "review-notes"`、`version: "1.0"`、`roles: ["specialist"]`、`targetKinds: ["workspace"]`，配合标题、正文、资源以及所需工具或执行器。标为外部导入的包由主人审查正文和资源后导入。相同技能版本的内容冲突时需换版本号。
+- **生效和恢复**　会话记录选定的技能版本、正文及校验信息。核对目录版本、启用状态、Dot 的绑定与新会话快照。恢复时由主人禁用问题版本或取消绑定，有需要时开启新会话以获取当前配置。若同一技能的较新版本停用，快照选择逻辑会跳过该技能，需核对期望版本实际被选中。 [目录与快照实现](../../packages/core/src/handlers/skills-models.ts)
+
+## 预算
+
+- **入口和范围**　「设置 → 预算」通过 `settings.update` 保存平台上限和 Dot 的默认上限。个别 Dot 在详情用 `dot.update`，例如 `{budget: {daily: {kind: "usd", usd: 2}, monthly: {kind: "inherit"}}}`。`none` 清除这个 Dot 的该项上限，`inherit` 使用平台的默认值。任务单详情可提交 `work_order.set_budget`，例如 `{workOrderId: "<任务单 ID>", costUsd: 5}`，`null` 清除。调高任务单预算和周期放行由主人决定。
+- **影响和核验**　按平台进程本地时区计算日、月周期。缺单价、走订阅额度和登录方式不明的 Agent 用量不计入。触及上限可能暂停 Dot、阻挡计量工作的新一轮。若启用了打断，也会打断在跑的计量 Agent。核对月度汇总、计价来源、暂停原因和已排队任务。
+- **恢复**　恢复原预算值或按设定等周期翻篇。临时放行由主人点「今天放行」或「本月放行」（`dot.resume` 的 `overCap: "daily" | "monthly"`），检查暂停原因是否清除、积压任务是否重新得到调度。 [预算决策实现](../../packages/core/src/handlers/budget.ts)
+
+## 定时任务
+
+- **入口和命令**　主导航「定时任务」管理任务本身，支持 `schedule.create`、`schedule.update`、`schedule.pause`、`schedule.resume`、`schedule.delete`。Dot 可用 `schedule.request` 申请，主人在收件箱通过带 `fromRequestId` 的 `schedule.create` 批准并可调整内容。修改指令会将指令作者标为主人。Dot 可在规则允许时取消自己的申请或任务（`schedule.cancel`）。
+- **字段和影响**　例如 `{dotId: "<Dot ID>", title: "周初提醒", instruction: "检查待验收任务并汇报", schedule: {kind: "daily", times: ["09:00"], weekdays: [1]}, timezone: "Asia/Shanghai", catchUp: "skip"}`。也支持 `once` 的当地日期时间和 `interval` 的 `everyMinutes`。`catchUp` 可选 `once` 或 `skip`。到点会向指定 Dot 投递指令，产生执行与模型用量。
+- **核验和恢复**　保存后核对时区、下次触发、目标和追补策略，再核对实际投递。发生错误可由主人先暂停，再改回原值并恢复。删除后需按原设置重建。平台最小间隔和每 Dot 上限另见「设置 → 定时任务」。 [定时任务决策实现](../../packages/core/src/handlers/scheduled-task.ts)
+
+## 审批
+
+- **人工处理**　主控收件箱处理待办，`request.respond` 使用请求 ID 和 `optionId` 或 `text` 等字段。平台提案按界面批准或拒绝，运行时审批选项以本次界面提供的值为准。Dot 和 Agent 可提交请求并提供上下文，主人决定高权限、机器授权、项目命令等事项。调用范围见 [命令路由和令牌范围](../../packages/contracts/src/routes.ts)。
+- **自动审核**　在「设置 → 自动审核」配置 `settings.update` 的 `approvalReview`。例如 `{enabled: true, reviewSpawns: false, timeoutSec: 30, maxRequestsPerDay: 100, dailyCostUsd: null}` 是相关字段片段。Codex 和 Claude 原生工具审核在新开或恢复会话时生效。内置工具和开启后的派活审核使用配置的独立模型，接收脱敏上下文。缺模型、超时、权限变化或额度条件不足时拒绝。原生审核和独立模型审核的费用条件各自核对。自动审核只决定单次操作，无法提高平台权限上限或授权新机器。
+- **核验和恢复**　查看该请求的结论和理由，核对实际执行是否符合批准范围。已有待处理请求也可能受开关变化影响。恢复时由主人调整审核设置，新旧会话分别检查，已结束的请求按需要重新提出。 [自动审核说明](../approval-review.md)
+
+## 私用机器人和私网浏览器
+
+- **私用机器人**　在「设置 → 私用机器人」管理 Telegram、QQ。专用管理接口为 `GET/POST /api/v1/private-bots/:platform`，通过 `action` 选择操作。常用配置有 `botId`、`allow: ["<Dot ID>"]`、`defaultDot`、`features` 和数据发送确认 `disclose: true`。主人在主控输入平台凭据、同意发送私聊指令及必要任务和审批摘要、核对邀请绑定，并在主控填密钥库口令完成独立核验。使用仅面向本人私聊，QQ 受 C2C 开通权限和回复窗口限制。
+- **机器人核验和恢复**　核对连接状态、账户、默认 Dot 和最近回复状态，可由主人在已绑定私聊检查 `/status` 和 `/inbox`。异常时在主控自检、解绑或停用。自检重连会废止现有按钮，更换凭据会清除绑定。泄露的上游凭据由主人在平台撤销。 [机器人管理界面](../../packages/web/src/pages/settings/BotSettings.tsx)
+- **私网浏览器**　在「设置 → 私网浏览器」管理，专用接口为 `GET/POST /api/v1/private-console`。主人选择受信私网 IPv4、端口、证书名称，提供匹配的 PEM 证书链与私钥并确认可达范围。入口只在本次运行期间启用。配对时主人核对设备标识、授权目标、期限和每项预算，例如 `{hours: 8, maxUsd: 1, permissions: []}` 表示只读。可选权限为 `create`、`revise`、`control`、`request`。要求本人核验的派发由主人在本机主控输入口令。
+- **私网浏览器核验和恢复**　核对设备列表、授权到期时间、目标、权限和最近操作。要收回权限可撤销设备或关闭入口，关闭同时撤销设备与待验证操作，已受理工作要另查任务状态。机器身份或授权变化后按入口提示重新配对。 [私网控制台字段](../../packages/contracts/src/private-console.ts)
+
+## API 令牌、供应商和密钥
+
+- **API 令牌**　在「设置 → API 令牌」创建、重命名或吊销（`api_token.create`、`api_token.update`、`api_token.revoke`）。样例 `{name: "只读客户端", scope: "read", expiresAt: "<ISO 到期时间>"}`。范围有 `read`、`operate`、`admin`，具体接口仍受对应路由和业务规则限制。主人在主控生成配对码，授权的客户端按配对流程领取（`api_token.claim`）。凭据由主人和接入客户端直接处理。核对已领取状态、档位、到期时间和最近活动。权限选错或疑似泄露时吊销旧令牌，再按正确范围重新签发。
+- **供应商和密钥**　在「设置 → 供应商和密钥」核对供应商地址、定价和密钥引用。供应商走 `settings.update`，密钥走 `secret.put`、`secret.delete`。可用示例密钥引用 `apiKeySecret: "demo-provider-key"`。项目、Dot、执行器和审核等条目按各自字段引用密钥名。真值由主人在主控输入，服务端加密后写入。核对名称与引用关系，并在实际消费者的检测或一次受控请求中核对认证。轮换或删除前查清所有引用。故障时恢复原引用或由主人重新录入有效值。
+- **密钥库**　在「设置 → 密钥库」查看模式和锁定状态。解锁、切换模式、修改口令、轮换和重置使用 `/api/v1/vault` 下的专用接口。主人本人输入口令和确认操作，重置会放弃现存密钥，之后需要重填并逐项复查外部连接。发生泄露时由主人先撤销外部凭据，再按需在「设置 → 清除泄露」处理本地记录。 [密钥库接口](../../packages/server/src/http/vault.ts)
