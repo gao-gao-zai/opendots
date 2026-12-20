@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { backup } from "node:sqlite";
 import type { EventBody } from "@opendots/contracts";
-import { decide, dotCostOnDay, legacyView, managedBinding } from "@opendots/core";
+import { decide, dotCostOnDay, legacyView, legacyWork, managedBinding } from "@opendots/core";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { CommandBus } from "../bus/command-bus.ts";
 import { copyDataDir, DB_FILE, verifyCopy } from "../runtime/data-dir/copy.ts";
@@ -201,6 +201,13 @@ describe("T19：019 旧库升级和独立快照恢复", () => {
       expect(await bus.submit({ ...send, body })).toMatchObject({ status: "rejected", code: "conflict" });
       expect(await bus.submit({ ...send, commandId: "cmd_scope", body })).toMatchObject({ status: "rejected", code: "forbidden" });
       expect(await bus.submit({ ...send, actor: "client", commandId: "cmd:ext:tok_old:send" })).toMatchObject({ status: "rejected", code: "forbidden" });
+      const waiting = legacyWork(store, "dot_1");
+      expect(waiting.map(row => row.kind)).toEqual(expect.arrayContaining(["order", "agent", "request", "message"]));
+      expect(JSON.stringify(waiting)).not.toContain(message.text);
+      expect(await bus.submit({ ...send, commandId: "cmd_new_goal", body: { type: "goal.create", payload: {
+        title: "切换模式", items: [{ dotId: "dot_1", scope: { kind: "materials" },
+          title: "新任务", description: "仅新材料", criteria: ["已核对"] }],
+      } } })).toMatchObject({ status: "rejected", code: "conflict" });
       expect(onCommitted).not.toHaveBeenCalled();
       expect(store.get("workOrders", "wo_new")?.title).toBe("升级后新单");
       expect(current.all("SELECT * FROM effects ORDER BY effect_id")).toEqual(effects);

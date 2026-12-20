@@ -4,6 +4,7 @@ import { cancelAtRevision, creationCoordination } from "./goal-coordination.ts";
 import { validatePlan } from "./plan.ts";
 import { authorizeRepair } from "../managed-repair.ts";
 import { goalBudgetProblem, unresolvedCost } from "../goal-cost.ts";
+import { legacyWork } from "../legacy-work.ts";
 import { acceptance, rememberVersion, revokeInput, shareInput } from "./managed-delivery.ts";
 import { dependenciesReady, executionHead, executionProofCurrent, managedBinding, remoteTarget } from "../managed-context.ts";
 import {
@@ -212,6 +213,7 @@ export function putGoalItem(d: Draft, item: CommandOf<"goal.create">["payload"][
   requireRole(d, dot, "specialist");
   const problem = accessProblem(d, dot.id, item.scope);
   if (problem) reject("forbidden", problem);
+  if (legacyWork(d, dot.id).length) reject("conflict", "负责人仍有普通会话工作待收尾，请在主控核对后再创建受管任务");
   const managed: ManagedOrder = {
     ...group, ...pinRemote(d, item.scope, item.expectedRemoteTarget), allowMerge: item.allowMerge,
     revision: 1, paused: false, history: [], scope: item.scope, dependsOn,
@@ -223,6 +225,16 @@ export function putGoalItem(d: Draft, item: CommandOf<"goal.create">["payload"][
     managed, acceptanceCriteria: item.criteria.join("\n"), executionPolicy: newExecutionPolicy(d, item.dotId),
     budget: { costUsd: item.budgetUsd ?? null, warned: false, reached: false },
   }));
+}
+
+// A work order's owner and scope are immutable. Reassignment issues another ID.
+// Resolve late stop requests against that exact ID inside the command transaction.
+// Never follow a handover, expand the selected group, or refresh any other action.
+function stopRevision(d: Draft, cmd: Command, id: string, revision: number) {
+  if (cmd.actor !== "user" || d.viaClient || /^cmd:(bot|console):/.test(cmd.commandId)) return revision;
+  const m = d.get("workOrders", id)?.managed;
+  if (!m || m.supersededBy || !m.members?.includes(id) || revision < 1 || revision >= m.revision) return revision;
+  return m.revision;
 }
 
 function active(d: Draft, workOrderId: string, revision: number, allowStop = false) {
@@ -345,7 +357,7 @@ export const goalHandlers: H = {
       if (current.routing?.fingerprint !== routing.fingerprint)
         reject("conflict", "只读预演不再适用，负责人、范围或执行资格已变化，请重新核对");
     }
-    const coordination = creationCoordination(d, cmd.body.payload);
+    const coordination = creationCoordination(d, cmd.body.payload, cmd);
     if (cmd.body.payload.strictBudget && !cmd.body.payload.budgetUsd) reject("bad_request", "严格预算需要填写金额");
     const goalTitle = checkTitle(title, "任务单");
     const workOrderIds = items.map(() => d.newId("workOrder"));
@@ -382,7 +394,10 @@ export const goalHandlers: H = {
     for (const workOrderId of ids) {
       const wo = must(d, "workOrders", workOrderId, "任务单");
       const m = wo.managed;
-      if (!m || m.goalId !== goalId || m.revision !== revisionById.get(workOrderId)) reject("conflict", "任务版本已改变，请刷新");
+      const requested = revisionById.get(workOrderId);
+      if (!m || m.supersededBy || m.goalId !== goalId || requested === undefined ||
+          m.revision !== (action === "pause" ? stopRevision(d, cmd, workOrderId, requested) : requested))
+        reject("conflict", "任务版本已改变，请刷新");
       if (action !== "resume" && revokeMerges(d, wo.id)) changed.push(wo.id);
       if (WORK_ORDER_TERMINAL.includes(wo.status)) continue;
       if (action === "cancel") {
@@ -500,7 +515,8 @@ export const goalHandlers: H = {
       return;
     }
     if (p.action === "revoke") return revokeInput(d, p);
-    const { wo, m } = active(d, p.workOrderId, p.revision, p.action === "pause" || p.action === "confirm_recovery");
+    const requested = p.action === "pause" ? stopRevision(d, cmd, p.workOrderId, p.revision) : p.revision;
+    const { wo, m } = active(d, p.workOrderId, requested, p.action === "pause" || p.action === "confirm_recovery");
     if (p.action === "confirm_recovery") {
       const turn = must(d, "agentTurns", p.turnId, "原轮次");
       const recovery = m.recovery;

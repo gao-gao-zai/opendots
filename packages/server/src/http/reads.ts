@@ -32,6 +32,7 @@ import {
 import { buildMemoryIndex, externalUsageLimits, windowOverrideOf, goalCost, workOrderCostParts, type Collection, type Entities, type Where } from "@opendots/core";
 import type { Context, Hono } from "hono";
 import { API_PREFIX } from "./commands.ts";
+import { legacyWork } from "@opendots/core";
 import { listRuntimes } from "./runtimes.ts";
 import type { HttpAppDeps } from "./deps.ts";
 import { badRequest, notFound } from "./errors.ts";
@@ -181,6 +182,11 @@ function isMissingFile(err: unknown): boolean {
 }
 
 export function registerReadRoutes(app: Hono, deps: HttpAppDeps): void {
+  app.get(API_PREFIX + "/dots/:id/legacy-work", c => {
+    c.header("Cache-Control", "no-store");
+    if (clientOf(c) || (deps.gate && deps.gate() !== "open")) return c.json({ error: "forbidden" }, 403);
+    return c.json(legacyWork(deps.store, param(c, "id")));
+  });
   // 两套闭包各自持有固定读权限，并发请求不能互换 store。
   const legacy = new Map<string, (c: Context) => Response | Promise<Response>>();
   readHandlers({ ...deps, store: legacyView(deps.store) }, (path, h) => legacy.set(path, h));

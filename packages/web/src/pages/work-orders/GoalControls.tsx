@@ -49,6 +49,7 @@ export function GoalControls({ m, items, compact }: { m: ManagedOrder; items: Wo
   return <>
     {stale && <p className="notice" role="status">实时更新中断，当前状态可能已过期。<Button viewOnly size="sm" onClick={refresh}>刷新</Button></p>}
     {items.length > 0 && <p>目标{labels[state.status]} · 已完成 {state.completed}/{state.total} · 失败 {state.failed} · 取消 {state.canceled}</p>}
+    {state.unconfirmed > 0 && <p role="status">有 {state.unconfirmed} 项执行结果待核实，请核对原轮次，切勿重复派发。</p>}
     {report && <details className="fold">
       <summary>交付汇总与未完成项</summary>
       <ol className="fold-body">{report.rows.map(row => <li key={row.id}>

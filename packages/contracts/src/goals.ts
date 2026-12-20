@@ -211,10 +211,11 @@ export function goalSummary(orders: readonly WorkOrder[]) {
   const byId = new Map(orders.filter(o => group && o.managed?.goalId === group.goalId && !o.managed.supersededBy).map(o => [o.id, o]));
   const ids = group?.members ?? [...byId.keys()];
   const total = ids.length;
-  let completed = 0, failed = 0, canceled = 0, paused = 0, missing = 0;
+  let completed = 0, failed = 0, canceled = 0, paused = 0, missing = 0, unconfirmed = 0;
   for (const key of ids) {
     const o = byId.get(key);
     if (!o?.managed) missing++;
+    else if (o.managed.recovery && !o.managed.recovery.confirmedAt) unconfirmed++;
     else if ((o.managed.blockedBy || o.managed.changedHead) && o.status !== "canceled") missing++;
     else if (o.status === "completed" && o.managed.criteria.length && o.managed.criteria.every(satisfied)) completed++;
     else if (o.status === "canceled") canceled++;
@@ -224,8 +225,8 @@ export function goalSummary(orders: readonly WorkOrder[]) {
   }
   const pending = total - completed - canceled - failed;
   const status = !total || missing ? "blocked" : completed === total ? "completed" : canceled === total ? "canceled" :
-    completed && (failed || canceled || pending) ? "partial" : failed || canceled ? "blocked" : paused === pending ? "paused" : "working";
-  return { status, total, completed, failed, pending, canceled } as const;
+    completed && (failed || canceled || pending) ? "partial" : failed || canceled || unconfirmed ? "blocked" : paused === pending ? "paused" : "working";
+  return { status, total, completed, failed, pending, canceled, unconfirmed } as const;
 }
 
 /** Summarize exactly one complete, authorized group. No model text or raw records. */
@@ -248,10 +249,12 @@ export function goalReport(orders: readonly WorkOrder[]) {
     const unchecked = m.criteria.filter(c => c.status === "pending");
     const checks = new Set(passed.map(c => c.checkRunId).filter(Boolean)).size;
     const waiting = m.dependsOn.some(key => indexed.get(key)?.status !== "completed" || indexed.get(key)?.managed?.changedHead);
-    const status = order.status === "canceled" ? "已取消" : evidenceCleared(m, key => indexed.get(key)?.managed)
+    const status = m.recovery && !m.recovery.confirmedAt ? "执行结果待核实，请在主控核对原轮次" :
+      order.status === "canceled" ? "已取消" : evidenceCleared(m, key => indexed.get(key)?.managed)
       ? (order.status === "completed" ? "已验收，证据已清除，当前无法复核" : "证据已清除，当前无法复核")
       : m.changedHead ? "提交变化，原证据失效" : m.blockedBy ? "前置材料失效，待修订" : order.status === "completed" && m.criteria.every(satisfied)
-      ? "已验收" : failed.length ? "验收未通过" : order.plan.some(s => s.managed && s.status === "blocked") ? "步骤受阻" : m.paused ? "暂停中" : waiting ? "等待前置项" :
+      ? "已验收" : failed.length ? "验收未通过" : order.status === "failed" ? "执行失败" : order.status === "rejected" ? "已拒单" :
+      order.plan.some(s => s.managed && s.status === "blocked") ? "步骤受阻" : m.paused ? "暂停中" : waiting ? "等待前置项" :
       unchecked.some(c => c.reviewedAt) ? "部分未检查，待补验" :
       m.agentId ? "已派发，待核对结果" : m.accepted ? "已接单" : "待接单";
     return { id, title: order.title, revision: m.revision, status, passed: passed.length,

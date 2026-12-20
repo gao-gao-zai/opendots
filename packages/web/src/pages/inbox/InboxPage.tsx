@@ -5,7 +5,7 @@ import { useState } from "react";
 import { WORK_ORDER_TERMINAL, type NotificationKind, type RequestKind, type WorkOrder } from "@opendots/contracts";
 import { links } from "../../lib/router.ts";
 import { useReadOnly } from "../../lib/readOnly.ts";
-import { useNotifications, useRequests, useWorkOrders } from "../../api/queries.ts";
+import { useDots, useNotifications, useRequests, useWorkOrders } from "../../api/queries.ts";
 import { useMutation } from "@tanstack/react-query";
 import { commands } from "../../api/commands.ts";
 import { useServices } from "../../api/services.ts";
@@ -128,26 +128,67 @@ function NotificationsSection() {
 export function managedGroup(order: WorkOrder) {
   const m = order.managed;
   if (!m || m.supersededBy) return null;
+  if (m.recovery && !m.recovery.confirmedAt) return "执行结果待核实";
   if (order.status !== "canceled" && (m.blockedBy || m.changedHead || m.criteria.some(c => c.status === "failed" || c.evidenceClearedAt)))
     return "受阻任务";
   if (WORK_ORDER_TERMINAL.includes(order.status)) return "最近交付结果";
+  if (!m.accepted && !m.paused && !m.agentId && order.status === "working") return "待接单";
   return null;
+}
+
+// Events may be replayed after a reconnect. Only the most recent projection
+// can put an item back in the owner's inbox.
+export function managedRows(items: readonly WorkOrder[], owner = "", goal = "") {
+  const latest = new Map<string, WorkOrder>();
+  for (const w of items) {
+    if (!w.managed) continue;
+    const prev = latest.get(w.id);
+    if (prev?.managed && (prev.managed.revision > w.managed.revision ||
+        (prev.managed.revision === w.managed.revision && prev.updatedAt > w.updatedAt))) continue;
+    latest.set(w.id, w);
+  }
+  return [...latest.values()].filter(w => managedGroup(w) && (!owner || w.dotId === owner) &&
+    (!goal || w.managed!.goalId === goal)).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
 }
 
 // Managed orders deliberately do not publish their titles in the legacy notification feed.
 function ManagedInbox() {
   const locked = useReadOnly();
   const orders = useWorkOrders({}, !locked);
+  const dots = useDots();
+  const [owner, setOwner] = useState("");
+  const [goal, setGoal] = useState("");
+  const [limit, setLimit] = useState(10);
   if (locked || orders.error || !orders.data) return null;
-  return <>{(["受阻任务", "最近交付结果"] as const).map(title => {
-    const group = orders.data.items.filter(w => managedGroup(w) === title)
-      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).slice(0, 10);
+  const all = managedRows(orders.data.items);
+  if (!all.length) return null;
+  const owners = [...new Set(all.map(w => w.dotId))];
+  const goals = new Map(all.filter(w => !owner || w.dotId === owner).map(w => [w.managed!.goalId, w.managed!.goalTitle]));
+  const selected = owner || goal ? managedRows(all, owner, goal) : all;
+  return <>
+    <div className="toolbar aw-toolbar">
+      <select aria-label="按任务负责人筛选" value={owner} onChange={e => { setOwner(e.target.value); setGoal(""); setLimit(10); }}>
+        <option value="">全部负责人</option>
+        {owners.map(id => <option key={id} value={id}>{dots.data?.items.find(x => x.id === id)?.name ?? id}</option>)}
+        {owner && !owners.includes(owner) && <option value={owner}>该负责人已无待办</option>}
+      </select>
+      <select aria-label="按目标筛选" value={goal} onChange={e => { setGoal(e.target.value); setLimit(10); }}>
+        <option value="">全部目标</option>
+        {[...goals].map(([id, title]) => <option key={id} value={id}>{title} · {id.slice(-8)}</option>)}
+        {goal && !goals.has(goal) && <option value={goal}>该目标已无待办</option>}
+      </select>
+      <span role="status">当前 {selected.length} 项</span>
+    </div>
+    {(["执行结果待核实", "待接单", "受阻任务", "最近交付结果"] as const).map(title => {
+    const group = selected.filter(w => managedGroup(w) === title);
     return group.length > 0 && <Section key={title} title={title} count={group.length}
       actions={<a className="link" href={links.workOrders()}>查看任务单</a>}>
-      <div className="stack">{group.map(w => <a key={w.id} className="link" href={links.workOrder(w.id)}>
+      <div className="stack">{group.slice(0, limit).map(w => <a key={w.id} className="link" href={links.workOrder(w.id)}>
         {w.title} · 第 {w.managed!.revision} 版 · {title === "受阻任务" ? "需要核对" :
+          title === "执行结果待核实" ? "核对原轮次" : title === "待接单" ? "查看接单条件" :
           w.status === "completed" ? "已验收" : w.status === "canceled" ? "已取消" : w.status === "rejected" ? "已拒绝" : "失败"}
       </a>)}</div>
+      {group.length > limit && <Button size="sm" viewOnly onClick={() => setLimit(n => n + 20)}>显示更多 · 还有 {group.length - limit} 项</Button>}
     </Section>;
   })}</>;
 }

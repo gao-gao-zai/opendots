@@ -3,7 +3,7 @@ import { expect, it } from "vitest";
 import { CommandBody, goalReport, goalSummary } from "@opendots/contracts";
 import { boot, endTurn, question, report, setup, spawn, worktree, MODEL } from "./regress/helpers.ts";
 import { setupA } from "./m2-a-helpers.ts";
-import { managedAgentProblem } from "../src/index.ts";
+import { legacyWork, managedAgentProblem } from "../src/index.ts";
 
 function fixture() {
   const ctx = setup();
@@ -98,6 +98,64 @@ it("invalidates a launch on pause and rejects stale controls", () => {
   expect(managedAgentProblem(s.state, agent, agent.createdAt)).toBeTruthy();
   expect(s.try("user", control(id, 1, "resume"))).toMatchObject({ ok: false });
   expect(s.try("user", review(id, 2))).toMatchObject({ ok: false });
+});
+
+it("T23 unscoped work needs a clean handover, never forwards message bodies or implicitly cancels old work", () => {
+  const { s, dotId, rootWs, create, item } = fixture();
+  const old = spawn(s, dotId, rootWs, { preset: "read_only" });
+  boot(s, old.agentId);
+  const waiting = legacyWork(s.state, dotId);
+  expect(waiting).toContainEqual({ kind: "agent", id: old.agentId, label: "普通会话的在途 Agent" });
+  expect(JSON.stringify(waiting)).not.toContain("README");
+  expect(s.try("user", create(item))).toMatchObject({ ok: false, code: "conflict" });
+  expect(s.get("agents", old.agentId).status).toBe("running");
+  expect(s.state.find("workOrders", {})).toHaveLength(0);
+});
+
+it("T20 resolves a stale owner's pause against the same order, never a resume, future version or remote card", () => {
+  const { s, item, open } = fixture();
+  const id = open(item)[0]!;
+  s.run("user", control(id, 1, "revise"));
+  for (const source of ["bot", "console"]) {
+    expect(s.try("user", control(id, 1, "pause"), "cmd:" + source + ":old:stop")).toMatchObject({ ok: false });
+  }
+  expect(s.try("user", control(id, 3, "pause"))).toMatchObject({ ok: false });
+  expect(s.try("user", control(id, 1, "revise"))).toMatchObject({ ok: false });
+  s.run("user", control(id, 1, "pause"));
+  expect(s.get("workOrders", id).managed).toMatchObject({ paused: true, revision: 3 });
+  expect(s.try("user", control(id, 2, "resume"))).toMatchObject({ ok: false });
+});
+
+it("T20 checks exact membership before a stale whole-goal pause and preserves optimistic concurrency for cancellation", () => {
+  const { s, item, open } = fixture();
+  const ids = open(item, item);
+  const first = ids[0]!;
+  const goalId = s.get("workOrders", first).managed!.goalId;
+  const group = (action: string, keys = ids) => CommandBody.parse({ type: "goal.control", payload: {
+    goalId, action, revisions: keys.map(workOrderId => ({ workOrderId, revision: 1 })),
+  } });
+  s.run("user", control(ids[1]!, 1, "revise"));
+  expect(s.try("user", group("pause", [first, "wo_different"]))).toMatchObject({ ok: false });
+  expect(s.try("user", group("cancel"))).toMatchObject({ ok: false });
+  expect(s.try("user", group("pause"), "cmd:console:old:stop")).toMatchObject({ ok: false });
+  expect(s.get("workOrders", first).managed?.paused).toBe(false);
+  s.run("user", group("pause"));
+  expect(ids.map(id => s.get("workOrders", id).managed?.paused)).toEqual([true, true]);
+  expect(s.try("user", group("resume"))).toMatchObject({ ok: false });
+});
+
+it("T13/T15 keeps a lost receipt visible alongside an independent delivery", () => {
+  const { s, item, open } = fixture();
+  const ids = open(item, item);
+  s.run("user", review(ids[0]!));
+  const done = s.get("workOrders", ids[0]!);
+  const other = s.get("workOrders", ids[1]!);
+  const recovery = { turnId: "turn", effectId: "effect", detectedAt: other.createdAt };
+  const pending = { ...other, managed: { ...other.managed!, paused: true, recovery } };
+  const report = goalReport([done, pending])!;
+  expect(report.state).toMatchObject({ status: "partial", completed: 1, unconfirmed: 1 });
+  expect(report.rows[1]!.status).toContain("执行结果待核实");
+  expect(goalSummary([done, other]).unconfirmed).toBe(0);
 });
 
 it.each(["bot", "console"])("requires the originating %s permit at dequeue and launch", origin => {

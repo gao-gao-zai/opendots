@@ -3,7 +3,7 @@ import { expect, it } from "vitest";
 import { switchDraft } from "./GoalButton.tsx";
 import { blankItem } from "./goalDraft.ts";
 import { workOrder } from "../../test/m2-f-fixtures.ts";
-import { managedGroup, noticeGroup } from "../inbox/InboxPage.tsx";
+import { managedGroup, managedRows, noticeGroup } from "../inbox/InboxPage.tsx";
 
 it("编辑器草稿只在原范围恢复，清空选择不会带出任务资料或合并许可", () => {
   const drafts = new Map();
@@ -27,6 +27,15 @@ it("待排查、任务结果与一般通知分别归类", () => {
   const done = workOrder({ status: "completed", managed: { goalId: "g", goalTitle: "任务", scope: { kind: "materials" },
     revision: 1, paused: false, dependsOn: [], criteria: [{ id: "c", title: "清单", status: "passed" }], history: [] } });
   expect(managedGroup(done)).toBe("最近交付结果");
+  const open = { ...done, status: "working" as const };
+  const newer = { ...done, managed: { ...done.managed!, revision: 2 } };
+  const list = [open, newer, newer, open, { ...open, id: "different", dotId: "other" }];
+  expect(managedRows(list, open.dotId, "g")).toEqual([newer]);
+  expect(managedRows(list, open.dotId, "elsewhere")).toEqual([]);
+  expect(managedGroup(open)).toBe("待接单");
+  const recovery = { turnId: "turn", effectId: "effect", detectedAt: "now" };
+  expect(managedGroup({ ...open, managed: { ...done.managed!, recovery, paused: true } })).toBe("执行结果待核实");
+  expect(managedGroup({ ...open, managed: { ...done.managed!, recovery: { ...recovery, confirmedAt: "later" }, paused: true } })).toBeNull();
   expect(managedGroup({ ...done, managed: { ...done.managed!, changedHead: "new" } })).toBe("受阻任务");
   expect(managedGroup({ ...done, managed: { ...done.managed!, supersededBy: "next" } })).toBeNull();
 });

@@ -48,6 +48,7 @@ export * from "./model-catalog.ts";
 export { skillSnapshotForDot } from "./handlers/skills-models.ts";
 export { managedSources, mergeProblem } from "./managed-merge.ts";
 export { goalCost, unresolvedCost } from "./goal-cost.ts";
+export { legacyWork } from "./legacy-work.ts";
 export { repairScopeCurrent } from "./managed-repair.ts";
 export { managedAgentProblem, managedCheckpointProblem, managedResponseProblem } from "./handlers/goals.ts";
 export { workflowAgentProblem, workflowEffectBlockers, workflowPlanHash, workflowArtifactProblem } from "./handlers/workflow-state.ts";

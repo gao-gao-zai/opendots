@@ -132,7 +132,12 @@ function Dispatch({ wo, m, d, step }: Props & { d: Directory; step?: WorkOrderDe
   const canRepair = offer && check && !configs.error && m.criteria.some(c => c.rule?.checkName === check.name && !c.rule.applicableWhen);
   const repair = canRepair && check && repairMode ? { strategy: repairMode, expectedExit: 1,
     budgetUsd: wo.budget.costUsd, checkId: check.id, checkVersion: check.updatedAt } : undefined;
-  const fingerprint = JSON.stringify([repair, requireApproval, m.revision, m.goalBudgetUsd, reserve, owner.updatedAt, rt?.id, rt?.updatedAt, rt?.accountId, preset, model, defaultModel, executionTarget(d, s).version]);
+  const cost = wo.goalCost;
+  const remaining = cost && !cost.unresolved && !cost.unmetered && m.goalBudgetUsd !== undefined ?
+    Math.max(0, Math.floor((m.goalBudgetUsd - cost.totalUsd - cost.reservedUsd) * 1e6) / 1e6) : null;
+  const fingerprint = JSON.stringify([repair, requireApproval, m.revision, m.goalBudgetUsd, wo.budget.costUsd,
+    cost?.totalUsd, cost?.reservedUsd, cost?.unresolved, cost?.unmetered, reserve, owner.updatedAt, rt?.id,
+    rt?.updatedAt, rt?.accountId, preset, model, defaultModel, executionTarget(d, s).version]);
   return <details className="fold">
     <summary>{step?.managed?.kind === "review" ? "选择审查执行器并只读派发" : "选择执行器并派发"}</summary>
     <div className="fold-body">
@@ -172,6 +177,10 @@ function Dispatch({ wo, m, d, step }: Props & { d: Directory; step?: WorkOrderDe
         <p>{wo.title} · {scopeLabel(d, s)}</p>
         {step && <p>{step.title} · {step.managed?.kind === "review" ? "独立会话，只读审查原始产物" : "仅派发此步骤"}</p>}
         <p>账号 · {rt?.accountId}</p>
+        <p>本次只启动一轮 · 可自动返工 {repair ? "1 次" : "0 次"} · 本单预算 {wo.budget.costUsd === null ? "未设置" : wo.budget.costUsd + " 美元"}。</p>
+        <p>按执行器账单计量。单轮价格未知，不代表免费。预留金额不能保证单轮费用上限。</p>
+        {cost && <p>目标已知 {cost.totalUsd} 美元 · 已预留 {cost.reservedUsd} 美元 · 待对账 {cost.unresolved} 轮 · 未计量 {cost.unmetered} 轮
+          {m.goalBudgetUsd !== undefined && (" · 共享预算可用 " + (remaining === null ? "待核实" : remaining + " 美元"))}</p>}
         {m.goalBudgetUsd && <p>本次预留 {reserveUsd} 美元，目标共享预算 {m.goalBudgetUsd} 美元。实际费用可能超出预留。</p>}
         <p>{rt?.name} · {model || defaultModel || "驱动默认模型"} · {preset === "read_only" ? "只读" : "允许写入此工作区"} · 禁止联网</p>
         {m.inputs?.map(i => <p className="msg-text" key={i.workOrderId}>同时发送获准摘要 · {i.workOrderId} 第 {i.revision} 版 · {i.summary}</p>)}
