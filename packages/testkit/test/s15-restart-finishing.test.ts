@@ -5,11 +5,12 @@
 // 然后模拟崩溃（不走正常退出、子进程不结束、旧服务什么都写不进数据库），对同一个数据库重新启动，
 // 核对对账结果：收尾照常跑完、额度续跑只续一次、停止流程继续、残留进程（包括项目检查在沙箱里的进程树）的清理、
 // 取消的绑定进程动作、重新排队的可重放动作、重启摘要。
-import { existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect, test } from "vitest";
 import { isProcessBound, type Command, type CommandOutcome, type EffectType } from "@opendots/contracts";
 import { Scenario, allText, git, scenarioProcessesAlive, type FakeAgentSession, type TurnScript } from "../src/index.ts";
+import { alive, workspaceSleepers } from "./helpers/workspace-sleepers.ts";
 import { waitForCommandMarker } from "./helpers/command-marker.ts";
 
 let s: Scenario | null = null;
@@ -98,53 +99,6 @@ async function crashRestart(sc: Scenario, o: CrashOptions = {}): Promise<Scenari
     return p;
   };
   return sc.restart({ crash: true, ...(o.script ? { script: o.script } : {}) });
-}
-
-/** 进程还活着（僵尸进程算已经结束）。 */
-function alive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-  } catch (e) {
-    return (e as NodeJS.ErrnoException).code === "EPERM";
-  }
-  if (process.platform !== "linux") return true;
-  const stat = `/proc/${pid}/stat`;
-  if (!existsSync(stat)) return false;
-  try {
-    return !/^\d+ \(.*\) Z /.test(readFileSync(stat, "utf8"));
-  } catch {
-    return false;
-  }
-}
-
-/** 本测试进程和它的祖先（跑测试的 shell 的命令行里也可能带着这段文字），不算。 */
-function selfAndAncestors(): Set<number> {
-  const out = new Set<number>();
-  let pid = process.pid;
-  while (pid > 1 && !out.has(pid)) {
-    out.add(pid);
-    try {
-      pid = Number(/^\d+ \(.*\) \S+ (\d+)/.exec(readFileSync(`/proc/${pid}/stat`, "utf8"))![1]);
-    } catch {
-      break;
-    }
-  }
-  return out;
-}
-
-/** 命令行里带着某段文字的进程（看项目检查、初始化命令在沙箱里开的整棵进程树：codex sandbox、bwrap、sh、sleep）。 */
-function pidsMatching(token: string): number[] {
-  const skip = selfAndAncestors();
-  const out: number[] = [];
-  for (const name of readdirSync("/proc")) {
-    if (!/^\d+$/.test(name) || skip.has(Number(name))) continue;
-    try {
-      if (readFileSync(`/proc/${name}/cmdline`, "utf8").split("\0").some((a) => a.includes(token)) && alive(Number(name))) out.push(Number(name));
-    } catch {
-      // 进程刚好退出了
-    }
-  }
-  return out;
 }
 
 interface EffectRow {
@@ -405,16 +359,17 @@ const ROWS: Row[] = [
       expect(cur.status).toBe("finishing");
       expect(cur.finishing?.step).toBe(4);
       // 沙箱里的整棵进程树（codex sandbox → sh …），崩溃时都还活着。
-      const sleepers = pidsMatching("30117");
+      const sleepers = workspaceSleepers(path, "30117");
+      expect(workspaceSleepers(join(path, ".."), "30117")).toEqual([]);
       expect(sleepers.length).toBeGreaterThan(0);
       writeFileSync(join(path, "go.flag"), "");
       const checkRunId = cur.finishing!.checkRunId!;
       expect(sc.get("checkRuns", checkRunId).status).toBe("running");
-      return { a, sleepers, checkRunId, abortEffects: false };
+      return { a, path, sleepers, checkRunId, abortEffects: false };
     },
     async check(s2, c) {
       for (const pid of c.sleepers as number[]) expect(alive(pid), `检查的进程 ${pid} 应已结束`).toBe(false);
-      expect(pidsMatching("30117")).toEqual([]);
+      expect(workspaceSleepers(c.path as string, "30117")).toEqual([]);
       expect(s2.get("checkRuns", c.checkRunId as string).status).toBe("passed");
       expect(s2.get("agents", c.a as string).status).toBe("completed");
       expect(s2.deliveries({ kind: "agent_report", agentId: c.a })).toHaveLength(1);

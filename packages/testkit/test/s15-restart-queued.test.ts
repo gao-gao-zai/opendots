@@ -5,11 +5,12 @@
 // 然后模拟崩溃（不走正常退出、子进程不结束、旧服务什么都写不进数据库），对同一个数据库重新启动，
 // 核对对账结果：中断的 Agent、过期或转换的请求、取消的绑定进程动作、重新排队的可重放动作、残留进程的清理、
 // 给 Dot 的重启通知和给你的重启摘要。
-import { existsSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect, test } from "vitest";
 import { isProcessBound, type Command, type CommandOutcome, type EffectType } from "@opendots/contracts";
 import { Scenario, allText, fauxAssistantMessage, git, scenarioProcessesAlive, type FakeAgentSession, type TurnScript } from "../src/index.ts";
+import { alive, workspaceSleepers } from "./helpers/workspace-sleepers.ts";
 import { waitForCommandMarker } from "./helpers/command-marker.ts";
 
 let s: Scenario | null = null;
@@ -64,23 +65,6 @@ async function crashRestart(sc: Scenario, o: CrashOptions = {}): Promise<Scenari
   return sc.restart({ crash: true, ...(o.script ? { script: o.script } : {}) });
 }
 
-/** 进程还活着（僵尸进程算已经结束）。 */
-function alive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-  } catch (e) {
-    return (e as NodeJS.ErrnoException).code === "EPERM";
-  }
-  if (process.platform !== "linux") return true;
-  const stat = `/proc/${pid}/stat`;
-  if (!existsSync(stat)) return false;
-  try {
-    return !/^\d+ \(.*\) Z /.test(readFileSync(stat, "utf8"));
-  } catch {
-    return false;
-  }
-}
-
 /** 等到某个状态出现：每发布一个事件检查一次条件（不轮询、不 sleep）。用在 settle 等不到的地方（有动作故意卡着）。 */
 function waitFor(sc: Scenario, cond: () => boolean): Promise<void> {
   if (cond()) return Promise.resolve();
@@ -91,36 +75,6 @@ function waitFor(sc: Scenario, cond: () => boolean): Promise<void> {
       resolve();
     });
   });
-}
-
-/** 本测试进程和它的祖先（跑测试的 shell 的命令行里也可能带着这段文字），不算。 */
-function selfAndAncestors(): Set<number> {
-  const out = new Set<number>();
-  let pid = process.pid;
-  while (pid > 1 && !out.has(pid)) {
-    out.add(pid);
-    try {
-      pid = Number(/^\d+ \(.*\) \S+ (\d+)/.exec(readFileSync(`/proc/${pid}/stat`, "utf8"))![1]);
-    } catch {
-      break;
-    }
-  }
-  return out;
-}
-
-/** 命令行里带着某段文字的进程（看项目检查、初始化命令在沙箱里开的整棵进程树：codex sandbox、bwrap、sh、sleep）。 */
-function pidsMatching(token: string): number[] {
-  const skip = selfAndAncestors();
-  const out: number[] = [];
-  for (const name of readdirSync("/proc")) {
-    if (!/^\d+$/.test(name) || skip.has(Number(name))) continue;
-    try {
-      if (readFileSync(`/proc/${name}/cmdline`, "utf8").split("\0").some((a) => a.includes(token)) && alive(Number(name))) out.push(Number(name));
-    } catch {
-      // 进程刚好退出了
-    }
-  }
-  return out;
 }
 
 interface EffectRow {
@@ -355,14 +309,15 @@ const ROWS: Row[] = [
       await waitForCommandMarker(sc, { kind: "init", workspaceId: ws }, join(path, "started.flag"));
       const a = await spawn(sc, { tag: "init", workspaceId: ws, preset: "workspace_write" });
       await waitFor(sc, () => sc.get("agents", a).queuedReason === "workspace_not_ready");
-      const leftovers = pidsMatching("30118");
+      const leftovers = workspaceSleepers(path, "30118");
+      expect(workspaceSleepers(join(path, ".."), "30118")).toEqual([]);
       expect(leftovers.length).toBeGreaterThan(0);
       writeFileSync(join(path, "go.flag"), "");
-      return { a, ws, leftovers, abortEffects: false };
+      return { a, ws, path, leftovers, abortEffects: false };
     },
     async check(s2, c) {
       for (const pid of c.leftovers as number[]) expect(alive(pid), `初始化的进程 ${pid} 应已结束`).toBe(false);
-      expect(pidsMatching("30118")).toEqual([]);
+      expect(workspaceSleepers(c.path as string, "30118")).toEqual([]);
       expect(s2.get("workspaces", c.ws as string).status).toBe("ready");
       const sess = await s2.codex.waitSession(c.a as string);
       await s2.settle();
