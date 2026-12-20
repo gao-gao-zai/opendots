@@ -20,6 +20,8 @@ export interface CheckpointInput {
   turnId: string;
   turnOrdinal: number;
   marker: CheckpointMarker;
+  /** 进程退出前返回的原轮次提交，必须等停止检查点实际检查工作区后才能采信。 */
+  pendingTurnCommit?: string;
   /** 工作区快照里的检查产物（相对路径；以 `/` 结尾的表示目录）。 */
   artifacts: readonly string[];
   maxNewFileMB: number;
@@ -126,6 +128,11 @@ export async function checkpointCommit(input: CheckpointInput): Promise<Checkpoi
     ? !(await repo.test(["diff", ...DIFF_SAFE, "--cached", "--quiet", "HEAD"], sig))
     : splitZ(await repo.out(["ls-files", "-z"])).length > 0;
   if (!hasStaged) {
+    if (input.marker === "stop" && head && head === input.pendingTurnCommit &&
+        !excludedLarge.length && !excludedArtifacts.length &&
+        await headHasTrailer(repo, "turn", input.turnId) && await repo.head() === head) {
+      return { commit: null, skipped: "already_committed", head, ...empty };
+    }
     return { commit: null, skipped: "no_changes", head, excludedLarge, excludedArtifacts };
   }
   await repo.run(["commit", "--quiet", "--no-verify", "--no-edit", "--cleanup=strip", "-F", "-"], {

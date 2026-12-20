@@ -337,6 +337,7 @@ function checkpointResult(d: Draft, x: Ctx<"checkpoint.commit">): void {
     // A later checkpoint supersedes any prior proof, including on failure.
     const next = { ...turn };
     delete next.checkpointUnchangedHead;
+    delete next.pendingTurnCommit;
     if (turn.recoveryCheckpointEffectId === x.effectId) {
       delete next.recoveryCheckpointEffectId;
       delete next.recoveryGeneration;
@@ -346,6 +347,12 @@ function checkpointResult(d: Draft, x: Ctx<"checkpoint.commit">): void {
     if (r && (turn.finishLost || turn.recoveryCheckpointEffectId) && agent?.machineId &&
         agent.workOrderId && d.get("workOrders", agent.workOrderId)?.managed && !currentCheckpoint(d, x, agent, turn)) {
       const reason = "原执行机、进程或工作区尚未核实，不能采信迟到的检查点";
+      // The original checkpoint can finish while stop is still draining the
+      // writer. This is only a candidate for the separate post-drain check.
+      if (agent.status === "stopping" && agent.stopping && !agent.stopping.checkpointEffectId &&
+          turn.recoveryCheckpointEffectId === x.effectId && p.marker === "turn" && commit && commit === r.head &&
+          !r.excludedLarge.length && !r.excludedArtifacts.length && !managedCheckpointProblem(d, agent.id, p.workspaceId))
+        next.pendingTurnCommit = commit;
       d.put("agentTurns", { ...next, checkpointError: reason });
       if (agent.status === "stopping" && agent.stopping?.checkpointEffectId === x.effectId)
         finalizeStop(d, agent.id, reason);

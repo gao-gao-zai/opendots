@@ -362,6 +362,7 @@ export function createEffectHandlers(deps: EffectRegistryDeps): EffectHandlers {
           turnId: p.turnId,
           turnOrdinal: p.turnOrdinal,
           marker: p.marker,
+          pendingTurnCommit: p.marker === "stop" ? store.get("agentTurns", p.turnId)?.pendingTurnCommit : undefined,
           artifacts: kept,
           maxNewFileMB: store.settings().workspace.maxNewFileMB,
           isPlatformWorktree: w.kind === "worktree",

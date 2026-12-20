@@ -298,6 +298,29 @@ describe("受管任务的远端检查点", () => {
     expect(s.try("user", { type: "work_order.review", payload: { ...address, criterionId: "r1-c1", status: "passed", evidence: "仅有汇报" } }).ok).toBe(false);
   });
 
+  it("停止期间轮次提交先返回，清理后用停止检查点核对，不提前放行", () => {
+    const { s, m, agentId, turnId, processId, remotePrj, clean } = managedWriter();
+    report(s, agentId);
+    endTurn(s, agentId);
+    const original = s.one("checkpoint.commit");
+    s.run("user", { type: "agent.stop", payload: { agentId, by: "user" } } as CommandBodyInput);
+    const head = "e".repeat(40);
+    s.succeed(original, { ...clean, head, commit: head, skipped: null });
+    expect(s.get("agentTurns", turnId)).toMatchObject({ checkpointCommit: null, pendingTurnCommit: head });
+    expect(managedSources(s.state, remotePrj).unresolved).toBe(true);
+    link(s, m, "offline", { lostProcessIds: [processId] });
+    ready(s, m);
+    s.run("runtime", { type: "machine.cleaned", payload: { machineId: m, gone: [processId] } });
+    s.run("process", { type: "process.exited", payload: { processId, exitCode: null, terminateReason: "restart_cleanup" } });
+    const stop = s.one("checkpoint.commit");
+    expect(stop.body.payload).toMatchObject({ marker: "stop" });
+    s.succeed(stop, { ...clean, head, skipped: "already_committed" });
+    expect(s.get("agents", agentId).status).toBe("stopped");
+    expect(s.get("agentTurns", turnId)).toMatchObject({ checkpointCommit: head, finishLost: true });
+    expect(s.get("agentTurns", turnId).pendingTurnCommit).toBeUndefined();
+    expect(managedSources(s.state, remotePrj).unresolved).toBe(false);
+  });
+
   it.each([true, false])("收尾断线后手动停止，复用原检查点并结束停止状态 · 再次断线 %s", lostAgain => {
     const { s, m, cp, clean, reconnect, turnId, agentId, remotePrj } = disconnect("completed");
     s.run("user", { type: "agent.stop", payload: { agentId, by: "user" } } as CommandBodyInput);

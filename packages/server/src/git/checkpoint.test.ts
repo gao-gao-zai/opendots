@@ -74,6 +74,20 @@ describe("checkpointCommit（6.2）", () => {
     expect(await cp({ marker: "stop" })).toMatchObject({ skipped: "already_committed" });
   });
 
+  it("停止时复核先返回的原轮提交，仅在工作区无遗漏、同一轮和同一 HEAD 时采用", async () => {
+    write(ws, "turn.txt", "done\n");
+    const pendingTurnCommit = (await cp()).commit!;
+    const stop = { marker: "stop" as const, pendingTurnCommit };
+    expect((await cp({ ...stop, turnId: "other" })).skipped).toBe("no_changes");
+    expect((await cp({ ...stop, pendingTurnCommit: start })).skipped).toBe("no_changes");
+    expect((await cp(stop)).skipped).toBe("already_committed");
+    write(ws, "later.txt", "extra\n");
+    expect((await cp({ ...stop, artifacts: ["later.txt"] })).skipped).toBe("no_changes");
+    const last = await cp(stop);
+    expect(last.commit).toBeTruthy();
+    expect(last.commit).not.toBe(pendingTurnCommit);
+  });
+
   it("不提交检查产物和超过上限的新文件，其余照常提交", async () => {
     write(ws, "src/auth/a.ts", "changed\n");
     write(ws, "coverage/lcov.info", "cov\n");
