@@ -66,6 +66,22 @@ export function cardText(card: BotCard, max: number) {
     text.slice(0, budget - 24).replace(/[\uD800-\uDBFF]$/, "") + "…（完整内容请在主控查看）";
   return actions ? clipped + "\n" + actions : clipped;
 }
+/** 仅供离线验收。主控注入获准的单项状态投影，不向模拟端暴露业务命令、账号绑定或审批能力。 */
+export async function replayStatus(adapter: Transport, signal: AbortSignal,
+    scope: { account: string; thread: string; code: string; read(): BotCard | undefined }) {
+  const seen = new Set<string>();
+  await adapter.listen({ signal, ready: () => {}, accept: async e => {
+    if (signal.aborted || e.kind !== "message" || e.account !== scope.account ||
+        e.thread !== scope.thread || seen.has(e.eventId)) return;
+    seen.add(e.eventId);
+    const match = /^\/status\s+([A-Fa-f0-9]{8})$/.exec(e.text.trim());
+    if (match?.[1]?.toUpperCase() !== scope.code) return;
+    const result = scope.read();
+    if (!result) return;
+    await adapter.send(e, { title: result.title, lines: result.lines, buttons: [] }, signal);
+  } });
+}
+
 /** 隔离的文本回放。只提供规范化事件，不接入私用机器人工厂或接收事件声明的权限。 */
 export function plainSimulator(record: (text: string) => void, replay: readonly BotEvent[] = []): Transport {
   return {

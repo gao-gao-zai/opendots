@@ -1471,6 +1471,7 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
   };
 
   const privateConsole = new PrivateConsole({
+    messaging: () => messaging,
     db, vault, store, clock, bus, redact: redactText, open: () => gate.gate() === "open",
     plan: (prompt, commandId, scope, signal, authorized, chief) => planGoal(
       { store, clock, sink: bus, ids: idGen, goalPlanner, gate: () => gate.gate() },

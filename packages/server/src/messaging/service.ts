@@ -43,6 +43,9 @@ export function createMessaging(deps: BotDeps) {
   const { db } = deps;
   const bots = new Map<BotPlatform, Bot>();
   return {
+    dispatchVerifications() {
+      return [...bots.values()].flatMap(bot => bot.dispatchVerification() ?? []);
+    },
     isBotAudienceCurrent(dotId: string, audience: string) {
       for (const bot of bots.values()) if (bot.isAudienceCurrent(dotId, audience)) return true;
       return false;
@@ -96,6 +99,7 @@ class Bot {
     this.deps = deps;
     this.cfg = cfg;
   }
+  dispatchVerification() { return this.conversation?.dispatchVerification(); }
   isAudienceCurrent(dotId: string, audience: string) {
     return this.conversation?.isAudienceCurrent(dotId, audience) === true;
   }
@@ -204,13 +208,14 @@ class Bot {
     let queue = Promise.resolve();
     const chat = this.conversation = new Conversation(this.deps, this.cfg, current, () => this.persist(), signal, this.conversation);
     type Progress = NonNullable<ReturnType<Conversation["progress"]>>;
-    type Watch = { initial: Progress; event: BotEvent; message: string; key: string; sequence: number; expires: number };
+    type Watch = { slot: string; question?: string; initial: Progress; event: BotEvent; message: string; key: string; sequence: number; expires: number };
     const watches = new Map<string, Watch>();
     let timer: ReturnType<typeof setTimeout> | undefined;
     const changed = (watch: Watch) => {
-      if (!current() || Date.now() >= watch.expires || watches.get(watch.initial.id) !== watch ||
+      if (!current() || Date.now() >= watch.expires || watches.get(watch.slot) !== watch ||
           watch.event.account !== this.cfg.account) return;
-      const snapshot = chat.progress(watch.initial.id);
+      const snapshot = watch.question ? chat.replyProgress(watch.initial.id, watch.event.thread, watch.question) :
+        chat.progress(watch.initial.id);
       return snapshot?.session === watch.initial.session ? snapshot : undefined;
     };
     const schedule = () => {
@@ -233,7 +238,7 @@ class Bot {
             const visible = () => changed(watch)?.stamp === next.stamp;
             const key = hash([watch.key, "progress", String(++watch.sequence)]);
             db.run("INSERT INTO bot_receipts(key,epoch,thread,at,state,target,revision) VALUES(?,?,?,?,'unknown',?,?)",
-              key, this.cfg.epoch, watch.event.thread, Date.now(), id, next.revision);
+              key, this.cfg.epoch, watch.event.thread, Date.now(), next.id, next.revision);
             const sent = await transport.send(watch.event, next.card, signal, edit ? watch.message : undefined, visible);
             if (!current()) return;
             this.delivery = sent.state;
@@ -265,13 +270,17 @@ class Bot {
         if (output.visible()) output.register([result.id, ...(result.index ? [result.index] : [])]);
         const initial = output.follow;
         const cap = transport.capabilities;
-        if (!initial || initial.terminal || !cap || !(cap.edit || cap.replyMs && event.kind === "message")) return;
+        if (!initial || initial.terminal || !cap || !(cap.edit || cap.replyMs &&
+            (event.kind === "message" || (output.question && event.kind === "callback")))) return;
         const expires = cap.replyMs ? event.at + cap.replyMs : Date.now() + 24 * 3600_000;
         // Do not retain the command body or callback reference.
-        const anchor: BotEvent = { kind: "message", text: "", account: event.account, thread: event.thread,
-          at: event.at, eventId: event.eventId };
+        const anchor: BotEvent = output.question && event.kind === "callback" ?
+          { ...event, ref: "" } : { kind: "message", text: "", account: event.account, thread: event.thread,
+            at: event.at, eventId: event.eventId };
         if (watches.size >= 32) watches.delete(watches.keys().next().value!);
-        watches.set(initial.id, { initial, event: anchor, key, message: result.id, sequence: 0, expires });
+        const slot = output.question ? hash(["question", initial.id, event.thread]) : initial.id;
+        watches.set(slot, { slot, question: output.question, initial, event: anchor, key, message: result.id, sequence: 0,
+          expires: output.question ? Math.min(expires, Date.now() + 180_000) : expires });
         schedule();
       }).catch(() => { if (current()) this.delivery = "unknown"; });
     };

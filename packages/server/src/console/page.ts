@@ -9,7 +9,7 @@ export const HTML = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-
 <label>主控邀请<input id="invite" type="password" autocomplete="off"></label><button id="apply">申请配对</button>
 <p id="comparison"></p><button id="claim" hidden>主控已确认，领取访问权</button></section>
 <p role="alert" id="notice"></p><button id="check" hidden>核对原命令回执</button>
-<fieldset id="console" hidden><section id="new" hidden><details><summary>规划与登记</summary>
+<fieldset id="console" hidden><div id="verification"></div><section id="new" hidden><details><summary>规划与登记</summary>
 <label>负责人、项目和执行机<select id="target"></select></label>
 <div id="planner" hidden><label>交给总 Dot 的需求<textarea id="prompt" rows="3" maxlength="4000"></textarea></label>
 <button id="plan">请求规划提案</button><div id="proposal"></div></div>
@@ -38,7 +38,7 @@ main{max-width:760px;margin:auto;padding:20px 16px 80px;overflow-wrap:anywhere}
 header{display:flex;align-items:center;justify-content:space-between;gap:14px}h1,h2,p{margin:0 0 8px}
 h1{font-size:26px}h2{font-size:18px}small,#connection{color:#436264;font-size:14px}
 section{background:white;border:1px solid #d3e2df;padding:16px;margin:16px 0;border-radius:16px}
-#messages{max-height:40vh;overflow:auto;margin:12px 0}#messages p,#proposal p,#inbox p{white-space:pre-wrap}
+#messages{max-height:40vh;overflow:auto;margin:12px 0}#messages p,#proposal p,#inbox p,#verification p{white-space:pre-wrap}
 #messages p{background:#eff5f3;padding:10px;border-radius:10px}#messages p.user{margin-left:10%;background:#d7eee8}
 fieldset{border:0;margin:0;padding:0;min-width:0}button,input,select,textarea{font:inherit;border-radius:10px;border:1px solid #acbfbb;max-width:100%;min-width:0}
 :focus-visible{outline:3px solid #1b7191;outline-offset:3px}button{overflow-wrap:anywhere}
@@ -53,7 +53,7 @@ const text=(id,t)=>{el(id).textContent=t};
 const ui=(tag,t,parent)=>{const n=document.createElement(tag);n.textContent=t;parent.append(n);return n};
 const setNotice=t=>text("notice",t);
 let online=false,busy=false,seq=0,last=null,instance=null,deviceId=null,topic=null,threadSeq=0,expiry;
-let targetView="",threadView="";
+let targetView="",threadView="",reading=0;
 const pendingViews=new Map(),orderViews=new Map();
 function lock(){el("console").disabled=busy||!online}
 function offline(){
@@ -78,6 +78,7 @@ function clearDraft(){
   for(const id of ["name","description","criteria","budget","prompt"])el(id).value="";
 }
 function pairing(){
+  comparison="";verificationView="";el("verification").replaceChildren();
   targetView="";pendingViews.clear();el("inbox").replaceChildren();
   orderViews.clear();resetFilters();
   ++seq;clearTimeout(expiry);deviceId=null;closeThread();clearDraft();el("target").replaceChildren();
@@ -96,8 +97,69 @@ el("claim").onclick=guard(async()=>{
   el("claim").hidden=true;setNotice("");await sync();
 });
 const button=(p,t,fn)=>{const n=ui("button",t,p);n.onclick=guard(fn);return n};
+let comparison="",verificationView="";
+const bytes=s=>Uint8Array.from(atob(s.replaceAll("-","+").replaceAll("_","/")),c=>c.charCodeAt(0));
+const encode=v=>btoa(String.fromCharCode(...new Uint8Array(v))).replaceAll("+","-").replaceAll("/","_").replaceAll("=","");
+async function verifyAction(item){
+  if(!online||busy)return;
+  if(!window.PublicKeyCredential)return setNotice("此浏览器没有通行密钥功能，请在主控核验。");
+  if(item&&!confirm(item.summary+"\\n核对本次派发并验证本人？"))return;
+  const source=deviceId,action=item?.id||"enroll";
+  busy=true;lock();
+  try{
+    const c=await api("/challenge",{action});
+    if(source!==deviceId||!online)return;
+    let id=c.credential,spki;
+    if(!item){
+      const user={id:new TextEncoder().encode(source),name:"OpenDots "+source.slice(0,8),displayName:el("title").textContent};
+      const fresh=await navigator.credentials.create({publicKey:{rp:{id:c.rpId,name:"OpenDots"},user,
+        challenge:bytes(c.challenge),pubKeyCredParams:[{type:"public-key",alg:-7}],attestation:"none",
+        authenticatorSelection:{userVerification:"required"},timeout:60000}});
+      id=encode(fresh.rawId);spki=fresh.response.getPublicKey();
+      if(!spki||fresh.response.getPublicKeyAlgorithm()!==-7)throw new Error();
+    }
+    const result=await navigator.credentials.get({publicKey:{rpId:c.rpId,challenge:bytes(c.challenge),
+      allowCredentials:[{type:"public-key",id:bytes(id)}],userVerification:"required",timeout:60000}});
+    if(source!==deviceId||!online)return;
+    const r=result.response;
+    const proof={id:encode(result.rawId),auth:encode(r.authenticatorData),signature:encode(r.signature),
+      user:r.userHandle?encode(r.userHandle):null,client:encode(r.clientDataJSON)};
+    if(item){
+      const out=await api("/confirm",{action,proof});
+      setNotice(out.state==="accepted"?"验证已通过，主控已受理。请核对最新任务状态。":"派发未生效，请重新核对。");
+      if(out.state==="accepted"&&item.receipt)discard(item.receipt);
+    }else{
+      const hash=await crypto.subtle.digest("SHA-256",spki);
+      await api("/enroll",{spki:encode(spki),proof});
+      comparison=Array.from(new Uint8Array(hash).slice(0,16),byte=>byte.toString(16).padStart(2,"0")).join("");
+      setNotice("请在主控刷新，核对指纹。");
+    }
+  }catch(e){setNotice(e.status?e.message:"未确认验证结果。请先核对原回执或任务状态，勿重复派发。")}
+  finally{busy=false;await sync();lock()}
+}
+function syncVerification(d){
+  const vk=d.passkey,stamp=JSON.stringify([d.deviceId,vk,comparison]);
+  if(stamp===verificationView)return;
+  verificationView=stamp;
+  const list=el("verification");list.replaceChildren();
+  if(!vk)return;
+  if(!vk.trusted){
+    const section=ui("section","",list);
+    ui("h2","登记本人通行密钥",section);
+    if(!vk.registered){
+      ui("p","仅支持私网 HTTPS 专用域名。创建凭据后还需验证持有并在主控核对指纹。",section);
+      button(section,"创建并验证通行密钥",()=>verifyAction());
+    }else ui("p",comparison?"请在主控核对指纹 "+comparison:"无法核对原登记指纹，请等待过期后重新登记。",section);
+  }
+  for(const item of vk.approvals){
+    const section=ui("section","",list);
+    ui("h2","确认本次派发",section);ui("p",item.summary,section);
+    ui("small","有效至 "+new Date(item.expires).toLocaleString(),section);
+    button(section,"用通行密钥核验并派发",()=>verifyAction(item));
+  }
+}
 async function readThread(){
-  const ticket=++threadSeq;
+  const ticket=++threadSeq;reading=ticket;
   try{
     const {messages}=await api("/thread",topic);
     if(ticket!==threadSeq||!topic)return;
@@ -110,7 +172,7 @@ async function readThread(){
     for(const m of messages){
       ui("small",(m.user?"设备提问":"专业 Dot 回复")+" #"+m.question.slice(0,8)+" · "+new Date(m.at).toLocaleString(),list);
       ui("p",m.text,list).className=m.user?"user":"reply";
-      if(m.user&&!answered.has(m.question))ui("small","暂未收到这条提问的回复，不会自动重发。",list);
+      if(m.user&&!answered.has(m.question))ui("small",(m.phase||"暂未收到这条提问的回复")+"，不会自动重发。",list);
     }
     if(!messages.length)ui("p","本版尚无私网问答。",list);
     if(follow)list.scrollTop=list.scrollHeight;
@@ -119,7 +181,7 @@ async function readThread(){
     if(e.status===401)pairing();
     else if(e.status===403){closeThread();setNotice("问答授权或版本已变更，请重新核对。")}
     else offline();
-  }
+  }finally{if(reading===ticket)reading=0}
 }
 function showThread(w,d){
   const t=d.targets.find(t=>t.id===w.target);
@@ -182,12 +244,12 @@ function card(w,d){
     if(criteria&&confirm("保存新版本并清空原有验收结论？"))return act("revise",{description,criteria:criteria.split("|")});
   });
   if(!w.onController&&!w.paused&&!w.agent&&w.ready&&!w.strict&&target.ready&&!w.needsCheck&&!w.costPending&&w.budget&&w.budget<=d.maxUsd&&d.permissions.includes("request"))
-    for(const r of target.runtimes)button(p,"申请只读派发 · "+r.name,()=>{
+    for(const r of target.runtimes)for(const write of target.canWrite?[false,true]:[false])button(p,(write?"申请工作区写入 · ":"申请只读派发 · ")+r.name,()=>{
       const amount=w.reserve?prompt("本次预留金额（美元），实际费用可能更高。"):null;
       if(w.reserve&&amount===null)return;
       const reserveUsd=w.reserve?Number(amount):undefined;
       if(w.reserve&&!(reserveUsd>0&&reserveUsd<=w.budget))return alert("请填写不超过本单预算的正数。");
-      if(confirm("由 "+d.label+" 调度，在 "+target.label+" 仅以只读、执行器断网方式执行。预算 USD "+w.budget+(w.reserve?"，预留 USD "+reserveUsd:"")+"，需主控本人独立核验。"))return act("request",{runtime:r.id,reserveUsd});
+      if(confirm("由 "+d.label+" 调度，在 "+target.label+(write?" 允许修改项目工作区，执行器断网。预算 USD ":" 仅以只读、执行器断网方式执行。预算 USD ")+w.budget+(w.reserve?"，预留 USD "+reserveUsd:"")+"，需本人独立核验。"))return act("request",{runtime:r.id,reserveUsd,...(write?{preset:"workspace_write"}:{})});
     });
   return p;
 }
@@ -228,7 +290,7 @@ function syncOrders(d){
         for(const detail of element.querySelectorAll("details"))detail.open=opened.has(detail.dataset.criterion);
       }
       view?.element.remove();
-      view={element,key,stamp,search:[w.code,w.id,w.title,target.label].join(" ").toLowerCase(),
+      view={element,key,stamp,search:[w.code,w.id,w.title,w.source,target.label].join(" ").toLowerCase(),
         active:!w.closed,paused:w.paused&&!w.closed,check:w.needsCheck||w.costPending||!target.ready};
       orderViews.set(w.id,view);
     }
@@ -306,7 +368,7 @@ async function sync(){
     el("registration").hidden=!d.permissions.includes("create");el("planner").hidden=!d.canPlan;
     if(!d.canPlan)el("proposal").replaceChildren();
     el("new").hidden=el("registration").hidden&&!d.canPlan;
-    syncInbox(d);
+    syncVerification(d);syncInbox(d);
     syncOrders(d);
     if(topic){
       const w=d.orders.find(w=>w.id===topic.id&&w.target===topic.target&&w.revision===topic.revision);
@@ -353,7 +415,7 @@ function showProposal(draft,proposal){
   });
 }
 function outcome(r,id){
-  setNotice(({accepted:"主控已受理，请核对最新任务状态。",pending:"待主控独立验证，请稍后核对回执。",planning:"总 Dot 正在规划，请稍后核对原回执。",rejected:"主控已拒绝，请重新核对权限和版本。",unknown:"尚未确认送达，请查询原回执，不要重复提交。"})[r.state]);
+  setNotice(({accepted:"主控已受理，请核对最新任务状态。",pending:"待本人独立验证，请在主控或已登记通行密钥的本设备核验。",planning:"总 Dot 正在规划，请稍后核对原回执。",rejected:"主控已拒绝，请重新核对权限和版本。",unknown:"尚未确认送达，请查询原回执，不要重复提交。"})[r.state]);
   if(r.draft)showProposal(r.draft,id);
   if(["accepted","rejected"].includes(r.state))discard(id)
 }
@@ -394,5 +456,6 @@ el("create").onclick=guard(async()=>{
 el("sync").onclick=sync;
 window.addEventListener("offline",offline);window.addEventListener("online",sync);
 document.addEventListener("visibilitychange",()=>{if(!document.hidden)sync()});
+setInterval(()=>{if(online&&topic&&!busy&&!reading&&!document.hidden)void readThread()},3000);
 setInterval(()=>{if(deviceId&&!busy&&!document.hidden)sync()},15000);sync();
 `;

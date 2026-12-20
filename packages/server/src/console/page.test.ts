@@ -20,7 +20,7 @@ window.fetch=async(path,options)=>{
   if(path==="/snapshot")return Response.json(sample);
   if(path==="/thread")return Response.json({messages:[
     {user:true,question:"AAAAAAAA",text:"先问",at:1001},
-    {user:true,question:"BBBBBBBB",text:"再问",at:1002},
+    {user:true,question:"BBBBBBBB",text:"再问",at:1002,phase:"正在生成回复"},
     {user:false,question:"AAAAAAAA",text:"答复第一问",at:1003}
   ]});
   if(path==="/act"){sent.push(JSON.parse(options.body));throw Error("模拟回执丢失")}
@@ -76,7 +76,7 @@ const exercise = `
   assert(document.activeElement===q,"composer focus");
   await readThread();
   assert(el("messages").innerText.includes("回复 #AAAAAAAA")&&
-    el("messages").querySelectorAll("p.user")[1].nextElementSibling.innerText.includes("暂未收到"),"reply pairing");
+    el("messages").querySelectorAll("p.user")[1].nextElementSibling.innerText.includes("正在生成回复"),"reply pairing");
   q.value="中文选词";
   q.dispatchEvent(new KeyboardEvent("keydown",{key:"Enter",isComposing:true,bubbles:true}));
   sample.orders[0].spent=0.25;
@@ -98,11 +98,19 @@ const exercise = `
   await el("check").onclick();
   assert(el("check").hidden&&sent.length===1,"automatic replay");
   sample.permissions.push("inbox","request");
-  sample.orders[0].onController=true;
   sample.targets[0].runtimes=[{id:"rt",name:"执行器"}];
+  await sync();
+  assert(find("申请只读派发 · 执行器")&&!find("申请工作区写入 · 执行器")&&!el("verification").children.length,"ordinary pairing gained trust");
+  sample.targets[0].canWrite=true;
+  sample.passkey={trusted:true,registered:true,approvals:[{id:"a",summary:"Telegram 本人私聊 · 只读",expires:180001}]};
+  await sync();
+  assert(find("申请工作区写入 · 执行器")&&el("verification").innerText.includes("Telegram 本人私聊"),"missing authorized operation");
+  delete sample.passkey;
+  sample.orders[0].onController=true;
   sample.inbox=[{id:"wo",revision:2,request:"req",ticket:"one",title:"待答",target:"fixed",budget:1,summary:"两个问题"}];
   await sync();
-  assert(!find("申请只读派发 · 执行器")&&el("orders").innerText.includes("逐步核对"),"step dispatch leaked");
+  assert(!find("申请只读派发 · 执行器")&&!find("申请工作区写入 · 执行器")&&el("orders").innerText.includes("逐步核对"),"step dispatch leaked");
+  assert(!el("verification").children.length,"stale approval");
   const answer=el("inbox").querySelector("textarea");
   assert(answer&&el("inbox").innerText.includes("q0"),"missing multiline answer");
   answer.value="q0: 离线\\nq1: 简报";

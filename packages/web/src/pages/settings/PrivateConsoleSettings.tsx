@@ -8,7 +8,9 @@ import { Section } from "../../components/Layout.tsx";
 
 const names: Record<ConsolePermission, string> = {
   create: "登记任务", control: "暂停、恢复和取消", revise: "修订已暂停的任务",
-  request: "申请只读派发（需在主控核验口令）",
+  request: "申请断网只读派发（每次都需本人独立验证）",
+  write: "允许另行申请项目工作区写入，需同时勾选派发申请",
+  verify: "允许登记通行密钥，验证本设备或本人私聊中同范围的派发（需派发申请权限和专用域名）",
   accept: "确认本版负责人接单（不会启动执行器）",
   ask: "查看和参与任务问答（与本次入口内获准同一目标问答的设备共享）",
   inbox: "回答受管待办，批准或拒绝本机项目断网只读派活（单项预算不超过 1 美元）",
@@ -42,7 +44,7 @@ function Connect({ send, busy }: Submit) {
       <label className="field">PEM 证书链<input type="file" accept=".crt,.pem" onChange={e => certificate(e.target.files?.[0])} /></label>
       <label className="field">对应的无口令 PEM 私钥<input type="file" accept=".key,.pem" onChange={e => privateKey(e.target.files?.[0])} /></label>
       <CheckField label="我确认入口仅在可信私网可达，允许已配对设备查看授权范围内的任务与验收摘要。"
-        hint="证书和私钥在本机加载，重启后需要重新开启并配对。手机只保存会话 Cookie 和未确认操作的编号。主控保留设备操作记录。"
+        hint="证书和私钥在本机加载，重启后需要重新开启并配对。手机保存会话 Cookie 和未确认操作的编号。若另行登记通行密钥，凭据由系统管理。主控保留设备操作记录。"
         checked={ack} onChange={consent} />
       {error && <p role="alert">{error}</p>}
       <div><Button variant="primary" disabled={busy || !ack || !address || !label || !key || !cert} onClick={start}>开启本次入口</Button></div>
@@ -78,13 +80,26 @@ function Confirm({ item, options, busy, send }: Submit & { item: ConsoleInfo["ca
 }
 function Verify({ item, busy, send }: Submit & { item: ConsoleInfo["approvals"][number] }) {
   const [passphrase, set] = useState("");
-  return <Section title="本人核验 · 只读派发" desc={"有效至 " + time(item.expires)}>
+  return <Section title="本人核验 · 派发申请" desc={"有效至 " + time(item.expires)}>
     <p>{item.summary}</p>
     <TextField label="本机密钥库口令" type="password" value={passphrase} onChange={set} />
     <Button disabled={busy || !passphrase} onClick={() => {
       void send({ action: "verify", id: item.id, passphrase }); set("");
     }}>核验并执行本次派发</Button>
   </Section>;
+}
+function Trust({ device, busy, send }: Submit & { device: ConsoleInfo["devices"][number] }) {
+  const [passphrase, set] = useState("");
+  const key = device.passkey;
+  if (!key) return null;
+  if (key.trusted) return <p>已信任通行密钥 · <code>{key.fingerprint}</code></p>;
+  return <div className="set-stack">
+    <p>逐位比对设备页面的公钥指纹 <code>{key.fingerprint}</code>。仅在本人设备上刚完成登记且指纹一致时确认。同步的通行密钥也可能在其他设备可用。</p>
+    <TextField label="本机密钥库口令" type="password" value={passphrase} onChange={set} />
+    <Button disabled={busy || !passphrase} onClick={() => {
+      void send({ action: "trust", id: device.id, fingerprint: key.fingerprint, passphrase }); set("");
+    }}>指纹一致，允许核验本次配对的派发</Button>
+  </div>;
 }
 export function PrivateConsoleSettings() {
   const { api } = useServices();
@@ -130,6 +145,7 @@ export function PrivateConsoleSettings() {
     {view?.devices.map(d => <Section key={d.id} title={d.label} desc={"最近活动 " + time(d.last) + " · 有效至 " + time(d.expires)}>
       <p>设备编号 <code>{d.id}</code> · {d.permissions.map(k => names[k]).join("、") || "只读"}</p>
       {d.targets.map(t => <p key={t}>{view.targets.find(v => v.id === t)?.label ?? "授权范围已变更"}</p>)}
+      <Trust key={d.passkey?.fingerprint} device={d} send={send} busy={busy} />
       <Button disabled={busy} onClick={() => send({ action: "revoke", id: d.id })}>撤销此设备</Button>
     </Section>)}
     {view && view.recent.length > 0 && <Section title="最近操作">{view.recent.map((a, i) =>

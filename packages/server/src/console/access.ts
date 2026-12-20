@@ -2,8 +2,10 @@
 import { dependenciesReady, managedBinding, remoteTarget, workOrderCost } from "@opendots/core";
 import { randomBytes, randomUUID } from "node:crypto";
 import { z } from "zod";
-import { runtimeDefaultModel, WORK_ORDER_TERMINAL, type CommandBody, type ConsoleAdmin, type ConsoleAudit, type ConsoleInfo,
+import { OrderDispatch, runtimeDefaultModel, WORK_ORDER_TERMINAL, type CommandBody, type ConsoleAdmin, type ConsoleAudit, type ConsoleInfo,
   type ConsolePermission, type Delivery, type GoalScope, type Request, type WorkOrder } from "@opendots/contracts";
+import type { Messaging } from "../messaging/service.ts";
+import { candidateKey, challenge, verifyAssertion, type RegisteredKey, type Confirmation, type Enrollment } from "./passkey.ts";
 import type { Proposal } from "../http/goal-preview.ts";
 import { listRuntimes, remoteRuntimeVersion } from "../http/runtimes.ts";
 import type { Clock, ReadStore } from "../types.ts";
@@ -13,13 +15,14 @@ import type { CommandBus } from "../bus/command-bus.ts";
 import { noSecrets, remoteQuestion, sensitiveAnswer } from "../messaging/render.ts";
 import { remoteCancellation } from "../managed-context/cancel.ts";
 import { HttpError } from "../http/errors.ts";
-import { executionState, recoveryPending, shortCode } from "./order-summary.ts";
+import { executionState, recoveryPending, shortCode, orderSource, recordOrderSources, initOrderSources, questionPhase } from "./order-summary.ts";
 import { fingerprint, inScope, resources, type Target } from "./resources.ts";
 
 export interface ConsoleDeps {
   db: Db; store: ReadStore; clock: Clock; vault: VaultManager; bus: CommandBus;
   redact(text: string): string;
   open(): boolean;
+  messaging?: () => Pick<Messaging, "dispatchVerifications" | "isBotAudienceCurrent">;
   plan?: (prompt: string, command: string, scope: GoalScope, signal: AbortSignal,
     authorized: () => boolean, chief: string) => Promise<Proposal>;
 }
@@ -40,7 +43,7 @@ export const Intent = z.discriminatedUnion("op", [
   z.strictObject({ op: z.enum(["pause", "resume", "cancel"]), ...address }),
   z.strictObject({ op: z.literal("accept"), target: uid, ...address }),
   z.strictObject({ op: z.literal("revise"), ...address, description: body, criteria }),
-  z.strictObject({ op: z.literal("request"), ...address, runtime: uid, reserveUsd: z.number().positive().max(10000).optional() }),
+  z.strictObject({ op: z.literal("request"), ...address, runtime: uid, preset: z.enum(["read_only", "workspace_write"]).optional(), reserveUsd: z.number().positive().max(10000).optional() }),
 ]);
 type Intent = z.infer<typeof Intent>;
 const random = () => randomBytes(32).toString("base64url");
@@ -50,9 +53,12 @@ type Device = {
   id: string; label: string; expires: number; last: number; targets: string[];
   permissions: ConsolePermission[]; maxUsd: number;
   controller: AbortController; chief?: string;
+  key?: RegisteredKey & { trusted: boolean; expires: number };
+  prompt?: ReturnType<typeof challenge>;
 };
 type Approval = {
   id: string; expires: number; summary: string; device: Device; command: string;
+  bot?: ReturnType<Messaging["dispatchVerifications"]>[number];
   body: CommandBody; valid(): boolean; target: Target; action: Extract<Intent, { op: "request" }>;
 };
 type Draft = {
@@ -73,11 +79,12 @@ export class Access {
   private approvals = new Map<string, Approval>();
   private ticketKey = random();
   private content = new AbortController();
-  private receipts = new Map<string, { digest: string; result: Result; dispatch?: string; inbox?: boolean; question?: string }>();
+  private receipts = new Map<string, { digest: string; result: Result; dispatch?: string; inbox?: boolean; botAudience?: string; question?: string }>();
   private drafts = new Map<string, { command: string; expires: number; draft: Draft; used?: boolean }>();
   constructor(deps: ConsoleDeps, label: string) {
     this.deps = deps;
     this.label = label;
+    initOrderSources(deps.db);
     deps.db.exec(`CREATE TABLE IF NOT EXISTS console_audit (
       seq INTEGER PRIMARY KEY, instance TEXT NOT NULL, device TEXT NOT NULL, label TEXT NOT NULL,
       operation TEXT NOT NULL, at INTEGER NOT NULL, target TEXT NOT NULL, outcome TEXT NOT NULL,
@@ -113,7 +120,8 @@ export class Access {
     const device = [...this.devices.values()].find(d => d.id === match[1]);
     const permit = this.receipts.get(commandId);
     const target = permit?.dispatch;
-    return !!device && !!target && this.live(device) && device.permissions.includes(permit?.inbox ? "inbox" : "request") &&
+    return !!device && !!permit && !!target &&
+      (!permit.botAudience || !!this.deps.messaging?.().isBotAudienceCurrent(dotId, permit.botAudience)) && this.live(device) && device.permissions.includes(permit?.inbox ? "inbox" : "request") &&
       this.targets(device).some(t => t.id === target && t.dotId === dotId && t.scope.kind !== "materials");
   }
   private targets(d?: Device) {
@@ -125,8 +133,9 @@ export class Access {
     return {
       origin, candidates: [...this.waiting.values()].filter(p => !p.device)
         .map(({ id, label, check, expires }) => ({ id, label, check, expires })),
-      devices: [...this.devices.values(), ...[...this.waiting.values()].flatMap(p => p.device ? [p.device] : [])].map(({ id, label, permissions, targets, expires, last }) =>
-        ({ id, label, permissions, targets, expires, last })),
+      devices: [...this.devices.values(), ...[...this.waiting.values()].flatMap(p => p.device ? [p.device] : [])].map(({ id, label, permissions, targets, expires, last, key }) =>
+        ({ id, label, permissions, targets, expires, last,
+          passkey: key && key.expires > Date.now() ? { fingerprint: key.fingerprint, trusted: key.trusted } : undefined })),
       targets: origin ? this.targets().map(({ id, label }) => ({ id, label })) : [],
       approvals: [...this.approvals.values()].map(({ id, summary, expires }) => ({ id, summary, expires })),
       recent: this.recent(),
@@ -182,6 +191,8 @@ export class Access {
     const candidate = [...this.waiting.values()].find(p => p.id === input.id && p.check === input.check);
     const targets = this.targets();
     if (!this.live() || !candidate || candidate.device || input.targets.some(id => !targets.some(t => t.id === id))) deny();
+    if ((input.permissions.includes("write") || input.permissions.includes("verify")) && !input.permissions.includes("request"))
+      deny("请同时选择派发申请权限");
     const chief = input.permissions.includes("plan") ? this.chief() : undefined;
     if (input.permissions.includes("plan") && !chief) deny("请先配置使用 API 模型的总 Dot，或取消提案权限");
     candidate.device = { id: candidate.id, label: candidate.label, last: Date.now(), expires: Date.now() + input.hours * 3600000,
@@ -261,7 +272,8 @@ export class Access {
       if (!user && !(row.kind === "platform_notice" && row.source === "platform" && row.attrs.reply_to)) return [];
       const question = user ? row.id : row.attrs.reply_to;
       if (typeof question !== "string") return [];
-      return [{ user, question: fingerprint([b.sessionId, question]), text: redact(row.text).slice(0, 8000), at: row.createdAt }];
+      return [{ user, question: fingerprint([b.sessionId, question]), text: noSecrets.test(redact(row.text)) ? "（敏感内容已隐藏）" : redact(row.text).slice(0, 8000),
+        phase: user ? questionPhase(store, row.id, b.sessionId) : undefined, at: row.createdAt }];
     });
     return { messages };
   }
@@ -303,6 +315,11 @@ export class Access {
     return { id, revision: m.revision, request: r.id, ticket: expires + "." + stamp, target: t.id,
       title: w.title, budget: w.budget.costUsd, summary, approval: r.kind === "spawn_approval" };
   }
+  private canWrite(d: Device, t: Target) {
+    return d.permissions.includes("write") && d.permissions.includes("request") &&
+      t.scope.kind === "project" && !!t.scope.workspaceId &&
+      ["workspace_write", "full_access"].includes(this.deps.store.get("dots", t.dotId)?.permissionCeiling ?? "");
+  }
   snapshot(d: Device) {
     if (!this.live(d)) deny();
     this.clean();
@@ -320,7 +337,7 @@ export class Access {
         id: w.id, code: shortCode(w.id), title: redact(w.title), target: t.id, revision: m.revision, status: w.status, paused: m.paused,
         onController: w.plan.length > 0 || w.executionPolicy.strategy === "workflow",
         closed: WORK_ORDER_TERMINAL.includes(w.status), spent: workOrderCost(store, w.id), budget: w.budget.costUsd,
-        source: source ? redact(source.label) + " · " + source.device.slice(0, 8) : "主控或其他入口",
+        source: source ? redact(source.label) + " · " + source.device.slice(0, 8) : orderSource(this.deps.db, w.id),
         canAsk: d.permissions.includes("ask") && dot?.brain.kind === "api" && !!dot.model,
         ...executionState(store, w, t.machine),
         accepted: !!m.accepted, blocked: !!m.blockedBy,
@@ -335,13 +352,18 @@ export class Access {
     });
     return {
       label: this.label, instance: this.instance, device: d.label, deviceId: d.id, at: Date.now(), expires: d.expires, maxUsd: d.maxUsd,
+      passkey: d.permissions.includes("verify") ? {
+        registered: !!d.key && d.key.expires > Date.now(), trusted: !!d.key?.trusted,
+        approvals: this.deviceApprovals(d).map(({ id, summary, expires, command }) =>
+          ({ id, summary, expires, receipt: command ? command.split(":").at(-1) : undefined })),
+      } : undefined,
       inbox: d.permissions.includes("inbox") ? store.find("requests", { status: "pending" }).flatMap(r => {
         const item = this.pending(d, targets, r);
         return item ? [item] : [];
       }) : [],
       canPlan: !!d.chief && d.chief === this.chief()?.key,
       permissions: d.permissions, orders, targets: targets.map(t => ({ id: t.id, label: redact(t.label), ready: t.ready,
-        runtimes: d.permissions.includes("request") ? t.runtimes.map(r => ({ id: r.id, name: redact(r.name) })) : [] })),
+        canWrite: this.canWrite(d, t), runtimes: d.permissions.includes("request") ? t.runtimes.map(r => ({ id: r.id, name: redact(r.name) })) : [] })),
     };
   }
   private prepare(d: Device, action: Exclude<Intent, { op: "plan" }>) {
@@ -417,7 +439,9 @@ export class Access {
         const reserveUsd = action.reserveUsd;
         if (m.goalBudgetUsd === undefined ? reserveUsd !== undefined :
             !reserveUsd || reserveUsd > Math.min(m.goalBudgetUsd, order.budget.costUsd ?? 0, d.maxUsd)) deny("请核对预留金额");
-        body = { type: "work_order.dispatch", payload: { ...address, runtimeId: action.runtime, preset: "read_only", reserveUsd } };
+        const preset = action.preset ?? "read_only";
+        if (preset === "workspace_write" && !this.canWrite(d, t)) deny("此设备或项目未获工作区写入权限");
+        body = { type: "work_order.dispatch", payload: { ...address, runtimeId: action.runtime, preset, reserveUsd } };
       } else if (action.op === "accept") {
         const dot = this.deps.store.get("dots", t.dotId);
         if (!dot || action.target !== t.id || order.managed.accepted || order.managed.paused || order.managed.blockedBy) deny();
@@ -502,9 +526,10 @@ export class Access {
         const rt = listRuntimes(this.deps.store, this.deps.clock.now()).find(r => r.id === action.runtime);
         if (!rt) deny("执行器已变化，请重新核对");
         const model = runtimeDefaultModel(rt, this.deps.store.settings().codex.defaultModel);
-        const summary = this.deps.redact([d.label, target.label, order.id, "版本 " + action.revision, order.title, order.description,
-          order.acceptanceCriteria, action.runtime, "模型 · " + (model ?? "驱动默认模型"), "只读 · 执行器断网 · 预算 USD " + order.budget.costUsd,
-          action.reserveUsd ? "预留 USD " + action.reserveUsd + "，实际费用可能更高" : "无预留"].join(" · "));
+        const summary = ["私网设备 " + d.label + " · " + d.id.slice(0, 8), target.label, order.id, "版本 " + action.revision, order.title, order.description,
+          order.acceptanceCriteria, action.runtime, "模型 · " + (model ?? "驱动默认模型"), (action.preset === "workspace_write" ? "允许工作区写入" : "只读") + " · 执行器断网 · 预算 USD " + order.budget.costUsd,
+          action.reserveUsd ? "预留 USD " + action.reserveUsd + "，实际费用可能更高" : "无预留"].join("\n");
+        if (noSecrets.test(summary) || this.deps.redact(summary) !== summary) deny("无法完整显示派发依据，请在主控核对");
         this.approvals.set(key, { id: key, command, body, target, action, summary, device: d, expires, valid: () => Date.now() < expires && valid() });
         this.audit(d, action.op, "待主控验证", command, order.id, target.machine, action.revision);
         return this.finish(command, { state: "pending" });
@@ -527,6 +552,91 @@ export class Access {
       this.audit(d, action.op, e instanceof HttpError ? e.message : "拒绝", command);
       throw e;
     }
+  }
+  private deviceApprovals(d: Device): Approval[] {
+    if (!this.live(d) || !d.permissions.includes("verify") || !d.key?.trusted || this.deps.vault.mode() !== "passphrase") return [];
+    const list = [...this.approvals.values()].filter(a => a.device === d && a.valid());
+    for (const bot of this.deps.messaging?.().dispatchVerifications() ?? []) {
+      const { workOrderId: id, revision, runtimeId: runtime, preset, reserveUsd } = bot.body.payload;
+      const action = { op: "request", id, revision, runtime, preset, reserveUsd } as const;
+      try {
+        const { stamp, target, body } = this.prepare(d, action);
+        if (!bot.valid() || body.type !== "work_order.dispatch" ||
+            fingerprint(OrderDispatch.parse(body.payload)) !== fingerprint(OrderDispatch.parse(bot.body.payload))) continue;
+        const valid = () => {
+          try { return bot.valid() && this.prepare(d, action).stamp === stamp; } catch { return false; }
+        };
+        const source = bot.id.startsWith("telegram.") ? "Telegram" : "QQ";
+        const summary = source + " 本人私聊 · " + bot.id.split(".")[1] + "\n" + target.label + "\n" + bot.summary;
+        if (this.deps.redact(summary) !== summary) continue;
+        list.push({ id: bot.id, command: "", bot, device: d, body, action, target, summary, expires: bot.expires, valid });
+      } catch { /* 任务不在本设备的当前授权内。 */ }
+    }
+    return list;
+  }
+  private stamp(d: Device, a: Approval) {
+    return fingerprint([this.instance, d.id, d.key?.fingerprint, d.targets, d.permissions, d.maxUsd, d.expires,
+      a.id, a.command, a.bot?.identity, a.target.id, a.body, a.summary, a.expires, this.ticketKey]);
+  }
+  begin(d: Device, origin: string, action: string) {
+    this.clean();
+    if (!this.live(d) || !d.permissions.includes("verify") || this.deps.vault.mode() !== "passphrase") deny();
+    const item = this.deviceApprovals(d).find(v => v.id === action);
+    if (action === "enroll" ? d.key && d.key.expires > Date.now() : !item) deny();
+    const stamp = item ? this.stamp(d, item) : "enroll";
+    const expires = Math.min(d.expires, item?.expires ?? Infinity, Date.now() + 120_000);
+    d.prompt = challenge(origin, d.id, stamp, expires);
+    return { challenge: d.prompt.challenge, rpId: d.prompt.rpId, credential: item ? d.key!.id : undefined, expires };
+  }
+  enroll(d: Device, origin: string, input: z.infer<typeof Enrollment>) {
+    const prompt = d.prompt;
+    delete d.prompt;
+    if (!this.live(d) || !d.permissions.includes("verify") || !prompt || prompt.stamp !== "enroll" ||
+        d.key && d.key.expires > Date.now()) deny();
+    const key = candidateKey(input.proof.id, input.spki);
+    verifyAssertion(key, input.proof, origin, d.id, prompt);
+    d.key = { ...key, trusted: false, expires: Math.min(d.expires, Date.now() + 180_000) };
+    this.audit(d, "enroll", "已证明持有凭据，待主控核对指纹");
+  }
+  async trust(input: Extract<ConsoleAdmin, { action: "trust" }>, session: () => boolean) {
+    const d = [...this.devices.values()].find(v => v.id === input.id);
+    const key = d?.key;
+    if (!d || !key || key.trusted || key.expires <= Date.now() || key.fingerprint !== input.fingerprint ||
+        !this.live(d) || !d.permissions.includes("verify") || !session()) deny();
+    await this.deps.vault.verifyBotOwner(input.passphrase);
+    if (d.key !== key || key.trusted || key.expires <= Date.now() || !session() || !this.live(d)) deny();
+    key.trusted = true;
+    key.expires = d.expires;
+    this.audit(d, "trust", "主控已核对并信任通行密钥");
+  }
+  async confirm(d: Device, origin: string, input: z.infer<typeof Confirmation>) {
+    const prompt = d.prompt;
+    delete d.prompt;
+    const a = this.deviceApprovals(d).find(v => v.id === input.action);
+    if (!prompt || !a || !d.key?.trusted || prompt.stamp !== this.stamp(d, a) || !a.valid()) deny();
+    if (a.bot && this.receipts.size >= 5000) deny();
+    // 与主控核验共享同一待办。在任何异步调用之前消费，失败也不能重复使用。
+    const notify = a.bot?.consume();
+    if (a.bot) {
+      a.command = "cmd:console:" + d.id + ":" + randomUUID();
+      this.receipts.set(a.command, { digest: fingerprint(a.action), result: { state: "pending" }, botAudience: a.bot.audience });
+    } else this.approvals.delete(a.id);
+    const receipt = this.receipts.get(a.command)!;
+    let ok = false;
+    try {
+      verifyAssertion(d.key, input.proof, origin, d.id, prompt);
+      receipt.dispatch = a.target.id;
+      this.audit(d, "verify", a.bot ? "私聊派发已核验" : "设备派发已核验", a.command, a.action.id, a.target.machine, a.action.revision);
+      const result = await this.commit(d, a.command, a.body, a.action, a.target,
+        () => this.live(d) && !!d.key?.trusted && Date.now() < prompt.expires && a.valid());
+      ok = result.state === "accepted";
+      return result;
+    } catch (e) {
+      delete receipt.dispatch;
+      this.finish(a.command, { state: "rejected" });
+      this.audit(d, "verify", "验证或派发失败", a.command);
+      throw e;
+    } finally { notify?.(ok); }
   }
   async verify(id: string, passphrase: string, session: () => boolean) {
     this.clean();
@@ -555,6 +665,7 @@ export class Access {
     const ids = result.status === "accepted" ? (result.result as { workOrderIds?: string[] })?.workOrderIds : undefined;
     const creating = action.op === "create" || action.op === "register";
     const order = creating ? ids?.[0] : action.id;
+    if (creating && ids?.length) recordOrderSources(this.deps.db, ids, "console");
     if (action.op === "register" && ids?.length) {
       const targets = this.targets(d);
       ids.forEach((id, i) => this.audit(d, "create", state, command, id,

@@ -7,16 +7,17 @@ import { createHash, randomBytes } from "node:crypto";
 import { noSecrets, remoteQuestion, sensitiveAnswer, pages as splitPages } from "./render.ts";
 import { HttpError } from "../http/errors.ts";
 import { remoteCancellation } from "../managed-context/cancel.ts";
-import { executionState, recoveryPending, shortCode as code } from "../console/order-summary.ts";
+import { executionState, recoveryPending, shortCode as code, initOrderSources, recordOrderSources, orderSource, questionPhase } from "../console/order-summary.ts";
 import type { Binding, BotDeps } from "./service.ts";
 import type { Proposal } from "../http/goal-preview.ts";
 
-type Context = { e: BotEvent; key: string; follow?: boolean };
+type Context = { e: BotEvent; key: string; follow?: boolean; question?: string };
 interface Output {
   card: BotCard;
   visible(): boolean;
   register(ids: string[]): void;
   follow?: ReturnType<Conversation["progress"]>;
+  question?: string;
   target?: string;
   revision?: number;
   edit?: string;
@@ -76,6 +77,7 @@ export class Conversation {
   constructor(deps: BotDeps, binding: Binding, current: () => boolean, persist: () => void,
       signal = new AbortController().signal, previous?: Conversation) {
     this.deps = deps;
+    initOrderSources(deps.db);
     this.binding = binding;
     this.current = current;
     this.persist = persist;
@@ -124,7 +126,8 @@ export class Conversation {
     const card: BotCard = { title, lines,
       buttons: pending.map(a => ({ label: clip(this.safe(a.label), 46), ref: a.ref })) };
     this.onSend(ctx.e, ctx.key, {
-      follow: ctx.follow && order && !title.startsWith("第 ") ? this.progress(order.id) : undefined,
+      question: ctx.question,
+      follow: (ctx.follow || ctx.question) && order && !title.startsWith("第 ") ? this.progress(order.id) : undefined,
       card, visible: valid, target: order?.id, revision: order?.managed?.revision, edit,
       register: ids => {
         const now = Date.now();
@@ -150,11 +153,14 @@ export class Conversation {
     }
     if (body.type === "dot.message.send" && body.payload.managed) {
       const order = this.deps.store.get("workOrders", body.payload.managed.workOrderId);
-      if (order && valid()) return this.say(ctx, "已提交私聊提问", ["使用 /reply " + code(order.id) + " 查看本次回复。"],
+      const question = (result.result as { deliveryId: string }).deliveryId;
+      if (order && valid()) return this.say({ ...ctx, question }, "已提交私聊提问", ["正在等待回复，请勿重复提问。使用 /reply " + code(order.id) + " 查询。"],
         [{ label: "查看回复", run: c => this.ask(c, order, "") }], valid, order);
       return;
     }
-    const id = (result.result as { workOrderIds?: string[] } | null)?.workOrderIds?.[0] ??
+    const created = (result.result as { workOrderIds?: string[] } | null)?.workOrderIds;
+    if (body.type === "goal.create" && created) recordOrderSources(this.deps.db, created, this.binding.platform);
+    const id = created?.[0] ??
       ("workOrderId" in body.payload ? body.payload.workOrderId : undefined);
     const order = typeof id === "string" ? this.deps.store.get("workOrders", id) : null;
     if (order && this.dot(order.dotId)) return this.status({ ...ctx,
@@ -185,12 +191,44 @@ export class Conversation {
     if (!this.pending()) return this.say(ctx, "验证已过期或目标已变化，本次操作未执行");
     const valid = () => this.verification === v && !!this.pending();
     this.say(ctx, "等待本人验证", ["请在主控「设置 → 私用机器人」核验操作 " + v.challenge,
+      ...(v.body.type === "work_order.dispatch" ? ["也可在已获同一目标权限的可信私网浏览器核验本次派发。"] : []),
       "剩余 " + Math.ceil((v.expires - Date.now()) / 1000) + " 秒。不要在聊天中发送口令。"], [{
         label: "撤回本次验证", run: c => {
           this.verification = undefined;
           this.say(c, "已撤回验证，本次操作未执行");
         },
       }], valid);
+  }
+  // 只转交有具体目标的待验证派发。私聊身份及原始参数留在此处，不交给浏览器。
+  dispatchVerification() {
+    const v = this.verification;
+    if (!v || v.body.type !== "work_order.dispatch" || !this.pending()) return;
+    const { platform, botId, account, epoch } = this.binding;
+    const audience = this.audience(v.ctx.e.thread);
+    const { workOrderId } = v.body.payload;
+    const dotId = this.deps.store.get("workOrders", workOrderId)?.dotId;
+    if (!dotId) return;
+    const active = () => this.current() && this.binding.epoch === epoch && this.binding.account === account &&
+      this.isAudienceCurrent(dotId, audience);
+    const valid = () => active() && v.expires > Date.now() && v.valid();
+    return {
+      id: platform + "." + v.challenge, expires: v.expires, summary: v.summary, body: v.body, audience, valid,
+      identity: hash([platform, botId, account, epoch, audience, v.ctx.key, v.challenge]),
+      consume: () => {
+        if (v !== this.verification || !valid()) throw new HttpError("conflict", expired);
+        this.verification = undefined;
+        const key = hash([v.ctx.key, v.challenge]);
+        const ctx = { e: v.ctx.e, key };
+        this.deps.db.run("INSERT INTO bot_receipts(key,epoch,thread,at,state) VALUES(?,?,?,?,'unknown')",
+          key, epoch, ctx.e.thread, Date.now());
+        return (ok: boolean) => {
+          if (!this.current()) return;
+          const w = this.deps.store.get("workOrders", workOrderId);
+          if (ok && w && this.readable(w)) this.status({ ...ctx, follow: true }, w, "本人验证已生效");
+          else this.say(ctx, "未确认派发生效，请查询任务状态，勿重复派发");
+        };
+      },
+    };
   }
   async verify(id: string, passphrase: string, session: () => boolean) {
     const v = this.verification;
@@ -413,7 +451,7 @@ export class Conversation {
     const actions: Action[] = [];
     const state = this.execution(w);
     const terminal = WORK_ORDER_TERMINAL.includes(w.status);
-    const lines = [dot.name + " · " + w.title, state.location, "版本 " + m.revision + " · " + (m.paused && !terminal ? "暂停" : w.status),
+    const lines = [dot.name + " · " + w.title, "发起端 · " + orderSource(this.deps.db, w.id), state.location, "版本 " + m.revision + " · " + (m.paused && !terminal ? "暂停" : w.status),
       "验收通过 " + m.criteria.filter(c => c.status === "passed").length + "/" + m.criteria.length];
     if (state.agentLabel && !state.offline && !state.needsCheck) lines.push("执行器 · " + state.agentLabel);
     if (state.offline || state.needsCheck) lines.push("执行机或收尾状态待核实，请在主控核对进程和检查点，不能据此认定已停止。");
@@ -496,6 +534,26 @@ export class Conversation {
       lines, buttons: [] };
     return { id, revision: m.revision, session: binding.sessionId, card, terminal, waiting, stamp: hash(card) };
   }
+  // 仅投递原话题最新一轮。生成阶段只显示状态，结束后整段脱敏，长回复沿用查询分页。
+  replyProgress(id: string, thread: string, question: string) {
+    const state = this.progress(id);
+    const { store } = this.deps;
+    const w = store.get("workOrders", id);
+    const audience = this.audience(thread);
+    if (!state || !w?.managed || state.terminal || w.managed.paused || !this.isAudienceCurrent(w.dotId, audience)) return;
+    const latest = readBotReply(store, w.dotId, { workOrderId: id, revision: state.revision, audience });
+    const dl = store.get("deliveries", question);
+    if (!latest || latest.deliveryId !== question || !dl?.managed || !dl.sessionId ||
+        dl.managed.sessionId !== dl.sessionId || dl.managed.audience !== audience) return;
+    const turn = store.get("dotTurns", "managed:" + question);
+    if (turn && turn.sessionId !== dl.sessionId) return;
+    const terminal = !!latest.reply || !!turn?.endedAt;
+    const content = latest.reply ? this.safe(latest.reply) : questionPhase(store, question, dl.sessionId);
+    const lines = [content.length > 950 ? "完整回复较长，请查询后逐页阅读。" : content, "/reply " + code(id)];
+    const card: BotCard = { title: "问答 " + code(id) + " · 版本 " + state.revision +
+      (latest.reply ? " · 模型回复仅供参考" : ""), lines, buttons: [] };
+    return { ...state, terminal, waiting: false, card, stamp: hash(card) };
+  }
   private readable(w: WorkOrder) {
     const d = this.dot(w.dotId);
     return !!(d && w.managed && managedBinding(this.deps.store, d, { workOrderId: w.id, revision: w.managed.revision }));
@@ -524,7 +582,7 @@ export class Conversation {
       managedBinding(this.deps.store, this.dot(dot.id)!, address)?.sessionId === binding.sessionId;
     if (!text) {
       const latest = readBotReply(this.deps.store, dot.id, address);
-      const note = !latest ? "当前版本在此私聊中尚未提问。" : !latest.reply ? "暂未收到回复，不会自动重发。" :
+      const note = !latest ? "当前版本在此私聊中尚未提问。" : !latest.reply ? questionPhase(this.deps.store, latest.deliveryId, binding.sessionId) + "，不会自动重发。" :
         "模型回复，仅作参考，不代表通过验收。";
       if (latest?.reply && this.binding.features.stream) {
         return this.say(ctx, dot.name + " · " + code(w.id), [note, latest.reply], [], valid, w);
@@ -824,7 +882,7 @@ export class Conversation {
     const w = matches[0]!;
     if (quoted && (quoted.target !== w.id || quoted.revision !== w.managed!.revision))
       return this.say(ctx, "引用或版本不一致，请重新查询 /status " + code(w.id));
-    if (cmd === "open") return this.say(ctx, "定位任务 " + code(w.id), [w.title, "主控 → 任务单 · " + w.id,
+    if (cmd === "open") return this.say(ctx, "定位任务 " + code(w.id), [w.title, "版本 " + w.managed!.revision + " · " + orderSource(this.deps.db, w.id), this.execution(w).location, "主控 → 任务单 · " + w.id,
       "已配对的私网浏览器可搜索短号 " + code(w.id) + "，核对名称和执行机后再操作。"], [], this.guard(w), w);
     const query = !cmd && quoted && quotedQuery(text);
     if (query) return this.status(ctx, w, "任务", query === "evidence");

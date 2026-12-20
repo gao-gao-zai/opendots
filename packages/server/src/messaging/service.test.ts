@@ -6,7 +6,7 @@ import { fauxAssistantMessage } from "@earendil-works/pi-ai";
 import { expect, it, vi } from "vitest";
 import type { BotCard, BotEvent, BotView } from "@opendots/contracts";
 import { createOpenDots } from "../app.ts";
-import { createFaux, Gate } from "../dot/testing/faux.ts";
+import { createFaux, Gate, gated } from "../dot/testing/faux.ts";
 import { createProcessManager } from "../process/index.ts";
 import { TEST_KDF, TEST_KDF_LIMITS } from "../secrets/testing.ts";
 import { plainSimulator, type Hooks } from "./transport.ts";
@@ -168,6 +168,7 @@ it.each(["telegram", "qq"])("private %s through real authenticated HTTP, vault, 
     await send(create);
     expect(app.store.find("workOrders", {})).toHaveLength(1);
     const accepted = mock.sent.at(-1)!;
+    expect(accepted.card.lines.join(" ")).toContain(platform === "telegram" ? "Telegram 本人私聊" : "QQ 本人私聊");
     const pause = button("暂停");
     await send(create);
     expect(mock.sent.at(-1)).toBe(accepted);
@@ -497,6 +498,29 @@ it.each(["telegram", "qq"])("private %s through real authenticated HTTP, vault, 
     try {
       const registered = await send(register);
       const task = app.store.find("workOrders", { title: "末次进度" })[0]!;
+      const gate = new Gate();
+      const finalAnswer = "本轮已核对，只能查看摘要";
+      faux.setResponses([gated(gate, fauxAssistantMessage(finalAnswer))]);
+      await send("/ask " + task.id + " 请说明进展");
+      const receipt = await send(await plain("确认提问"));
+      try {
+        await gate.entered;
+        const seen = mock.sent.length;
+        await vi.advanceTimersByTimeAsync(10_001);
+        if (platform === "telegram") {
+          expect(mock.sent.at(-1)!.card.lines).toContain("正在生成回复");
+          expect(mock.sent.at(-1)!.edit).toBe(receipt.id);
+        } else expect(mock.sent).toHaveLength(seen);
+        expect(JSON.stringify(mock.sent)).not.toContain(finalAnswer);
+      } finally { gate.open(); }
+      await vi.waitFor(() => expect(app.store.find("deliveries", { dotId: original })
+        .some(d => d.text === finalAnswer)).toBe(true));
+      await vi.advanceTimersByTimeAsync(10_001);
+      const final = mock.sent.at(-1)!;
+      expect(final.card.lines).toContain(finalAnswer);
+      expect(final.edit).toBe(platform === "telegram" ? receipt.id : undefined);
+      expect(final.e.thread).toBe(receipt.e.thread);
+      expect(final.card.buttons).toHaveLength(0);
       const reviewed = await app.run("user", { type: "work_order.review", payload: {
         workOrderId: task.id, revision: 1, criterionId: task.managed!.criteria[0]!.id, status: "passed", evidence: "核验依据不在通知中",
       } });

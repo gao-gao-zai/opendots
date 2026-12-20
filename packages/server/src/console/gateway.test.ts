@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { randomUUID } from "node:crypto";
+import { createHash, generateKeyPairSync, randomUUID, sign } from "node:crypto";
 import { createServer, request } from "node:https";
 import type { AddressInfo } from "node:net";
 import { getRequestListener } from "@hono/node-server";
@@ -17,6 +17,8 @@ import { createFaux, Gate, gated } from "../dot/testing/faux.ts";
 import { planGoal } from "../http/goal-preview.ts";
 import { ManagedRuntime } from "../managed-context/runtime.ts";
 import { ManagedContexts } from "../managed-context/store.ts";
+import { createMessaging } from "../messaging/service.ts";
+import { plainSimulator, replayStatus } from "../messaging/transport.ts";
 import { Conversation } from "../messaging/conversation.ts";
 import { Projector } from "../store/projector.ts";
 import { fx } from "../store/fixtures.ts";
@@ -53,7 +55,12 @@ async function setup(reportedUsd?: number) {
     }) satisfies typeof streamSimple };
   const deps = { db, store, bus, clock, open: () => true, redact,
     vault: { mode: () => "passphrase", verifyBotOwner: async (v: string) => { if (v !== "test") throw new Error("rejected"); } } as VaultManager };
+  const chats: Conversation[] = [];
   const access = new Access({ ...deps,
+    messaging: () => ({
+      dispatchVerifications: () => chats.flatMap(chat => chat.dispatchVerification() ?? []),
+      isBotAudienceCurrent: (dotId, audience) => chats.some(chat => chat.isAudienceCurrent(dotId, audience)),
+    }),
     plan: (prompt, commandId, scope, signal, authorized, chief) => planGoal(
       { store, clock, sink: bus, ids, goalPlanner: planner }, { prompt, commandId, scope }, signal, authorized, id => id === chief),
   }, "测试主控");
@@ -94,7 +101,7 @@ async function setup(reportedUsd?: number) {
     submitConsoleReply: (command, guard) => bus.submitGuarded(command, guard),
     onError: () => { throw new Error("问答轮次意外失败"); },
   });
-  return { db, store, bus, deps, access, post, action, pair, projector, runtime, inputs, faux, close: () => { access.close(); db.close(); } };
+  return { db, store, bus, deps, chats, access, post, action, pair, projector, runtime, inputs, faux, close: () => { access.close(); db.close(); } };
 }
 
 // The project and available owner are offline fixtures. Orders, queued spawns,
@@ -127,7 +134,144 @@ async function localTask(env: Awaited<ReturnType<typeof setup>>, steps = false) 
   return { device, target, dot, w, dispatch, run };
 }
 
+// 仅模拟浏览器返回的 ES256 签名。服务端验证和一次性消费均走实路由。
+function authenticator(device: string) {
+  const { privateKey, publicKey } = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
+  const spki = publicKey.export({ type: "spki", format: "der" });
+  const hash = (v: string | Buffer) => createHash("sha256").update(v).digest();
+  const id = Buffer.from(randomUUID()).toString("base64url");
+  let seq = 0;
+  return {
+    spki: spki.toString("base64url"), fingerprint: hash(spki).toString("hex").slice(0, 32),
+    proof(challenge: string, fields = {}, flags = 5, rp = "desk.test") {
+      const client = Buffer.from(JSON.stringify({ type: "webauthn.get", origin, challenge, crossOrigin: false, ...fields }));
+      const auth = Buffer.concat([hash(rp), Buffer.from([flags, 0, 0, 0, ++seq])]);
+      const signature = sign("sha256", Buffer.concat([auth, hash(client)]), privateKey);
+      return { id, client: client.toString("base64url"), auth: auth.toString("base64url"),
+        user: Buffer.from(device).toString("base64url"), signature: signature.toString("base64url") };
+    },
+  };
+}
 describe("独立的私网控制台", () => {
+  it("可信通行密钥逐次验证授权项目写入，不能只凭配对、换动作或重放", async () => {
+    const env = await setup();
+    const { pair, access, store, projector, post, close } = env;
+    try {
+      const { w, dot } = await localTask(env);
+      projector.upsert("dots", { ...dot, permissionCeiling: "workspace_write" });
+      const target = access.info(origin).targets.find(t => t.label.includes("ws_1"))!.id;
+      const regular = await pair(["request"], target);
+      const device = await pair(["request", "write", "verify"], target);
+      const key = authenticator(device.id);
+      const start = async (action: string) =>
+        ((await (await post("/challenge", { action }, device.cookie)).json()) as { challenge: string }).challenge;
+      const confirm = (action: string, proof: object, cookie = device.cookie) => post("/confirm", { action, proof }, cookie);
+      const requestWrite = (cookie: string) => post("/act", { id: randomUUID(), action: {
+        op: "request", id: w.id, revision: 1, runtime: "rt:codex", preset: "workspace_write",
+      } }, cookie);
+      expect((await post("/challenge", { action: "enroll" }, regular.cookie)).status).toBe(403);
+      expect((await requestWrite(regular.cookie)).status).toBe(403);
+      expect(await (await requestWrite(device.cookie)).json()).toEqual({ state: "pending" });
+      const first = access.info(origin).approvals[0]!;
+      expect(first.summary).toContain("工作区写入");
+      const proof = key.proof(await start("enroll"));
+      expect((await post("/enroll", { proof, spki: key.spki }, device.cookie)).status).toBe(200);
+      expect((await post("/challenge", { action: first.id }, device.cookie)).status).toBe(403);
+      const trust = { action: "trust" as const, id: device.id, fingerprint: key.fingerprint, passphrase: "test" };
+      await expect(access.trust({ ...trust, fingerprint: "0".repeat(32) }, () => true)).rejects.toThrow();
+      await expect(access.trust({ ...trust, passphrase: "wrong" }, () => true)).rejects.toThrow();
+      await access.trust(trust, () => true);
+      const signed = key.proof(await start(first.id));
+      expect((await confirm(first.id, signed, regular.cookie)).status).toBe(403);
+      await requestWrite(device.cookie);
+      const second = access.info(origin).approvals[1]!;
+      await start(second.id);
+      expect((await confirm(second.id, signed)).status).toBe(403);
+      expect(store.find("agents", {})).toHaveLength(0);
+      const fresh = key.proof(await start(first.id));
+      const results = await Promise.all([confirm(first.id, fresh), confirm(first.id, fresh)]);
+      expect(results.map(r => r.status).sort()).toEqual([200, 403]);
+      expect(await results.find(r => r.status === 200)!.json()).toMatchObject({ state: "accepted" });
+      expect(store.find("agents", {})).toMatchObject([{ preset: "workspace_write", network: false, workspaceId: "ws_1" }]);
+      const permit = store.get("workOrders", w.id)!.managed!.originPermits![0]!;
+      expect(access.permitCurrent(permit, dot.id)).toBe(true);
+      access.revoke(device.id);
+      expect(access.permitCurrent(permit, dot.id)).toBe(false);
+    } finally { close(); }
+  });
+
+  it.each(["telegram", "qq"] as const)("私聊 %s 发起派发，可信端按相同授权核验，解绑后出队许可失效", async platform => {
+    const env = await setup();
+    const { chats, pair, deps, access, store, projector, post, close } = env;
+    try {
+      const { w, dot } = await localTask(env);
+      projector.upsert("dots", { ...dot, permissionCeiling: "workspace_write" });
+      const target = access.info(origin).targets.find(t => t.label.includes("ws_1"))!.id;
+      const device = await pair(["request", "write", "verify"], target);
+      const key = authenticator(device.id);
+      const start = async (action: string) =>
+        ((await (await post("/challenge", { action }, device.cookie)).json()) as { challenge: string }).challenge;
+      const proof = key.proof(await start("enroll"));
+      expect((await post("/enroll", { proof, spki: key.spki }, device.cookie)).status).toBe(200);
+      await access.trust({ action: "trust", id: device.id, fingerprint: key.fingerprint, passphrase: "test" }, () => true);
+      createMessaging(deps).start();
+      let bound = true;
+      const bot = new Conversation(deps, { platform, account: "owner", botId: "1", epoch: randomUUID(),
+        features: { buttons: false, markdown: false, stream: false, template: "" },
+        enabled: true, since: 0, secretName: "", defaultDot: dot.id, allow: [dot.id] }, () => bound, () => {});
+      chats.push(bot);
+      const cards: BotCard[] = [];
+      bot.onSend = (_e, _key, output) => { if (output.visible()) { cards.push(output.card); output.register(["id"]); } };
+      const send = (text: string) => bot.run({ kind: "message", eventId: randomUUID(), account: "owner",
+        thread: "first", at: Date.now(), text }, randomUUID());
+      const click = (label: string) => {
+        const button = cards.at(-1)?.buttons.find(b => b.label.includes(label));
+        expect(button, JSON.stringify(cards.at(-1))).toBeDefined();
+        return send("/do " + button!.ref);
+      };
+      await send("/dispatch " + w.id);
+      await click("工作区写入");
+      await click("发起验证");
+      const v = bot.pending()!;
+      const action = platform + "." + v.challenge;
+      const snapshot = await (await post("/snapshot", {}, device.cookie)).json();
+      expect(snapshot).toMatchObject({ passkey: { approvals: [{ id: action }] } });
+      expect(JSON.stringify(snapshot)).not.toMatch(/owner|first/);
+      const signed = key.proof(await start(action));
+      const result = await post("/confirm", { action, proof: signed }, device.cookie);
+      expect(await result.json()).toMatchObject({ state: "accepted" });
+      expect(cards.at(-1)!.title).toContain("本人验证已生效");
+      expect(bot.pending()).toBeUndefined();
+      await expect(bot.verify(v.challenge, "test", () => true)).rejects.toThrow();
+      const permit = store.get("workOrders", w.id)!.managed!.originPermits![0]!;
+      expect(access.permitCurrent(permit, dot.id)).toBe(true);
+      bound = false;
+      expect(access.permitCurrent(permit, dot.id)).toBe(false);
+    } finally { close(); }
+  });
+
+  it("拒绝错误来源、用途、RP、跨站、缺失 UV 或 UP 的签名和过期挑战", async () => {
+    const { access, pair, post, close } = await setup();
+    try {
+      const device = await pair(["request", "verify"]);
+      const key = authenticator(device.id);
+      const bad = async (fields = {}, flags = 5, rp = "desk.test", expired = false) => {
+        const { challenge } = await (await post("/challenge", { action: "enroll" }, device.cookie)).json() as { challenge: string };
+        const proof = key.proof(challenge, fields, flags, rp);
+        const time = expired ? vi.spyOn(Date, "now").mockReturnValue(Date.now() + 121_000) : null;
+        try { expect((await post("/enroll", { proof, spki: key.spki }, device.cookie)).status).toBe(403); }
+        finally { time?.mockRestore(); }
+      };
+      await bad({ origin: "https://wrong.test:9443" });
+      await bad({ type: "webauthn.create" });
+      await bad({ crossOrigin: true });
+      await bad({}, 5, "wrong.test");
+      await bad({}, 1);
+      await bad({}, 4);
+      await bad({}, 5, "desk.test", true);
+      expect(access.info(origin).devices[0]!.passkey).toBeUndefined();
+    } finally { close(); }
+  });
   it("清除泄露会作废缓存和在途提案，原设备仍能查回执且同编号不会重复调用", async () => {
     const { access, post, action, pair, projector, inputs, faux, close } = await setup();
     const gate = new Gate();
@@ -200,6 +344,21 @@ describe("独立的私网控制台", () => {
       };
       const status = (await read()).lines.join(" ");
       expect(status).toMatch(/同名.*工作区.*server-a/);
+      expect(status).toContain("发起端 · 私网浏览器");
+      // T49：离线适配器与官方状态通知使用同一业务投影。伪造能力不能调用控制和审批。
+      const event = { kind: "message" as const, eventId: "1", thread: "", account: "local", at: Date.now(),
+        text: "/status " + code, trusted: true, canApprove: true, platform: "telegram" };
+      const output: string[] = [];
+      const readProgress = vi.fn(() => bot.progress(order.id)?.card);
+      await replayStatus(plainSimulator(text => output.push(text), [event, event,
+        { ...event, eventId: "2", text: "/pause " + code }, { ...event, eventId: "3", text: "/do fake" },
+        { ...event, eventId: "4", text: "/status " + (code === "FFFFFFFF" ? "00000000" : "FFFFFFFF") },
+        { ...event, eventId: "5", account: "other" }, { ...event, eventId: "6", thread: "other" },
+      ]), new AbortController().signal, { account: "local", thread: "", code, read: readProgress });
+      expect(readProgress).toHaveBeenCalledTimes(1);
+      const expected = bot.progress(order.id)!.card;
+      expect(output).toEqual([[expected.title, ...expected.lines].join("\n")]);
+      expect(store.get("workOrders", order.id)!.managed!.paused).toBe(false);
       expect(status).not.toMatch(/主控本机|ws_local|SHA256:|手机/);
       projector.upsert("machines", { ...machine, link: { ...machine.link, state: "offline" } });
       expect((await send({ ...action, target })).status).toBe(403);
@@ -317,6 +476,7 @@ describe("独立的私网控制台", () => {
       expect(followup[3]!.question).toBe(followup[2]!.question);
       await send({ ...question, text: "处理中撤销" });
       await gate.entered;
+      expect((await read()).messages.at(-1)).toMatchObject({ user: true, phase: "正在生成回复" });
       access.revoke(phone.id);
       await runtime.drain();
       expect(gate.aborted).toBe(true);

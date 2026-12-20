@@ -2,7 +2,7 @@
 import { z } from "zod";
 
 const id = z.string().min(1).max(256);
-export const ConsolePermission = z.enum(["create", "revise", "control", "request", "accept", "ask", "plan", "inbox"]);
+export const ConsolePermission = z.enum(["create", "revise", "control", "request", "accept", "ask", "plan", "inbox", "write", "verify"]);
 export type ConsolePermission = z.infer<typeof ConsolePermission>;
 export const ConsoleAdmin = z.discriminatedUnion("action", [
   z.strictObject({ action: z.literal("start"), address: z.string().max(64), host: z.string().max(253),
@@ -13,6 +13,7 @@ export const ConsoleAdmin = z.discriminatedUnion("action", [
     targets: z.array(id).min(1).max(128), permissions: z.array(ConsolePermission).max(ConsolePermission.options.length),
     maxUsd: z.number().min(0.01).max(10000) }),
   z.strictObject({ action: z.literal("revoke"), id }),
+  z.strictObject({ action: z.literal("trust"), id, fingerprint: z.string().regex(/^[a-f0-9]{32}$/), passphrase: z.string().min(1).max(1024) }),
   z.strictObject({ action: z.literal("verify"), id, passphrase: z.string().min(1).max(1024) }),
 ]);
 export type ConsoleAdmin = z.infer<typeof ConsoleAdmin>;
@@ -24,7 +25,7 @@ export interface ConsoleInfo {
   origin: string | null;
   invitation?: string;
   candidates: { id: string; check: string; label: string; expires: number }[];
-  devices: { id: string; label: string; last: number; expires: number; permissions: ConsolePermission[]; targets: string[] }[];
+  devices: { id: string; label: string; last: number; expires: number; passkey?: { fingerprint: string; trusted: boolean }; permissions: ConsolePermission[]; targets: string[] }[];
   approvals: { id: string; summary: string; expires: number }[];
   targets: { id: string; label: string }[];
   recent: ConsoleAudit[];

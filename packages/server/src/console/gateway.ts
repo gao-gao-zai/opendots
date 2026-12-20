@@ -12,6 +12,7 @@ import { API_PREFIX, readJsonObject } from "../http/commands.ts";
 import type { HttpAppDeps } from "../http/deps.ts";
 import { badRequest, HttpError, STATUS_BY_CODE } from "../http/errors.ts";
 import { Access, Intent, Thread, type ConsoleDeps } from "./access.ts";
+import { Confirmation, Enrollment } from "./passkey.ts";
 import { HTML, JS, CSS } from "./page.ts";
 
 const WAIT = "__Host-od-console-pair";
@@ -75,6 +76,20 @@ export function restrictedApp(origin: string, access: Access) {
     return c.json({ pending: false });
   });
   app.post("/snapshot", c => c.json(access.snapshot(auth(c))));
+  app.post("/challenge", async c => {
+    const device = auth(c);
+    const { action } = await parse(c, z.strictObject({ action: z.string().min(1).max(128) }));
+    return c.json(access.begin(device, origin, action));
+  });
+  app.post("/enroll", async c => {
+    const device = auth(c);
+    access.enroll(device, origin, await parse(c, Enrollment));
+    return c.json({ pending: true });
+  });
+  app.post("/confirm", async c => {
+    const device = auth(c);
+    return c.json(await access.confirm(device, origin, await parse(c, Confirmation)));
+  });
   app.post("/thread", async c => {
     const d = auth(c);
     return c.json(access.thread(d, await parse(c, Thread)));
@@ -172,6 +187,7 @@ export class PrivateConsole {
       if (input.action === "invite") return { ...this.info(), invitation: access.issue() };
       if (input.action === "approve") access.approve(input);
       if (input.action === "revoke") access.revoke(input.id);
+      if (input.action === "trust") await access.trust(input, session);
       if (input.action === "verify") await access.verify(input.id, input.passphrase, session);
     }
     if (!this.deps.open() || !session()) throw new HttpError("unauthorized", "本机配对已失效");
