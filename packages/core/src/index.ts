@@ -55,3 +55,4 @@ export { workflowAgentProblem, workflowEffectBlockers, workflowPlanHash, workflo
 // 没有沙箱的服务器上完全访问的 Codex，你认没认过这条风险（m7-spec 8.3）：监工开会话前兜底用同一份。
 export { noSandboxRiskCleared } from "./handlers/agent.ts";
 export * from "./managed-context.ts";
+export { workspacePathKey } from "./workspace-path.ts";
