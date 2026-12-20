@@ -1,13 +1,27 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { ConfigField, Settings } from "@opendots/contracts";
+import { ConfigField, ConsolePermission, Settings, configTargetClarification, requestedConfigChange } from "@opendots/contracts";
 import { guideAvailable, guideInput, readGuide } from "./guide.ts";
 import { fingerprint, loadSource, matches, expected, digest } from "./source.ts";
 
 const manual = loadSource(fileURLToPath(new URL("../../../../", import.meta.url)), "source");
 
 describe("离线 Agent 手册", () => {
+  it("T50/T51 运行时手册能解释同名澄清、明确对象的示例与私网分权", () => {
+    const query = "同名助手";
+    const instructions = readGuide({ chapter: "settings", query });
+    const ambiguous = "把开发助手的巡检改为半小时";
+    const explicit = "把本单巡检间隔改为 30 分钟";
+    expect(instructions).toContain(ambiguous);
+    expect(instructions).toContain(explicit);
+    expect(configTargetClarification(ambiguous)).toContain("请先确认");
+    expect(requestedConfigChange(explicit)).toEqual({ field: "patrolIntervalMin", value: 30 });
+    expect(readGuide({ chapter: "runtime", query: "只核对原回执" })).toContain("三分钟");
+    const objects = manual.entries.find(e => e.id === "objects")!.body;
+    for (const permission of ConsolePermission.options) expect(objects).toContain("`" + permission + "`");
+  });
+
   it("核对四个章节、Settings 字段与示例", () => {
     expect(fingerprint(manual)).toBe(expected);
     expect(guideAvailable()).toBe(true);
