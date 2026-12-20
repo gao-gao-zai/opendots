@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import type { Dot, ManagedAddress, ManagedBinding, ManagedOrder } from "@opendots/contracts";
+import { evidenceCleared, type Dot, type ManagedAddress, type ManagedBinding, type ManagedOrder } from "@opendots/contracts";
 import { sha256Hex } from "./sha256.ts";
 import type { StateView } from "./state.ts";
 
@@ -8,12 +8,27 @@ export function hasManagedTurn(store: Pick<StateView, "find">, dotId: string): b
 }
 
 export function dependenciesReady(d: StateView, m: ManagedOrder): boolean {
+  if (evidenceCleared(m, id => d.get("workOrders", id)?.managed)) return false;
   return m.dependsOn.every(id => {
     const upstream = d.get("workOrders", id);
     return upstream?.managed?.goalId === m.goalId && upstream.status === "completed" &&
       !upstream.managed.supersededBy && !upstream.managed.blockedBy && upstream.managed.criteria.length > 0 &&
       upstream.managed.criteria.every(c => c.status === "passed");
   });
+}
+
+/** Only remote scopes need a pin. An offline machine can retain its previously verified identity. */
+export function remoteTarget(view: Pick<StateView, "get">, scope: ManagedOrder["scope"]): string | null | undefined {
+  if (scope.kind === "materials") return undefined;
+  const project = scope.kind === "project" ? view.get("projects", scope.projectId) : null;
+  const machineId = scope.kind === "host" ? scope.machineId : project?.machineId;
+  if (machineId === null) return undefined;
+  const machine = machineId && view.get("machines", machineId);
+  if (!machine || !machine.enabled || !machine.identity || !machine.hostKeys.length ||
+      machine.pendingHostKeys || machine.pendingIdentity) return null;
+  const ws = scope.kind === "project" && scope.workspaceId ? view.get("workspaces", scope.workspaceId) : null;
+  return sha256Hex(JSON.stringify([machine.id, machine.identity.machineIdHash, machine.identity.uid,
+    [...machine.hostKeys].sort(), project?.id, project?.rootPath, ws?.id, ws?.path, ws?.branch]));
 }
 
 function localBinding(view: Pick<StateView, "get">, dot: Dot, address: ManagedAddress): ManagedBinding | null {
@@ -37,13 +52,14 @@ function localBinding(view: Pick<StateView, "get">, dot: Dot, address: ManagedAd
   }
   const machine = machineId === null ? null : view.get("machines", machineId);
   if (machineId !== null && (!machine?.enabled || !machine.identity || machine.pendingIdentity || machine.pendingHostKeys)) return null;
+  if (managed.remoteTarget && managed.remoteTarget !== remoteTarget(view, scope)) return null;
   // 资料没有跨任务的资源身份。项目资料可跨同项目的工作区，工作会话不能。
   const resource = scope.kind === "materials" ? order.id : scope.kind === "project" ? scope.projectId : machineId;
   const scopeId = sha256Hex(JSON.stringify([scope.kind, resource, machineId, machine?.identity, machine?.hostKeys]));
   const generation = dot.contextGeneration ?? 1;
   const key = [dot.id, generation, goalId, order.id, managed.revision, scopeId, scope.kind === "project" ? scope.workspaceId : null];
   if (address.audience !== undefined) {
-    if (!/^bot:[a-f0-9]{64}$/.test(address.audience)) return null;
+    if (!/^(?:bot|console):[a-f0-9]{64}$/.test(address.audience)) return null;
     key.push(address.audience);
   }
   const sessionId = "managed:" + sha256Hex(JSON.stringify(key));
@@ -65,11 +81,12 @@ export function managedBinding(view: Pick<StateView, "get">, dot: Dot, address: 
     const managed = view.get("workOrders", current.workOrderId)?.managed;
     if (!managed || seen.size > 16) return null;
     for (const input of managed.inputs ?? []) {
-      if (input.generation !== current.generation || input.scopeId !== current.scopeId ||
+      if (input.summaryClearedAt || input.generation !== current.generation || input.scopeId !== current.scopeId ||
           !managed.dependsOn.includes(input.workOrderId)) return null;
       const source = view.get("workOrders", input.workOrderId);
       const m = source?.managed;
       if (!source || !m || source.status !== "completed" || m.goalId !== binding.goalId ||
+          evidenceCleared(m, id => view.get("workOrders", id)?.managed) ||
           m.blockedBy || m.changedHead || m.supersededBy || m.paused || !m.criteria.every(c => c.status === "passed")) return null;
       const proof = m.criteria.find(c => c.id === input.criterionId);
       if (!proof || proof.turnId !== input.turnId || proof.checkRunId !== input.checkRunId ||

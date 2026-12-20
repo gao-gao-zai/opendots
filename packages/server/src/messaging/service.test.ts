@@ -9,7 +9,7 @@ import { createOpenDots } from "../app.ts";
 import { createFaux } from "../dot/testing/faux.ts";
 import { createProcessManager } from "../process/index.ts";
 import { TEST_KDF, TEST_KDF_LIMITS } from "../secrets/testing.ts";
-import type { Hooks } from "./transport.ts";
+import { plainSimulator, type Hooks } from "./transport.ts";
 
 const mock = vi.hoisted(() => {
   const sent: { e: BotEvent; card: BotCard; id: string }[] = [];
@@ -67,8 +67,12 @@ it.each(["telegram", "qq"])("private %s through real authenticated HTTP, vault, 
     expect((await fetch(path)).status).toBe(401);
     expect((await api()).enabled).toBe(false);
     expect(mock.received).toHaveLength(0);
+    const project = await app.run("user", { type: "project.create", payload: { name: "离线样本", rootPath: root } });
+    if (project.status !== "accepted") throw Error(project.message);
+    const { projectId } = project.result as { projectId: string };
     for (const name of ["红", "蓝"]) {
-      const result = await app.run("user", { type: "dot.create", payload: { name, allowHostAgents: true, model: { provider: "fake", modelId: "fake", reasoning: null } } });
+      const result = await app.run("user", { type: "dot.create", payload: { name, projectIds: [projectId],
+        allowHostAgents: true, model: { provider: "fake", modelId: "fake", reasoning: null } } });
       expect(result.status, JSON.stringify(result)).toBe("accepted");
     }
     const dots = (await api()).dots;
@@ -105,6 +109,15 @@ it.each(["telegram", "qq"])("private %s through real authenticated HTTP, vault, 
       expect(action, JSON.stringify(latest.card)).toBeDefined();
       return { ...event(""), kind: "callback" as const, ref: action!.ref, replyTo: latest.id };
     };
+    const plain = async (label: string) => {
+      const latest = mock.sent.at(-1)!;
+      let rendered = "";
+      const adapter = plainSimulator(text => { rendered = text; });
+      await adapter.send(latest.e, latest.card, hooks().signal);
+      const line = rendered.split("\n").find(s => s.includes(label) && s.includes("/do "));
+      expect(line, rendered).toBeDefined();
+      return line!.slice(line!.indexOf("/do "));
+    };
     await send("/tasks");
     await send("/bind wrong");
     expect(mock.sent).toHaveLength(0);
@@ -118,6 +131,30 @@ it.each(["telegram", "qq"])("private %s through real authenticated HTTP, vault, 
     await send(event("/help", "other"));
     expect(mock.sent).toHaveLength(1);
     expect((await send("/sta")).card.lines).toContain("/status");
+    expect((await send("/sett")).card.lines).toContain("/settings");
+    expect((await send("/settings patrol 5")).card.title).toContain("不能在聊天中写入配置");
+    await send("/default " + second);
+    const setDefault = await plain("设为默认");
+    await send({ ...event(setDefault), thread: "other" });
+    expect((await api()).defaultDot).toBe(original);
+    await send(setDefault);
+    expect((await api()).defaultDot).toBe(second);
+    const settings = (await send("/settings")).card.lines;
+    expect(settings[0]).toContain(dots[0]!.name);
+    expect(settings[1]).toContain(dots[1]!.name);
+    expect((await send({ ...event("/settings"), thread: "fresh" })).card.lines[0]).toContain(dots[1]!.name);
+    expect((await send(setDefault)).card.title).toContain("失效");
+    await send("/default " + original);
+    await send(button("设为默认"));
+    await send("核对分页 | " + "😀".repeat(499) + " | 末项不得截断");
+    const firstPage = await send(await plain("资料任务"));
+    expect(firstPage.card.buttons.map(b => b.label)).toEqual(["继续查看下一页"]);
+    const nextPage = await plain("继续查看");
+    expect((await send({ ...event(nextPage), replyTo: "incorrect" })).card.title).toContain("失效");
+    const lastPage = await send(nextPage);
+    expect(lastPage.card.lines.join("")).toContain("末项不得截断");
+    expect(lastPage.card.buttons[0]?.label).toBe("确认建单");
+    expect(app.store.find("workOrders", {})).toHaveLength(0);
     await send("只做离线检查 | 说明未验证项");
     await send(button("资料任务"));
     const create = button("确认建单");
@@ -212,7 +249,7 @@ it.each(["telegram", "qq"])("private %s through real authenticated HTTP, vault, 
     expect((await send("/accept " + pendingId)).card.buttons.some(b => b.label.includes("确认接单"))).toBe(false);
     expect(app.store.find("agents", {})).toHaveLength(0);
     expect(inputs).toHaveLength(beforePlanning + 1);
-    if (platform === "telegram") {
+    {
       const passphrase = "offline verification for private challenge";
       await app.vault.enablePassphrase(passphrase);
       await send("/use " + original);
@@ -248,7 +285,78 @@ it.each(["telegram", "qq"])("private %s through real authenticated HTTP, vault, 
       await api(check, 409);
       expect(dispatch).toBe(1);
       expect(JSON.stringify(mock.sent)).not.toContain(passphrase);
+      await send("预算 1 检查本地项目 | 只列出检查步骤");
+      await send(await plain("离线样本"));
+      await send(await plain("确认建单"));
+      await send(await plain("选择执行器"));
+      await send(await plain("只读"));
+      const allow = await plain("允许派发");
+      await send({ ...event(allow), replyTo: "forwarded" });
+      await send(allow + " 改成写入");
+      expect(dispatch).toBe(1);
+      await send(allow);
+      await send(allow);
+      expect(dispatch).toBe(2);
+      expect((await api()).verification).toBeUndefined();
       isolated.mockRestore();
+      await send("/use " + second);
+      await send("/settings");
+      await send(await plain("暂停 Dot"));
+      expect(app.store.get("dots", second)?.status).not.toBe("paused");
+      await send(await plain("确认暂停整个 Dot"));
+      expect(app.store.get("dots", second)).toMatchObject({ status: "paused", pauseReason: "user" });
+      const requestResume = async () => {
+        await send("/settings");
+        await send(await plain("恢复 Dot"));
+        await send(await plain("发起恢复验证"));
+        const v = (await api()).verification!;
+        expect(v.summary).toContain(second);
+        return { action: "verify", challenge: v.challenge, passphrase };
+      };
+      const withdrawn = await requestResume();
+      expect((await send({ ...event("/verification"), thread: "foreign" })).card.buttons).toHaveLength(0);
+      await send("/verification");
+      await send(await plain("撤回本次验证"));
+      await api(withdrawn, 409);
+      const timedOut = await requestResume();
+      const now = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 181_000);
+      try {
+        expect((await send("/verification")).card.title).toContain("过期");
+        await api(timedOut, 409);
+      } finally { now.mockRestore(); }
+      expect(app.store.get("dots", second)?.status).toBe("paused");
+      expect((await api()).verification).toBeUndefined();
+      const approved = await requestResume();
+      await api(approved);
+      await api(approved, 409);
+      expect(app.store.get("dots", second)?.status).not.toBe("paused");
+      await send("/settings");
+      await send(button("暂停 Dot"));
+      await send(button("确认暂停整个 Dot"));
+      const askOwner = async () => {
+        const asked = await app.run("user", { type: "dot.ask_user", payload: {
+          dotId: second, question: "选择报告格式", options: ["简报", "完整报告"], workOrderId: null,
+        } });
+        if (asked.status !== "accepted") throw Error(asked.message);
+        await send("/inbox");
+        await send(await plain("的提问"));
+        return (asked.result as { requestId: string }).requestId;
+      };
+      const free = await askOwner();
+      const answer = await plain("回答 ");
+      expect((await send(button("回答 "))).card.title).toContain("原引用仍有效");
+      await send(answer + " 123456");
+      expect(app.store.get("requests", free)?.status).toBe("pending");
+      await send(answer + " 摘要即可");
+      expect(app.store.get("requests", free)?.response).toMatchObject({ text: "摘要即可" });
+      const choice = await askOwner();
+      await send(button("从选项回答"));
+      await send(button("完整报告"));
+      const submitAnswer = await plain("提交本次回答");
+      expect(app.store.get("requests", choice)?.status).toBe("pending");
+      await send(submitAnswer);
+      expect(app.store.get("requests", choice)?.response).toMatchObject({ optionId: "2" });
+      expect((await send(submitAnswer)).card.title).toContain("失效");
     }
     await send("/cancel " + id);
     const cancel = button("取消任务");

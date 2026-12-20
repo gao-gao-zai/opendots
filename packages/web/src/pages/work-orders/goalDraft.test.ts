@@ -12,7 +12,7 @@ import { handoverWorkOrders } from "../agents/handover.ts";
 import { filterWorkOrders, matchesWorkOrderSearch } from "./workOrders.ts";
 import { ManagedPanel } from "./ManagedPanel.tsx";
 import { ManagedSettlement } from "./ManagedSettlement.tsx";
-import { availableWorkspaces, scopeLabel, mergePreview, blankItem, executors, goalPreview, proposalItems, recommend, replacementPreview, type Directory } from "./goalDraft.ts";
+import { availableWorkspaces, scopeLabel, mergePreview, blankItem, executionTarget, executors, goalPreview, proposalItems, recommend, replacementPreview, type Directory } from "./goalDraft.ts";
 
 const first = dot({ responsibility: { ...blankProfile, defaultDuty: "开发" } });
 const second = dot({ id: "dot_2", responsibility: { ...blankProfile, defaultProjects: ["prj_1"] } });
@@ -66,6 +66,20 @@ describe("职责建档与范围推荐", () => {
     expect(executors(local, project, "read_only")).toHaveLength(1);
     expect(executors(local, { kind: "project", projectId: "prj_2" }, "read_only")).toEqual([]);
     expect(executors(local, { kind: "materials" }, "read_only")).toEqual([]);
+  });
+
+  it("同名远端项目在身份变化后须重审，断线或清理未完成时没有替代执行器", () => {
+    const remote = { kind: "project" as const, projectId: "prj_2" };
+    const directory = (change = {}) => ({ ...d, machines: [{ id: "server", name: "开发机", enabled: true,
+      identity: { machineIdHash: "a", uid: 1 }, hostKeys: ["key"], link: { state: "ready" }, ...change,
+    } as unknown as Directory["machines"][number]] });
+    const before = executionTarget(directory(), remote);
+    expect(before.blocked).toBeNull();
+    expect(executionTarget(directory({ hostKeys: ["another"] }), remote).version).not.toBe(before.version);
+    expect(executionTarget(directory({ pendingIdentity: {} }), remote).invalid).toContain("核对");
+    expect(executionTarget(directory({ link: { state: "offline" } }), remote).blocked).toContain("不能在本机代跑");
+    expect(executionTarget(directory({ pendingCleanup: {} }), remote).blocked).toContain("未确认清理");
+    expect(executionTarget(directory({ pendingCleanup: {} }), project).blocked).toBeNull();
   });
 
   it("无范围、错工作区和非法依赖无法确认，合法多项只生成草案", () => {
@@ -134,6 +148,32 @@ describe("职责建档与范围推荐", () => {
     const blocked = render({ ...m, paused: true, blockedBy: "共享已撤销，需重新核对" });
     expect(blocked).toContain("共享已撤销，需重新核对");
     expect(blocked).not.toMatch(/核对负责人并接单|选择执行器并派发|恢复任务/);
+  });
+
+  it("T28：原判定和历史清除记录可查，清除后不显示依据和旧摘要，不再提供共享或验收", () => {
+    const m: ManagedOrder = { revision: 2, goalId: "g", goalTitle: "资料", members: ["wo_1", "wo_2"],
+      scope: { kind: "materials" }, dependsOn: [], paused: false, history: [], criteria: [
+        { id: "r2-c1", title: "资料来源", status: "passed", evidenceClearedAt: first.createdAt, evidence: "过期缓存正文" },
+      ] };
+    const prior = workOrder({ id: "wo_1", status: "completed", managed: { ...m, history: [{
+      revision: 1, description: "上一版", changedAt: first.createdAt,
+      criteria: [{ ...m.criteria[0]!, status: "failed", title: "旧版来源" }],
+    }] } });
+    const downstream = workOrder({ id: "wo_2", status: "working", managed: { ...m, dependsOn: ["wo_1"],
+      criteria: [{ id: "r2-c1", title: "新材料", status: "pending" }], inputs: [{
+        workOrderId: "wo_1", revision: 2, criterionId: "r2-c1", summary: "不能再显示的摘要",
+        scopeId: "scope", generation: 1, sourceSessionId: "session", sharedAt: first.createdAt,
+      }] } });
+    const render = (item: typeof prior) => ssr(qc => qc.setQueryData(qk.workOrders(), { items: [prior, downstream] }))(
+      createElement(ManagedPanel, { wo: { ...item, agents: [], infoTasks: [], dotMails: [] }, m: item.managed! }));
+    const source = render(prior);
+    expect(source).toContain("已通过 · 资料来源");
+    expect(source).toContain("未通过 · 旧版来源");
+    expect(source).toContain("证据已清除，当前无法复核");
+    expect(source).not.toContain("过期缓存正文");
+    const child = render(downstream);
+    expect(child).toContain("摘要不可用");
+    expect(child).not.toMatch(/不能再显示的摘要|核对负责人并接单|从已验收的前置项分享摘要|人工核对<\/summary>/);
   });
 
   it("改派必须重新指定不同的负责人、范围、标题和验收，只提交本次填入的字段", () => {

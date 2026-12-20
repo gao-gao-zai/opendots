@@ -209,6 +209,13 @@ it("keeps acceptance separate from a one-shot, commit-bound merge and refuses a 
   expect(mergeProblem(s.state, authorized)).toBeNull();
   expect(managedSources(s.state, projectId).checkpoints).toEqual([sourceCommit]);
   expect(managedSources(s.state, projectId, authorized).checkpoints).toEqual([]);
+  const purged = new MemoryState();
+  for (const entry of s.state.log) purged.applyEvent(JSON.parse(JSON.stringify(entry.body)), entry.commandId);
+  const reviewed = s.get("workOrders", workOrderId);
+  purged.applyEvent({ type: "work_order.updated", payload: { ...reviewed, managed: { ...reviewed.managed!,
+    criteria: reviewed.managed!.criteria.map(c => ({ ...c, evidence: undefined, evidenceClearedAt: s.now })) } } });
+  expect(mergeProblem(purged, authorized)).toContain("证据已清除");
+  expect(managedSources(purged, projectId, authorized).checkpoints).toEqual([sourceCommit]);
   expect(managedSources(s.state, projectId, { ...authorized, workOrderId: "other" }).checkpoints).toEqual([sourceCommit]);
   expect(managedSources(s.state, projectId, { ...authorized, approval: { ...authorized.approval!, revision: 2 } }).checkpoints).toEqual([sourceCommit]);
   expect(legacyView(s.state).get("merges", mergeId)).toBeNull();

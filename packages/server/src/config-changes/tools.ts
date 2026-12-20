@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { ConfigField, type Delivery } from "@opendots/contracts";
+import { CONFIG_FIELDS, ConfigField, type Delivery } from "@opendots/contracts";
 import { z } from "zod";
 import { guideDescription, guideInput, readGuide } from "../agent-guide/guide.ts";
 import { HttpError } from "../http/errors.ts";
@@ -19,9 +19,13 @@ export function managedTools(dl: Delivery, service?: ConfigChanges) {
   const tools = [tool("read_guide", guideDescription, guideInput)];
   if (fields.length) {
     const field = z.enum(fields);
+    const canInherit = fields.includes("patrolIntervalMin");
+    const choices = fields.map(key => key + "（" + CONFIG_FIELDS[key].label + "，单位" + CONFIG_FIELDS[key].unit + "）").join("、");
     tools.push(tool("config_read", "查看本次授权的实际生效值、来源、约束和版本。", read.extend({ field })),
       tool("config_receipt", "仅凭用户提供的操作编号核对本任务、本版本和本字段的提议、保存状态与当前读回值。", receipt.extend({ field })),
-      tool("config_propose", "仅当用户明确要求更改时为当前专业 Dot 提议巡检分钟数（null 恢复继承）或全局并发上限。只生成差异，需主控本人确认。", propose.extend({ field })));
+      tool("config_propose", "仅用户明确要求更改且目标唯一时提议一项：" + choices +
+        (canInherit ? "。仅 patrolIntervalMin 可用 null 恢复继承" : "") + "。只生成差异，需主控本人确认。",
+        propose.extend({ field, value: canInherit ? propose.shape.value : propose.shape.value.unwrap() })));
   }
   return {
     tools,

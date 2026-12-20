@@ -8,7 +8,7 @@ import { ConfirmDialog } from "../../components/Dialog.tsx";
 import { FormRows, TextRow } from "../../components/fields.tsx";
 import { links, navigate } from "../../lib/router.ts";
 import { ItemFields } from "./GoalButton.tsx";
-import { blankItem, replacementPreview, scopeLabel, type Directory } from "./goalDraft.ts";
+import { blankItem, executionTarget, replacementPreview, scopeLabel, type Directory } from "./goalDraft.ts";
 
 export function Reassign({ d, currentId, workOrderId, revision }: {
   d: Directory; currentId: string; workOrderId: string; revision: number;
@@ -20,7 +20,8 @@ export function Reassign({ d, currentId, workOrderId, revision }: {
   const directory = { ...d, dots: d.dots.filter((x) => x.id !== currentId) };
   const item = replacementPreview(directory, currentId, draft, budget);
   const dot = directory.dots.find((x) => x.id === item?.dotId);
-  const signature = JSON.stringify([item, dot?.name, dot?.contextGeneration, dot?.responsibility?.version]);
+  const signature = JSON.stringify([item, dot?.name, dot?.contextGeneration, dot?.responsibility?.version,
+    item && executionTarget(d, item.scope).version]);
   const submit = useCommand((value: NonNullable<typeof item>) => ({
     method: "POST", path: "/work-orders/" + encodeURIComponent(workOrderId) + "/reassign", body: { revision, item: OrderReassign.shape.item.parse(value) },
   }), {

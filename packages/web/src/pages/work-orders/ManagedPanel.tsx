@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { useState } from "react";
 import type { ManagedOrder, WorkOrderDetail } from "@opendots/contracts";
-import { OrderControl, OrderDispatch, OrderReview } from "@opendots/contracts";
+import { evidenceCleared, OrderControl, OrderDispatch, OrderReview } from "@opendots/contracts";
 import { useCommand } from "../../api/commands.ts";
 import { qk } from "../../api/keys.ts";
 import { useWorkOrders } from "../../api/queries.ts";
@@ -19,7 +19,7 @@ import { DeliveryInputs } from "./DeliveryInputs.tsx";
 import { GoalControls, useGoalDisconnected } from "./GoalControls.tsx";
 import { ManagedConversation } from "./ManagedConversation.tsx";
 import { useDirectory } from "./GoalButton.tsx";
-import { candidateProblem, executors, lines, scopeLabel, type Directory } from "./goalDraft.ts";
+import { candidateProblem, executionTarget, executors, lines, scopeLabel, type Directory } from "./goalDraft.ts";
 import { DayTime, DotChip } from "./WorkOrderBits.tsx";
 
 type Criterion = ManagedOrder["criteria"][number];
@@ -44,7 +44,8 @@ function useManagedAction(wo: WorkOrderDetail, path: "control" | "dispatch" | "r
 function Evidence({ c }: { c: Criterion }) {
   return <>
     <strong>{verdict[c.status]} · {c.title}</strong>
-    {c.evidence && <details className="fold">
+    {c.evidenceClearedAt ? <p>证据已清除，当前无法复核 · <DayTime iso={c.evidenceClearedAt} />
+      {c.reviewedAt && <> · 原核对时间 <DayTime iso={c.reviewedAt} /></>}</p> : c.evidence && <details className="fold">
       <summary>查看证据 · {c.source === "check" ? "平台检查" : "用户核对"}</summary>
       <div className="fold-body msg-text">{c.evidence}{c.reviewedAt && <p><DayTime iso={c.reviewedAt} /></p>}<ProofReferences proof={c} /></div>
     </details>}
@@ -99,7 +100,7 @@ function Dispatch({ wo, m, d }: Props & { d: Directory }) {
   const rt = choices.find((x) => x.id === runtimeId);
   const reserveUsd = Number(reserve);
   const valid = !m.strictBudget && (!m.goalBudgetUsd || (Number.isFinite(reserveUsd) && reserveUsd > 0)) && !!rt && (!model || rt.status.models.includes(model)) && (canWrite || preset === "read_only");
-  const fingerprint = JSON.stringify([m.revision, m.goalBudgetUsd, reserve, owner.updatedAt, rt?.id, rt?.updatedAt, rt?.accountId, preset, model, rt?.defaultModel, scopeLabel(d, s)]);
+  const fingerprint = JSON.stringify([m.revision, m.goalBudgetUsd, reserve, owner.updatedAt, rt?.id, rt?.updatedAt, rt?.accountId, preset, model, rt?.defaultModel, executionTarget(d, s).version]);
   return <details className="fold">
     <summary>选择执行器并派发</summary>
     <div className="fold-body">
@@ -164,18 +165,22 @@ function Revise({ wo, m }: Props) {
 export function ManagedPanel({ wo, m, compact = false }: Props & { compact?: boolean }) {
   const d = useDirectory();
   const disconnected = useGoalDisconnected();
+  const machineProblem = !d.pending && !d.error && executionTarget(d, m.scope).blocked;
   const orders = useWorkOrders({});
   const attempt = useAttemptEvidence(m, wo.id);
   const control = useManagedAction(wo, "control");
   const owner = d.dots.find((x) => x.id === wo.dotId);
   const active = !m.supersededBy && !WORK_ORDER_DONE.includes(wo.status);
   const siblings = orders.data?.items.filter((x) => x.managed?.goalId === m.goalId && !x.managed.supersededBy) ?? [];
-  const waiting = m.dependsOn.filter((id) => !siblings.some((x) => x.id === id && x.status === "completed" && x.managed?.criteria.every((c) => c.status === "passed")));
+  const lookup = (id: string) => siblings.find(x => x.id === id)?.managed;
+  const cleared = evidenceCleared(m, lookup);
+  const waiting = m.dependsOn.filter((id) => !siblings.some((x) => x.id === id && x.status === "completed" && x.managed &&
+    !evidenceCleared(x.managed, lookup) && x.managed.criteria.every((c) => c.status === "passed")));
   const settled = m.criteria.filter((c) => c.status === "passed").length;
   const expired = !!m.accepted && (m.accepted.revision !== m.revision || (!!owner && m.accepted.generation !== (owner.contextGeneration ?? 1)));
-  const ready = active && !disconnected && !m.paused && !m.blockedBy && !expired && !waiting.length && !orders.error;
+  const ready = active && !cleared && !disconnected && !m.paused && !m.blockedBy && !expired && !waiting.length && !orders.error;
   const processing = ready && (!!m.accepted || !!m.agentId || m.criteria.some(c => c.status !== "pending"));
-  const version = [wo.id, m.revision, owner?.contextGeneration ?? 1].join("/");
+  const version = [wo.id, m.revision, owner?.contextGeneration ?? 1, cleared].join("/");
   return <section className="goal-summary">
     <h2>{m.goalTitle} · 第 {m.revision} 版</h2>
     {m.replaces && <a className="link" href={links.workOrder(m.replaces)}>查看被接替的原单</a>}
@@ -191,7 +196,9 @@ export function ManagedPanel({ wo, m, compact = false }: Props & { compact?: boo
     {active && m.paused && <p>已阻止新执行。请在 Agent 时间线确认停止结果，恢复不会自动重派。</p>}
     <ErrorBox error={control.error ?? d.error ?? orders.error} />
     <p>{scopeLabel(d, m.scope)}</p>
-    {!compact && !disconnected && <ManagedSettlement key={wo.id + ":" + m.revision} wo={wo} m={m} d={d} />}
+    {machineProblem && <p className="notice" role="status">{machineProblem}。断线期间请先核对停止回执。</p>}
+    {!compact && !disconnected && <ManagedSettlement key={wo.id + ":" + m.revision} wo={wo} m={m} d={d} evidenceUnavailable={cleared} />}
+    {cleared && <p role="alert">本单或前置交付的依据已清除，当前无法复核。原判定仅供查阅，不能用于新的验收、共享或合并。</p>}
     {m.blockedBy && <p role="alert">{m.blockedBy}</p>}
     {expired && active && !m.paused && <p role="alert">原接单已过期，请核对当前权限和执行结果后修订。</p>}
     {!compact && !m.supersededBy && <DeliveryInputs key={version} wo={wo} m={m} d={d} siblings={siblings}

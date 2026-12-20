@@ -754,6 +754,8 @@ export const AgentTurn = z.object({
   checkpointError: z.string().nullable(),
   /** 重启或进程退出后不会进入 finishing/stopping，单独记录待核对的检查点。 */
   recoveryCheckpointEffectId: z.string().optional(),
+  /** 断线打断了平台收尾。即使有成功汇报或随后拿到检查点，也不能替代未完成的检查。 */
+  finishLost: z.literal(true).optional(),
   /** 收尾或停止检查点确认没有改动、没有排除文件且与已知基线一致时的 HEAD。老记录缺失时保持未核实。 */
   checkpointUnchangedHead: z.string().min(1).optional(),
   report: Report.nullable(),

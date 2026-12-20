@@ -1014,6 +1014,8 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
     ...(opts.dot?.streamSimple ? { streamSimple: opts.dot.streamSimple } : {}),
     enabled: () => !gate.isHeld(),
     isBotAudienceCurrent: (id, audience) => messaging.isBotAudienceCurrent(id, audience),
+    consoleSignal: (command, delivery) => privateConsole.questionSignal(command, delivery),
+    submitConsoleReply: (command, guard) => bus.submitGuarded(command, guard),
     onError: () => logger.warn("受管会话调用失败，未自动重试"),
   });
   const dots = new DotRuntimeManager({
@@ -1461,7 +1463,12 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
     if (opts.port !== undefined && opts.port !== null) await startHttp(opts.port);
   };
 
-  const privateConsole = new PrivateConsole({ db, vault, store, clock, bus, redact: redactText, open: () => gate.gate() === "open" });
+  const privateConsole = new PrivateConsole({
+    db, vault, store, clock, bus, redact: redactText, open: () => gate.gate() === "open",
+    plan: (prompt, commandId, scope, signal, authorized, chief) => planGoal(
+      { store, clock, sink: bus, ids: idGen, goalPlanner, gate: () => gate.gate() },
+      { prompt, commandId, scope }, signal, authorized, id => id === chief),
+  });
   store.permitCurrent = (commandId, dotId) => {
     const bot = /^cmd:bot:(bot:[a-f0-9]{64}):[a-f0-9]{64}$/.exec(commandId);
     return bot ? messaging.isBotAudienceCurrent(dotId, bot[1]!) : privateConsole.permitCurrent(commandId, dotId);

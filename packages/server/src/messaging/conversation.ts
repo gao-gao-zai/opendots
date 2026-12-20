@@ -19,6 +19,7 @@ interface Output {
 }
 type Action = {
   label: string;
+  answer?: boolean;
   run(ctx: Context, text: string): Promise<void> | void;
 };
 type Selection = Action & { expires: number; thread: string; ids: string[]; valid: () => boolean };
@@ -35,7 +36,7 @@ const noSecrets = /(?:\b(?:sk-|ghp_|odt_|ods_|AKIA)[\w-]{8,}|\d{5,}:[\w-]{16,}|b
 // 只渲染已完成的字段。分片先合并再做密钥匹配，拒绝从模型或日志直接转发流。
 export function safeField(parts: string[], redact: (text: string) => string) {
   const text = redact(parts.join("")).replace(/[\p{Cc}\u202a-\u202e\u2066-\u2069]/gu, " ");
-  return noSecrets.test(text) ? "（敏感内容已隐藏）" : text.replace(/\/(?:do|bind)\s+/gi, "／操作 ");
+  return noSecrets.test(text) ? "（敏感内容已隐藏）" : text.replace(/\/(?:do|bind)\s+(?=[\w-]+)/gi, "／操作 ");
 }
 
 export class Conversation {
@@ -73,8 +74,36 @@ export class Conversation {
   private say(ctx: Context, title: string, lines: string[] = [], actions: Action[] = [],
       valid: () => boolean = this.current, order?: WorkOrder, edit?: string) {
     if (!this.current()) return;
+    // 先对整个字段脱敏。翻页只向原会话签发下一页引用，确认动作留在末页。
+    const heading = this.safe(title);
+    const body = lines.map(s => this.safe(s));
+    const text = [heading, ...body].join("\n");
+    if (text.length > 1020) {
+      const pages: string[] = [];
+      for (let start = 0; start < text.length;) {
+        let end = Math.min(start + 900, text.length);
+        if (end < text.length) {
+          const boundary = text.lastIndexOf("\n", end - 1);
+          if (boundary >= start + 500) end = boundary + 1;
+          else if (/[\uD800-\uDBFF]/.test(text[end - 1]!)) end--;
+        }
+        pages.push(text.slice(start, end));
+        start = end;
+      }
+      const page = (c: Context, n: number): void => {
+        const last = n + 1 === pages.length;
+        const label = "第 " + (n + 1) + "/" + pages.length + " 页 · " + clip(heading, 36);
+        this.output(c, label, pages[n]!.split("\n"), last ? actions :
+          [{ label: "继续查看下一页", run: next => page(next, n + 1) }], valid, order);
+      };
+      return page(ctx, 0);
+    }
+    this.output(ctx, heading, body, actions, valid, order, edit);
+  }
+  private output(ctx: Context, title: string, lines: string[], actions: Action[],
+      valid: () => boolean, order?: WorkOrder, edit?: string) {
     const pending = actions.slice(0, 5).map(a => ({ ...a, ref: ref() }));
-    const card: BotCard = { title: this.safe(title), lines: lines.map(s => this.safe(s)),
+    const card: BotCard = { title, lines,
       buttons: pending.map(a => ({ label: clip(this.safe(a.label), 46), ref: a.ref })) };
     this.onSend(ctx.e, ctx.key, {
       card, visible: valid, target: order?.id, revision: order?.managed?.revision, edit,
@@ -97,6 +126,9 @@ export class Conversation {
       this.say(ctx, "操作未生效", [result.code === "forbidden" ? expired : "目标状态或策略不允许，请在主控检查。"]);
       return;
     }
+    if (body.type === "dot.pause" || body.type === "dot.resume") {
+      return this.settings(ctx, body.type === "dot.pause" ? "已暂停 Dot" : "已提交恢复");
+    }
     if (body.type === "dot.message.send" && body.payload.managed) {
       const order = this.deps.store.get("workOrders", body.payload.managed.workOrderId);
       if (order && valid()) return this.say(ctx, "已提交私聊提问", ["使用 /reply " + code(order.id) + " 查看本次回复。"],
@@ -111,15 +143,34 @@ export class Conversation {
   }
   pending(): BotView["verification"] {
     const v = this.verification;
-    if (!v || v.expires <= Date.now() || !this.current() || !v.valid()) return undefined;
+    if (!v) return undefined;
+    if (v.expires <= Date.now() || !this.current() || !v.valid()) {
+      this.verification = undefined;
+      return undefined;
+    }
     return { challenge: v.challenge, summary: v.summary, expires: v.expires };
   }
   private challenge(ctx: Context, summary: string, body: CommandBody, valid: () => boolean) {
     if (this.deps.vault.mode() !== "passphrase") return this.say(ctx, "需要独立身份验证", ["请在主控预先设置密钥库口令，当前未执行。"]);
     if (this.pending()) return this.say(ctx, "已有一项待验证操作", ["请先在主控核验，或等三分钟后重新申请。"]);
+    if (!valid() || this.safe(summary) === "（敏感内容已隐藏）" || this.deps.redact(summary) !== summary)
+      return this.say(ctx, "无法完整核对动作，未申请验证，请在主控检查");
     const challenge = ref();
     this.verification = { ctx, summary: this.safe(summary), challenge, expires: Date.now() + 180_000, body, valid };
-    this.say(ctx, "等待本人验证", ["请在主控「设置 → 私用机器人」核验操作 " + challenge, "三分钟内有效。不要在聊天中发送口令。"]);
+    this.verificationStatus(ctx);
+  }
+  private verificationStatus(ctx: Context) {
+    const v = this.verification;
+    if (!v || v.ctx.e.thread !== ctx.e.thread) return this.say(ctx, "本话题没有待验证操作");
+    if (!this.pending()) return this.say(ctx, "验证已过期或目标已变化，本次操作未执行");
+    const valid = () => this.verification === v && !!this.pending();
+    this.say(ctx, "等待本人验证", ["请在主控「设置 → 私用机器人」核验操作 " + v.challenge,
+      "剩余 " + Math.ceil((v.expires - Date.now()) / 1000) + " 秒。不要在聊天中发送口令。"], [{
+        label: "撤回本次验证", run: c => {
+          this.verification = undefined;
+          this.say(c, "已撤回验证，本次操作未执行");
+        },
+      }], valid);
   }
   async verify(id: string, passphrase: string, session: () => boolean) {
     const v = this.verification;
@@ -154,7 +205,7 @@ export class Conversation {
             this.persist();
             this.say(next, "已设为新会话默认负责人");
           },
-        }], () => this.binding.defaultDot === previous && !!this.dot(d.id));
+        }], () => this.binding.defaultDot === previous && this.dot(d.id)?.name === d.name);
       }
       this.chosen.set(c.e.thread, d.id);
       this.say(c, "已切换当前负责人", [d.name + " · 历史任务仍由原负责人处理。"]);
@@ -163,7 +214,40 @@ export class Conversation {
     if (exact.length === 1 && mode !== "dots") return change(ctx, exact[0]!);
     this.list(ctx, mode === "default" ? "选择新会话默认负责人" : "选择当前负责人", dots
       .filter(d => !query || d.name.includes(query) || d.id.includes(query) || code(d.id) === query)
-      .map(d => ({ label: code(d.id) + " " + d.name + (d.role === "chief" ? " · 总 Dot" : ""), run: c => change(c, d) })));
+      .map(d => ({ label: code(d.id) + " " + d.name + (d.role === "chief" ? " · 总 Dot" : ""), run: c => change(c, d) })),
+      0, () => dots.every(d => this.dot(d.id)?.name === d.name));
+  }
+  private settings(ctx: Context, title = "本人私聊设置") {
+    const current = () => this.dot(this.chosen.get(ctx.e.thread) ?? this.binding.defaultDot);
+    const d = current();
+    const fallback = this.dot(this.binding.defaultDot);
+    const name = (dot: Dot | null) => dot ? dot.name + " · " + code(dot.id) : "不可用，请重新选择";
+    const lines = ["当前话题 · " + name(d), "新会话默认 · " + name(fallback), "切换不改变已有任务的负责人。"];
+    const actions: Action[] = [
+      { label: "切换当前 Dot", run: c => this.choose(c, "use", "") },
+      { label: "选择默认 Dot", run: c => this.choose(c, "default", "") },
+    ];
+    const stamp = () => hash([current(), this.dot(this.binding.defaultDot), this.deps.store.platformState("paused")]);
+    const before = stamp();
+    const valid = () => this.current() && stamp() === before;
+    if (d) {
+      lines.push((d.role === "chief" ? "总 Dot" : "专业 Dot") + " · " + d.status);
+      const resume = d.status === "paused" && d.pauseReason === "user" && !d.pausedPeriod && !d.pausedUntil &&
+        !d.platformHeldFrom && !this.deps.store.platformState("paused");
+      if (resume || d.status === "idle" || d.status === "running") {
+        const action = (resume ? "恢复" : "暂停") + " Dot " + name(d);
+        const detail = ["影响该 Dot 在全部入口的工作，包含私聊中不可见的任务。", resume ?
+          "将唤醒积压工作，可能恢复巡检、调用模型并产生费用。需主控独立验证。" :
+          "不会停止已经启动的执行器。要暂停单项任务，请用 /pause 编号。"];
+        actions.push({ label: action, run: c => this.say(c, action, detail, [{
+          label: resume ? "发起恢复验证" : "确认暂停整个 Dot",
+          run: next => resume ? this.challenge(next, [action, d.id, ...detail].join(" · "),
+            { type: "dot.resume", payload: { dotId: d.id } }, valid) :
+            this.execute(next, { type: "dot.pause", payload: { dotId: d.id, reason: "user", dotTurnId: null } }, valid),
+        }], valid) });
+      } else lines.push("请在主控核对异常、额度或平台暂停状态。私聊不能解除保护。");
+    }
+    this.say(ctx, title, lines, actions, valid);
   }
   private plan(ctx: Context, prompt: string) {
     const chief = this.dot(this.chosen.get(ctx.e.thread) ?? this.binding.defaultDot);
@@ -292,7 +376,8 @@ export class Conversation {
     if (m.accepted) lines.push("已接单 · 第 " + m.accepted.revision + " 版");
     const ready = !m.blockedBy && dependenciesReady(this.deps.store, m);
     if (!ready) lines.push("前置交付未完成或已失效，请在主控核对。");
-    if (evidence) for (const c of m.criteria) lines.push([c.id, c.status, c.title, c.evidence].filter(Boolean).join(" · "));
+    if (evidence) for (const c of m.criteria) lines.push([c.id, c.status, c.title,
+      c.evidenceClearedAt ? "证据已清除，当前无法复核" : c.evidence].filter(Boolean).join(" · "));
     else actions.push({ label: "查看验收证据", run: c => this.status(c, w, prefix, true) });
     if ((m.members?.length ?? 0) > 1) actions.push({ label: "交付汇总", run: c => this.goal(c, w) });
     if (!WORK_ORDER_TERMINAL.includes(w.status)) {
@@ -302,7 +387,7 @@ export class Conversation {
         lines.push("接单 /accept " + key);
         actions.push({ label: "核对接单", run: c => this.control(c, w, "accept", "") });
       }
-      if (ready && !m.agentId && !m.paused && m.scope.kind !== "materials") {
+      if (ready && !m.agentId && !m.paused && !w.budget.reached && m.criteria.every(c => c.status === "pending") && m.scope.kind !== "materials") {
         if (m.strictBudget) lines.push("严格限额下，当前执行器不可派发。");
         else if (m.goalBudgetUsd !== undefined) lines.push("需预留美元金额 · /dispatch " + key + " 金额");
         else actions.push({ label: "选择执行器", run: c => this.dispatch(c, w) });
@@ -332,8 +417,13 @@ export class Conversation {
   }
   private guard(w: WorkOrder) {
     const stamp = hash(w);
-    const generation = this.dot(w.dotId)?.contextGeneration;
-    return () => this.readable(w) && this.dot(w.dotId)?.contextGeneration === generation &&
+    const session = () => {
+      const dot = this.dot(w.dotId);
+      return dot && w.managed && managedBinding(this.deps.store, dot,
+        { workOrderId: w.id, revision: w.managed.revision })?.sessionId;
+    };
+    const initial = session();
+    return () => !!initial && session() === initial &&
       hash(this.deps.store.get("workOrders", w.id)) === stamp;
   }
   private ask(ctx: Context, w: WorkOrder, text: string): void {
@@ -351,7 +441,7 @@ export class Conversation {
       const latest = readBotReply(this.deps.store, dot.id, address);
       const note = !latest ? "当前版本在此私聊中尚未提问。" : !latest.reply ? "暂未收到回复，不会自动重发。" :
         "模型回复，仅作参考，不代表通过验收。";
-      return this.say(ctx, dot.name + " · " + code(w.id), [note, latest?.reply ? clip(this.safe(latest.reply), 1000) : ""],
+      return this.say(ctx, dot.name + " · " + code(w.id), [note, latest?.reply ?? ""],
         [{ label: "刷新私聊回复", run: c => this.ask(c, w, "") }], valid, w);
     }
     if (m.paused || WORK_ORDER_TERMINAL.includes(w.status) || dot.brain.kind !== "api" || !dot.model || text.length > 1500)
@@ -370,7 +460,7 @@ export class Conversation {
     if (!criterion || !["通过", "失败"].includes(verdict ?? "") || !evidence || evidence.length > 500)
       return this.say(ctx, "请核对验收项", ["使用 /evidence " + code(w.id) + " 查看编号。核对依据为 1 到 500 字。"]);
     const valid = this.guard(w);
-    const summary = [w.title, "版本 " + m.revision, criterion.title, verdict!, evidence].join(" · ");
+    const summary = ["人工验收", w.id, w.title, "版本 " + m.revision, criterion.id, criterion.title, verdict!, evidence].join(" · ");
     const body: CommandBody = { type: "work_order.review", payload: { workOrderId: w.id, revision: m.revision,
       criterionId: criterion.id, status: verdict === "通过" ? "passed" : "failed", evidence } };
     this.say(ctx, "记录人工核对", [summary, "通过全部验收项会结束任务，提交后需修订才能重做。"],
@@ -381,7 +471,9 @@ export class Conversation {
     const scope = m.scope;
     const machine = scope.kind === "host" ? scope.machineId : scope.kind === "project" ?
       this.deps.store.get("projects", scope.projectId)?.machineId : undefined;
-    if (machine === undefined || m.paused || m.blockedBy || m.agentId || m.strictBudget || !dependenciesReady(this.deps.store, m))
+    if (machine === undefined || WORK_ORDER_TERMINAL.includes(w.status) || w.budget.reached || m.paused ||
+        m.blockedBy || m.agentId || m.strictBudget || m.criteria.some(c => c.status !== "pending") ||
+        !dependenciesReady(this.deps.store, m))
       return this.say(ctx, "当前任务不可派发");
     const reserveUsd = amounts.length === 1 && /^\d+(?:\.\d{1,6})?$/.test(amounts[0]!) ? Number(amounts[0]) : undefined;
     if (m.goalBudgetUsd === undefined ? amounts.length > 0 : !reserveUsd || reserveUsd > m.goalBudgetUsd ||
@@ -406,9 +498,13 @@ export class Conversation {
           if (!valid()) return this.say(c, expired);
           const body: CommandBody = { type: "work_order.dispatch",
             payload: { workOrderId: w.id, runtimeId: rt.id, revision: m.revision, preset, reserveUsd } };
-          const lines = [w.id + " · 版本 " + m.revision, w.title, w.description, label, machine ?? "本机",
+          const lines = [w.id + " · 版本 " + m.revision, w.title, w.description, "验收 · " + m.criteria.map(c => c.title).join("；"),
+            label + " · " + rt.id, machine ?? "本机",
             scope.kind === "project" ? scope.projectId + " · " + scope.workspaceId : "电脑任务",
             "执行器断网 · 模型可能产生费用 · 预算 " + (w.budget.costUsd ?? "未设置")];
+          if (m.inputs?.length) lines.push("包含已授权前置摘要 " + m.inputs.length + " 项");
+          if (lines.some(s => noSecrets.test(s) || this.deps.redact(s) !== s))
+            return this.say(c, "无法完整显示派发依据，请回主控核对");
           if (reserveUsd) lines.push("本次预留 USD " + reserveUsd + "，实际费用可能更高。");
           const high = preset !== "read_only" || scope.kind === "host" || machine !== null || !w.budget.costUsd || w.budget.costUsd > 1;
           this.say(c, "批准本次派发", lines, [{ label: (high ? "发起验证 · " : "允许派发 · ") + label,
@@ -457,7 +553,7 @@ export class Conversation {
     }], valid, w);
   }
   private mayReadRequest(r: Request) {
-    if (!r.dotId || !this.dot(r.dotId) || r.status !== "pending") return false;
+    if (!r.dotId || !this.dot(r.dotId) || r.status !== "pending" || r.responseCapability === "not_resumable") return false;
     const agent = r.agentId && this.deps.store.get("agents", r.agentId);
     if (r.agentId && (!agent || agent.dotId !== r.dotId)) return false;
     const data = r.data as { workOrderId?: unknown } | null;
@@ -469,30 +565,59 @@ export class Conversation {
     });
   }
   private request(ctx: Context, r: Request) {
-    if (!r.dotId || !this.dot(r.dotId)) return this.say(ctx, expired);
+    if (!r.dotId || !this.mayReadRequest(r)) return this.say(ctx, expired);
     const agent = r.agentId ? this.deps.store.get("agents", r.agentId) : null;
-    const w = agent?.workOrderId ? this.deps.store.get("workOrders", agent.workOrderId) : null;
+    const orderId = agent?.workOrderId ?? (r.data as { workOrderId?: unknown } | null)?.workOrderId;
+    const w = typeof orderId === "string" ? this.deps.store.get("workOrders", orderId) : null;
     const owner = this.dot(r.dotId);
-    if (agent && (agent.dotId !== r.dotId || (w && (w.dotId !== r.dotId || (w.managed && !this.readable(w)))))) return this.say(ctx, expired);
-    const valid = () => hash(this.dot(r.dotId!)) === hash(owner) && hash(this.deps.store.get("requests", r.id)) === hash(r) &&
-      (!agent || hash(this.deps.store.get("agents", agent.id)) === hash(agent)) && (!w || (w.managed ? this.guard(w)() : hash(w) === hash(this.deps.store.get("workOrders", w.id))));
+    const guard = w?.managed ? this.guard(w) : () => !w || hash(w) === hash(this.deps.store.get("workOrders", w.id));
+    const resources = () => agent ? hash([
+      this.deps.store.get("agents", agent.id), this.deps.store.get("agentRuntimes", agent.runtimeId),
+      agent.workspaceId && this.deps.store.get("workspaces", agent.workspaceId),
+      agent.machineId && this.deps.store.get("machines", agent.machineId),
+    ]) : null;
+    const before = resources();
+    const valid = () => this.mayReadRequest(r) && hash(this.dot(r.dotId!)) === hash(owner) &&
+      hash(this.deps.store.get("requests", r.id)) === hash(r) && resources() === before && guard();
     if (!valid()) return this.say(ctx, expired);
-    const lines = [r.kind, code(r.id), r.title];
+    const lines = [r.kind, code(r.id), r.title, "负责人 · " + owner!.name];
+    if (w) lines.push("任务 · " + code(w.id) + (w.managed ? " · 版本 " + w.managed.revision : ""));
     const actions: Action[] = [];
     const respond = (optionId: string | null, text: string | null): CommandBody =>
       ({ type: "request.respond", payload: { requestId: r.id, by: "user", optionId, text } });
     if (r.kind === "spawn_approval" && agent && agent.dotId === r.dotId && agent.spawnApprovalRequestId === r.id && agent.status === "queued") {
+      const risk = (r.data as { noSandboxRisk?: unknown } | null)?.noSandboxRisk;
       lines.push(agent.id, agent.title, agent.preset, agent.runtimeId, agent.machineId ?? "本机",
-        agent.workspaceId ?? "电脑任务", agent.network || agent.effectiveNetwork ? "联网" : "断网");
-      const low = !(r.data as { noSandboxRisk?: unknown } | null)?.noSandboxRisk &&
+        agent.workspaceId ?? "电脑任务", agent.network || agent.effectiveNetwork ? "联网" : "断网",
+        "预算 USD " + (w?.budget.costUsd ?? "未设置"));
+      if (risk) lines.push("沙箱不可用，请回主控核验风险。");
+      const low = !risk &&
         agent.preset === "read_only" && !agent.machineId && !!agent.workspaceId && !agent.network && !agent.effectiveNetwork &&
         w?.managed?.agentId === agent.id && w.dotId === r.dotId && !!w.budget.costUsd && w.budget.costUsd <= 1;
-      actions.push({ label: "允许派出 " + code(agent.id), run: c => low ? this.execute(c, respond("approve", null), valid) :
-        this.challenge(c, lines.join(" · "), respond("approve", null), valid) },
-        { label: "拒绝派出 " + code(agent.id), run: c => this.execute(c, respond("reject", null), valid) });
+      // 仅有受管目标时能把派活绑定到当前任务版本、设备及授权，原始执行器简报不出主控。
+      if (w?.managed?.agentId === agent.id && w.status === "working" && !w.managed.paused && !risk &&
+          !agent.effectiveNetwork && !agent.network && agent.preset !== "full_access" && !agent.allowSharedWrite) {
+        lines.push(w.description, "验收 · " + w.managed.criteria.map(c => c.title).join("；"));
+        if (lines.every(s => !noSecrets.test(s) && this.deps.redact(s) === s)) {
+          actions.push({ label: (low ? "允许派出 " : "验证派出 ") + code(agent.id),
+            run: c => low ? this.execute(c, respond("approve", null), valid) :
+              this.challenge(c, lines.join(" · "), respond("approve", null), valid) });
+        }
+      }
+      if (!actions.length) lines.push("无法在此完整核验本次派发，请回主控批准。");
+      actions.push({ label: "拒绝派出 " + code(agent.id), run: c => this.execute(c, respond("reject", null), valid) });
     } else if (r.kind === "dot_question" || r.kind === "agent_question") {
-      lines.push(clip(r.body, 350), "在 /do 引用后加空格和答案，请勿发送口令。");
-      actions.push({ label: "回答 " + code(r.id), run: (c, text) => text ? this.execute(c, respond(null, text), valid) : this.say(c, "请在引用后填写答案") });
+      lines.push(r.body, "在 /do 引用后加空格和答案，请勿发送口令或验证码。");
+      if (r.kind === "agent_question") lines.push("多个问题请分行回答，每行依次以 q0、q1 等编号开头。");
+      actions.push({ label: "回答 " + code(r.id), answer: true,
+        run: (c, text) => this.execute(c, respond(null, text), valid) });
+      if (r.kind === "dot_question" && r.options.length) {
+        const options = r.options.filter(o => o.label && !noSecrets.test(o.label) && this.deps.redact(o.label) === o.label);
+        if (options.length) actions.push({ label: "从选项回答", run: c => this.list(c, "选择答案", options.map(o => ({
+          label: o.label, run: next => this.say(next, "确认回答 " + code(r.id), [r.body, "答案 · " + o.label],
+            [{ label: "提交本次回答", run: confirm => this.execute(confirm, respond(o.id, null), valid) }], valid),
+        })), 0, valid) });
+      }
     } else lines.push("此类型需在主控查看原始动作并处理。");
     this.say(ctx, "待办 " + code(r.id), lines, actions, valid);
   }
@@ -511,12 +636,17 @@ export class Conversation {
       const a = this.choices.get(id);
       if (!a || a.thread !== e.thread || a.expires <= Date.now() || !a.valid() ||
           (e.replyTo && !a.ids.includes(e.replyTo)) || (e.kind === "callback" && !e.replyTo) ||
-          (args.length && !a.label.startsWith("回答 "))) return this.say(ctx, expired);
+          (args.length && (!a.answer || e.kind !== "message"))) return this.say(ctx, expired);
+      if (a.answer && !args.length) return this.say(ctx, "请在原卡的 /do 引用后填写答案，原引用仍有效");
+      const answer = arg.slice(id.length).trim();
+      if (a.answer && noSecrets.test(answer)) return this.say(ctx, "请勿在聊天中发送密钥、口令或验证码");
       this.choices.delete(id);
-      return a.run(ctx, args.join(" "));
+      return a.run(ctx, answer);
     }
     if (cmd === "start" || cmd === "help") return this.say(ctx, "本人私聊", [
       ...Object.entries(BOT_MENU).map(([k, v]) => "/" + k + " · " + v), "请勿发送密钥或口令。"]);
+    if (cmd === "settings") return arg ? this.say(ctx, "请单独发送 /settings，不能在聊天中写入配置") : this.settings(ctx);
+    if (cmd === "verification") return this.verificationStatus(ctx);
     if (["use", "default", "dots"].includes(cmd)) return this.choose(ctx, cmd, arg);
     if (cmd === "plan") return this.plan(ctx, arg);
     if (cmd === "inbox") {

@@ -14,7 +14,7 @@ import { ConfirmDialog } from "../../components/Dialog.tsx";
 import { FormRows, PickRow, SelectRow, TextAreaRow, TextRow } from "../../components/fields.tsx";
 import { ErrorBox, Loading } from "../../components/ui.tsx";
 import { links, navigate } from "../../lib/router.ts";
-import { availableWorkspaces, blankItem, candidateProblem, executors, goalPreview, machineLabel, recommend, scopeLabel, proposalItems, selectionFor, type Directory, type ItemDraft, type SuggestedGoal } from "./goalDraft.ts";
+import { availableWorkspaces, blankItem, candidateProblem, executionTarget, executors, goalPreview, machineLabel, recommend, scopeLabel, proposalItems, selectionFor, type Directory, type ItemDraft, type SuggestedGoal } from "./goalDraft.ts";
 import "./goals.css";
 
 export function useDirectory() {
@@ -79,7 +79,7 @@ export function ItemFields({ item, earlier, d, change, owner, reassign = false }
           <strong>{dot?.name ?? "待选择"} · {choice?.reason}</strong>
           <p>{scopeLabel(d, s)}</p>
           {dot && <p>不接事项 · {dot.responsibility?.exclusions || "未注明"}。未授权合并、发布、删除或外发。</p>}
-          {dot && !ready && <p>目标机器暂不可用或缺少符合权限的执行器，只能先建单。</p>}
+          {!ready && <p>{executionTarget(d, s).blocked ?? "缺少符合权限的执行器，只能先建单。"}</p>}
           {dot && dot.brain.kind !== "api" && <p>该负责人的大脑不支持隔离对话。仍可登记任务，派发能力单独核对。</p>}
         </div>
         <TextRow label="交付项" hint={reassign ? "请重新填写标题" : "留空沿用目标标题"} maxLength={160} value={item.title} onChange={(title) => set({ title })} />
@@ -143,7 +143,7 @@ function GoalEditor({ owner, scope, close }: { owner: string; scope: GoalScope |
   const [versions, setVersions] = useState("");
   const version = JSON.stringify(preview?.items.map((x) => {
     const o = d.dots.find((dot) => dot.id === x.dotId);
-    return [o?.name, o?.charter, o?.responsibility?.version, o?.contextGeneration, o?.permissionCeiling, scopeLabel(d, x.scope)];
+    return [o?.name, o?.charter, o?.responsibility?.version, o?.contextGeneration, o?.permissionCeiling, executionTarget(d, x.scope).version];
   }));
   const create = useCommand((body: NonNullable<typeof preview>) => ({ method: "POST", path: "/goals", body }), {
     reuseUnknownReceipt: true,

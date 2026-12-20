@@ -1,27 +1,34 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { dependenciesReady, workOrderCost } from "@opendots/core";
+import { dependenciesReady, managedBinding, unresolvedCost, workOrderCost } from "@opendots/core";
 import { randomBytes, randomUUID } from "node:crypto";
 import { z } from "zod";
 import { WORK_ORDER_TERMINAL, type CommandBody, type ConsoleAdmin, type ConsoleAudit, type ConsoleInfo,
-  type ConsolePermission, type WorkOrder } from "@opendots/contracts";
+  type ConsolePermission, type Delivery, type GoalScope, type WorkOrder } from "@opendots/contracts";
+import type { Proposal } from "../http/goal-preview.ts";
 import type { Clock, ReadStore } from "../types.ts";
 import type { Db } from "../db/database.ts";
 import type { VaultManager } from "../secrets/manager.ts";
 import type { CommandBus } from "../bus/command-bus.ts";
 import { HttpError } from "../http/errors.ts";
+import { unconfirmedOnMachine } from "../remote/workspace-machine.ts";
 import { fingerprint, inScope, resources, type Target } from "./resources.ts";
 
 export interface ConsoleDeps {
   db: Db; store: ReadStore; clock: Clock; vault: VaultManager; bus: CommandBus;
   redact(text: string): string;
   open(): boolean;
+  plan?: (prompt: string, command: string, scope: GoalScope, signal: AbortSignal,
+    authorized: () => boolean, chief: string) => Promise<Proposal>;
 }
 
 const uid = z.string().min(1).max(256);
 const body = z.string().trim().min(1).max(4000);
 const criteria = z.array(z.string().trim().min(1).max(600)).min(1).max(12);
 const address = { id: uid, revision: z.int().positive() };
+export const Thread = z.strictObject({ ...address, target: uid });
 export const Intent = z.discriminatedUnion("op", [
+  Thread.extend({ op: z.literal("ask"), text: body.max(1500) }),
+  z.strictObject({ op: z.literal("plan"), target: uid, prompt: body }),
   z.strictObject({ op: z.literal("create"), target: uid, title: body.max(140), description: body, criteria, budget: z.number().min(.01) }),
   z.strictObject({ op: z.enum(["pause", "resume", "cancel"]), ...address }),
   z.strictObject({ op: z.literal("accept"), target: uid, ...address }),
@@ -35,12 +42,17 @@ type Pending = { id: string; label: string; expires: number; check: string; hash
 type Device = {
   id: string; label: string; expires: number; last: number; targets: string[];
   permissions: ConsolePermission[]; maxUsd: number;
+  controller: AbortController; chief?: string;
 };
 type Approval = {
   id: string; expires: number; summary: string; device: Device; command: string;
-  body: CommandBody; valid(): boolean; target: Target; action: Intent;
+  body: CommandBody; valid(): boolean; target: Target; action: Extract<Intent, { op: "request" }>;
 };
-type Result = { state: "accepted" | "pending" | "rejected" | "unknown"; order?: string };
+type Draft = {
+  target: string; title: string; questions: string[];
+  items: Pick<Proposal["items"][number], "title" | "description" | "criteria" | "dependsOn">[];
+};
+type Result = { state: "accepted" | "pending" | "planning" | "rejected" | "unknown"; order?: string; draft?: Draft };
 const anonymous = { id: "-", label: "未配对" };
 
 export class Access {
@@ -52,7 +64,8 @@ export class Access {
   private waiting = new Map<string, Pending>();
   private devices = new Map<string, Device>();
   private approvals = new Map<string, Approval>();
-  private receipts = new Map<string, { digest: string; result: Result }>();
+  private receipts = new Map<string, { digest: string; result: Result; dispatch?: string; question?: string }>();
+  private drafts = new Map<string, { command: string; expires: number; draft: Draft }>();
   constructor(deps: ConsoleDeps, label: string) {
     this.deps = deps;
     this.label = label;
@@ -72,7 +85,12 @@ export class Access {
   private clean() {
     const now = Date.now();
     for (const [key, p] of this.waiting) if (p.expires <= now) this.waiting.delete(key);
-    for (const [key, d] of this.devices) if (d.expires <= now) this.devices.delete(key);
+    for (const [key, d] of this.devices) if (d.expires <= now) {
+      this.devices.delete(key);
+      d.controller.abort();
+      this.drafts.delete(d.id);
+    }
+    for (const [key, p] of this.drafts) if (p.expires <= now) this.drafts.delete(key);
     for (const [key, a] of this.approvals) if (!a.valid()) {
       this.approvals.delete(key);
       this.finish(a.command, { state: "rejected" });
@@ -84,8 +102,9 @@ export class Access {
     const match = /^cmd:console:([a-f0-9-]{36}):([a-f0-9-]{36})$/.exec(commandId);
     if (!match || !this.live()) return false;
     const device = [...this.devices.values()].find(d => d.id === match[1]);
-    return !!device && this.live(device) && device.permissions.includes("request") &&
-      this.targets(device).some(t => t.dotId === dotId && t.scope.kind !== "materials");
+    const target = this.receipts.get(commandId)?.dispatch;
+    return !!device && !!target && this.live(device) && device.permissions.includes("request") &&
+      this.targets(device).some(t => t.id === target && t.dotId === dotId && t.scope.kind !== "materials");
   }
   private targets(d?: Device) {
     const list = resources(this.deps.store, this.deps.clock.now());
@@ -106,7 +125,11 @@ export class Access {
   close() {
     this.active = false;
     this.invite = undefined;
-    for (const d of this.devices.values()) this.audit(d, "stop", "入口已关闭");
+    for (const d of this.devices.values()) {
+      d.controller.abort();
+      this.audit(d, "stop", "入口已关闭");
+    }
+    this.drafts.clear();
     this.waiting.clear();
     this.devices.clear();
     this.approvals.clear();
@@ -141,7 +164,10 @@ export class Access {
     const candidate = [...this.waiting.values()].find(p => p.id === input.id && p.check === input.check);
     const targets = this.targets();
     if (!this.live() || !candidate || candidate.device || input.targets.some(id => !targets.some(t => t.id === id))) deny();
+    const chief = input.permissions.includes("plan") ? this.chief() : undefined;
+    if (input.permissions.includes("plan") && !chief) deny("请先配置使用 API 模型的总 Dot，或取消提案权限");
     candidate.device = { id: candidate.id, label: candidate.label, last: Date.now(), expires: Date.now() + input.hours * 3600000,
+      controller: new AbortController(), chief: chief?.key,
       targets: input.targets, permissions: input.permissions, maxUsd: input.maxUsd };
     this.audit(candidate, "approve", "主控确认 · " + (input.permissions.join(",") || "只读"), "", input.targets.join(","));
   }
@@ -158,7 +184,12 @@ export class Access {
     return token;
   }
   revoke(id: string) {
-    for (const [k, d] of this.devices) if (d.id === id) { this.devices.delete(k); this.audit(d, "revoke", "已撤销"); }
+    for (const [k, d] of this.devices) if (d.id === id) {
+      this.devices.delete(k);
+      d.controller.abort();
+      this.drafts.delete(id);
+      this.audit(d, "revoke", "已撤销");
+    }
     for (const [k, p] of this.waiting) if (p.id === id) { this.waiting.delete(k); this.audit(p, "reject", "已拒绝"); }
     this.clean();
   }
@@ -167,6 +198,65 @@ export class Access {
     if (!d || !this.live(d)) throw new HttpError("unauthorized", "请重新配对");
     d.last = Date.now();
     return d;
+  }
+  private chief() {
+    const dot = this.deps.store.find("dots", { role: "chief" }).find(t => !t.archivedAt);
+    if (!this.deps.plan || dot?.brain.kind !== "api" || !dot.model) return;
+    return { id: dot.id, key: fingerprint([dot.id, dot.contextGeneration, dot.model]) };
+  }
+  private audience(t: Target) {
+    // 共享仅限本次入口内明确授权同一目标问答的设备。工单和修订由 managedBinding 继续隔离。
+    return "console:" + fingerprint([this.instance, t.id]);
+  }
+  private conversation(d: Device, input: z.infer<typeof Thread>) {
+    if (!this.live(d) || !d.permissions.includes("ask")) deny();
+    const { store } = this.deps;
+    const order = store.get("workOrders", input.id);
+    if (!order?.managed || order.managed.revision !== input.revision) deny();
+    const t = inScope(store, this.targets(d), order);
+    if (!t || t.id !== input.target) deny();
+    const dot = store.get("dots", t.dotId);
+    const binding = dot && managedBinding(store, dot, {
+      workOrderId: order.id, revision: input.revision, audience: this.audience(t),
+    });
+    if (!binding) deny();
+    return binding;
+  }
+  /** 除共享的会话身份外，每轮在调用模型和写回复时还须复核原始设备。 */
+  questionSignal(command: string, dl: Delivery): AbortSignal | undefined {
+    const target = this.receipts.get(command)?.question;
+    const d = [...this.devices.values()].find(device => command.startsWith("cmd:console:" + device.id + ":"));
+    if (!target || !d || !dl.managed) return;
+    try {
+      const b = this.conversation(d, { id: dl.managed.workOrderId, revision: dl.managed.revision, target });
+      if (dl.dotId === b.dotId && dl.sessionId === b.sessionId && dl.managed.audience === b.audience) return d.controller.signal;
+    } catch { return; }
+  }
+  thread(d: Device, input: z.infer<typeof Thread>) {
+    const b = this.conversation(d, input);
+    const { store, redact } = this.deps;
+    const rows = store.find("deliveries", { dotId: b.dotId, sessionId: b.sessionId, status: "delivered" },
+      { orderBy: "createdAt", desc: true, limit: 40 }).reverse();
+    const messages = rows.flatMap(row => {
+      if (row.managed?.audience !== b.audience || row.managed?.sessionId !== b.sessionId) return [];
+      const user = row.source === "user" && row.kind === "user_message";
+      if (!user && !(row.kind === "platform_notice" && row.source === "platform" && row.attrs.reply_to)) return [];
+      return [{ user, text: redact(row.text).slice(0, 8000), at: row.createdAt }];
+    });
+    return { messages };
+  }
+  private execution(w: WorkOrder, t: Target) {
+    const { store } = this.deps;
+    const m = w.managed!;
+    const agent = m.agentId ? store.get("agents", m.agentId) : null;
+    const current = agent && agent.workOrderId === w.id && agent.dotId === w.dotId ? agent : null;
+    const turns = store.find("agentTurns", { workOrderId: w.id });
+    const needsCheck = !!m.changedHead || !!current?.stopping?.timedOut ||
+      (!!m.agentId && (!current || (current.machineId ?? "local") !== t.machine)) ||
+      turns.some(turn => turn.agentId === current?.id && (turn.finishLost || turn.recoveryCheckpointEffectId)) ||
+      (!!current && store.find("processes", { agentId: current.id }).some(p => p.abandoned ||
+        (p.status === "running" && !!p.machineId && unconfirmedOnMachine(store.get("machines", p.machineId), p))));
+    return { agent: current?.status ?? null, needsCheck, costPending: turns.some(unresolvedCost) };
   }
   snapshot(d: Device) {
     if (!this.live(d)) deny();
@@ -178,25 +268,30 @@ export class Access {
       const t = inScope(store, targets, w);
       if (!t) return [];
       const m = w.managed;
-      const agent = m.agentId && store.get("agents", m.agentId);
-      const source = this.deps.db.get<{ label: string }>(
-        "SELECT label FROM console_audit WHERE operation='create' AND target=? AND outcome='accepted' ORDER BY seq DESC LIMIT 1", w.id);
+      const source = this.deps.db.get<{ label: string; device: string }>(
+        "SELECT label,device FROM console_audit WHERE operation='create' AND target=? AND outcome='accepted' ORDER BY seq DESC LIMIT 1", w.id);
+      const dot = store.get("dots", w.dotId);
       return [{
         id: w.id, title: redact(w.title), target: t.id, revision: m.revision, status: w.status, paused: m.paused,
-        closed: WORK_ORDER_TERMINAL.includes(w.status), spent: workOrderCost(store, w.id), budget: w.budget.costUsd, source: source?.label ?? "主控或其他入口",
-        agent: agent && agent.workOrderId === w.id && agent.dotId === w.dotId ? agent.status : null,
+        closed: WORK_ORDER_TERMINAL.includes(w.status), spent: workOrderCost(store, w.id), budget: w.budget.costUsd,
+        source: source ? redact(source.label) + " · " + source.device.slice(0, 8) : "主控或其他入口",
+        canAsk: d.permissions.includes("ask") && dot?.brain.kind === "api" && !!dot.model,
+        ...this.execution(w, t),
         accepted: !!m.accepted, blocked: !!m.blockedBy,
         ready: !m.blockedBy && dependenciesReady(store, m), reserve: m.goalBudgetUsd !== undefined, strict: !!m.strictBudget,
-        criteria: m.criteria.map(c => ({ title: redact(c.title), status: c.status, evidence: c.evidence && redact(c.evidence).slice(0, 500) })),
+        criteria: m.criteria.map(c => ({ id: c.id, title: redact(c.title), status: c.status,
+          evidence: c.evidenceClearedAt ? "证据已清除，当前无法复核" : c.evidence && redact(c.evidence).slice(0, 500),
+          source: c.source, reviewedAt: c.reviewedAt, commit: c.checkpointCommit, tree: c.checkTree, check: c.checkRunId })),
       }];
     });
     return {
-      label: this.label, instance: this.instance, device: d.label, at: Date.now(), expires: d.expires, maxUsd: d.maxUsd,
+      label: this.label, instance: this.instance, device: d.label, deviceId: d.id, at: Date.now(), expires: d.expires, maxUsd: d.maxUsd,
+      canPlan: !!d.chief && d.chief === this.chief()?.key,
       permissions: d.permissions, orders, targets: targets.map(t => ({ id: t.id, label: redact(t.label), ready: t.ready,
         runtimes: d.permissions.includes("request") ? t.runtimes.map(r => ({ id: r.id, name: redact(r.name) })) : [] })),
     };
   }
-  private prepare(d: Device, action: Intent) {
+  private prepare(d: Device, action: Exclude<Intent, { op: "plan" }>) {
     if (!this.live(d)) deny();
     const targets = this.targets(d);
     let body: CommandBody;
@@ -217,11 +312,20 @@ export class Access {
       if (!t) deny();
       target = t;
       const address = { workOrderId: order.id, revision: action.revision };
-      const permission = action.op === "request" || action.op === "revise" || action.op === "accept" ? action.op : "control";
+      const permission = action.op === "request" || action.op === "revise" || action.op === "accept" || action.op === "ask" ? action.op : "control";
       if (!d.permissions.includes(permission)) deny();
       if (action.op !== "pause" && action.op !== "cancel" &&
         (!target.ready || !order.budget.costUsd || order.budget.reached || workOrderCost(this.deps.store, order.id) >= order.budget.costUsd || order.budget.costUsd > d.maxUsd)) deny("机器未就绪或预算不符");
-      if (action.op === "request") {
+      if (action.op === "resume" || action.op === "request") {
+        const status = this.execution(order, t);
+        if (status.needsCheck || status.costPending) deny("请先在主控核对执行机、收尾和费用");
+      }
+      if (action.op === "ask") {
+        const binding = this.conversation(d, action);
+        if (order.managed.paused || order.managed.blockedBy || !dependenciesReady(this.deps.store, order.managed)) deny();
+        body = { type: "dot.message.send", payload: { dotId: t.dotId, text: this.deps.redact(action.text),
+          managed: { ...address, sessionId: binding.sessionId, audience: binding.audience } } };
+      } else if (action.op === "request") {
         const m = order.managed;
         if (!t.runtimes.some(r => r.id === action.runtime) || m.paused || m.agentId || m.blockedBy || m.strictBudget ||
             !dependenciesReady(this.deps.store, m)) deny();
@@ -257,7 +361,32 @@ export class Access {
   receipt(d: Device, id: string) {
     if (!this.live(d)) deny();
     this.clean();
-    return this.receipts.get("cmd:console:" + d.id + ":" + id)?.result ?? { state: "unknown" };
+    const command = "cmd:console:" + d.id + ":" + id;
+    const plan = this.drafts.get(d.id);
+    if (plan?.command === command && d.chief && d.chief === this.chief()?.key && this.targets(d).some(t => t.id === plan.draft.target))
+      return { state: "accepted", draft: plan.draft } as const;
+    return this.receipts.get(command)?.result ?? { state: "unknown" } as const;
+  }
+  private async preview(d: Device, command: string, action: Extract<Intent, { op: "plan" }>): Promise<Result> {
+    const chief = this.chief();
+    const target = this.targets(d).find(t => t.id === action.target);
+    if (!chief || !this.deps.plan || !target?.ready || !d.permissions.includes("plan") || chief.key !== d.chief) deny();
+    const signal = AbortSignal.any([d.controller.signal, AbortSignal.timeout(Math.max(0, Math.min(60000, d.expires - Date.now())))]);
+    const valid = () => this.live(d) && !signal.aborted && this.chief()?.key === d.chief &&
+      this.targets(d).some(t => t.id === target.id && t.ready);
+    this.finish(command, { state: "planning" });
+    let proposal: Proposal;
+    try {
+      proposal = await this.deps.plan(action.prompt, command, target.scope, signal, valid, chief.id);
+    } catch { deny("总 Dot 未返回有效提案，请核对状态与用量。未创建任务。"); }
+    if (!valid()) deny();
+    // 不向浏览器转交模型指定的收件人、资源或任何授权信息。只短暂保留本设备最后一次提案。
+    const draft = { title: proposal.title, questions: proposal.questions, target: target.id,
+      items: proposal.items.map(({ title, description, criteria, dependsOn }) => ({ title, description, criteria, dependsOn })) };
+    this.drafts.set(d.id, { command, draft, expires: Date.now() + 180_000 });
+    this.audit(d, "plan", "accepted", command, target.id, target.machine);
+    this.finish(command, { state: "accepted" });
+    return { state: "accepted", draft };
   }
   async submit(d: Device, id: string, action: Intent): Promise<Result> {
     if (!this.live(d)) deny();
@@ -270,11 +399,12 @@ export class Access {
         this.audit(d, action.op, "同编号参数不一致", command);
         deny("命令编号已用于其他操作");
       }
-      return previous.result;
+      return this.receipt(d, id);
     }
     if (this.receipts.size >= 5000) deny("请在主控重启入口");
     this.receipts.set(command, { digest, result: { state: "unknown" } });
     try {
+      if (action.op === "plan") return await this.preview(d, command, action);
       const { body, target, order, stamp } = this.prepare(d, action);
       const valid = () => {
         try { return this.live(d) && this.prepare(d, action).stamp === stamp; }
@@ -291,6 +421,7 @@ export class Access {
         this.audit(d, action.op, "待主控验证", command, order.id, target.machine, action.revision);
         return this.finish(command, { state: "pending" });
       }
+      if (action.op === "ask") this.receipts.get(command)!.question = target.id;
       return await this.commit(d, command, body, action, target, valid);
     } catch (e) {
       this.finish(command, { state: "rejected" });
@@ -306,16 +437,20 @@ export class Access {
     this.audit(a.device, "verify", "本机开始核验", a.command);
     try {
       await this.deps.vault.verifyBotOwner(passphrase);
+      if (!a.valid() || !session()) deny();
+      this.receipts.get(a.command)!.dispatch = a.target.id;
       const result = await this.commit(a.device, a.command, a.body, a.action, a.target, () => a.valid() && session());
       if (result.state !== "accepted") throw new HttpError("conflict", "派发未生效，请重新核对当前状态");
       return result;
     } catch (e) {
+      const receipt = this.receipts.get(a.command);
+      if (receipt) delete receipt.dispatch;
       this.finish(a.command, { state: "rejected" });
       this.audit(a.device, "verify", "主控验证失败", a.command);
       throw e;
     }
   }
-  private async commit(d: Device, command: string, body: CommandBody, action: Intent, target: Target, valid: () => boolean) {
+  private async commit(d: Device, command: string, body: CommandBody, action: Exclude<Intent, { op: "plan" }>, target: Target, valid: () => boolean) {
     const result = await this.deps.bus.submitGuarded({ actor: "user", commandId: command, issuedAt: this.deps.clock.now(), body }, valid);
     const state = result.status === "accepted" ? "accepted" : "rejected";
     const order = action.op === "create" ?

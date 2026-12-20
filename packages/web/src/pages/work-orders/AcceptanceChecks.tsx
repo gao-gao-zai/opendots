@@ -17,6 +17,7 @@ export function ProofReferences({ proof }: { proof: Pick<ManagedOrder["criteria"
 
 function blockReason(turn?: AgentTurn, run?: CheckRun) {
   if (!turn) return "尚未收到本次执行记录";
+  if (turn.finishLost) return "执行机断线，平台收尾未完成。请核对原工作区并修订任务。";
   if (turn.status !== "completed") return turn.failure?.message || "执行尚未正常结束";
   if (turn.checkpointError) return "检查点异常 · " + turn.checkpointError;
   if (turn.scope?.outOfScope.length) return "存在超出任务范围的改动";

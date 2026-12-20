@@ -2,7 +2,7 @@
 import { protectedBranch, revokeMerges } from "../managed-merge.ts";
 import { goalBudgetProblem } from "../goal-cost.ts";
 import { acceptance, rememberVersion, revokeInput, shareInput } from "./managed-delivery.ts";
-import { dependenciesReady, managedBinding } from "../managed-context.ts";
+import { dependenciesReady, managedBinding, remoteTarget } from "../managed-context.ts";
 import {
   AGENT_HOLDS_SLOT, Command, PRESET_RANK, WORK_ORDER_TERMINAL,
   type Agent, type GoalScope, type ManagedOrder, type WorkOrder,
@@ -36,9 +36,31 @@ function accessProblem(d: StateView, dotId: string, scope: GoalScope): string | 
   return null;
 }
 
+function pinRemote(d: StateView, scope: GoalScope) {
+  const pin = remoteTarget(d, scope);
+  if (pin === null) reject("forbidden", "请先在主控核对执行机身份和主机指纹");
+  return pin ? { remoteTarget: pin } : {};
+}
+
 function dispatchSession(d: StateView, wo: WorkOrder, m: ManagedOrder): string | undefined {
   const dot = d.get("dots", wo.dotId);
   return dot ? managedBinding(d, dot, { workOrderId: wo.id, revision: m.revision })?.sessionId : undefined;
+}
+
+/** A delayed checkpoint must still address the exact machine and worktree approved at dispatch. */
+export function managedCheckpointProblem(view: StateView, agentId: string, workspaceId: string): string | null {
+  const agent = view.get("agents", agentId);
+  const order = agent?.workOrderId ? view.get("workOrders", agent.workOrderId) : null;
+  const m = order?.managed;
+  if (!agent || !order || !m) return null;
+  const ws = view.get("workspaces", workspaceId);
+  if (agent.workspaceId !== workspaceId || !ws || ws.machineId !== agent.machineId || m.scope.kind !== "project" ||
+      m.scope.workspaceId !== workspaceId || m.agentId !== agent.id || !m.executionSessionId ||
+      (m.remoteTarget ? remoteTarget(view, m.scope) !== m.remoteTarget : dispatchSession(view, order, m) !== m.executionSessionId))
+    return "检查点的原执行机、工作区或授权已变化，请核对原任务";
+  if (view.find("processes", { agentId }).some(p => p.abandoned))
+    return "已放弃追踪的进程可能仍在写入，无法确认检查点";
+  return null;
 }
 
 // Recheck the current grant at dequeue as well as on explicit dispatch.
@@ -118,11 +140,13 @@ function active(d: Draft, workOrderId: string, revision: number, allowStop = fal
 function ready(d: Draft, wo: WorkOrder, m: ManagedOrder) {
   if (m.blockedBy) reject("invalid_state", m.blockedBy);
   if (m.paused || wo.status !== "working" || d.get("dots", wo.dotId)?.status === "paused") reject("invalid_state", "任务或负责人已暂停");
-  if (!dependenciesReady(d, m)) reject("invalid_state", "前置交付尚未通过验收");
+  if (!dependenciesReady(d, m)) reject("invalid_state", "前置交付尚未通过验收或验收依据已清除");
 }
 
 function requireSettled(d: Draft, wo: WorkOrder) {
   for (const a of d.find("agents", { workOrderId: wo.id })) {
+    if (a.machineId && d.effects({ type: ["checkpoint.commit"], status: ["pending", "running"], queueKey: "agent:" + a.id }).length)
+      reject("conflict", "远端检查点尚未核实，请等待原执行机完成收尾");
     if (a.status === "queued" || a.status === "limited" || AGENT_HOLDS_SLOT.includes(a.status) ||
         d.count("processes", { agentId: a.id, status: "running" }) && !a.sessionLoaded)
       reject("conflict", "请等执行结束或确认已停止后再操作");
@@ -135,6 +159,7 @@ function verifyAttempt(d: Draft, wo: WorkOrder, m: ManagedOrder) {
   if (!m.executionSessionId || dispatchSession(d, wo, m) !== m.executionSessionId) reject("forbidden", "原执行授权已失效，请修订任务");
   const a = must(d, "agents", m.agentId, "Agent");
   const turn = d.find("agentTurns", { agentId: a.id }, { orderBy: "ordinal", desc: true, limit: 1 })[0];
+  if (turn?.finishLost) reject("invalid_state", "执行机断线，平台收尾未完成，请核对原工作区并修订任务");
   if (a.workOrderId !== wo.id || !turn || turn.status !== "completed" || turn.report?.status !== "done" ||
       turn.scope?.outOfScope.length || turn.checkpointError) reject("invalid_state", "当前执行尚无成功报告或存在越界、检查点异常");
   if (turn.checkRunId) {
@@ -172,6 +197,7 @@ export const goalHandlers: H = {
       const problem = accessProblem(d, dot.id, item.scope);
       if (problem) reject("forbidden", problem);
       const managed: ManagedOrder = {
+        ...pinRemote(d, item.scope),
         goalBudgetUsd: cmd.body.payload.budgetUsd, strictBudget: cmd.body.payload.strictBudget, allowMerge: item.allowMerge,
         goalId, goalTitle, members: workOrderIds, revision: 1, paused: false, history: [], scope: item.scope,
         criteria: criteriaFor(item.criteria, 1),
@@ -249,7 +275,7 @@ export const goalHandlers: H = {
     d.put("workOrders", newWorkOrderRecord({
       id, dotId: dot.id, title: checkTitle(item.title, "任务单"), description: item.description,
       status: "working", plan: [], origin: "user", createdAt: d.now, updatedAt: d.now,
-      managed: { goalBudgetUsd: m.goalBudgetUsd, strictBudget: m.strictBudget, allowMerge: item.allowMerge,
+      managed: { ...pinRemote(d, item.scope), goalBudgetUsd: m.goalBudgetUsd, strictBudget: m.strictBudget, allowMerge: item.allowMerge,
         goalId: m.goalId, goalTitle: m.goalTitle, members, replaces: wo.id, revision: 1,
         paused: false, history: [], scope: item.scope, criteria: criteriaFor(item.criteria, 1), dependsOn: m.dependsOn },
       acceptanceCriteria: item.criteria.join("\n"), executionPolicy: newExecutionPolicy(d, dot.id),
@@ -348,6 +374,14 @@ export const goalHandlers: H = {
     if (m.scope.kind === "materials") reject("forbidden", "资料任务不能启动设备执行器");
     if (m.scope.kind === "host" && p.preset !== "read_only") reject("forbidden", "受管电脑任务只允许只读");
     if (m.scope.kind === "project" && !m.scope.workspaceId) reject("bad_request", "请在创建任务时固定工作区");
+    const machineId = m.scope.kind === "host" ? m.scope.machineId : d.get("projects", m.scope.projectId)?.machineId;
+    if (machineId) {
+      const machine = d.get("machines", machineId);
+      if (!machine || machine.link.state !== "ready" || machine.pendingCleanup)
+        reject("invalid_state", "原执行机尚未连接或仍在清理进程，未派发，也不会改到本机执行");
+      if (m.remoteTarget && m.remoteTarget !== remoteTarget(d, m.scope))
+        reject("conflict", "原执行机身份或工作目录已变化，请重新核对后建单");
+    }
     const target = m.scope.kind === "project" ? { kind: "workspace", workspaceId: m.scope.workspaceId } :
       { kind: "host", machineId: m.scope.machineId ?? undefined };
     const accepted = acceptance(d, wo, m, "dispatch");

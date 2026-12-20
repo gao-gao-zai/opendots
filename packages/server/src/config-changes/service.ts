@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { randomUUID } from "node:crypto";
 import {
-  CACHE_TTL_MARGIN_MIN, cacheTtlMin, PATROL_MIN_INTERVAL_MIN, patrolIntervalProblem, WORK_ORDER_OPEN,
+  CACHE_TTL_MARGIN_MIN, cacheTtlMin, CONFIG_FIELDS, PATROL_MIN_INTERVAL_MIN, patrolIntervalProblem, WORK_ORDER_OPEN,
   type CommandBody, type ConfigChange, type ConfigField, type ConfigGrant, type ConfigOperation, type ConfigView,
-  type Delivery, type ManagedAddress,
+  type Delivery, type ManagedAddress, type Settings,
 } from "@opendots/contracts";
 import { managedBinding, patrolIntervalMs, sha256Hex } from "@opendots/core";
 import { guideAvailable } from "../agent-guide/guide.ts";
@@ -26,11 +26,33 @@ type Deps = {
 type Grant = ConfigGrant & { sessionId: string; owner: string };
 type Proposal = Omit<ConfigOperation, "status" | "verified" | "digest"> & {
   grantId: string; sessionId: string; deliveryId: string | null; version: number; settingsVersion: number;
+  dotConfigVersion?: number;
 };
 type Row = { proposal: string; decision: "approved" | "rejected" | "conflict" | null };
 const conflict = (): never => { throw new HttpError("conflict", "授权或配置版本已失效，请重新授权并预览"); };
 const cmdId = (id: string) => "cmd:config:" + id;
-const patrol = (field: ConfigField) => field === "patrolIntervalMin";
+const dotOverride = (field: ConfigField) => field === "patrolIntervalMin";
+const interval = (field: ConfigField) => dotOverride(field) || field === "patrol.intervalMin";
+
+type GlobalField = Exclude<ConfigField, "patrolIntervalMin">;
+// 每个全局选项只读写一个确定的叶子。绝不从工具参数接收路径、对象或补丁。
+const globalFields = {
+  "patrol.intervalMin": {
+    read: s => s.patrol.intervalMin, patch: n => ({ patrol: { intervalMin: n } }),
+  },
+  maxConcurrentAgents: {
+    read: s => s.maxConcurrentAgents, patch: n => ({ maxConcurrentAgents: n }),
+  },
+  maxConcurrentHostAgents: {
+    read: s => s.maxConcurrentHostAgents, patch: n => ({ maxConcurrentHostAgents: n }),
+  },
+  "info.maxConcurrent": {
+    read: s => s.info.maxConcurrent, patch: n => ({ info: { maxConcurrent: n } }),
+  },
+  "info.maxQueuedPerDot": {
+    read: s => s.info.maxQueuedPerDot, patch: n => ({ info: { maxQueuedPerDot: n } }),
+  },
+} satisfies Record<GlobalField, { read: (s: Settings) => number; patch: (n: number) => Record<string, unknown> }>;
 
 /** 只在当前主控进程维护授权。每条操作绑定来源会话和授权随机编号，重启无权继续旧提议。 */
 export class ConfigChanges {
@@ -98,14 +120,29 @@ export class ConfigChanges {
     if (!dot?.model) return conflict();
     const settings = store.settings();
     const settingsVersion = db.get<{ v: number }>("SELECT coalesce(max(sequence),0) v FROM events WHERE event_type='settings.updated'")!.v;
-    const version = !patrol(g.field) ? settingsVersion : db.get<{ v: number }>(
+    const version = !dotOverride(g.field) ? settingsVersion : db.get<{ v: number }>(
       `SELECT coalesce(max(e.sequence),0) v FROM events e JOIN command_receipts r ON e.command_id=r.command_id
        WHERE e.stream_id=? AND e.event_type='dot.updated' AND r.command_type='dot.update'`, g.dotId)!.v;
-    const value = patrol(g.field) ? dot.patrolIntervalMin : settings.maxConcurrentAgents;
+    const value = g.field === "patrolIntervalMin" ? dot.patrolIntervalMin : globalFields[g.field].read(settings);
     const effective = value ?? settings.patrol.intervalMin;
     const ttl = cacheTtlMin(dot.model);
     return { version, settingsVersion, value, effective, model: dot.model, interval: settings.patrol.intervalMin,
-      min: patrol(g.field) ? PATROL_MIN_INTERVAL_MIN : 1, max: patrol(g.field) && ttl !== null ? ttl - CACHE_TTL_MARGIN_MIN : null };
+      min: interval(g.field) ? PATROL_MIN_INTERVAL_MIN : 1, max: dotOverride(g.field) && ttl !== null ? ttl - CACHE_TTL_MARGIN_MIN : null };
+  }
+
+  /** 全局巡检涉及其他继承者。配置改后改回也要重新预览，不能把对象清单发给本任务。 */
+  private dotConfigVersion() {
+    return this.deps.db.get<{ v: number }>(
+      "SELECT coalesce(max(result_sequence),0) v FROM command_receipts WHERE command_type IN ('dot.create','dot.update','dot.archive')")!.v;
+  }
+
+  private compatibleInterval(minutes: number) {
+    return this.deps.store.find("dots", {}).every(dot => {
+      if (dot.archivedAt || dot.role === "chief" || dot.patrolIntervalMin != null) return true;
+      // 同时遵循 settings.update 的 API 模型约束和 dot.update 的 Claude 大脑约束。
+      if (dot.model && patrolIntervalProblem(minutes, dot.model)) return false;
+      return dot.brain.kind !== "claude" || !patrolIntervalProblem(minutes, { provider: "anthropic" });
+    });
   }
 
   /** 当前授权可核对同一任务会话的旧操作。先核对受众，其他任务和不存在的编号给出相同拒绝。 */
@@ -121,7 +158,7 @@ export class ConfigChanges {
     const actual = this.snapshot(g);
     const label = (value: number | null, effective: number) => value === null ? "继承全局值 " + effective : String(value);
     const check = op.status !== "saved" ? "未应用这项提议" :
-      op.verified ? "当前配置与写后版本一致" : "当前配置或版本与写后记录不一致";
+      op.verified ? "当前配置与写后版本一致，实际效果需在后续运行中核对" : "当前配置或版本与写后记录不一致";
     return "操作 " + id + " · " + field + " · " + state[op.status] + "。提议值 " + label(op.after, op.effectiveAfter) +
       "，当前读回 " + label(actual.value, actual.effective) + "。" + check + "。";
   }
@@ -131,29 +168,34 @@ export class ConfigChanges {
     if (!g) return conflict();
     const s = this.snapshot(g);
     if (after === undefined) {
-      const source = !patrol(field) ? "全局设置" : s.value === null ? "继承全局 patrol.intervalMin" : "当前专业 Dot 覆盖";
+      const source = !dotOverride(field) ? "全局设置" : s.value === null ? "继承全局 patrol.intervalMin" : "当前专业 Dot 覆盖";
       return field + " 生效值 " + s.effective + "，来源为" + source + "。最小值 " + s.min +
-        (s.max === null ? "" : "，最大值 " + s.max) + "。配置版本 " + s.version + "，全局版本 " + s.settingsVersion + "。未更改配置。";
+        (s.max === null ? "" : "，最大值 " + s.max) + "。仅提议整数" + CONFIG_FIELDS[field].unit +
+        (field === "patrol.intervalMin" ? "，还需满足沿用默认值的模型缓存约束" : "") +
+        "。配置版本 " + s.version + "，全局版本 " + s.settingsVersion + "。未更改配置。" + CONFIG_FIELDS[field].impact;
     }
     if (after === s.value) return "已为该值，没有差异，未生成提议。";
     const p = this.propose(g, after, dl.id, null);
     return "已生成提议 " + p.id + "，" + field + " 生效值 " + p.effectiveBefore + " → " + p.effectiveAfter +
-      "。尚未更改配置，请在主控的配置变更页面核对并单独批准。";
+      "。" + CONFIG_FIELDS[field].impact + "尚未更改配置，请在主控的配置代改页面核对并单独批准。";
   }
 
   private propose(g: Grant, after: number | null, deliveryId: string | null, restoreOf: string | null) {
     const s = this.snapshot(g);
-    if (!this.compatible() || after === s.value || (after === null && !patrol(g.field)) ||
-        (after !== null && ((!Number.isSafeInteger(after) && !(restoreOf && patrol(g.field) && Number.isFinite(after))) || after < s.min))) return conflict();
+    if (!this.compatible() || after === s.value || (after === null && !dotOverride(g.field)) ||
+        (after !== null && ((!Number.isSafeInteger(after) && !(restoreOf && interval(g.field) && Number.isFinite(after))) || after < s.min))) return conflict();
     const effectiveAfter = after ?? s.interval;
-    if (patrol(g.field)) {
+    if (dotOverride(g.field)) {
       const problem = patrolIntervalProblem(effectiveAfter, s.model);
       if (problem) throw new HttpError("bad_request", problem);
+    } else if (g.field === "patrol.intervalMin" && !this.compatibleInterval(effectiveAfter)) {
+      throw new HttpError("bad_request", "默认巡检间隔不符合缓存约束，请在主控检查沿用默认值的专业 Dot。");
     }
     const p: Proposal = {
       id: randomUUID(), grantId: g.id, sessionId: g.sessionId, dotId: g.dotId, workOrderId: g.workOrderId, revision: g.revision,
       field: g.field, before: s.value, after, effectiveBefore: s.effective, effectiveAfter, version: s.version,
       settingsVersion: s.settingsVersion, deliveryId, restoreOf, expires: Math.min(g.expires, this.deps.clock.nowMs() + 180_000),
+      ...(g.field === "patrol.intervalMin" ? { dotConfigVersion: this.dotConfigVersion() } : {}),
     };
     this.deps.db.run("INSERT INTO config_changes (id,proposal) VALUES (?,?)", p.id, JSON.stringify(p));
     return p;
@@ -179,7 +221,7 @@ export class ConfigChanges {
         const dot = this.deps.store.get("dots", dotId);
         if (dot?.model) {
           const s = this.snapshot(p);
-          const effective = patrol(field) ? patrolIntervalMs(dot, s.interval) / 60_000 : this.deps.store.settings().maxConcurrentAgents;
+          const effective = dotOverride(field) ? patrolIntervalMs(dot, s.interval) / 60_000 : s.value;
           result.verified = s.value === after && effective === effectiveAfter && this.writtenVersion(p) === s.version;
         }
       }
@@ -188,7 +230,9 @@ export class ConfigChanges {
     else if (this.grants.has(p.grantId) && this.compatible()) {
       const s = this.snapshot(p);
       if (s.version === p.version && s.settingsVersion === p.settingsVersion && s.value === p.before &&
-          s.effective === p.effectiveBefore) result.status = "pending";
+          s.effective === p.effectiveBefore &&
+          (field !== "patrol.intervalMin" ||
+           (p.dotConfigVersion === this.dotConfigVersion() && this.compatibleInterval(effectiveAfter)))) result.status = "pending";
     }
     return result;
   }
@@ -196,7 +240,7 @@ export class ConfigChanges {
   private writtenVersion(p: Proposal) {
     return this.deps.db.get<{ sequence: number }>(
       "SELECT sequence FROM events WHERE command_id=? AND event_type=? ORDER BY sequence DESC LIMIT 1",
-      cmdId(p.id), patrol(p.field) ? "dot.updated" : "settings.updated")?.sequence;
+      cmdId(p.id), dotOverride(p.field) ? "dot.updated" : "settings.updated")?.sequence;
   }
 
   operation(id: string): ConfigOperation {
@@ -232,7 +276,8 @@ export class ConfigChanges {
       return;
     }
     if (input.action === "restore") {
-      const g = active.find(g => g.owner === owner && g.sessionId === p.sessionId && g.field === p.field);
+      const g = active.find(g => g.owner === owner && g.sessionId === p.sessionId && g.field === p.field &&
+        g.workOrderId === p.workOrderId && g.revision === p.revision && g.dotId === p.dotId);
       if (!g || this.describe(row).status !== "saved") return conflict();
       const s = this.snapshot(g);
       if (this.writtenVersion(p) !== s.version || s.value !== p.after) return conflict();
@@ -245,13 +290,15 @@ export class ConfigChanges {
       return op.status === "pending" && op.digest === input.digest;
     };
     if (!mayApply()) return conflict();
-    if (!patrol(p.field)) {
+    let body: CommandBody;
+    if (p.field === "patrolIntervalMin") {
+      body = { type: "dot.update", payload: { dotId: p.dotId, patrolIntervalMin: p.after } };
+    } else {
+      if (p.after === null) return conflict();
       if (!input.passphrase) throw new HttpError("forbidden", "全局变更需要本次密钥库口令验证");
       await vault.verifyBotOwner(input.passphrase);
+      body = { type: "settings.update", payload: { patch: globalFields[p.field].patch(p.after) } };
     }
-    const body: CommandBody = patrol(p.field)
-      ? { type: "dot.update", payload: { dotId: p.dotId, patrolIntervalMin: p.after } }
-      : { type: "settings.update", payload: { patch: { maxConcurrentAgents: p.after! } } };
     // guard 与领域决定、事件、投影和回执在同一 BEGIN IMMEDIATE 内执行。失败回滚不留下已消费的授权。
     const outcome = await bus.submitGuarded({ actor: "user", commandId: cmdId(p.id), issuedAt: clock.now(), body }, () =>
       mayApply() && !this.deps.store.receipt(cmdId(p.id)) &&

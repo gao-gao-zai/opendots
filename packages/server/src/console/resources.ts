@@ -18,7 +18,8 @@ export function resources(store: ReadStore, now: string): Target[] {
     if (dot.archivedAt || dot.role === "chief") continue;
     const add = (scope: GoalScope, label: string, machineId: string | null, ref?: string, ready = true) => {
       const machine = machineId && store.get("machines", machineId);
-      if (machineId !== null && (!machine || !machine.enabled || !machine.identity || machine.pendingIdentity || machine.pendingHostKeys)) return;
+      if (machineId !== null && (!machine || !machine.enabled || !machine.identity || !machine.hostKeys.length ||
+          machine.pendingIdentity || machine.pendingHostKeys)) return;
       const host = machine ? machine.name + " (" + machine.id + ")" : "主控本机";
       const id = fingerprint([dot.id, dot.contextGeneration ?? 1, dot.permissionCeiling, dot.projectIds, dot.allowHostAgents,
         dot.hostMachineIds, scope, ref, machineId, machine && machine.identity, machine && machine.hostKeys]);
@@ -34,7 +35,7 @@ export function resources(store: ReadStore, now: string): Target[] {
       const p = store.get("projects", projectId);
       if (!p) continue;
       for (const w of store.find("workspaces", { projectId })) {
-        if (w.machineId !== p.machineId || w.status === "removed" || w.status === "removing") continue;
+        if (w.machineId !== p.machineId || w.kind === "merge_temp" || w.status === "removed" || w.status === "removing") continue;
         add({ kind: "project", projectId, workspaceId: w.id }, [p.name, projectId, w.shortName ?? w.branch, w.id].filter(Boolean).join(" · "),
           p.machineId, fingerprint([p.rootPath, w.path, w.branch, w.workOrderId]), w.status === "ready" && !w.workOrderId);
       }

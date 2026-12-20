@@ -10,6 +10,8 @@ const names: Record<ConsolePermission, string> = {
   create: "登记任务", control: "暂停、恢复和取消", revise: "修订已暂停的任务",
   request: "申请只读派发（需在主控核验口令）",
   accept: "确认本版负责人接单（不会启动执行器）",
+  ask: "查看和参与任务问答（与本次入口内获准同一目标问答的设备共享）",
+  plan: "向总 Dot 请求规划提案（不会自动建单）",
 };
 type Submit = { send: (input: ConsoleAdmin) => Promise<void>; busy: boolean };
 const time = (n: number) => new Date(n).toLocaleString();
@@ -62,6 +64,8 @@ function Confirm({ item, options, busy, send }: Submit & { item: ConsoleInfo["ca
       <strong>可选操作（默认只读）</strong>
       {(Object.keys(names) as ConsolePermission[]).map(v => <CheckField key={v} label={names[v]} checked={permissions.includes(v)}
         onChange={on => permit(on ? [...permissions, v] : permissions.filter(p => p !== v))} />)}
+      {(permissions.includes("ask") || permissions.includes("plan")) &&
+        <p className="muted">问答会将问题、本版私网问答与任务和验收状态发给专业 Dot 的 API 模型。提案只传需求和目标类型给当前总 Dot。模型调用可能另行计费，受 Dot 用量限制，不计入执行预算。均无工具和设置权限。</p>}
       <TextField label="授权有效期（1 至 168 小时）" value={hours} onChange={duration} />
       <TextField label="每项任务预算上限（美元）" value={budget} onChange={cap} />
       <CheckField label="设备名称、核对标识、授权范围均正确" checked={checked} onChange={match} />
@@ -123,7 +127,7 @@ export function PrivateConsoleSettings() {
     {view?.candidates.map(c => <Confirm key={c.id} item={c} options={view.targets} busy={busy} send={send} />)}
     {view?.approvals.map(a => <Verify key={a.id} item={a} busy={busy} send={send} />)}
     {view?.devices.map(d => <Section key={d.id} title={d.label} desc={"最近活动 " + time(d.last) + " · 有效至 " + time(d.expires)}>
-      <p>{d.permissions.map(k => names[k]).join("、") || "只读"}</p>
+      <p>设备编号 <code>{d.id}</code> · {d.permissions.map(k => names[k]).join("、") || "只读"}</p>
       {d.targets.map(t => <p key={t}>{view.targets.find(v => v.id === t)?.label ?? "授权范围已变更"}</p>)}
       <Button disabled={busy} onClick={() => send({ action: "revoke", id: d.id })}>撤销此设备</Button>
     </Section>)}

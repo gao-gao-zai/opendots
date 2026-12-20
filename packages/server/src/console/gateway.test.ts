@@ -6,11 +6,18 @@ import { getRequestListener } from "@hono/node-server";
 import { TEST_CERT, TEST_KEY } from "../info/testing/tls-fixture.ts";
 import { Script } from "node:vm";
 import { describe, expect, it, vi } from "vitest";
+import { fauxAssistantMessage } from "@earendil-works/pi-ai";
 import { CommandBody, type ConsolePermission } from "@opendots/contracts";
 import { decide } from "@opendots/core";
 import { openDatabase } from "../db/database.ts";
 import { SqliteStore } from "../store/sqlite-store.ts";
 import { CommandBus } from "../bus/command-bus.ts";
+import { createFaux, Gate, gated } from "../dot/testing/faux.ts";
+import { planGoal } from "../http/goal-preview.ts";
+import { ManagedRuntime } from "../managed-context/runtime.ts";
+import { ManagedContexts } from "../managed-context/store.ts";
+import { Projector } from "../store/projector.ts";
+import { fx } from "../store/fixtures.ts";
 import type { VaultManager } from "../secrets/manager.ts";
 import { Access } from "./access.ts";
 import { privateIp, restrictedApp } from "./gateway.ts";
@@ -21,8 +28,19 @@ async function setup() {
   const db = openDatabase(":memory:");
   const store = new SqliteStore(db);
   const clock = { now: () => new Date().toISOString(), nowMs: Date.now };
-  const bus = new CommandBus({ store, db, clock, decide, ids: { newId: kind => kind + "_" + randomUUID() } });
-  const access = new Access({ db, store, bus, clock, open: () => true, redact: s => s.replaceAll("SECRET", "隐藏"),
+  const ids = { newId: (kind: string) => kind + "_" + randomUUID() };
+  const bus = new CommandBus({ store, db, clock, decide, ids });
+  const redact = (s: string) => s.replaceAll("SECRET", "隐藏");
+  const { faux, streamSimple } = createFaux();
+  const inputs: string[] = [];
+  const planner = { resolveModel: async () => ({ model: faux.getModel() }), redact,
+    streamSimple: ((model, context, options) => {
+      inputs.push(JSON.stringify(context));
+      return streamSimple(model, context, options);
+    }) satisfies typeof streamSimple };
+  const access = new Access({ db, store, bus, clock, open: () => true, redact,
+    plan: (prompt, commandId, scope, signal, authorized, chief) => planGoal(
+      { store, clock, sink: bus, ids, goalPlanner: planner }, { prompt, commandId, scope }, signal, authorized, id => id === chief),
     vault: { mode: () => "passphrase", verifyBotOwner: async (v: string) => { if (v !== "test") throw new Error("rejected"); } } as VaultManager }, "测试主控");
   const app = restrictedApp(origin, access);
   const post = (path: string, body: unknown, cookie = "", headers = {}) => app.request(origin + path, {
@@ -53,10 +71,164 @@ async function setup() {
     expect((await post("/claim", {}, cookie)).status).toBe(403);
     return { cookie: auth.split(";")[0]!, id: pending.id };
   }
-  return { db, store, bus, access, post, action, pair, close: () => { access.close(); db.close(); } };
+  const projector = new Projector(db);
+  const runtime = new ManagedRuntime({
+    sink: bus, feed: bus, store, clock, contexts: new ManagedContexts(db, store, redact), enabled: () => true,
+    resolveModel: planner.resolveModel, streamSimple: planner.streamSimple, redactText: redact,
+    consoleSignal: (command, delivery) => access.questionSignal(command, delivery),
+    submitConsoleReply: (command, guard) => bus.submitGuarded(command, guard),
+    onError: () => { throw new Error("问答轮次意外失败"); },
+  });
+  return { db, store, bus, access, post, action, pair, projector, runtime, inputs, faux, close: () => { access.close(); db.close(); } };
 }
 
 describe("独立的私网控制台", () => {
+  it("同名项目仅在获准远端登记，失联和待核账单独展示，不能恢复或换机续用旧授权", async () => {
+    const { store, access, post, action, pair, projector, close } = await setup();
+    try {
+      const dot = store.find("dots", { name: "项目助手" })[0]!;
+      const machine = fx.machine({ name: "server-a", identity: { machineIdHash: "a".repeat(64), uid: 1000 },
+        hostKeys: ["SHA256:" + "A".repeat(43)], link: { state: "ready", reason: null, since: new Date().toISOString() } });
+      projector.upsert("machines", machine);
+      projector.upsert("dots", { ...dot, projectIds: ["local", "remote"] });
+      for (const id of ["local", "remote"]) {
+        const machineId = id === "remote" ? machine.id : null;
+        projector.upsert("projects", fx.project({ id, machineId, name: "同名" }));
+        projector.upsert("workspaces", fx.workspace({ id: "ws_" + id, projectId: id, machineId }));
+      }
+      const targets = access.info(origin).targets;
+      const target = targets.find(t => t.label.includes("ws_remote"))!.id;
+      const local = targets.find(t => t.label.includes("ws_local"))!.id;
+      const phone = await pair(["create", "control"], target);
+      const send = (action: object) => post("/act", { id: randomUUID(), action }, phone.cookie);
+      expect((await send({ ...action, target: local })).status).toBe(403);
+      expect(await (await send({ ...action, target })).json()).toMatchObject({ state: "accepted" });
+      const order = store.find("workOrders", {})[0]!;
+      expect(order.managed?.scope).toEqual({ kind: "project", projectId: "remote", workspaceId: "ws_remote" });
+      const snapshot = async () => (await post("/snapshot", {}, phone.cookie)).json();
+      expect(await snapshot()).toMatchObject({
+        targets: [{ id: target, ready: true, label: expect.stringContaining(machine.id) }],
+        orders: [{ id: order.id, target, source: "手机 · " + phone.id.slice(0, 8), costPending: false }],
+      });
+      projector.upsert("machines", { ...machine, link: { ...machine.link, state: "offline" } });
+      expect((await send({ ...action, target })).status).toBe(403);
+      expect(await snapshot()).toMatchObject({ targets: [{ id: target, ready: false }] });
+      expect(await (await send({ op: "pause", id: order.id, revision: 1 })).json()).toMatchObject({ state: "accepted" });
+      const resume = { op: "resume", id: order.id, revision: 2 };
+      expect((await send(resume)).status).toBe(403);
+      projector.upsert("machines", machine);
+      projector.upsert("agentTurns", fx.agentTurn({ status: "interrupted", workOrderId: order.id, dotId: dot.id, input: "不可见日志" }));
+      const recovered = await snapshot();
+      expect(recovered).toMatchObject({ targets: [{ id: target, ready: true }], orders: [{ costPending: true }] });
+      expect(JSON.stringify(recovered)).not.toMatch(/不可见日志|ws_local/);
+      expect((await send(resume)).status).toBe(403);
+      projector.upsert("machines", { ...machine, identity: { machineIdHash: "b".repeat(64), uid: 1000 } });
+      expect(await snapshot()).toMatchObject({ targets: [], orders: [] });
+      expect(store.find("workOrders", {})).toHaveLength(1);
+    } finally { close(); }
+  });
+  it("问答仅共享给同目标授权设备，重试不重发，撤权中断原端模型，旧修订和其他入口不可见", async () => {
+    const { store, bus, access, post, action, pair, projector, runtime, inputs, faux, close } = await setup();
+    const gate = new Gate();
+    try {
+      const dot = store.find("dots", { name: "项目助手" })[0]!;
+      projector.upsert("dots", { ...dot, rotating: false });
+      const phone = await pair(["create", "ask"]);
+      const laptop = await pair(["ask", "control"]);
+      const reader = await pair();
+      const elsewhere = await pair(["ask"], access.info(origin).targets.find(t => t.label.startsWith("不在许可中"))!.id);
+      const send = (action: object, cookie = phone.cookie, id = randomUUID()) => post("/act", { id, action }, cookie);
+      expect(await (await send(action)).json()).toMatchObject({ state: "accepted" });
+      const w = store.find("workOrders", {})[0]!;
+      const thread = { id: w.id, revision: 1, target: action.target };
+      const question = { op: "ask", ...thread, text: "请解释 SECRET" };
+      for (const cookie of [reader.cookie, elsewhere.cookie]) {
+        expect((await post("/thread", thread, cookie)).status).toBe(403);
+        expect((await send(question, cookie)).status).toBe(403);
+      }
+      expect((await send({ ...question, audience: "bot:" + "a".repeat(64) })).status).toBe(400);
+      expect((await send({ ...question, target: "other" })).status).toBe(403);
+      expect((await post("/thread", thread, laptop.cookie, { "x-od-device": phone.id })).status).toBe(401);
+      const managed = { workOrderId: w.id, revision: 1 };
+      const sendDirect = (commandId: string, audience?: string) => bus.submit({
+        commandId, issuedAt: new Date().toISOString(), actor: "user",
+        body: { type: "dot.message.send", payload: { dotId: dot.id, managed: { ...managed, audience }, text: "本机私有内容" } },
+      });
+      expect((await sendDirect("web")).status).toBe("accepted");
+      expect((await sendDirect("forged", "console:" + "1".repeat(64))).status).toBe("rejected");
+      expect((await sendDirect("cmd:console:invalid")).status).toBe("rejected");
+      expect((await sendDirect("cmd:bot:invalid", "console:" + "1".repeat(64))).status).toBe("rejected");
+      faux.setResponses([fauxAssistantMessage("解释 SECRET"), fauxAssistantMessage("继续回答"), gated(gate, fauxAssistantMessage("撤权后不能出现"))]);
+      runtime.start();
+      const id = randomUUID();
+      await Promise.all([send(question, phone.cookie, id), send(question, phone.cookie, id)]);
+      await runtime.drain();
+      expect(inputs).toHaveLength(1);
+      expect(inputs[0]).not.toMatch(/SECRET|本机私有内容|列出结果|config_change/);
+      expect(await (await post("/receipt", { id }, phone.cookie)).json()).toMatchObject({ state: "accepted", order: w.id });
+      const read = async () => (await post("/thread", thread, laptop.cookie)).json();
+      expect(await read()).toMatchObject({ messages: [{ user: true, text: "请解释 隐藏" }, { user: false, text: "解释 隐藏" }] });
+      expect(JSON.stringify(await (await post("/snapshot", {}, reader.cookie)).json())).not.toContain("解释");
+      expect(await (await send({ ...question, text: "追问" }, laptop.cookie)).json()).toMatchObject({ state: "accepted" });
+      await runtime.drain();
+      expect(inputs[1]).toContain("解释 隐藏");
+      await send({ ...question, text: "处理中撤销" });
+      await gate.entered;
+      access.revoke(phone.id);
+      await runtime.drain();
+      expect(gate.aborted).toBe(true);
+      expect((await post("/thread", thread, phone.cookie)).status).toBe(401);
+      expect(JSON.stringify(await read())).not.toContain("撤权后不能出现");
+      expect(store.get("dots", dot.id)?.status).toBe("idle");
+      await send({ op: "pause", id: w.id, revision: 1 }, laptop.cookie);
+      expect((await post("/thread", thread, laptop.cookie)).status).toBe(403);
+      expect(await (await post("/thread", { ...thread, revision: 2 }, laptop.cookie)).json()).toEqual({ messages: [] });
+    } finally { gate.open(); await runtime.stop(); close(); }
+  });
+  it("总 Dot 提案不暴露职责目录、不自动下单，只允许获准原端核对一次调用的结果", async () => {
+    const { store, access, post, action, pair, projector, inputs, faux, close } = await setup();
+    try {
+      projector.upsert("dots", fx.dot({ role: "chief", projectIds: [], name: "规划助手" }));
+      const phone = await pair(["plan"]);
+      const other = await pair(["create", "ask"]);
+      const id = randomUUID();
+      const plan = { op: "plan", prompt: "整理需求", target: action.target };
+      const request = (cookie: string) => post("/act", { id, action: plan }, cookie);
+      expect((await request(other.cookie)).status).toBe(403);
+      expect((await post("/act", { id: randomUUID(), action }, phone.cookie)).status).toBe(403);
+      faux.setResponses([fauxAssistantMessage(JSON.stringify({ title: "计划", questions: ["如何核对？"], items: [
+        { title: "项目", description: "建议 SECRET", candidate: 0, criteria: ["说明"], dependsOn: [] },
+      ] }))]);
+      const result = await (await request(phone.cookie)).json();
+      expect(result).toEqual({ state: "accepted", draft: { target: plan.target, title: "计划", questions: ["如何核对？"],
+        items: [{ title: "项目", description: "建议 隐藏", criteria: ["说明"], dependsOn: [] }] } });
+      expect(await (await request(phone.cookie)).json()).toEqual(result);
+      expect(await (await post("/receipt", { id }, phone.cookie)).json()).toEqual(result);
+      expect(inputs).toHaveLength(1);
+      expect(inputs[0]).not.toMatch(/项目助手|不在许可中/);
+      expect(store.find("workOrders", {})).toHaveLength(0);
+      expect(store.find("dotTurns", {})).toMatchObject([{ purpose: "goal_preview", modelRequests: 1 }]);
+      access.revoke(phone.id);
+      expect((await post("/receipt", { id }, phone.cookie)).status).toBe(401);
+    } finally { close(); }
+  });
+  it("已核验依据按版本脱敏展示，设备无权自行写入验收结论", async () => {
+    const { store, bus, post, action, pair, close } = await setup();
+    try {
+      const phone = await pair(["create", "ask", "accept", "revise", "control", "request"]);
+      await post("/act", { id: randomUUID(), action }, phone.cookie);
+      const w = store.find("workOrders", {})[0]!;
+      const review = { workOrderId: w.id, revision: 1, criterionId: "r1-c1", status: "passed" as const, evidence: "已核对 SECRET" };
+      expect((await post("/act", { id: randomUUID(), action: { op: "review", ...review } }, phone.cookie)).status).toBe(400);
+      expect((await bus.submit({ actor: "user", commandId: randomUUID(), issuedAt: new Date().toISOString(),
+        body: { type: "work_order.review", payload: review } })).status).toBe("accepted");
+      const reader = await pair();
+      const latest = await (await post("/snapshot", {}, reader.cookie)).json();
+      expect(latest).toMatchObject({ orders: [{ revision: 1, source: "手机 · " + phone.id.slice(0, 8),
+        criteria: [{ id: "r1-c1", evidence: "已核对 隐藏", source: "owner", status: "passed" }] }] });
+      expect(JSON.stringify(latest)).not.toMatch(/SECRET|列出结果/);
+    } finally { close(); }
+  });
   it("拒绝公网、回环、通配、链路本地与非地址，移动端脚本可解析", () => {
     for (const ip of ["192.168.1.1", "172.31.1.2", "10.2.0.3", "100.64.0.1"]) expect(privateIp(ip)).toBe(true);
     for (const ip of ["0.0.0.0", "127.0.0.1", "169.254.1.1", "172.32.0.1", "100.128.0.1", "8.8.8.8", "localhost"]) expect(privateIp(ip)).toBe(false);

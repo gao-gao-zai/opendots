@@ -12,7 +12,7 @@ import {
   type Project,
   type Workspace,
 } from "@opendots/contracts";
-import { managedSources, mergeProblem } from "@opendots/core";
+import { managedCheckpointProblem, managedSources, mergeProblem } from "@opendots/core";
 import { verifyMergeSources } from "../git/merge.ts";
 import { agentStateDir, removeAgentStateDir } from "../agents/dirs.ts";
 import { cleanHostEnvironment, HostEnvironmentError, prepareHostEnvironment, validateHostEnvironment, type RemoteHostEnvironments } from "../agents/host-environment.ts";
@@ -319,6 +319,10 @@ export function createEffectHandlers(deps: EffectRegistryDeps): EffectHandlers {
           throw new MachineUnavailableError(m, `工作区在服务器 ${machineName(m)} 上还有 ${left.length} 个没确认结束的进程，等确认清掉后再拍检查点`);
         }
         awaitSettled(m);
+      }
+      if (m !== null || store.get("agents", p.agentId)?.machineId) {
+        const problem = managedCheckpointProblem(store, p.agentId, p.workspaceId);
+        if (problem) throw new EffectFatalError("config_mismatch", problem);
       }
       const git = gitOn(m);
       return gitOp(async () => {

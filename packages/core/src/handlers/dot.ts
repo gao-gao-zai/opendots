@@ -707,7 +707,8 @@ export const dotHandlers: H = {
   "dot.message.send"(d, cmd) {
     const p = cmd.body.payload;
     const dot = must(d, "dots", p.dotId, "Dot");
-    if (cmd.commandId.startsWith("cmd:bot:") !== !!p.managed?.audience) reject("forbidden", "私聊必须绑定已验证的受众");
+    const channel = /^cmd:(bot|console):/.exec(cmd.commandId)?.[1];
+    if (channel !== p.managed?.audience?.split(":")[0]) reject("forbidden", "远程对话必须绑定对应入口的受众");
     if (p.managed) {
       if (d.viaClient || cmd.actor !== "user") reject("forbidden", "受管会话仅限已验证的本人入口");
       const managed = managedBinding(d, dot, p.managed);

@@ -2,7 +2,7 @@
 import { z } from "zod";
 
 const id = z.string().min(1).max(256);
-export const ConsolePermission = z.enum(["create", "revise", "control", "request", "accept"]);
+export const ConsolePermission = z.enum(["create", "revise", "control", "request", "accept", "ask", "plan"]);
 export type ConsolePermission = z.infer<typeof ConsolePermission>;
 export const ConsoleAdmin = z.discriminatedUnion("action", [
   z.strictObject({ action: z.literal("start"), address: z.string().max(64), host: z.string().max(253),

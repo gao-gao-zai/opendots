@@ -2,7 +2,7 @@
 import { z } from "zod";
 
 const id = z.string().min(1).max(256);
-export const ManagedAddress = z.strictObject({ workOrderId: id, revision: z.number().int().positive(), sessionId: id.optional(), audience: z.string().regex(/^bot:[a-f0-9]{64}$/).optional() });
+export const ManagedAddress = z.strictObject({ workOrderId: id, revision: z.number().int().positive(), sessionId: id.optional(), audience: z.string().regex(/^(?:bot|console):[a-f0-9]{64}$/).optional() });
 export type ManagedAddress = z.infer<typeof ManagedAddress>;
 export const ManagedBinding = ManagedAddress.extend({
   sessionId: id, dotId: id, goalId: id, scopeId: id, generation: z.number().int().positive(),

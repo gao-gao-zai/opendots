@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { useEffect, useRef, useState } from "react";
-import { type ConfigChange, type ConfigField, type ConfigOperation, type ConfigView, WORK_ORDER_OPEN } from "@opendots/contracts";
+import { CONFIG_FIELDS, type ConfigChange, ConfigField, type ConfigOperation, type ConfigView, WORK_ORDER_OPEN } from "@opendots/contracts";
 import { useDots, useWorkOrder, useWorkOrders } from "../../api/queries.ts";
 import { useServices } from "../../api/services.ts";
 import { Button } from "../../components/Button.tsx";
@@ -10,7 +10,7 @@ import { useReadOnly } from "../../lib/readOnly.ts";
 import { links } from "../../lib/router.ts";
 
 const path = "/config-changes";
-const fields = { patrolIntervalMin: "负责本单的 Dot 巡检间隔", maxConcurrentAgents: "全局 Agent 并发上限" };
+const options = ConfigField.options.map(value => ({ value, label: CONFIG_FIELDS[value].label }));
 const labels = { expired: "已失效", rejected: "已拒绝", conflict: "配置已变化，请重新提议", pending: "等待本人批准", saved: "已保存" };
 const time = (n: number) => new Date(n).toLocaleString();
 type Send = (input: ConfigChange) => Promise<void>;
@@ -25,18 +25,18 @@ export function ChangeCard({ item, name, busy, canRestore, send }: {
     const timer = setTimeout(() => { setSecret(""); expire(true); }, Math.max(0, item.expires - Date.now()));
     return () => clearTimeout(timer);
   }, [item.expires, item.status]);
-  const high = item.field === "maxConcurrentAgents";
+  const high = item.field !== "patrolIntervalMin";
+  const field = CONFIG_FIELDS[item.field];
   const expired = item.status === "pending" && (timedOut || item.expires <= Date.now());
   const format = (n: number | null, effective: number) =>
-    n === null ? "沿用全局值（" + effective + " 分钟）" : n + (high ? " 个" : " 分钟");
-  return <Section title={(item.restoreOf ? "恢复 · " : "") + fields[item.field]} desc={labels[expired ? "expired" : item.status]}>
+    n === null ? "沿用全局值（" + effective + " 分钟）" : n + " " + field.unit;
+  return <Section title={(item.restoreOf ? "恢复 · " : "") + field.label} desc={labels[expired ? "expired" : item.status]}>
     <p>{name} · {item.dotId} · <a href={links.workOrder(item.workOrderId)}>{item.workOrderId}</a> · 第 {item.revision} 版</p>
     <p><strong>{format(item.before, item.effectiveBefore)} → {format(item.after, item.effectiveAfter)}</strong></p>
-    <p>{high ? "影响所有项目后续调度，可能增加费用。不会主动停止在途执行。"
-      : "仅调整该 Dot 的后续巡检。更频繁的巡检可能增加模型费用。"}</p>
+    <p>{field.impact}</p>
     <p className="muted">操作编号 {item.id}{item.restoreOf && " · 恢复自 " + item.restoreOf}</p>
     {item.status === "pending" && !expired && <>
-      <p>批准仅适用于以上差异，有效至 {time(item.expires)}。恢复也需再次批准。</p>
+      <p>批准仅适用于以上差异，有效至 {time(item.expires)}。保存后可预览恢复原值，恢复也需再次批准。</p>
       {high && <TextField type="password" label="本机密钥库口令" value={secret} onChange={setSecret} />}
       <Button variant="primary" disabled={busy || (high && !secret)} onClick={() => {
         setSecret("");
@@ -111,16 +111,15 @@ function Changes({ initialOrder }: { initialOrder: string | null }) {
         { value: "", label: "选择一张可用的任务单" },
         ...available.map(w => ({ value: w.id, label: name(w.dotId) + " · " + w.title + " · " + w.id })),
       ]} />
-      <SelectField<ConfigField> label="只允许这个字段" value={field} onChange={choose} options={[
-        { value: "patrolIntervalMin", label: fields.patrolIntervalMin }, { value: "maxConcurrentAgents", label: fields.maxConcurrentAgents },
-      ]} />
+      <SelectField<ConfigField> label="只允许这个字段" value={field} onChange={choose} options={options} />
+      <p>{CONFIG_FIELDS[field].impact}{field !== "patrolIntervalMin" && "每次批准或恢复都需要本人验证密钥库口令。"}</p>
       {order && <p><a href={links.workOrder(order.id)}>返回任务单</a> · {order.dotId} · 第 {m?.revision} 版</p>}
       {orderId && !allowed && view && <p>请选择可用的本机受管任务，确认未暂停、材料有效，且负责人已配置 API 大脑。远程派发许可不能用于代改。</p>}
       <Button disabled={!allowed || busy} onClick={() => order && m && send({ action: "grant", workOrderId: order.id, revision: m.revision, field })}>
         限时允许查询和提议
       </Button>
     </Section>
-    {view?.grants.map(g => <Section key={g.id} title={fields[g.field]} desc={"授权至 " + time(g.expires)}>
+    {view?.grants.map(g => <Section key={g.id} title={CONFIG_FIELDS[g.field].label} desc={"授权至 " + time(g.expires)}>
       <p>{name(g.dotId)} · {g.dotId} · <a href={links.workOrder(g.workOrderId)}>{g.workOrderId}</a> · 第 {g.revision} 版</p>
       <Button disabled={busy} onClick={() => send({ action: "revoke", id: g.id })}>撤销授权</Button>
     </Section>)}

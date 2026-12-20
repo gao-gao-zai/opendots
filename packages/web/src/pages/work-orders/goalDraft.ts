@@ -54,10 +54,24 @@ export function candidateProblem(dot: Dot, scope: GoalScope, d: Directory) {
   return brainRuntimeReason(rt);
 }
 
+export function executionTarget(d: Directory, scope: GoalScope) {
+  const id = scope.kind === "host" ? scope.machineId : scope.kind === "project" ?
+    d.projects.find(p => p.id === scope.projectId)?.machineId : null;
+  const machine = id ? d.machines.find(m => m.id === id) : undefined;
+  const invalid = id === null ? null : !machine ? "找不到原执行机" : !machine.enabled ? "原执行机已禁用" :
+    !machine.identity || !machine.hostKeys.length || machine.pendingIdentity || machine.pendingHostKeys ?
+      "请先在机器设置里核对原执行机身份与指纹" : null;
+  const blocked = invalid ?? (machine && machine.link.state !== "ready" ? "原执行机未连接，任务保留在原机器，不能在本机代跑" :
+    machine?.pendingCleanup ? "原执行机仍有进程未确认清理，请先核对远端状态" : null);
+  // Include identity and directory changes even when the displayed name has not changed.
+  const version = JSON.stringify([scopeLabel(d, scope), machine?.identity, machine?.hostKeys, blocked]);
+  return { invalid, blocked, version };
+}
+
 export function executors(d: Directory, scope: GoalScope, level: "read_only" | "workspace_write") {
   if (scope.kind === "materials" || (scope.kind === "host" && level !== "read_only")) return [];
   const id = scope.kind === "host" ? scope.machineId : d.projects.find((p) => p.id === scope.projectId)?.machineId;
-  if (id === undefined || (id !== null && !d.machines.some((m) => m.id === id && m.enabled && m.link.state === "ready"))) return [];
+  if (id === undefined || executionTarget(d, scope).blocked) return [];
   return d.runtimes.filter((rt) => rt.machineId === id && rt.enabled && rt.status.state === "ready"
     && rt.status.supportedLevels.includes(level)
     && (scope.kind !== "host" || rt.status.capabilities?.execution.hostReadOnly));
@@ -146,7 +160,7 @@ export function goalPreview(d: Directory, title: string, items: readonly ItemDra
     if (!s || item.dependsOn.some((n) => n < 0 || n >= i)) return null;
     if (s.kind === "project" && (!d.projects.some((p) => p.id === s.projectId) ||
       (s.workspaceId && !availableWorkspaces(d, s.projectId).some(w => w.id === s.workspaceId)))) return null;
-    if (s.kind === "host" && s.machineId !== null && !d.machines.some((m) => m.id === s.machineId)) return null;
+    if (executionTarget(d, s).invalid) return null;
     const { dot } = recommend(d, s, selectionFor(item));
     if (new Set(lines(item.criteria)).size !== lines(item.criteria).length) return null;
     if (!dot) return null;

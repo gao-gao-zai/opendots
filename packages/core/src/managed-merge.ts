@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { AGENT_HOLDS_WRITE_LOCK, selectChecks, type Merge } from "@opendots/contracts";
+import { AGENT_HOLDS_WRITE_LOCK, evidenceCleared, selectChecks, type Merge } from "@opendots/contracts";
 import { managedBinding } from "./managed-context.ts";
 import { sha256Hex } from "./sha256.ts";
 import type { Draft } from "./draft.ts";
@@ -35,9 +35,10 @@ export function managedSources(view: StateView, projectId: string, merge?: Merge
             approval.mergeVersion === (managed.mergeVersion ?? 0) &&
             managed.agentId === agent.id && turn.workOrderId === agent.workOrderId &&
             turn.checkpointCommit === approval.sourceCommit && managed.criteria.length &&
+            !evidenceCleared(managed, id => view.get("workOrders", id)?.managed) &&
             managed.criteria.every(c => c.status === "passed" && c.turnId === turn.id && c.checkpointCommit === approval.sourceCommit)) continue;
         if (turn.checkpointCommit) checkpoints.add(turn.checkpointCommit);
-        else if (turn.checkpointError || (turn.status !== "completed" && !turn.checkpointUnchangedHead)) unresolved = true;
+        else if (turn.checkpointError || ((turn.finishLost || turn.status !== "completed") && !turn.checkpointUnchangedHead)) unresolved = true;
       }
     }
   }
@@ -85,6 +86,7 @@ export function mergeProblem(view: StateView, merge: Merge): string | null {
   if (!proof) return m || protectedBranch(view, merge.projectId, merge.sourceBranch, merge.targetBranch)
     ? "受管工作区只能从任务详情单独批准合并" : null;
   if (merge.revokedAt) return "合并批准已撤销";
+  if (m && evidenceCleared(m, id => view.get("workOrders", id)?.managed)) return "验收证据已清除，当前无法复核，不能合并";
   if (!m || !order || !m.allowMerge || m.blockedBy || m.paused || m.supersededBy || m.changedHead ||
       m.revision !== proof.revision || proof.mergeVersion !== (m.mergeVersion ?? 0) ||
       order.status !== "completed" || m.scope.kind !== "project" || m.scope.projectId !== merge.projectId ||

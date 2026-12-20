@@ -63,6 +63,7 @@ const Criterion = z.object({
   turnId: id.optional(), checkRunId: id.optional(), checkpointCommit: id.optional(), checkTree: id.optional(),
   id, title: z.string(), status: z.enum(["pending", "passed", "failed", "na"]),
   evidence: z.string().optional(), reviewedAt: z.string().optional(), source: z.enum(["owner", "check"]).optional(),
+  evidenceClearedAt: z.string().optional(),
 });
 const Accepted = z.object({
   dotId: id, revision, generation: revision, scopeId: id, at: z.string(),
@@ -71,12 +72,14 @@ const Accepted = z.object({
 });
 const Receipt = reference.extend({
   turnId: id.optional(), checkRunId: id.optional(), checkpointCommit: id.optional(), checkTree: id.optional(),
-  sharedAt: z.string(),
+  sharedAt: z.string(), summaryClearedAt: z.string().optional(),
 });
 const SharedInput = Receipt.extend({ summary, scopeId: id, generation: revision, sourceSessionId: id });
 export type SharedInput = z.infer<typeof SharedInput>;
 
 export const ManagedOrder = z.object({
+  /** 建单时的 SSH 身份、项目与目录指纹。旧单缺失时仍核对接单凭据。 */
+  remoteTarget: z.string().length(64).optional(),
   mergeVersion: z.int().nonnegative().optional(),
   goalBudgetUsd: z.number().positive().optional(), strictBudget: z.boolean().optional(), allowMerge: z.boolean().optional(),
   goalId: id, goalTitle: title, revision, scope: GoalScope, members: z.array(id).optional(),
@@ -94,6 +97,23 @@ export const ManagedOrder = z.object({
   })),
 });
 export type ManagedOrder = z.infer<typeof ManagedOrder>;
+
+/** 原验收结论留档。复用时同时核对前置链，不能经由已完成的中间任务绕过清除。 */
+export function evidenceCleared(m: ManagedOrder, lookup: (id: string) => ManagedOrder | undefined): boolean {
+  const pending = [m];
+  const seen = new Set<string>();
+  while (pending.length) {
+    const current = pending.pop()!;
+    if (current.criteria.some(c => c.evidenceClearedAt) || current.inputs?.some(i => i.summaryClearedAt)) return true;
+    for (const id of current.dependsOn) {
+      if (seen.has(id)) continue;
+      seen.add(id);
+      const parent = lookup(id);
+      if (parent?.goalId === m.goalId) pending.push(parent);
+    }
+  }
+  return false;
+}
 
 export function goalSummary(orders: readonly WorkOrder[]) {
   const group = orders.find(o => o.managed && !o.managed.supersededBy)?.managed;
@@ -136,7 +156,9 @@ export function goalReport(orders: readonly WorkOrder[]) {
     const unchecked = m.criteria.filter(c => c.status === "pending");
     const checks = new Set(passed.map(c => c.checkRunId).filter(Boolean)).size;
     const waiting = m.dependsOn.some(key => indexed.get(key)?.status !== "completed");
-    const status = order.status === "canceled" ? "已取消" : m.blockedBy ? "前置材料失效，待修订" : order.status === "completed" && passed.length === m.criteria.length
+    const status = order.status === "canceled" ? "已取消" : evidenceCleared(m, key => indexed.get(key)?.managed)
+      ? (order.status === "completed" ? "已验收，证据已清除，当前无法复核" : "证据已清除，当前无法复核")
+      : m.blockedBy ? "前置材料失效，待修订" : order.status === "completed" && passed.length === m.criteria.length
       ? "已验收" : failed.length ? "验收未通过" : m.paused ? "暂停中" : waiting ? "等待前置项" :
       m.agentId ? "已派发，待核对结果" : m.accepted ? "已接单" : "待接单";
     return { id, title: order.title, revision: m.revision, status, passed: passed.length,

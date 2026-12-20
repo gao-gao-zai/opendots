@@ -232,6 +232,139 @@ describe("配置差异与本人授权", () => {
     expect(JSON.stringify([inputs, db.all("SELECT * FROM config_changes")])).not.toContain(passphrase);
   });
 
+  for (const [field, before, after] of [
+    ["maxConcurrentHostAgents", 1, 2], ["info.maxConcurrent", 3, 2],
+    ["info.maxQueuedPerDot", 5, 7], ["patrol.intervalMin", 15, 20],
+  ] as const) {
+    it(field + " 只改获准字段，保存与恢复分别核验本人，回读后拒绝重放", async () => {
+      const { run, grant, change, post, latest, service, store, inputs } = await setup();
+      await change({ type: "settings.update", payload: { patch: {
+        info: { webRequiresApproval: true, model: { provider: "faux", modelId: "m", apiKeySecret: "private-model" } },
+        patrol: { stallPatrols: 8 },
+      } } });
+      const original = store.settings();
+      expect(await grant(field)).toBe(200);
+      expect(await run({ field }, "config_read")).toContain("生效值 " + before + "，来源为全局设置");
+      expect(inputs.at(-1)).toContain(field);
+      expect(inputs.at(-1)).not.toContain(global);
+      expect(await run({ field, value: before })).toContain("没有差异");
+      expect(await run({ field, value: null })).toContain("无法执行");
+      expect(service.view().operations).toHaveLength(0);
+      expect(await run({ field, value: after })).toContain("已生成提议");
+      const op = latest();
+      expect(op).toMatchObject({ field, before, after, status: "pending" });
+      expect(await post(approve(op))).toBe(403);
+      expect(await post({ ...approve(op), passphrase: "wrong" })).toBe(403);
+      expect(store.settings()).toEqual(original);
+      expect(await post({ ...approve(op), passphrase })).toBe(200);
+      expect(await post({ ...approve(op), passphrase })).toBe(409);
+      const expected = structuredClone(original);
+      switch (field) {
+        case "maxConcurrentHostAgents": expected.maxConcurrentHostAgents = after; break;
+        case "info.maxConcurrent": expected.info.maxConcurrent = after; break;
+        case "info.maxQueuedPerDot": expected.info.maxQueuedPerDot = after; break;
+        case "patrol.intervalMin": expected.patrol.intervalMin = after; break;
+      }
+      expect(store.settings()).toEqual(expected);
+      expect(latest()).toMatchObject({ status: "saved", verified: true });
+      expect(await run({ field, id: op.id }, "config_receipt")).toContain("当前读回 " + after);
+      expect(await post({ action: "restore", id: op.id })).toBe(200);
+      const restore = latest();
+      expect(restore).toMatchObject({ field, before: after, after: before, restoreOf: op.id, status: "pending" });
+      expect(await post(approve(restore))).toBe(403);
+      expect(await post({ ...approve(restore), digest: op.digest, passphrase })).toBe(409);
+      expect(store.settings()).toEqual(expected);
+      expect(await post({ ...approve(restore), passphrase })).toBe(200);
+      expect(store.settings()).toEqual(original);
+      expect(JSON.stringify([inputs, service.view(), db.all("SELECT * FROM config_changes")]))
+        .not.toMatch(/private-model|foreign-secret|private-vault-test-only/);
+    });
+  }
+
+  it("信息搜集下调并发后按新名额调度，恢复时重新调度队列", async () => {
+    const { run, grant, latest, post, store, projector } = await setup();
+    const field = "info.maxConcurrent";
+    await grant(field);
+    await run({ field, value: 1 });
+    const op = latest();
+    for (const id of ["a", "b", "c", "d"]) projector.upsert("infoTasks", fx.infoTask({ id }));
+    expect(await post({ ...approve(op), passphrase })).toBe(200);
+    expect(store.count("infoTasks", { status: "running" })).toBe(1);
+    expect(store.count("infoTasks", { status: "queued" })).toBe(3);
+    expect(await post({ action: "restore", id: op.id })).toBe(200);
+    expect(await post({ ...approve(latest()), passphrase })).toBe(200);
+    expect(store.count("infoTasks", { status: "running" })).toBe(3);
+    expect(store.count("infoTasks", { status: "queued" })).toBe(1);
+  });
+
+  it("全局巡检只影响继承者，跨项目缓存冲突不回显对象，口令验证期间变化也需拦截", async () => {
+    const { run, grant, latest, post, store, projector, service, opts, dot } = await setup();
+    const field = "patrol.intervalMin";
+    const other = fx.dot({ id: "other", name: "other-secret", currentSessionId: null,
+      model: { ...dot.model!, provider: "openai", apiKeySecret: "private-model" } });
+    projector.upsert("dots", other);
+    await grant(field);
+    expect(await run({ field, value: 4 })).toContain("无法执行");
+    const denied = await run({ field, value: 30 });
+    expect(denied).toContain("缓存约束");
+    expect(denied).not.toMatch(/other-secret|private-model|openai/);
+    expect(service.view().operations).toHaveLength(0);
+    projector.upsert("dots", { ...other, patrolIntervalMin: 10 });
+    await run({ field, value: 30 });
+    opts.verification = async () => { projector.upsert("dots", other); };
+    expect(await post({ ...approve(latest()), passphrase })).toBe(409);
+    expect(store.settings().patrol.intervalMin).toBe(15);
+    opts.verification = async () => {};
+    projector.upsert("dots", { ...other, patrolIntervalMin: 10 });
+    await run({ field, value: 25 });
+    expect(await post({ ...approve(latest()), passphrase })).toBe(200);
+    expect(store.settings().patrol.intervalMin).toBe(25);
+    expect(store.get("dots", dot.id)?.patrolIntervalMin).toBeNull();
+    expect(store.get("dots", other.id)?.patrolIntervalMin).toBe(10);
+  });
+
+  it("全局巡检预览防止继承范围改后改回，Claude 外部大脑仍受缓存约束", async () => {
+    const { run, grant, latest, post, store, projector, change } = await setup();
+    const field = "patrol.intervalMin";
+    await grant(field);
+    await run({ field, value: 25 });
+    const old = latest();
+    for (const patrolIntervalMin of [10, null]) {
+      await change({ type: "dot.update", payload: { dotId: "other", patrolIntervalMin } });
+    }
+    expect(await post({ ...approve(old), passphrase })).toBe(409);
+    projector.upsert("dots", fx.dot({ id: "other", model: null, currentSessionId: null,
+      brain: { kind: "claude", runtimeId: "external", model: null, effort: null, contextWindow: null, readOnlyCommandsAck: false } }));
+    expect(await run({ field, value: 56 })).toContain("缓存约束");
+    expect(store.settings().patrol.intervalMin).toBe(15);
+  });
+
+  it("字段授权不能当作对象补丁，验证期间配置改后改回也不提交，写后版本变化拒绝恢复", async () => {
+    const { grant, run, post, latest, change, store, service, opts } = await setup();
+    const field = "info.maxQueuedPerDot";
+    await grant(field);
+    const invalid: Parameters<typeof fauxToolCall>[1][] = [
+      { field, value: 0 }, { field, value: 1.5 }, { field, value: { maxQueuedPerDot: 6 } },
+      { field, value: 7, webRequiresApproval: false }, { field: "info.maxConcurrent", value: 1 },
+      { field: "info.webRequiresApproval", value: false }, { field: "info.model.apiKeySecret", value: 1 },
+    ];
+    for (const args of invalid) expect(await run(args)).toContain("无法执行");
+    expect(service.view().operations).toHaveLength(0);
+    await run({ field, value: 7 });
+    const update = (n: number) => change({ type: "settings.update", payload: { patch: { info: { maxQueuedPerDot: n } } } });
+    opts.verification = async () => { await update(4); await update(5); };
+    expect(await post({ ...approve(latest()), passphrase })).toBe(409);
+    expect(store.settings().info.maxQueuedPerDot).toBe(5);
+    opts.verification = async () => {};
+    await run({ field, value: 7 });
+    const op = latest();
+    expect(await post({ ...approve(op), passphrase })).toBe(200);
+    await update(6);
+    await update(7);
+    expect(latest()).toMatchObject({ status: "saved", verified: false });
+    expect(await post({ action: "restore", id: op.id })).toBe(409);
+  });
+
   it("配置改后改回、拒绝、授权代次或任务版本变化均要求重新预览", async () => {
     const { run, grant, post, latest, store, change, projector, order, service } = await setup();
     await grant(patrol);

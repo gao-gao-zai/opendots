@@ -877,6 +877,11 @@ export function onMachineLost(d: Draft, agentId: string, machineName: string): M
       const turn = a.finishing ? d.get("agentTurns", a.finishing.turnId) : a.currentTurnId ? d.get("agentTurns", a.currentTurnId) : null;
       if (turn) workflowTurnFinished(d, a, turn, false);
       const why = `和服务器 ${machineName} 的连接断了，收尾没做完`;
+      if (turn && a.workOrderId && d.get("workOrders", a.workOrderId)?.managed) {
+        // Keep the original effect. Retrying a second checkpoint could race a delayed receipt.
+        const id = a.finishing?.step === 2 ? a.finishing.checkpointEffectId : null;
+        d.put("agentTurns", { ...turn, finishLost: true, ...(id ? { recoveryCheckpointEffectId: id } : {}) });
+      }
       const next = setAgent(d, a.id, {
         status: "failed",
         failReason: why,

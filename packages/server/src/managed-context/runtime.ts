@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { normalizeContext, type Usage } from "@earendil-works/pi-ai";
-import { ids, WORK_ORDER_OPEN, type Delivery } from "@opendots/contracts";
+import { ids, WORK_ORDER_OPEN, type Command, type Delivery } from "@opendots/contracts";
+import type { CommandBus } from "../bus/command-bus.ts";
 import { capStatus, dependenciesReady, managedBinding } from "@opendots/core";
 import type { DotRuntimeDeps } from "../dot/deps.ts";
 import { costOf } from "../dot/stream.ts";
@@ -13,6 +14,8 @@ type Deps = Pick<DotRuntimeDeps, "store" | "feed" | "sink" | "clock" | "resolveM
   configChanges?: ConfigChanges;
   enabled: () => boolean;
   isBotAudienceCurrent?: (dotId: string, audience: string) => boolean;
+  consoleSignal?: (command: string, delivery: Delivery) => AbortSignal | undefined;
+  submitConsoleReply?: CommandBus["submitGuarded"];
   onError: () => void;
 };
 
@@ -20,6 +23,7 @@ const SYSTEM = "你是此受管任务的专业 Dot。只回答当前用户在本
 
 /** 独立的受限 API 轮次。一次用户提交至多发一次请求，进程重启不重发可能已计费的请求。 */
 export class ManagedRuntime {
+  private readonly consoleCommands = new WeakMap<Delivery, string>();
   private readonly waiting = new Map<string, Delivery[]>();
   private readonly active = new Map<string, { delivery: Delivery; abort: AbortController; done: Promise<void> }>();
   private off?: () => void;
@@ -34,7 +38,10 @@ export class ManagedRuntime {
       if (body.type === "delivery.updated" && body.payload.managed && body.payload.kind === "user_message" &&
           body.payload.status === "delivered" && body.payload.userInputSource === "user") {
         const dl = body.payload;
-        this.deps.configChanges?.bind(dl, commandId);
+        if (dl.managed?.audience?.startsWith("console:")) {
+          if (!commandId) return;
+          this.consoleCommands.set(dl, commandId);
+        } else this.deps.configChanges?.bind(dl, commandId);
         const queue = this.waiting.get(dl.dotId) ?? [];
         queue.push(dl);
         this.waiting.set(dl.dotId, queue);
@@ -47,7 +54,10 @@ export class ManagedRuntime {
 
   private current(dl: Delivery) {
     const { store } = this.deps;
-    if (dl.managed?.audience && !this.deps.isBotAudienceCurrent?.(dl.dotId, dl.managed.audience)) return null;
+    if (dl.managed?.audience?.startsWith("console:")) {
+      const command = this.consoleCommands.get(dl);
+      if (!command || !this.deps.submitConsoleReply || this.deps.consoleSignal?.(command, dl)?.aborted !== false) return null;
+    } else if (dl.managed?.audience && !this.deps.isBotAudienceCurrent?.(dl.dotId, dl.managed.audience)) return null;
     const dot = store.get("dots", dl.dotId);
     const order = dl.managed && store.get("workOrders", dl.managed.workOrderId);
     if (!this.deps.enabled() || !dot || dot.brain.kind !== "api" || !dot.model || !dl.managed ||
@@ -90,7 +100,10 @@ export class ManagedRuntime {
 
   private async run(dl: Delivery, controller: AbortController): Promise<void> {
     const { sink, clock, store, contexts } = this.deps;
-    const { signal } = controller;
+    const command = this.consoleCommands.get(dl);
+    const grant = command && this.deps.consoleSignal?.(command, dl);
+    if (command && !grant) return;
+    const signal = grant ? AbortSignal.any([controller.signal, grant]) : controller.signal;
     const b = dl.managed!;
     const dotTurnId = "managed:" + dl.id;
     let usage: Usage | undefined;
@@ -98,7 +111,7 @@ export class ManagedRuntime {
     let requested = false;
     let toolCalls = 0;
     let reply: string | undefined;
-    const record = (phase: "start" | "end") => sink.submit({
+    const record = (phase: "start" | "end", suppress = false): Command => ({
       actor: "runtime", issuedAt: clock.now(),
       commandId: phase === "start" ? ids.dotTurnStart(dotTurnId) : ids.dotTurnEnd(dotTurnId),
       body: { type: "dot.turn.record", payload: {
@@ -106,11 +119,11 @@ export class ManagedRuntime {
         purpose: "batch", inputTokens: usage?.input ?? null, outputTokens: usage?.output ?? null,
         cacheReadTokens: usage?.cacheRead ?? null, cacheWriteTokens: usage?.cacheWrite ?? null, costUsd,
         modelRequests: requested ? 1 : 0, toolCalls, contextTokens: null, contextWindow: null,
-        errorKind: phase === "end" && !reply ? "aborted" : null, errorMessage: null,
-        ...(phase === "end" && !signal.aborted ? { managedReply: reply ?? "本轮未取得有效回复，请核对模型配置和用量后再试。" } : {}),
+        errorKind: phase === "end" && (!reply || suppress || signal.aborted) ? "aborted" : null, errorMessage: null,
+        ...(phase === "end" && !signal.aborted && !suppress ? { managedReply: reply ?? "本轮未取得有效回复，请核对模型配置和用量后再试。" } : {}),
       } },
     });
-    const started = await record("start");
+    const started = await sink.submit(record("start"));
     if (started.status !== "accepted" || started.duplicate) return;
     const timeout = setTimeout(() => controller.abort(), 120_000);
     try {
@@ -167,7 +180,11 @@ export class ManagedRuntime {
     } finally {
       clearTimeout(timeout);
       if (!this.current(dl)) controller.abort();
-      if ((await record("end")).status !== "accepted") this.deps.onError();
+      // 在事务出队时复查。即使撤权恰好发生在排队期间，也只结算用量，不落迟到的回答。
+      if (command && !signal.aborted && this.deps.submitConsoleReply) {
+        const ended = await this.deps.submitConsoleReply(record("end"), () => !signal.aborted && !!this.current(dl));
+        if (ended.status !== "accepted" && (await sink.submit(record("end", true))).status !== "accepted") this.deps.onError();
+      } else if ((await sink.submit(record("end", !!command))).status !== "accepted") this.deps.onError();
     }
   }
 }

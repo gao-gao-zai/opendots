@@ -16,6 +16,7 @@ import {
 import { EffectMachineUnknown, effectMachineId, hostEffectWriteBlockers, hostWriteBlockers } from "../src/host-write.ts";
 import { builtinRuntime } from "../src/handlers/runtime-records.ts";
 import { CoreSim } from "../src/testing.ts";
+import { managedCheckpointProblem, managedSources } from "../src/index.ts";
 import { boot, deliveries, endTurn, report, setup, spawn } from "./regress/helpers.ts";
 
 const KEY_A = `SHA256:${"A".repeat(43)}`;
@@ -114,6 +115,107 @@ function remoteWorktree(s: CoreSim, dotId: string, projectId: string) {
   s.succeed(eff, { path: `/home/u/.opendots-remote/clients/x/worktrees/${r.workspaceId}`, branch: "opendots/wt", headCommit: "base1" });
   return r.workspaceId;
 }
+
+describe("受管任务的远端检查点", () => {
+  it.each(["offline", "identity", "path", "keys"] as const)("建单后不把派发改到离线或已替换的目标 · %s", why => {
+    const { s, dotId, m, remotePrj, remoteWs } = world();
+    const { workOrderIds: [workOrderId] } = s.run("user", { type: "goal.create", payload: {
+      title: "固定执行机", items: [{ dotId, title: "检查", description: "只读", criteria: ["有结果"],
+        scope: { kind: "project", projectId: remotePrj, workspaceId: remoteWs } }],
+    } }).result as { workOrderIds: [string] };
+    expect(s.get("workOrders", workOrderId).managed?.remoteTarget).toHaveLength(64);
+    if (why === "offline") link(s, m, "offline");
+    if (why === "identity") patchMachine(s, m, { identity: ID_B });
+    if (why === "keys") patchMachine(s, m, { hostKeys: [`SHA256:${"B".repeat(43)}`] });
+    if (why === "path") s.state.applyEvent({ type: "workspace.updated", payload: { ...s.get("workspaces", remoteWs), path: "/home/u/other" } });
+    const request = { type: "work_order.dispatch" as const, payload: {
+      workOrderId, revision: 1, preset: "read_only" as const, runtimeId: remoteRuntimeId("codex", m),
+    } };
+    expect(s.try("user", request).ok).toBe(false);
+    expect(s.state.find("agents", { workOrderId })).toHaveLength(0);
+    if (why === "offline") {
+      ready(s, m);
+      expect(s.state.find("agents", { workOrderId })).toHaveLength(0);
+      s.run("user", request);
+      expect(s.state.find("agents", { workOrderId })[0]).toMatchObject({ machineId: m, workspaceId: remoteWs });
+    }
+  });
+
+  function disconnect(ended: "completed" | "interrupted") {
+    const { s, dotId, m, remotePrj, rootWs } = world();
+    const workspaceId = remoteWorktree(s, dotId, remotePrj);
+    const { workOrderIds: [workOrderId] } = s.run("user", { type: "goal.create", payload: {
+      title: "远端验收", items: [{ dotId, title: "检查远端", description: "不得改到本机", criteria: ["有证据"],
+        scope: { kind: "project", projectId: remotePrj, workspaceId } }],
+    } }).result as { workOrderIds: [string] };
+    const address = { workOrderId, revision: 1 };
+    const dispatch = (runtimeId: string) => ({ type: "work_order.dispatch" as const,
+      payload: { ...address, runtimeId, preset: "workspace_write" as const } });
+    expect(s.try("user", dispatch("rt:codex")).ok).toBe(false);
+    expect(s.state.find("agents", { workOrderId })).toHaveLength(0);
+    s.run("user", dispatch(remoteRuntimeId("codex", m)));
+    const agentId = s.get("workOrders", workOrderId).managed!.agentId!;
+    const approval = s.get("agents", agentId).spawnApprovalRequestId;
+    if (approval) s.run("user", { type: "request.respond", payload: { requestId: approval, by: "user", optionId: "approve" } });
+    const { currentTurnId, startCommit } = boot(s, agentId);
+    const processId = started(s, agentId, m);
+    if (ended === "completed") report(s, agentId);
+    else {
+      s.run("user", { type: "agent.interrupt", payload: { agentId } });
+      s.succeed(s.one("agent.interrupt"));
+    }
+    endTurn(s, agentId, ended);
+    const cp = s.one("checkpoint.commit");
+    link(s, m, "offline", { lostProcessIds: [processId] });
+    const turnId = currentTurnId!;
+    expect(s.get("agents", agentId)).toMatchObject({ status: "failed", machineId: m, workspaceId, finishing: null });
+    expect(s.get("agentTurns", turnId)).toMatchObject({ finishLost: true, recoveryCheckpointEffectId: cp.effectId });
+    expect(hostEffectWriteBlockers(s.state, cp)).toContain("process:" + processId);
+    expect(managedSources(s.state, remotePrj).unresolved).toBe(true);
+    const local = spawn(s, dotId, rootWs, { preset: "read_only" });
+    expect(boot(s, local.agentId).machineId).toBeNull();
+    const clean = { commit: null, skipped: "no_changes" as const, head: startCommit, excludedLarge: [], excludedArtifacts: [] };
+    const reconnect = () => {
+      ready(s, m);
+      s.run("runtime", { type: "machine.cleaned", payload: { machineId: m, gone: [processId] } });
+      expect(hostEffectWriteBlockers(s.state, cp)).toContain("process:" + processId);
+      s.run("process", { type: "process.exited", payload: { processId, exitCode: null, terminateReason: "restart_cleanup" } });
+    };
+    return { s, m, cp, clean, reconnect, turnId, agentId, remotePrj, workspaceId, address, processId };
+  }
+
+  it.each(["completed", "interrupted"] as const)("清理后只认原检查点，不能把断线当成通过 · %s", ended => {
+    const { s, reconnect, agentId, workspaceId, cp, clean, remotePrj, address, turnId } = disconnect(ended);
+    reconnect();
+    expect(hostEffectWriteBlockers(s.state, cp)).toEqual([]);
+    expect(s.try("user", { type: "work_order.control", payload: { ...address, action: "revise",
+      description: "改变目标", criteria: ["已完成"] } })).toMatchObject({ ok: false, code: "conflict" });
+    expect(managedCheckpointProblem(s.state, agentId, workspaceId)).toBeNull();
+    s.succeed(cp, clean);
+    expect(s.get("agentTurns", turnId)).toMatchObject({ checkpointUnchangedHead: clean.head, finishLost: true });
+    expect(s.get("agentTurns", turnId).recoveryCheckpointEffectId).toBeUndefined();
+    expect(managedSources(s.state, remotePrj).unresolved).toBe(false);
+    expect(s.try("user", { type: "work_order.review", payload: { ...address, criterionId: "r1-c1", status: "passed", evidence: "仅有汇报" } }))
+      .toMatchObject({ ok: false, code: "invalid_state" });
+    expect(s.pending("checkpoint.commit")).toHaveLength(0);
+  });
+
+  it.each(["offline", "identity", "abandon"] as const)("未核实进程或执行机时不采信迟到的无改动结果 · %s", why => {
+    const { s, m, cp, clean, reconnect, turnId, agentId, remotePrj, workspaceId, processId } = disconnect("interrupted");
+    if (why === "identity") {
+      reconnect();
+      patchMachine(s, m, { identity: ID_B });
+    }
+    if (why === "abandon") {
+      s.run("user", { type: "machine.abandon_processes", payload: { machineId: m, processIds: [processId] } });
+      ready(s, m);
+    }
+    if (why !== "offline") expect(managedCheckpointProblem(s.state, agentId, workspaceId)).toBeTruthy();
+    s.succeed(cp, clean);
+    expect(s.get("agentTurns", turnId).checkpointUnchangedHead).toBeUndefined();
+    expect(managedSources(s.state, remotePrj).unresolved).toBe(true);
+  });
+});
 
 describe("断线（machine.link offline，m7-spec 4.6）", () => {
   it("在跑的记失败、收尾中的不等收尾、停止中的等确认、空闲的只改 sessionLoaded；进程记录不改；有通知", () => {

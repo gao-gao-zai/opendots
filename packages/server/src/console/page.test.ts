@@ -1,0 +1,84 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Offline browser fixture. No backend, real device, pairing token or model.
+import { execFile } from "node:child_process";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+import { promisify } from "node:util";
+import { expect, it } from "vitest";
+import { CSS, HTML, JS } from "./page.ts";
+
+const fixtures = `
+const sample={label:"主控",instance:"one",device:"离线页",deviceId:"dev",maxUsd:5,
+  at:1000,expires:3601000,permissions:["ask","control"],canPlan:false,
+  targets:[{id:"fixed",label:"目标"+"x".repeat(180),ready:true,runtimes:[]}],
+  orders:[{title:"测试",id:"wo",revision:1,target:"fixed",budget:1,spent:0,ready:true,
+    status:"working",canAsk:true,criteria:[{status:"passed",title:"检查",id:"item",evidence:"本版依据"}]}]};
+const sent=[];
+window.fetch=async(path,options)=>{
+  if(path==="/snapshot")return Response.json(sample);
+  if(path==="/thread")return Response.json({messages:[]});
+  if(path==="/act"){sent.push(JSON.parse(options.body));throw Error("模拟回执丢失")}
+  if(path==="/receipt")return Response.json({state:"accepted"});
+  throw Error("unexpected request");
+};
+window.confirm=()=>true;
+`;
+
+const exercise = `
+(async()=>{
+  const assert=(value,why)=>{if(!value)throw Error(why)};
+  const find=label=>Array.from(document.querySelectorAll("#orders button")).find(b=>b.textContent===label);
+  await sync();
+  const details=document.querySelector("#orders details");
+  details.open=true;
+  const ask=find("任务问答");
+  ask.focus();
+  await sync();
+  assert(document.activeElement===ask&&details.open,"poll discarded focus or evidence");
+  await ask.onclick();
+  const q=el("question");
+  assert(document.activeElement===q,"composer focus");
+  q.value="中文选词";
+  q.dispatchEvent(new KeyboardEvent("keydown",{key:"Enter",isComposing:true,bubbles:true}));
+  await sync();
+  assert(q.value==="中文选词"&&document.activeElement===q&&!sent.length,"IME or draft changed");
+  find("暂停").focus();
+  sample.orders[0].revision++;
+  await sync();
+  assert(el("conversation").hidden&&!q.value&&document.activeElement.tagName==="H2","stale revision");
+  assert(innerWidth===360&&document.documentElement.scrollWidth<=innerWidth,
+    "width "+innerWidth+" content "+document.documentElement.scrollWidth);
+  await find("暂停").onclick();
+  assert(sent.length===1&&sent[0].action.revision===2&&!el("check").hidden,"lost receipt");
+  offline();
+  assert(el("console").disabled,"offline controls enabled");
+  await sync();
+  await el("check").onclick();
+  assert(el("check").hidden&&sent.length===1,"automatic replay");
+  parent.document.body.dataset.verdict="pass";
+})().catch(e=>{parent.document.body.dataset.verdict=e.message});
+`;
+
+it.runIf(process.env.OPENDOTS_OFFLINE_CHROME === "1")("窄屏同步、焦点、输入法、旧版本与断线回执", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "od-console-ui-"));
+  try {
+    const path = join(dir, "index.html");
+    const frame = HTML.replace('<link rel="stylesheet" href="/app.css"><script src="/app.js" defer></script>',
+      () => "<style>" + CSS + "</style>").replace("</body>", () =>
+      "<script>" + fixtures + JS + exercise + "</script></body>");
+    // Headless Chrome may clamp the outer window to a desktop minimum.
+    await writeFile(path, '<!doctype html><body><iframe width="360" height="800" srcdoc="' +
+      frame.replaceAll("&", "&amp;").replaceAll('"', "&quot;") + '"></iframe></body>');
+    const { stdout } = await promisify(execFile)("/usr/bin/google-chrome", [
+      "--headless", "--disable-gpu", "--no-first-run", "--disable-background-networking", "--disable-sync",
+      "--disable-extensions", "--disable-component-update", "--host-resolver-rules=MAP * ~NOTFOUND",
+      "--user-data-dir=" + join(dir, "profile"), "--window-size=360,800", "--virtual-time-budget=2500",
+      "--dump-dom", pathToFileURL(path).href,
+    ], { timeout: 25000 });
+    expect(stdout.match(/<body[^>]*data-verdict="([^"]*)"/)?.[1]).toBe("pass");
+  } finally {
+    await rm(dir, { recursive: true, force: true, maxRetries: 3 });
+  }
+}, 35000);

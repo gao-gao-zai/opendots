@@ -9,12 +9,21 @@ export const HTML = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-
 <label>主控邀请<input id="invite" type="password" autocomplete="off"></label><button id="apply">申请配对</button>
 <p id="comparison"></p><button id="claim" hidden>主控已确认，领取访问权</button></section>
 <p role="alert" id="notice"></p><button id="check" hidden>核对原命令回执</button>
-<fieldset id="console" hidden><section id="new" hidden><details><summary>新建任务</summary>
-<label>负责人、项目和执行机<select id="target"></select></label><label>任务名称<input id="name" maxlength="140"></label>
+<fieldset id="console" hidden><section id="new" hidden><details><summary>规划与登记</summary>
+<label>负责人、项目和执行机<select id="target"></select></label>
+<div id="planner" hidden><label>交给总 Dot 的需求<textarea id="prompt" rows="3" maxlength="4000"></textarea></label>
+<button id="plan">请求规划提案</button><div id="proposal"></div></div>
+<div id="registration"><label>任务名称<input id="name" maxlength="140"></label>
 <label>要求<textarea id="description" rows="3" maxlength="4000"></textarea></label>
 <label>验收条件，每行一项<textarea id="criteria" rows="2" maxlength="4000"></textarea></label>
 <label>预算（美元）<input id="budget" type="number" min="0.01" step="0.01"></label>
-<button id="create">核对并登记</button></details></section>
+<button id="create">核对并登记</button></div></details></section>
+<section id="conversation" hidden><h2 id="topic"></h2>
+<small>最近 40 条 · 仅本次入口内获准此目标问答的设备共享。回答仅供参考，不会执行操作或修改任务。</small>
+<div id="messages" aria-live="polite"></div>
+<div id="composer"><label>向专业 Dot 追问<textarea id="question" maxlength="1500" rows="3" autocomplete="off"></textarea></label>
+<button id="ask">确认提问</button></div>
+<button id="dismiss">关闭问答</button></section>
 <h2 id="count">可见任务</h2><div id="orders"></div></fieldset></main></body></html>`;
 
 export const CSS = `
@@ -23,7 +32,10 @@ main{max-width:760px;margin:auto;padding:20px 16px 80px;overflow-wrap:anywhere}
 header{display:flex;align-items:center;justify-content:space-between;gap:14px}h1,h2,p{margin:0 0 8px}
 h1{font-size:26px}h2{font-size:18px}small,#connection{color:#436264;font-size:14px}
 section{background:white;border:1px solid #d3e2df;padding:16px;margin:16px 0;border-radius:16px}
-fieldset{border:0;margin:0;padding:0;min-width:0}button,input,select,textarea{font:inherit;border-radius:10px;border:1px solid #acbfbb}
+#messages{max-height:40vh;overflow:auto;margin:12px 0}#messages p,#proposal p{white-space:pre-wrap}
+#messages p{background:#eff5f3;padding:10px;border-radius:10px}#messages p.user{margin-left:10%;background:#d7eee8}
+fieldset{border:0;margin:0;padding:0;min-width:0}button,input,select,textarea{font:inherit;border-radius:10px;border:1px solid #acbfbb;max-width:100%;min-width:0}
+:focus-visible{outline:3px solid #1b7191;outline-offset:3px}button{overflow-wrap:anywhere}
 button{background:#115e56;color:white;padding:9px 14px;cursor:pointer;margin:6px 6px 6px 0;min-height:44px}
 button:disabled{opacity:.5}label,summary{display:block;margin:8px 0;color:#284847;cursor:pointer;font-weight:600}
 input,select,textarea{display:block;width:100%;padding:10px;background:white;color:#192f31;font-weight:400}#notice{color:#854516}
@@ -34,21 +46,35 @@ const el=id=>document.getElementById(id);
 const text=(id,t)=>{el(id).textContent=t};
 const ui=(tag,t,parent)=>{const n=document.createElement(tag);n.textContent=t;parent.append(n);return n};
 const setNotice=t=>text("notice",t);
-let online=false,busy=false,seq=0,last=null,instance=null;
+let online=false,busy=false,seq=0,last=null,instance=null,deviceId=null,topic=null,threadSeq=0,expiry;
+let orderView="",targetView="",threadView="";
 function lock(){el("console").disabled=busy||!online}
 function offline(){
+  ++seq;++threadSeq;
   online=false;lock();
   text("connection","主控离线或连接中断 · 上次同步 "+(last||"未知")+" · 不会自动补发操作");
 }
 async function api(path,body={}){
-  const r=await fetch(path,{method:"POST",headers:{"Content-Type":"application/json","X-OD-Console":"1"},body:JSON.stringify(body),signal:AbortSignal.timeout(15000),cache:"no-store",redirect:"error"});
+  const headers={"Content-Type":"application/json","X-OD-Console":"1"};
+  if(deviceId)headers["X-OD-Device"]=deviceId;
+  const r=await fetch(path,{method:"POST",headers,body:JSON.stringify(body),signal:AbortSignal.timeout(15000),cache:"no-store",redirect:"error"});
   const data=await r.json().catch(()=>({}));
   if(!r.ok){const e=new Error(data.error||"请求未获确认"); e.status=r.status;throw e}
   return data;
 }
-function guard(fn){return async()=>{try{await fn()}catch(e){setNotice(e.message);if(!e.status)offline()}}}
+function guard(fn){return async()=>{try{await fn()}catch(e){setNotice(e.message);if(e.status===401)pairing();else if(!e.status)offline()}}}
+function closeThread(){
+  ++threadSeq;topic=null;threadView="";el("conversation").hidden=true;el("messages").replaceChildren();text("topic","");el("question").value="";
+}
+function clearDraft(){
+  el("proposal").replaceChildren();
+  for(const id of ["name","description","criteria","budget","prompt"])el(id).value="";
+}
 function pairing(){
+  orderView=targetView="";
+  ++seq;clearTimeout(expiry);deviceId=null;closeThread();clearDraft();el("target").replaceChildren();
   online=false;lock();el("console").hidden=true;el("orders").replaceChildren();el("join").hidden=false;
+  el("check").hidden=true;
   text("title","请配对设备");text("connection","未配对或授权已失效");
 }
 el("apply").onclick=guard(async()=>{
@@ -62,26 +88,81 @@ el("claim").onclick=guard(async()=>{
   el("claim").hidden=true;setNotice("");await sync();
 });
 const button=(p,t,fn)=>{const n=ui("button",t,p);n.onclick=guard(fn);return n};
+async function readThread(){
+  const ticket=++threadSeq;
+  try{
+    const {messages}=await api("/thread",topic);
+    if(ticket!==threadSeq||!topic)return;
+    const current=JSON.stringify(messages);
+    if(threadView===current)return;
+    threadView=current;
+    const list=el("messages"),follow=list.scrollTop+list.clientHeight>=list.scrollHeight-12;
+    list.replaceChildren();
+    for(const m of messages){
+      ui("small",(m.user?"设备提问":"专业 Dot")+" · "+new Date(m.at).toLocaleString(),list);
+      ui("p",m.text,list).className=m.user?"user":"reply";
+    }
+    if(!messages.length)ui("p","本版尚无私网问答。",list);
+    else if(messages[messages.length-1].user)ui("small","暂未收到回复，不会自动重发。",list);
+    if(follow)list.scrollTop=list.scrollHeight;
+  }catch(e){
+    if(ticket!==threadSeq)return;
+    if(e.status===401)pairing();
+    else if(e.status===403){closeThread();setNotice("问答授权或版本已变更，请重新核对。")}
+    else offline();
+  }
+}
+function showThread(w,d){
+  const t=d.targets.find(t=>t.id===w.target);
+  text("topic",w.title+" · 版本 "+w.revision+" · "+t.label);
+  el("conversation").hidden=false;
+  el("composer").hidden=!w.canAsk||w.closed||w.paused||!w.ready||!t.ready||!w.budget||w.spent>=w.budget||w.budget>d.maxUsd;
+  void readThread();
+}
+el("dismiss").onclick=closeThread;
+el("ask").onclick=guard(async()=>{
+  const question=el("question").value.trim();
+  if(!topic||!question)return;
+  if(confirm(el("topic").textContent+"。将问题、本版私网问答和任务与验收状态发给已配置的 API 模型，可能另行计费。继续？"))
+    await send({op:"ask",...topic,text:question});
+});
 function card(w,d){
   const target=d.targets.find(t=>t.id===w.target);
   const p=ui("section","",el("orders"));
   ui("small","版本 "+w.revision+" · "+(w.paused?"暂停":w.status)+" · "+(target.ready?"目标就绪":"目标离线，状态待核对"),p);
-  ui("h2",w.title,p); ui("p",target.label,p);
+  const heading=ui("h2",w.title,p);heading.tabIndex=-1;p.dataset.order=w.id;
+  ui("p",target.label,p);
   ui("small","发起端 "+w.source+" · 已计量 USD "+w.spent.toFixed(4)+" · 预算 USD "+(w.budget??"未设")+" · "+w.id,p);
-  if(w.agent)ui("p","执行器 "+w.agent,p);
+  if(w.agent)ui("p","执行器 · "+(({stopping:"正在停止，等待回执",stopped:"已停止",running:"运行中",interrupted:"已中断",finishing:"收尾中",queued:"已排队",archived:"已归档"})[w.agent]||w.agent),p);
+  if(w.needsCheck||!target.ready)ui("p","执行机或收尾状态待核实。请在主控核对进程和检查点，不能据此认定已停止。",p);
+  if(w.costPending)ui("p","费用待核对，已计量金额不代表最终支出。",p);
   if(w.accepted)ui("p","本版已接单",p);
   if(w.blocked)ui("p","前置材料已失效，请在主控核对。",p);
   else if(!w.ready)ui("p","等待前置交付通过验收。",p);
   if(w.strict)ui("p","严格限额下，当前执行器不可派发。",p);
-  const list=ui("ul","",p);for(const c of w.criteria)ui("li",c.status+" · "+c.title+(c.evidence?" — "+c.evidence:""),list);
-  if(w.closed)return;
+  const list=ui("ul","",p);
+  for(const c of w.criteria){
+    const item=ui("li",c.status+" · "+c.title,list);
+    if(!c.evidence&&!c.check&&!c.commit&&!c.tree)continue;
+    const detail=ui("details","",item);
+    ui("summary","查看验收依据 · "+c.id,detail);
+    ui("small",[target.label,"版本 "+w.revision,c.source==="owner"?"本人核对":c.source==="check"?"自动检查":"",c.reviewedAt&&new Date(c.reviewedAt).toLocaleString()].filter(Boolean).join(" · "),detail);
+    if(c.evidence)ui("p",c.evidence,detail);
+    for(const [label,value] of [["检查编号",c.check],["提交",c.commit],["检查树",c.tree]])if(value)ui("p",label+" "+value,detail);
+  }
   const addr={id:w.id,revision:w.revision};
+  if(d.permissions.includes("ask"))button(p,"任务问答",()=>{
+    if(topic?.id!==w.id||topic?.revision!==w.revision)closeThread();
+    topic={...addr,target:w.target};showThread(w,d);el("conversation").scrollIntoView();
+    el(el("composer").hidden?"dismiss":"question").focus();
+  });
+  if(w.closed)return;
   const act=(op,more={})=>send({...addr,op,...more});
   if(!w.paused&&!w.accepted&&w.ready&&!w.agent&&target.ready&&w.budget&&w.budget<=d.maxUsd&&d.permissions.includes("accept"))
     button(p,"确认接单",()=>{if(confirm("确认 "+target.label+" 接手第 "+w.revision+" 版？不会启动执行器。更换材料需先修订。"))return act("accept",{target:w.target})});
   if(d.permissions.includes("control")){
     if(!w.paused)button(p,"暂停",()=>act("pause"));
-    else if(!w.blocked&&target.ready)button(p,"恢复",()=>{if(confirm("重新检查授权后恢复此版本？"))return act("resume")});
+    else if(!w.blocked&&target.ready&&!w.needsCheck&&!w.costPending)button(p,"恢复",()=>{if(confirm("重新检查授权后恢复此版本？"))return act("resume")});
     button(p,"取消任务",()=>{if(confirm("将停止此任务，已发生的费用和改动无法撤回。继续？"))return act("cancel")});
   }
   if(w.paused&&target.ready&&d.permissions.includes("revise"))button(p,"修改计划",()=>{
@@ -89,7 +170,7 @@ function card(w,d){
     const criteria=prompt("新的验收条件，用 | 分隔",w.criteria.map(c=>c.title).join("|"));
     if(criteria&&confirm("保存新版本并清空原有验收结论？"))return act("revise",{description,criteria:criteria.split("|")});
   });
-  if(!w.paused&&!w.agent&&w.ready&&!w.strict&&target.ready&&w.budget&&w.budget<=d.maxUsd&&d.permissions.includes("request"))
+  if(!w.paused&&!w.agent&&w.ready&&!w.strict&&target.ready&&!w.needsCheck&&!w.costPending&&w.budget&&w.budget<=d.maxUsd&&d.permissions.includes("request"))
     for(const r of target.runtimes)button(p,"申请只读派发 · "+r.name,()=>{
       const amount=w.reserve?prompt("本次预留金额（美元），实际费用可能更高。"):null;
       if(w.reserve&&amount===null)return;
@@ -103,18 +184,44 @@ async function sync(){
   try{
     const d=await api("/snapshot");
     if(seq!==ticket)return;
-    if(instance&&instance!==d.instance)record([]);
+    if(instance&&instance!==d.instance){closeThread();clearDraft();if(ids().length)setNotice("主控入口已重启。原操作请在主控核查，不能据此认定已停止。")}
+    deviceId=d.deviceId;clearTimeout(expiry);expiry=setTimeout(pairing,Math.max(0,d.expires-d.at));
+    el("check").hidden=!ids().length;
     instance=d.instance;last=new Date(d.at).toLocaleTimeString();
     el("join").hidden=true;el("console").hidden=false;
-    text("title",d.label);text("connection",d.device+" · 在线 · "+last+" 同步 · "+(d.permissions.length?"受限操作":"只读")+" · "+new Date(d.expires).toLocaleString()+" 到期");
-    const previous=el("target").value;el("target").replaceChildren();
-    ui("option","请选择执行目标",el("target")).value="";
-    for(const t of d.targets)if(t.ready)ui("option",t.label,el("target")).value=t.id;
-    el("target").value=previous;
+    text("title",d.label);text("connection",d.device+" · "+d.deviceId.slice(0,8)+" · 在线 · "+last+" 同步 · "+(d.permissions.length?"受限操作":"只读")+" · "+new Date(d.expires).toLocaleString()+" 到期");
+    const previous=el("target").value;
+    const options=JSON.stringify(d.targets.map(t=>[t.ready,t.id,t.label]));
+    if(options!==targetView){
+      el("target").replaceChildren();
+      ui("option","请选择执行目标",el("target")).value="";
+      for(const t of d.targets)if(t.ready)ui("option",t.label,el("target")).value=t.id;
+      el("target").value=previous;
+      targetView=options;
+    }
     el("budget").max=String(d.maxUsd);
-    el("new").hidden=!d.permissions.includes("create");
-    text("count","可见任务 · "+d.orders.length);el("orders").replaceChildren();
-    for(const w of d.orders)card(w,d);
+    if(previous&&!el("target").value)clearDraft();
+    el("registration").hidden=!d.permissions.includes("create");el("planner").hidden=!d.canPlan;
+    if(!d.canPlan)el("proposal").replaceChildren();
+    el("new").hidden=el("registration").hidden&&!d.canPlan;
+    const view=JSON.stringify([d.deviceId,d.label,d.permissions,d.maxUsd,d.targets,d.orders]);
+    if(view!==orderView){
+      // Keep keyboard focus and open evidence across identical background polls.
+      // After a revision never transfer focus directly to a replacement action.
+      const focused=document.activeElement?.closest("[data-order]")?.dataset.order;
+      text("count","可见任务 · "+d.orders.length);el("orders").replaceChildren();
+      for(const w of d.orders)card(w,d);
+      orderView=view;
+      if(focused){
+        const section=Array.from(el("orders").children).find(s=>s.dataset.order===focused);
+        (section?.querySelector("h2")||el("sync")).focus({preventScroll:true});
+      }
+    }
+    if(topic){
+      const w=d.orders.find(w=>w.id===topic.id&&w.target===topic.target&&w.revision===topic.revision);
+      if(w&&d.permissions.includes("ask"))showThread(w,d);
+      else{closeThread();setNotice("任务版本或授权已变化，请重新选择。")}
+    }
     online=true;lock();
   }catch(e){if(seq!==ticket)return;if(e.status===401)pairing();else offline()}
 }
@@ -124,26 +231,51 @@ function record(list){
   el("check").hidden=!list.length;
 }
 function discard(id){record(ids().filter(v=>v!==id))}
+function showProposal(draft){
+  if(!el("target").value&&Array.from(el("target").options).some(t=>t.value===draft.target))el("target").value=draft.target;
+  if(draft.target!==el("target").value||el("planner").hidden)return setNotice("提案对应的目标已变化，未填入草稿。");
+  el("new").querySelector("details").open=true;
+  const p=el("proposal");p.replaceChildren();
+  ui("h2",draft.title,p);ui("small","仅供规划，尚未建单。可补充需求后重新请求。",p);
+  for(const q of draft.questions)ui("p","待确认 · "+q,p);
+  draft.items.forEach((item,i)=>{
+    ui("h3",(i+1)+" · "+item.title,p);ui("p",item.description,p);
+    if(item.dependsOn.length)ui("p","依赖交付项 "+item.dependsOn.map(n=>n+1).join("、"),p);
+    const list=ui("ul","",p);for(const c of item.criteria)ui("li",c,list);
+    if(!el("registration").hidden&&draft.items.length===1&&!draft.questions.length&&item.title.length<=140&&item.description.length<=4000&&item.criteria.length<=12&&item.criteria.every(c=>c.length<=600&&!c.includes("\\n"))&&item.criteria.join("\\n").length<=4000)
+      button(p,"填入单项草稿",()=>{el("name").value=item.title;el("description").value=item.description;el("criteria").value=item.criteria.join("\\n");el("budget").value="";el("name").focus()});
+  });
+  if(draft.items.length>1)ui("p","多项交付请在主控核对依赖后建单。",p);
+}
 function outcome(r,id){
-  setNotice(({accepted:"主控已受理，请核对最新任务状态。",pending:"待主控独立验证，请稍后核对回执。",rejected:"主控已拒绝，请重新核对权限和版本。",unknown:"送达待确认，请查询原回执，不要重复提交。"})[r.state]);
+  setNotice(({accepted:"主控已受理，请核对最新任务状态。",pending:"待主控独立验证，请稍后核对回执。",planning:"总 Dot 正在规划，请稍后核对原回执。",rejected:"主控已拒绝，请重新核对权限和版本。",unknown:"尚未确认送达，请查询原回执，不要重复提交。"})[r.state]);
+  if(r.draft)showProposal(r.draft);
   if(["accepted","rejected"].includes(r.state))discard(id)
 }
 async function send(action){
   if(!online||busy)return;
-  if(ids().length&&action.op!=="pause")return setNotice("请先核对上次操作的回执，避免重复提交。紧急暂停始终可用。");
+  if(ids().length&&action.op!=="pause")return setNotice("请先核对上次操作的回执，避免重复提交。在线时仍可单独请求暂停。");
   const id=crypto.randomUUID();record([...ids(),id]);
   ++seq;busy=true;lock();
-  try{const r=await api("/act",{id,action});outcome(r,id);if(action.op==="create"&&r.state==="accepted"){
+  const source=deviceId;
+  try{const r=await api("/act",{id,action});if(source!==deviceId)return;outcome(r,id);
+  if(action.op==="ask"&&r.state==="accepted")el("question").value="";
+  if(action.op==="create"&&r.state==="accepted"){
     for(const field of ["name","description","criteria","budget"])el(field).value="";
     el("new").querySelector("details").open=false;
   }}
-  catch(e){if(e.status&&e.status<500){discard(id);setNotice(e.message)}
+  catch(e){if(e.status===401)pairing();else if(e.status&&e.status<500){discard(id);setNotice(e.message)}
     else outcome({state:"unknown"},id)}
   finally{busy=false;await sync();lock()}
 }
-el("check").hidden=!sessionStorage.getItem("receipt");
-el("check").onclick=guard(async()=>{const id=ids()[0];if(!id)return;
-  const r=await api("/receipt",{id});outcome(r,id);
+el("target").onchange=clearDraft;
+el("plan").onclick=guard(async()=>{
+  const target=el("target").value,prompt=el("prompt").value.trim();
+  if(!target||!prompt)return setNotice("请选择目标并填写需求。");
+  if(confirm("仅将需求与目标类型发给总 Dot 的 API 模型，可能另行计费。不会自动登记或执行。"))await send({op:"plan",target,prompt});
+});
+el("check").onclick=guard(async()=>{const id=ids()[0],source=deviceId;if(!source||!id||busy)return;
+  const r=await api("/receipt",{id});if(deviceId!==source)return;outcome(r,id);
   if(r.state==="unknown"&&confirm("主控尚无回执。请先核对任务，确认后可清除本机提醒。此操作不会重发。")){
     discard(id);
   }await sync()});
@@ -156,5 +288,5 @@ el("create").onclick=guard(async()=>{
 el("sync").onclick=sync;
 window.addEventListener("offline",offline);window.addEventListener("online",sync);
 document.addEventListener("visibilitychange",()=>{if(!document.hidden)sync()});
-setInterval(()=>{if(online&&!busy&&!document.hidden)sync()},15000);sync();
+setInterval(()=>{if(deviceId&&!busy&&!document.hidden)sync()},15000);sync();
 `;

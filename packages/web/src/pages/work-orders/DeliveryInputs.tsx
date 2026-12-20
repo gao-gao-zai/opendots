@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { useState } from "react";
-import { OrderControl, type ManagedOrder, type WorkOrder } from "@opendots/contracts";
+import { evidenceCleared, OrderControl, type ManagedOrder, type WorkOrder } from "@opendots/contracts";
 import { Button } from "../../components/Button.tsx";
 import { ConfirmDialog } from "../../components/Dialog.tsx";
 import { FormRows, SelectRow, TextAreaRow } from "../../components/fields.tsx";
@@ -25,6 +25,7 @@ export function DeliveryInputs({ wo, m, d, siblings, ready, pending, send }: Pro
   const dot = d.dots.find(x => x.id === wo.dotId);
   const grant = { dotId: wo.dotId, generation: dot?.contextGeneration ?? 1 };
   const editable = ready && !!dot && !m.accepted && !m.agentId && m.criteria.every(c => c.status === "pending");
+  const lookup = (id: string) => siblings.find(x => x.id === id)?.managed;
   const sources = siblings.flatMap(x => {
     if (!x.managed || x.managed.changedHead || !m.dependsOn.includes(x.id) || x.status !== "completed" || m.inputs?.some(i => i.workOrderId === x.id)) return [];
     const revision = x.managed.revision;
@@ -52,13 +53,17 @@ export function DeliveryInputs({ wo, m, d, siblings, ready, pending, send }: Pro
     {m.accepted?.dependencies.map(dep => <p key={dep.workOrderId}>
       前置交付 · <a className="link" href={links.workOrder(dep.workOrderId)}>{dep.workOrderId}</a> · 第 {dep.revision} 版 · {dep.criterionIds.join("、")}
     </p>)}
-    {m.inputs?.map((input, i) => <details className="fold" key={input.workOrderId}>
-      <summary>获准摘要 · {input.workOrderId} · 第 {input.revision} 版 · {input.criterionId}</summary>
-      <div className="fold-body"><p className="msg-text">{input.summary}</p>
-        {input.checkpointCommit && <p>提交 {input.checkpointCommit}</p>}
-        <Button disabled={pending} onClick={() => setDialog(i)}>查看撤销影响</Button>
-      </div>
-    </details>)}
+    {m.inputs?.map((input, i) => {
+      const source = lookup(input.workOrderId);
+      const unavailable = input.summaryClearedAt || !source || source.revision !== input.revision || evidenceCleared(source, lookup);
+      return <details className="fold" key={input.workOrderId}>
+        <summary>{unavailable ? "摘要不可用" : "获准摘要"} · {input.workOrderId} · 第 {input.revision} 版 · {input.criterionId}</summary>
+        <div className="fold-body">{!unavailable && <p className="msg-text">{input.summary}</p>}
+          {!unavailable && input.checkpointCommit && <p>提交 {input.checkpointCommit}</p>}
+          <Button disabled={pending} onClick={() => setDialog(i)}>查看撤销影响</Button>
+        </div>
+      </details>;
+    })}
     {editable && sources.length > 0 && <details className="fold">
       <summary>从已验收的前置项分享摘要</summary>
       <div className="fold-body">

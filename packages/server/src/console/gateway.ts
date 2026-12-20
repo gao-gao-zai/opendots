@@ -3,7 +3,7 @@ import { X509Certificate } from "node:crypto";
 import { createServer, type Server } from "node:https";
 import { isIPv4 } from "node:net";
 import { getRequestListener } from "@hono/node-server";
-import { type ConsoleInfo, ConsoleAdmin } from "@opendots/contracts";
+import { type ConsoleInfo, ConsoleAdmin, type Delivery } from "@opendots/contracts";
 import { Hono, type Context } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { z } from "zod";
@@ -11,7 +11,7 @@ import { readCookie, clientOf, readSessionToken, verifyWebSession } from "../htt
 import { API_PREFIX, readJsonObject } from "../http/commands.ts";
 import type { HttpAppDeps } from "../http/deps.ts";
 import { badRequest, HttpError, STATUS_BY_CODE } from "../http/errors.ts";
-import { Access, Intent, type ConsoleDeps } from "./access.ts";
+import { Access, Intent, Thread, type ConsoleDeps } from "./access.ts";
 import { HTML, JS, CSS } from "./page.ts";
 
 const WAIT = "__Host-od-console-pair";
@@ -30,7 +30,12 @@ export function privateIp(ip: string) {
 export function restrictedApp(origin: string, access: Access) {
   const app = new Hono();
   const host = new URL(origin).host;
-  const auth = (c: Context) => access.authenticate(readCookie(c.req.header("cookie"), COOKIE) ?? "");
+  const auth = (c: Context) => {
+    const d = access.authenticate(readCookie(c.req.header("cookie"), COOKIE) ?? "");
+    const expected = c.req.header("x-od-device");
+    if (expected && d.id !== expected) throw new HttpError("unauthorized", "配对设备已更换");
+    return d;
+  };
   const parse = async <T>(c: Context, schema: z.ZodType<T>): Promise<T> => {
     const body = schema.safeParse(await c.req.json().catch(() => null));
     if (!body.success) throw badRequest("参数不符合受限入口要求");
@@ -70,6 +75,10 @@ export function restrictedApp(origin: string, access: Access) {
     return c.json({ pending: false });
   });
   app.post("/snapshot", c => c.json(access.snapshot(auth(c))));
+  app.post("/thread", async c => {
+    const d = auth(c);
+    return c.json(access.thread(d, await parse(c, Thread)));
+  });
   app.post("/act", async c => {
     const d = auth(c);
     const { id, action } = await parse(c, Action);
@@ -141,6 +150,9 @@ export class PrivateConsole {
   }
   permitCurrent(commandId: string, dotId: string): boolean {
     return !!this.origin && !!this.access?.permitCurrent(commandId, dotId);
+  }
+  questionSignal(commandId: string, dl: Delivery) {
+    return this.origin ? this.access?.questionSignal(commandId, dl) : undefined;
   }
   info(): ConsoleInfo {
     return (this.access ??= new Access(this.deps, "")).info(this.origin);

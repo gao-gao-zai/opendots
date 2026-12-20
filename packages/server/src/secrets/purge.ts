@@ -4,6 +4,7 @@
 // 决策函数据此追加 leak.purged。必须在命令总线的同一个线程里同步调用（不和命令处理交错）。
 import { chmodSync, lstatSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
+import type { ManagedOrder, WorkOrder } from "@opendots/contracts";
 import type { Collection } from "@opendots/core";
 import type { Db } from "../db/database.ts";
 import { Projector } from "../store/projector.ts";
@@ -97,14 +98,16 @@ export function purgeLeak(
 }
 
 function rewriteAll(db: Db, redactor: Redactor, needles: string, report: PurgeLeakReport, touched?: PurgeTouched): void {
+  const clearedAt = new Date().toISOString();
   db.tx(() => {
     report.rewrittenEvents = rewriteJsonColumn(db, redactor, needles, {
       table: "events",
       key: "sequence",
       column: "payload_json",
       extraWhere: "event_type <> 'secret.updated'",
+      clearedAt,
     });
-    rewriteReadModels(db, redactor, needles, touched);
+    rewriteReadModels(db, redactor, needles, clearedAt, touched);
     // 这里存的是裸文本，不能用 JSON 转义后的 needles 粗筛，否则引号、换行会漏掉。
     for (const row of db.all<{ id: string; title: string; body: string }>("SELECT id,title,body FROM managed_memories")) {
       const title = redactor.text(row.title);
@@ -123,19 +126,50 @@ function candidates(column: string): string {
   return `EXISTS (SELECT 1 FROM json_each(?) n WHERE instr(${column}, n.value) > 0)`;
 }
 
+// 只有本次清除真正改动的依据才失效。占位符也可能是普通文本，不能靠匹配它判断。
+// redactor.value 保留未改动的分支，只写已产生新副本的条目。事件和投影使用同一清除时间。
+function clearOrderEvidence(before: WorkOrder, after: WorkOrder, at: string, redactor: Redactor): void {
+  const old = before.managed, m = after.managed;
+  if (!old || !m || old === m) return;
+  function clear(criteria: ManagedOrder["criteria"], previous: ManagedOrder["criteria"]) {
+    let changed = false;
+    for (const [i, c] of criteria.entries()) {
+      if (c.evidence === previous[i]?.evidence) continue;
+      delete c.evidence;
+      c.evidenceClearedAt ??= at;
+      changed = true;
+    }
+    return changed;
+  }
+  if (clear(m.criteria, old.criteria) && after.result != null) {
+    // work_order.review 还会把已通过的各项依据拼进交付结果。
+    after.result = redactor.text(m.criteria.map(c => c.title + " — " +
+      (c.evidenceClearedAt ? "证据已清除，当前无法复核" : c.evidence ?? "")).join("\n"));
+  }
+  for (const [i, version] of m.history.entries()) clear(version.criteria, old.history[i]!.criteria);
+  for (const [i, input] of (m.inputs ?? []).entries()) {
+    if (input.summary === old.inputs?.[i]?.summary) continue;
+    input.summary = redactor.text("共享摘要已清除");
+    input.summaryClearedAt ??= at;
+  }
+}
+
 function rewriteJsonColumn(
   db: Db,
   redactor: Redactor,
   needles: string,
-  t: { table: string; key: string; column: string; extraWhere?: string },
+  t: { table: string; key: string; column: string; extraWhere?: string; clearedAt?: string },
 ): number {
   const where = [`${t.column} IS NOT NULL`, candidates(t.column), ...(t.extraWhere ? [t.extraWhere] : [])].join(" AND ");
-  const rows = db.all<Record<string, string | number>>(`SELECT ${t.key} AS k, ${t.column} AS v FROM ${t.table} WHERE ${where}`, needles);
+  const eventType = t.table === "events" ? ", event_type" : "";
+  const rows = db.all<Record<string, string | number>>(`SELECT ${t.key} AS k, ${t.column} AS v${eventType} FROM ${t.table} WHERE ${where}`, needles);
   let n = 0;
   for (const r of rows) {
     const before = JSON.parse(String(r.v)) as unknown;
     const after = redactor.value(before);
     if (after === before) continue;
+    if (r.event_type === "work_order.updated" && t.clearedAt)
+      clearOrderEvidence(before as WorkOrder, after as WorkOrder, t.clearedAt, redactor);
     db.run(`UPDATE ${t.table} SET ${t.column} = ? WHERE ${t.key} = ?`, JSON.stringify(after), r.k!);
     n++;
   }
@@ -166,7 +200,7 @@ const PLAIN_JSON_COLUMNS: Partial<Record<Collection, readonly string[]>> = {
 };
 
 /** 读模型：取出实体、脱敏、按投影的写法整行写回（索引列一起更新）。 */
-function rewriteReadModels(db: Db, redactor: Redactor, needles: string, touched?: PurgeTouched): void {
+function rewriteReadModels(db: Db, redactor: Redactor, needles: string, clearedAt: string, touched?: PurgeTouched): void {
   const projector = new Projector(db);
   for (const c of Object.keys(TABLES) as Collection[]) {
     const spec = TABLES[c];
@@ -178,6 +212,7 @@ function rewriteReadModels(db: Db, redactor: Redactor, needles: string, touched?
       const before = spec.fromRow(r);
       const after = redactor.value(before);
       if (after === before) continue;
+      if (c === "workOrders") clearOrderEvidence(before as WorkOrder, after as WorkOrder, clearedAt, redactor);
       projector.upsert(c, after as never);
       if (c === "memoryWrites") touched?.memoryScopes.add((after as { scope: string }).scope);
     }

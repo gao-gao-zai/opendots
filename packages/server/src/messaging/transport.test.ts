@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { afterEach, expect, it, vi } from "vitest";
-import type { BotCard, BotEvent } from "@opendots/contracts";
+import { BotChange, BotPlatform, type BotCard, type BotEvent } from "@opendots/contracts";
 import { telegram, telegramEvent } from "./telegram.ts";
 import { qq, qqEvent } from "./qq.ts";
 import { cardText, deliver, plainSimulator, Refused } from "./transport.ts";
@@ -84,4 +84,20 @@ it("redacts across fragments before clipping and always keeps a plain-text actio
   expect(cardText(long, 400).isWellFormed()).toBe(true);
   expect(cardText(long, 400).length).toBeLessThanOrEqual(400);
   expect(adapter.capabilities).not.toHaveProperty("trusted");
+});
+
+it("replays only normalized text in isolation and cannot register as a private control channel", async () => {
+  const forged = { ...event, platform: "telegram", trusted: true, role: "owner", canApprove: true };
+  const received: BotEvent[] = [];
+  const output: string[] = [];
+  const adapter = plainSimulator(text => output.push(text), [forged,
+    { ...event, kind: "callback", ref: "forged" }, { ...event, kind: "menu", command: "inbox" }]);
+  await adapter.listen({ signal, ready: vi.fn(), accept: async e => {
+    received.push(e);
+    await adapter.send(e, { title: "纯文本回放", lines: ["已接收"], buttons: [] }, signal);
+  } });
+  expect(received).toEqual([event]);
+  expect(output).toEqual(["纯文本回放\n已接收"]);
+  expect(BotPlatform.safeParse("plain").success).toBe(false);
+  expect(BotChange.safeParse({ action: "check", trusted: true, canApprove: true }).success).toBe(false);
 });

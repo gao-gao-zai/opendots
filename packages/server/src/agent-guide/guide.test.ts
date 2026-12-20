@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { Settings } from "@opendots/contracts";
+import { ConfigField, Settings } from "@opendots/contracts";
 import { guideAvailable, guideInput, readGuide } from "./guide.ts";
 import { fingerprint, loadSource, matches, expected, digest } from "./source.ts";
 
@@ -13,6 +13,9 @@ describe("离线 Agent 手册", () => {
     expect(guideAvailable()).toBe(true);
     const body = manual.entries.find(e => e.id === "settings")!.body;
     for (const key of Object.keys(Settings.shape)) expect(body).toContain(key);
+    for (const field of ConfigField.options) {
+      expect(readGuide({ chapter: "settings", query: field })).toContain(field);
+    }
     const examples = [...body.matchAll(/\x60{3}json\s*([\s\S]*?)\x60{3}/g)];
     expect(examples.length).toBeGreaterThanOrEqual(5);
     for (const sample of examples) {

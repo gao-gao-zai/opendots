@@ -15,6 +15,7 @@ import {
   type EffectType,
 } from "@opendots/contracts";
 import { observeDeliveryHead } from "./managed-delivery.ts";
+import { managedCheckpointProblem } from "./goals.ts";
 import { workflowCaptureResult } from "./workflow.ts";
 import { applyApprovalReview } from "./approval-review.ts";
 import { workflowTurnFinished, updateWorkflowOperation } from "./workflow-state.ts";
@@ -306,9 +307,12 @@ function currentCheckpoint(d: Draft, x: Ctx<"checkpoint.commit">, agent: Agent, 
   const finishing = p.marker === "turn" && agent.status === "finishing" && agent.finishing?.turnId === turn.id &&
     agent.finishing.checkpointEffectId === x.effectId;
   const stopping = p.marker === "stop" && agent.status === "stopping" && agent.stopping?.checkpointEffectId === x.effectId;
-  const recovering = p.marker === "stop" && turn.recoveryCheckpointEffectId === x.effectId &&
-    (turn.status === "interrupted" || turn.status === "failed") && ["interrupted", "failed", "archived", "stopped"].includes(agent.status);
+  const recovering = turn.recoveryCheckpointEffectId === x.effectId &&
+    (p.marker === "turn" ? turn.finishLost : turn.status === "interrupted" || turn.status === "failed") &&
+    ["interrupted", "failed", "archived", "stopped"].includes(agent.status);
   if (!finishing && !stopping && !recovering) return false;
+  if (agent.machineId && (d.get("machines", agent.machineId)?.link.state !== "ready" ||
+      managedCheckpointProblem(d, agent.id, p.workspaceId))) return false;
   // A loaded session may stay idle after a terminal turn. Lost sessions must
   // have drained their process trees before the checkpoint can attest to HEAD.
   if (!finishing && agent.sessionLoaded) return false;

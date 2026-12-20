@@ -65,10 +65,20 @@ export function cardText(card: BotCard, max: number) {
     text.slice(0, budget - 24).replace(/[\uD800-\uDBFF]$/, "") + "…（完整内容请在主控查看）";
   return actions ? clipped + "\n" + actions : clipped;
 }
-export function plainSimulator(record: (text: string) => void): Transport {
+/** 隔离的文本回放。只提供规范化事件，不接入私用机器人工厂或接收事件声明的权限。 */
+export function plainSimulator(record: (text: string) => void, replay: readonly BotEvent[] = []): Transport {
   return {
     capabilities: { format: "text", stream: null, edit: false, menu: null, buttons: false, activePush: false, maxLength: 2000, replyMs: null, minFrameMs: 0 },
-    async listen() {}, async ack() {},
+    async listen(hooks) {
+      hooks.ready(true, "仅供隔离回放");
+      for (const event of replay) {
+        if (hooks.signal.aborted) break;
+        if (event.kind !== "message" || !event.account || !event.eventId || !event.text.trim() || !Number.isFinite(event.at)) continue;
+        const { account, thread, eventId, at, text, replyTo } = event;
+        await hooks.accept({ kind: "message", account, thread, eventId, at, text, replyTo });
+      }
+    },
+    async ack() {},
     async send(_, card) {
       record(cardText(card, 2000));
       return { state: "sent", id: "simulated" };

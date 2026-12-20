@@ -9,7 +9,7 @@ import { ErrorBox } from "../../components/ui.tsx";
 import { FormRows, TextRow } from "../../components/fields.tsx";
 import { mergePreview, type Directory } from "./goalDraft.ts";
 
-type Props = { wo: WorkOrderDetail; m: ManagedOrder; d: Directory };
+type Props = { wo: WorkOrderDetail; m: ManagedOrder; d: Directory; evidenceUnavailable?: boolean };
 type Pending = NonNullable<WorkOrderDetail["goalCost"]>["pending"][number];
 
 function useSettlement(id: string, path: string, close: () => void) {
@@ -105,6 +105,6 @@ export function ManagedSettlement(props: Props) {
         </Button>}
     </div>)}
     <ErrorBox error={revoke.error} />
-    <Merge {...props} />
+    {!props.evidenceUnavailable && <Merge {...props} />}
   </>;
 }
