@@ -17,18 +17,21 @@ const mock = vi.hoisted(() => {
   const received: Hooks[] = [];
   const ack = vi.fn(async () => {});
   const beforeSend = vi.fn(async (_signal: AbortSignal) => {});
+  const refused: ("unknown" | "rejected")[] = [];
   const make = ({ platform }: { platform: string }) => ({
     capabilities: { edit: platform === "telegram", replyMs: platform === "qq" ? 300_000 : null },
     listen: async (h: Hooks) => { received.push(h); h.ready(true, "mock"); },
     send: async (e: BotEvent, card: BotCard, signal: AbortSignal, edit?: string, visible = () => true) => {
       await beforeSend(signal);
       if (!visible()) return { state: "expired", superseded: true };
+      const state = refused.shift();
+      if (state) return { state };
       const id = String(sent.length + 1);
       sent.push({ e, card, id, edit });
       return { state: "sent", id };
     }, ack,
   });
-  return { make, sent, received, ack, beforeSend };
+  return { make, sent, received, ack, beforeSend, refused };
 });
 vi.mock("./telegram.ts", () => ({ telegram: mock.make }));
 vi.mock("./qq.ts", () => ({ qq: mock.make }));
@@ -36,6 +39,7 @@ vi.mock("./qq.ts", () => ({ qq: mock.make }));
 it.each(["telegram", "qq"])("private %s through real authenticated HTTP, vault, command bus and SQLite", async platform => {
   mock.sent.length = 0;
   mock.received.length = 0;
+  mock.refused.length = 0;
   mock.ack.mockClear();
   const root = mkdtempSync(join(tmpdir(), "od-private-bot-"));
   const { faux, streamSimple } = createFaux();
@@ -175,32 +179,29 @@ it.each(["telegram", "qq"])("private %s through real authenticated HTTP, vault, 
     });
     mock.ack.mockClear();
     const creating = send(create);
-    let nextCallback: Promise<void> | undefined;
+    let nextCallback: Promise<void>;
     try {
       await gateCreate.entered;
       expect(mock.ack).toHaveBeenCalledExactlyOnceWith(create, hooks().signal);
-      if (platform === "telegram") {
-        const count = mock.sent.length;
-        const follow = { ...create, eventId: "same-batch", ref: "expired" };
-        nextCallback = hooks().accept(follow);
-        expect(mock.ack).toHaveBeenLastCalledWith(follow, hooks().signal);
-        await new Promise<void>(resolve => setImmediate(resolve));
-        expect(mock.sent).toHaveLength(count);
-      }
+      const count = mock.sent.length;
+      const follow = { ...create, eventId: "same-batch", ref: "expired" };
+      nextCallback = hooks().accept(follow);
+      await hooks().accept(follow);
+      expect(mock.ack).toHaveBeenLastCalledWith(follow, hooks().signal);
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(mock.sent).toHaveLength(count);
       expect(app.store.find("workOrders", {})).toHaveLength(0);
     } finally { gateCreate.open(); stalled.mockRestore(); }
     await creating;
-    if (nextCallback) {
-      await nextCallback;
-      await vi.waitFor(() => expect(mock.sent.at(-1)?.card.title).toContain("失效"));
-    }
+    await nextCallback;
+    await vi.waitFor(() => expect(mock.sent.at(-1)?.card.title).toContain("失效"));
     expect(app.store.find("workOrders", {})).toHaveLength(1);
-    const accepted = mock.sent.at(nextCallback ? -2 : -1)!;
+    const accepted = mock.sent.at(-2)!;
     expect(accepted.card.lines.join(" ")).toContain(platform === "telegram" ? "Telegram 本人私聊" : "QQ 本人私聊");
     const pause = button("暂停", accepted);
     const beforeDuplicate = mock.sent.length;
     await send(create);
-    expect(mock.ack).toHaveBeenCalledTimes(nextCallback ? 2 : 1);
+    expect(mock.ack).toHaveBeenCalledTimes(2);
     expect(mock.sent).toHaveLength(beforeDuplicate);
     await send({ ...create, eventId: "duplicate" });
     expect(app.store.find("workOrders", {})).toHaveLength(1);
@@ -311,21 +312,36 @@ it.each(["telegram", "qq"])("private %s through real authenticated HTTP, vault, 
     const stepsCard = stepsMessage.card;
     expect(stepsCard.lines.join(" ")).toMatch(/离线样本.*工作区.*主控本机/);
     expect(stepsCard.lines.join(" ")).not.toContain(root);
-    expect(stepsCard.lines.join(" ")).toContain("主控逐步核对");
-    expect(stepsCard.buttons.some(b => b.label.includes("执行器"))).toBe(false);
-    expect((await send("/dis")).card.lines).toEqual(["/help"]);
-    expect((await send("/dispatch " + plannedId)).card.title).toContain("主控逐步核对");
-    expect((await send("/revise " + plannedId + " 调整")).card.title).toContain("主控逐步核对");
+    expect(stepsCard.lines.join(" ")).toMatch(/s1.*核对.*s2.*独立只读审查.*依赖 s1/);
+    expect(stepsCard.buttons.some(b => b.label.includes("选择执行步骤"))).toBe(true);
+    expect((await send("/dis")).card.lines).toEqual(["/dispatch"]);
+    const options = await send("/dispatch " + plannedId);
+    expect(options.card.buttons.map(b => b.label)).toEqual(["s1 · 执行 · 核对"]);
+    await send(button("s1"));
+    expect((await send(button("只读"))).card.lines.join(" ")).toContain("仅此步骤 · s1 · 核对");
+    const dispatchStep = await plain("允许派发");
+    expect((await send("/step " + plannedId + " s2 通过")).card.title).toContain("没有可核对");
+    expect((await send("/review " + plannedId + " c1 通过 已检查")).card.title).toContain("当前不可验收");
     await send({ ...event("进度如何？"), replyTo: stepsMessage.id });
     await send({ ...event("不要暂停"), replyTo: stepsMessage.id });
     expect(app.store.get("workOrders", plannedId)?.managed?.paused).toBe(false);
     const stopped = await send({ ...event("进度如何？只排查，别改文件"), replyTo: stepsMessage.id });
-    expect(stopped.card.lines.join(" ")).toMatch(/暂停.*主控逐步核对/);
+    expect(stopped.card.lines.join(" ")).toMatch(/暂停.*修改 \/revise/);
     expect(stopped.card.buttons.some(b => b.label.includes("保存修订"))).toBe(false);
     expect(app.store.get("workOrders", plannedId)).toMatchObject({
       description: "依次确认", managed: { revision: 2, paused: true },
     });
     expect((await send({ ...event("先别继续"), replyTo: stepsMessage.id })).card.title).toContain("版本不一致");
+    expect((await send(dispatchStep)).card.title).toContain("失效");
+    expect(app.store.find("agents", {})).toHaveLength(0);
+    expect((await send("/revise " + plannedId + " 逐步核查 | 记录结论")).card.lines.join(" ")).toContain("保留全部步骤和依赖");
+    await send(await plain("保存修订"));
+    expect(app.store.get("workOrders", plannedId)).toMatchObject({
+      description: "逐步核查", managed: { revision: 3, paused: true },
+      plan: [{ id: "s1", title: "核对", status: "pending" }, { id: "s2", dependsOn: ["s1"], managed: { kind: "review" } }],
+    });
+    await send("/resume " + plannedId);
+    expect(app.store.get("workOrders", plannedId)?.managed?.paused).toBe(false);
     const extra = await app.run("user", { type: "goal.create", payload: { title: "分页",
       items: Array.from({ length: 5 }, (_, i) => ({ title: "旧记录" + i, description: "测试", dotId: original,
         scope: { kind: "materials" as const }, criteria: ["检查"] })) } });
@@ -394,6 +410,26 @@ it.each(["telegram", "qq"])("private %s through real authenticated HTTP, vault, 
       const passphrase = "offline verification for private challenge";
       await app.vault.enablePassphrase(passphrase);
       await send("/use " + original);
+      // T39/T43/T44 两种平台都能逐项审批，每次要绑定新的明确决定。
+      await send("核验两项 | 清单完整 | 核对通过");
+      await send(await plain("资料任务"));
+      await send(await plain("确认建单"));
+      const reviewOrder = app.store.find("workOrders", { title: "核验两项" })[0]!;
+      for (const [index, criterion] of reviewOrder.managed!.criteria.entries()) {
+        const review = "/review " + reviewOrder.id + " " + criterion.id + " 通过 已核对第" + index + "项";
+        await send(review);
+        const request = await plain("发起验证");
+        await send(request);
+        const pending = (await api()).verification!;
+        expect(pending.summary).toContain(criterion.id);
+        expect((await send(request)).card.title).toContain("失效");
+        expect(app.store.get("workOrders", reviewOrder.id)?.managed?.criteria[index]?.status).toBe("pending");
+        const approval = { action: "verify", challenge: pending.challenge, passphrase };
+        await api(approval);
+        await api(approval, 409);
+        expect(app.store.get("workOrders", reviewOrder.id)?.status).toBe(index ? "completed" : "working");
+      }
+      expect((await send("/evidence " + reviewOrder.id)).card.lines.join(" ")).toMatch(/已核对第0项.*已核对第1项/);
       await app.run("user", { type: "goal.create", payload: { title: "共享预算", budgetUsd: 2, items: [{
         title: "受限盘点", description: "检查运行状态", scope: { kind: "host", machineId: null },
         dotId: original, budgetUsd: 1, criteria: ["无需修改"],
@@ -462,6 +498,10 @@ it.each(["telegram", "qq"])("private %s through real authenticated HTTP, vault, 
       expect(app.store.get("dots", second)?.status).not.toBe("paused");
       await send(await plain("确认暂停整个 Dot"));
       expect(app.store.get("dots", second)).toMatchObject({ status: "paused", pauseReason: "user" });
+      expect(hooks().menu!()).not.toHaveProperty("new");
+      expect((await send("/ne")).card.lines).toEqual(["/help"]);
+      expect((await send({ ...event(""), kind: "menu", command: "new" })).card.title).toContain("不可用");
+      expect((await send("/settings")).card.lines[0]).toContain(dots[1]!.name);
       const requestResume = async () => {
         await send("/settings");
         await send(await plain("恢复 Dot"));
@@ -579,10 +619,62 @@ it.each(["telegram", "qq"])("private %s through real authenticated HTTP, vault, 
       const proof = await send("/evidence " + task.id);
       expect(proof.card.lines.join(" ")).toContain("本人核对");
       expect(proof.card.lines.join(" ")).toContain("核验依据不在通知中");
+      // T48 模拟通知被拒及回执丢失。业务已完成，旧进度即使迟到也不能覆盖或触发补发。
+      for (const outcome of ["rejected", "unknown"] as const) {
+        const title = "收尾回执 " + outcome;
+        await send(title + " | 完成一次");
+        await send(await plain("资料任务"));
+        const create = event(await plain("确认建单"));
+        await send(create);
+        const before = mock.sent.length;
+        const order = app.store.find("workOrders", { title })[0]!;
+        const accepted = await app.run("user", { type: "work_order.review", payload: {
+          workOrderId: order.id, revision: 1, criterionId: order.managed!.criteria[0]!.id, status: "passed", evidence: "已核实",
+        } });
+        expect(accepted.status).toBe("accepted");
+        mock.refused.push(outcome);
+        await vi.advanceTimersByTimeAsync(10_001);
+        expect(mock.refused).toEqual([]);
+        expect(app.db.get<{ state: string }>("SELECT state FROM bot_receipts WHERE target=? ORDER BY rowid DESC LIMIT 1", order.id)?.state).toBe(outcome);
+        await send(create);
+        const completed = app.store.get("workOrders", order.id)!;
+        projector.upsert("workOrders", { ...order, status: "input_required" });
+        try { await vi.advanceTimersByTimeAsync(20_001); }
+        finally { projector.upsert("workOrders", completed); }
+        expect(mock.sent).toHaveLength(before);
+        expect(app.store.find("workOrders", { title })).toHaveLength(1);
+        expect((await send("/status " + order.id)).card.lines.join(" ")).toContain("completed");
+      }
     } finally { vi.useRealTimers(); }
+    // T44 同一平台账号重新绑定后，旧待验证项、文本引用和已发按钮都不能恢复。
+    const openOrder = app.store.find("workOrders", { title: "旧记录3" })[0]!;
+    const review = "/review " + openOrder.id + " " + openOrder.managed!.criteria[0]!.id + " 通过 已确认";
+    await send(review);
+    await send(await plain("发起验证"));
+    const originalCheck = (await api()).verification!;
+    expect(originalCheck.summary).toContain(openOrder.id);
     await send("/cancel " + id);
     const cancel = button("取消任务");
+    const oldText = await plain("取消任务");
     const old = hooks();
+    await api({ action: "unbind" });
+    const again = (await api({ action: "invite" })).invitation!;
+    await send(again);
+    const rebound = (await api()).candidate!;
+    await api({ action: "confirm", account: rebound.account, challenge: rebound.challenge });
+    await api({ action: "verify", challenge: originalCheck.challenge,
+      passphrase: "offline verification for private challenge" }, 409);
+    expect((await send(oldText)).card.title).toContain("失效");
+    expect((await send({ ...cancel, eventId: "rebound" })).card.title).toContain("失效");
+    expect(app.store.get("workOrders", openOrder.id)?.managed).toEqual(openOrder.managed);
+    // T47 文本卡不能伪装为已发键盘，真实 /do 仍可用。
+    await api({ ...config, features: { ...config.features, buttons: false } });
+    await send("/default " + second);
+    const select = await plain("设为默认");
+    expect((await send(button("设为默认"))).card.title).toContain("失效");
+    expect((await api()).defaultDot).toBe(original);
+    await send(select);
+    expect((await api()).defaultDot).toBe(second);
     await api({ ...config, allow: [second], defaultDot: second });
     expect(old.signal.aborted).toBe(true);
     await old.accept(cancel);

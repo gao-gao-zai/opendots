@@ -43,11 +43,13 @@ export const BOT_MENU = {
   goal: "汇总同一目标的交付情况",
   accept: "确认本版负责人接单，不启动执行器",
   plan: "让总 Dot 拆解目标，确认后调用模型",
-  revise: "暂停并修订任务", dispatch: "选择执行器",
+  revise: "暂停并修订任务", dispatch: "选择步骤和执行器", step: "核对本轮执行步骤",
   pause: "暂停任务", resume: "恢复任务", cancel: "取消任务", inbox: "查看待办", open: "在主控定位",
 } as const;
 export type BotEvent = {
   account: string; thread: string; eventId: string; at: number; replyTo?: string;
+  /** QQ 交互的事件包编号仅用于被动回复，应答和去重使用交互本身的 eventId。 */
+  replyEventId?: string;
 } & ({ kind: "message"; text: string } | { kind: "callback"; ref: string } | { kind: "menu"; command: keyof typeof BOT_MENU });
 
 /** 身份来自主控持有的连接，事件本身不能申明来源、角色或可信度。 */

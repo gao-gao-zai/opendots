@@ -65,9 +65,59 @@ it("T47 Telegram 同批较慢的前序操作不阻塞后续回调接收", async 
     await listening;
   }
 });
+it.each([11, 12])("T47 QQ 交互 %i 应答内层编号，被动回复事件包编号", async type => {
+  const raw = { id: "button1", type, user_openid: account, chat_type: 2,
+    data: { resolved: { feature_id: "status", button_data: "ref", message_id: "msg1" } } };
+  const action = qqEvent("INTERACTION_CREATE", raw, "123", "outer")!;
+  expect(action).toMatchObject({ eventId: "button1", replyEventId: "outer" });
+  expect(qqEvent("INTERACTION_CREATE", raw, "123")?.replyEventId).toBe("INTERACTION_CREATE:button1");
+  const calls = responses({ access_token: "token" }, {}, { id: "result" });
+  const bot = qqBot();
+  await bot.ack(action, signal);
+  expect(await bot.send(action, card, signal)).toMatchObject({ state: "sent" });
+  expect(calls[1]?.url).toMatch(/interactions\/button1$/);
+  expect(calls[2]?.body).toMatchObject({ event_id: "outer" });
+  expect(calls[2]?.body).not.toHaveProperty("msg_id");
+  expect(calls).toHaveLength(3);
+});
+it("T48 缺少被动回复依据时拒绝主动推送，平台拒绝和结果未知时不另发", async () => {
+  const calls = responses({ access_token: "token" }, Response.json({}, { status: 403 }));
+  const qq = qqBot();
+  for (const bot of [qq, telegramBot()]) {
+    expect(bot.capabilities.activePush).toBe(false);
+    expect(await bot.send({ ...event, eventId: "" }, card, signal)).toEqual({ state: "rejected" });
+  }
+  expect(await qq.send({ ...event, kind: "callback", ref: "test" }, card, signal)).toEqual({ state: "rejected" });
+  expect(calls).toHaveLength(0);
+  expect(await qq.send(event, card, signal)).toEqual({ state: "rejected" });
+  expect(calls).toHaveLength(2);
+  const unknown = responses({ id: "first" });
+  expect(await qq.send(event, card, signal)).toEqual({ state: "unknown" });
+  expect(unknown.map(c => c.body.input_state)).toEqual([1, 10]);
+});
+it("T46/T48 QQ 首帧后终态抢先到达，原流只用同版本的新终态收尾", async () => {
+  const calls = responses({ access_token: "token" }, { id: "s" }, { id: "s" });
+  const original = { ...card, lines: ["等待处理".repeat(80) + "旧状态结尾"] };
+  const latest = { ...card, lines: ["completed", "/status AABBC001"] };
+  const delivered = await qqBot().send(event, original, signal, undefined, () => calls.length < 2, () => latest);
+  expect(delivered).toMatchObject({ state: "sent", id: "s" });
+  expect(calls).toHaveLength(3);
+  expect(calls[2]?.body).toMatchObject({ input_state: 10, index: 1, msg_seq: calls[1]?.body.msg_seq,
+    stream_msg_id: "s", content_raw: expect.stringContaining("completed") });
+  expect(JSON.stringify(calls[2])).not.toContain("等待处理");
+  expect(JSON.stringify(calls)).not.toContain("旧状态结尾");
+});
+it("T46 Telegram 草稿被拒仍留正式结果，撤权后直接停发", async () => {
+  const unsupported = responses(Response.json({}, { status: 400 }), { ok: true, result: { message_id: 7 } });
+  expect(await telegramBot().send(event, card, signal)).toMatchObject({ state: "sent", id: "7" });
+  expect(unsupported.map(c => c.url.split("/").pop())).toEqual(["sendMessageDraft", "sendMessage"]);
+  const revoked = responses({ ok: true });
+  expect(await telegramBot().send(event, card, signal, undefined, () => !revoked.length)).toMatchObject({ state: "expired" });
+  expect(revoked).toHaveLength(1);
+});
 it("keeps a formal Telegram result, literal entities and opaque callback data", async () => {
   const calls = responses({ ok: true, result: true }, { ok: true, result: { message_id: 3 } });
-  await expect(telegramBot().send(event, { ...card, buttons: [{ label: "查看", ref: "short" }] }, signal)).resolves.toEqual({ state: "sent", id: "3" });
+  await expect(telegramBot().send(event, { ...card, buttons: [{ label: "查看", ref: "short" }] }, signal)).resolves.toEqual({ state: "sent", id: "3", buttons: true });
   expect(calls.map(c => c.url.split("/").pop())).toEqual(["sendMessageDraft", "sendMessage"]);
   expect(calls[1]?.body).toMatchObject({ entities: [{ type: "bold", offset: 0, length: card.title.length }],
     reply_markup: { inline_keyboard: [[{ text: "查看", callback_data: "short" }]] } });
@@ -98,7 +148,7 @@ it("falls back after explicit format rejection and never retries an ambiguous se
   const calls = responses({ access_token: "token" }, Response.json({}, { status: 400 }), { id: "m" });
   const bot = qqBot();
   const buttons = [{ label: "查看", ref: "short" }];
-  expect(await bot.send(event, { ...card, buttons }, signal)).toMatchObject({ state: "sent" });
+  expect(await bot.send(event, { ...card, buttons }, signal)).toMatchObject({ state: "sent", buttons: false });
   expect(calls[2]?.body).toMatchObject({ msg_type: 0, content: expect.stringContaining("/do short") });
   expect(await bot.send(event, { ...card, buttons }, signal)).toEqual({ state: "unknown" });
   expect(calls).toHaveLength(4);

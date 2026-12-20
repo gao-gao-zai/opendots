@@ -3,7 +3,8 @@ import type { BotCapabilities, BotCard, BotEvent, BotFeatures, BotPlatform } fro
 import { setTimeout as delay } from "node:timers/promises";
 
 export type Endpoint = { platform: BotPlatform; botId: string; features: BotFeatures };
-export type Receipt = { state: "sent"; id: string; index?: string } | { state: "expired"; superseded?: true } | { state: "rejected" | "unknown" };
+export type Receipt = { state: "sent"; id: string; index?: string; buttons?: boolean } |
+  { state: "expired"; superseded?: true } | { state: "rejected" | "unknown" };
 
 // 判定旧帧尚未送出时，观察器可以继续获取新快照。已开始的流和送达未知不适用。
 export class Superseded extends Error {}
@@ -17,7 +18,8 @@ export interface Transport {
   capabilities: BotCapabilities;
   listen(hooks: Hooks): Promise<void>;
   ack(event: BotEvent, signal: AbortSignal): Promise<void>;
-  send(event: BotEvent, card: BotCard, signal: AbortSignal, edit?: string, visible?: () => boolean): Promise<Receipt>;
+  send(event: BotEvent, card: BotCard, signal: AbortSignal, edit?: string, visible?: () => boolean,
+    latestFinal?: () => BotCard | undefined): Promise<Receipt>;
 }
 
 /** 只记录类别。平台错误、URL、认证头、响应体都不进入日志。 */

@@ -216,7 +216,7 @@ class Bot {
           watch.event.account !== this.cfg.account) return;
       const snapshot = watch.question ? chat.replyProgress(watch.initial.id, watch.event.thread, watch.question) :
         chat.progress(watch.initial.id);
-      return snapshot?.session === watch.initial.session ? snapshot : undefined;
+      return snapshot?.session === watch.initial.session && snapshot.revision === watch.initial.revision ? snapshot : undefined;
     };
     const schedule = () => {
       if (!watches.size || timer || !current()) return;
@@ -239,7 +239,12 @@ class Bot {
             const key = hash([watch.key, "progress", String(++watch.sequence)]);
             db.run("INSERT INTO bot_receipts(key,epoch,thread,at,state,target,revision) VALUES(?,?,?,?,'unknown',?,?)",
               key, this.cfg.epoch, watch.event.thread, Date.now(), next.id, next.revision);
-            const sent = await transport.send(watch.event, next.card, signal, edit ? watch.message : undefined, visible);
+            // 只允许同一观察、版本和授权内的终态接替已经开始的 QQ 进度流。
+            const latestFinal = () => {
+              const latest = changed(watch);
+              return latest?.terminal ? latest.card : undefined;
+            };
+            const sent = await transport.send(watch.event, next.card, signal, edit ? watch.message : undefined, visible, latestFinal);
             if (!current()) return;
             this.delivery = sent.state;
             db.run("UPDATE bot_receipts SET state=?,message=?,ref=? WHERE key=?", sent.state,
@@ -270,7 +275,7 @@ class Bot {
         db.run("UPDATE bot_receipts SET state=?,message=?,ref=?,target=?,revision=? WHERE key=?",
           result.state, mid, idx ?? null, output.target ?? null, output.revision ?? null, key);
         if (result.state !== "sent") return;
-        if (output.visible()) output.register([result.id, ...(result.index ? [result.index] : [])]);
+        if (output.visible()) output.register([result.id, ...(result.index ? [result.index] : [])], result.buttons);
         const initial = output.follow;
         const cap = transport.capabilities;
         if (!initial || initial.terminal || !cap || !(cap.edit || cap.replyMs &&
@@ -303,9 +308,10 @@ class Bot {
     this.transport = transport;
     this.invalidateContent();
     let ordered = Promise.resolve();
+    const fresh = (event: BotEvent) => event.eventId.trim().length > 0 && Number.isFinite(event.at) &&
+      Date.now() - event.at <= 300_000 && event.at <= Date.now() + 30_000 && event.at + 999 >= c.since;
     const accept = async (event: BotEvent) => {
-      if (!current() || !Number.isFinite(event.at) || Date.now() - event.at > 300_000 ||
-          event.at > Date.now() + 30_000 || event.at + 999 < c.since) return;
+      if (!current() || !fresh(event)) return;
       if (!c.account) {
         if (event.kind !== "message" || event.replyTo || event.thread || !this.invite ||
             this.invite.expires <= Date.now() || event.text !== "/bind " + this.invite.token) return;
@@ -320,12 +326,11 @@ class Bot {
       db.run("DELETE FROM bot_receipts WHERE at < ?", Date.now() - 30 * 86400_000);
       if (!db.run("INSERT OR IGNORE INTO bot_receipts(key,epoch,thread,at,state) VALUES(?,?,?,?,'unknown')", key, c.epoch, event.thread, Date.now()).changes) return;
       if (event.kind !== "message") void transport.ack(event, signal).catch(() => {});
-      if (c.platform !== "telegram") return this.conversation?.run(event, key);
       // Receipt and ACK are immediate. Preserve update order for commands, and
       // never carry queued input across a purge, disconnect or account change.
       const target = this.conversation;
       const next = ordered.then(async () => {
-        if (current() && target && this.conversation === target) await target.run(event, key);
+        if (current() && fresh(event) && target && this.conversation === target) await target.run(event, key);
       });
       ordered = next.catch(() => {});
       await next;

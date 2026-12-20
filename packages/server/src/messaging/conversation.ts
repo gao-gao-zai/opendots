@@ -7,6 +7,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { noSecrets, remoteQuestion, sensitiveAnswer, pages as splitPages } from "./render.ts";
 import { HttpError } from "../http/errors.ts";
 import { remoteCancellation } from "../managed-context/cancel.ts";
+import { dispatchSteps, remoteStepAttempt, remoteSteps, stepWritable } from "../managed-context/steps.ts";
 import { executionState, recoveryPending, shortCode as code, initOrderSources, recordOrderSources, orderSource, questionPhase } from "../console/order-summary.ts";
 import type { Binding, BotDeps } from "./service.ts";
 import type { Proposal } from "../http/goal-preview.ts";
@@ -15,7 +16,7 @@ type Context = { e: BotEvent; key: string; follow?: boolean; question?: string }
 interface Output {
   card: BotCard;
   visible(): boolean;
-  register(ids: string[]): void;
+  register(ids: string[], buttons?: boolean): void;
   follow?: ReturnType<Conversation["progress"]>;
   question?: string;
   target?: string;
@@ -27,10 +28,18 @@ type Action = {
   answer?: boolean;
   run(ctx: Context, text: string): Promise<void> | void;
 };
-type Selection = Action & { expires: number; thread: string; ids: string[]; valid: () => boolean };
+type Selection = Action & { expires: number; thread: string; ids: string[]; buttons: boolean; valid: () => boolean };
 type Pending = NonNullable<BotView["verification"]> & {
   ctx: Context; valid(): boolean; body: CommandBody;
 };
+type Control = Extract<CommandBody, { type: "work_order.control" }>;
+type DeviceDecision = Extract<CommandBody, { type: "work_order.dispatch" | "work_order.review" | "dot.resume" }> |
+  { type: "work_order.control"; payload: Extract<Control["payload"], { action: "confirm_step" }> };
+function deviceDecision(body: CommandBody): body is DeviceDecision {
+  return body.type === "dot.resume" || body.type === "work_order.dispatch" ||
+    (body.type === "work_order.review" && ["passed", "failed"].includes(body.payload.status)) ||
+    (body.type === "work_order.control" && body.payload.action === "confirm_step");
+}
 const ref = () => randomBytes(12).toString("base64url");
 const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
 const expired = "操作已失效，请重新查询";
@@ -131,12 +140,12 @@ export class Conversation {
       question: ctx.question,
       follow: (ctx.follow || ctx.question) && order && !title.startsWith("第 ") ? this.progress(order.id) : undefined,
       card, visible: valid, target: order?.id, revision: order?.managed?.revision, edit,
-      register: ids => {
+      register: (ids, buttons = this.binding.features.buttons) => {
         const now = Date.now();
         for (const [key, item] of this.choices) if (item.expires <= now) this.choices.delete(key);
         for (const a of pending) {
           if (this.choices.size >= 150) this.choices.delete(this.choices.keys().next().value!);
-          this.choices.set(a.ref, { ...a, ids, thread: ctx.e.thread, expires: now + 180_000, valid });
+          this.choices.set(a.ref, { ...a, ids, buttons, thread: ctx.e.thread, expires: now + 180_000, valid });
         }
       },
     });
@@ -193,7 +202,7 @@ export class Conversation {
     if (!this.pending()) return this.say(ctx, "验证已过期或目标已变化，本次操作未执行");
     const valid = () => this.verification === v && !!this.pending();
     this.say(ctx, "等待本人验证", ["请在主控「设置 → 私用机器人」核验操作 " + v.challenge,
-      ...(v.body.type === "work_order.dispatch" ? ["也可在已获同一目标权限的可信私网浏览器核验本次派发。"] : []),
+      ...(deviceDecision(v.body) ? ["若可信私网浏览器获准处理此项，也可用已登记的通行密钥核验。"] : []),
       "剩余 " + Math.ceil((v.expires - Date.now()) / 1000) + " 秒。不要在聊天中发送口令。"], [{
         label: "撤回本次验证", run: c => {
           this.verification = undefined;
@@ -201,20 +210,21 @@ export class Conversation {
         },
       }], valid);
   }
-  // 只转交有具体目标的待验证派发。私聊身份及原始参数留在此处，不交给浏览器。
+  // 私网服务按动作重新核对设备权限和完整参数。平台身份和话题不发给浏览器。
   dispatchVerification() {
     const v = this.verification;
-    if (!v || v.body.type !== "work_order.dispatch" || !this.pending()) return;
+    if (!v || !deviceDecision(v.body) || !this.pending()) return;
+    const body = v.body;
     const { platform, botId, account, epoch } = this.binding;
     const audience = this.audience(v.ctx.e.thread);
-    const { workOrderId } = v.body.payload;
-    const dotId = this.deps.store.get("workOrders", workOrderId)?.dotId;
+    const dotId = body.type === "dot.resume" ? body.payload.dotId :
+      this.deps.store.get("workOrders", body.payload.workOrderId)?.dotId;
     if (!dotId) return;
     const active = () => this.current() && this.binding.epoch === epoch && this.binding.account === account &&
       this.isAudienceCurrent(dotId, audience);
     const valid = () => active() && v.expires > Date.now() && v.valid();
     return {
-      id: platform + "." + v.challenge, expires: v.expires, summary: v.summary, body: v.body, audience, valid,
+      id: platform + "." + v.challenge, expires: v.expires, summary: v.summary, body, dotId, audience, valid,
       identity: hash([platform, botId, account, epoch, audience, v.ctx.key, v.challenge]),
       consume: () => {
         if (v !== this.verification || !valid()) throw new HttpError("conflict", expired);
@@ -225,9 +235,13 @@ export class Conversation {
           key, epoch, ctx.e.thread, Date.now());
         return (ok: boolean) => {
           if (!this.current()) return;
-          const w = this.deps.store.get("workOrders", workOrderId);
-          if (ok && w && this.readable(w)) this.status({ ...ctx, follow: true }, w, "本人验证已生效");
-          else this.say(ctx, "未确认派发生效，请查询任务状态，勿重复派发");
+          if (!ok) return this.say(ctx, "未确认操作生效，请查询当前状态，勿重复提交");
+          if (body.type === "dot.resume") return this.settings(ctx, "本人验证已生效 · 已提交恢复");
+          const w = this.deps.store.get("workOrders", body.payload.workOrderId);
+          const dispatch = body.type === "work_order.dispatch";
+          if (w && this.readable(w)) this.status({ ...ctx, follow: dispatch }, w,
+            "本人验证已生效 · " + (dispatch ? "派发" : body.type === "work_order.review" ? "人工验收" : "步骤核对"));
+          else this.say(ctx, "核验完成，请查询当前任务状态");
         };
       },
     };
@@ -297,7 +311,7 @@ export class Conversation {
       if (resume || d.status === "idle" || d.status === "running") {
         const action = (resume ? "恢复" : "暂停") + " Dot " + name(d);
         const detail = ["影响该 Dot 在全部入口的工作，包含私聊中不可见的任务。", resume ?
-          "将唤醒积压工作，可能恢复巡检、调用模型并产生费用。需主控独立验证。" :
+          "将唤醒积压工作，可能恢复巡检、调用模型并产生费用。需独立验证。" :
           "不会停止已经启动的执行器。要暂停单项任务，请用 /pause 编号。"];
         actions.push({ label: action, run: c => this.say(c, action, detail, [{
           label: resume ? "发起恢复验证" : "确认暂停整个 Dot",
@@ -454,6 +468,25 @@ export class Conversation {
     const state = executionState(store, w, machineId === null ? "local" : machineId ?? "");
     return { location, ...state, offline, uncertain: offline || state.needsCheck || state.costPending };
   }
+  private canReview(w: WorkOrder) {
+    const m = w.managed!;
+    return readyDot(this.dot(w.dotId)) && w.status === "working" && !m.paused &&
+      !m.blockedBy && dependenciesReady(this.deps.store, m) && !this.execution(w).uncertain &&
+      remoteSteps(w) !== null && w.plan.every(s => s.status === "done" && s.managed?.proof?.revision === m.revision) &&
+      m.criteria.some(c => c.status === "pending");
+  }
+  private canDispatch(w: WorkOrder) {
+    const m = w.managed!;
+    return readyDot(this.dot(w.dotId)) && w.status === "working" && !m.paused && !m.blockedBy &&
+      !m.strictBudget && !w.budget.reached && dependenciesReady(this.deps.store, m) &&
+      m.scope.kind !== "materials" && (m.scope.kind !== "project" || !!m.scope.workspaceId) &&
+      remoteSteps(w) !== null && !this.execution(w).uncertain &&
+      (w.plan.length ? dispatchSteps(w).length > 0 : !m.agentId && m.criteria.every(c => c.status === "pending"));
+  }
+  private canRevise(w: WorkOrder) {
+    return remoteSteps(w) !== null && !recoveryPending(w) &&
+      !w.managed!.criteria.some(c => c.rule?.checkName || c.rule?.applicableWhen);
+  }
   private status(ctx: Context, w: WorkOrder, prefix = "任务", evidence = false, edit?: string) {
     const m = w.managed;
     const dot = this.dot(w.dotId);
@@ -471,6 +504,13 @@ export class Conversation {
     if (m.accepted) lines.push("已接单 · 第 " + m.accepted.revision + " 版");
     const ready = !m.blockedBy && dependenciesReady(this.deps.store, m);
     if (!ready) lines.push("前置交付未完成或已失效，请在主控核对。");
+    for (const s of w.plan) {
+      lines.push([s.id, s.managed?.kind === "review" ? "独立只读审查" : "执行", s.title, s.status,
+        s.dependsOn.length ? "依赖 " + s.dependsOn.join("、") : ""].filter(Boolean).join(" · "));
+      const proof = s.managed?.proof;
+      if (evidence && proof) lines.push(["轮次 " + proof.turnId, proof.checkRunId, proof.checkpointCommit,
+        proof.proofHead, proof.checkTree].filter(Boolean).join(" · "));
+    }
     if (evidence) for (const c of m.criteria) {
       lines.push([c.id, c.status, c.title].join(" · "));
       if (c.evidenceClearedAt) { lines.push("证据已清除，当前无法复核"); continue; }
@@ -484,27 +524,29 @@ export class Conversation {
     else actions.push({ label: "查看验收证据", run: c => this.status(c, w, prefix, true) });
     if ((m.members?.length ?? 0) > 1) actions.push({ label: "交付汇总", run: c => this.goal(c, w) });
     if (!terminal) {
-      const onController = w.plan.length > 0 || w.executionPolicy.strategy === "workflow";
+      const onController = remoteSteps(w) === null;
       if (state.recoveryPending) lines.push("请先在主控核实原轮次，再修订或验收。");
       if (onController) lines.push("请在主控逐步核对计划、修订和派发。");
+      else if (remoteStepAttempt(this.deps.store, w) && !m.paused && !state.uncertain)
+        lines.push("核对已结束步骤 /step " + key);
       const op = m.paused ? "resume" : "pause";
       if (!m.paused || (!m.blockedBy && !state.uncertain)) actions.push({ label: m.paused ? "恢复" : "暂停", run: c => this.control(c, w, op, "") });
       if (!m.accepted && ready && !m.paused && !m.agentId && m.criteria.every(c => c.status === "pending")) {
         lines.push("接单 /accept " + key);
         actions.push({ label: "核对接单", run: c => this.control(c, w, "accept", "") });
       }
-      if (!state.uncertain && !onController && ready && !m.agentId && !m.paused && !w.budget.reached && m.criteria.every(c => c.status === "pending") && m.scope.kind !== "materials") {
-        if (m.strictBudget) lines.push("严格限额下，当前执行器不可派发。");
-        else if (m.goalBudgetUsd !== undefined) lines.push("需预留美元金额 · /dispatch " + key + " 金额");
-        else actions.push({ label: "选择执行器", run: c => this.dispatch(c, w) });
+      if (m.strictBudget) lines.push("严格限额下，当前执行器不可派发。");
+      if (this.canDispatch(w)) {
+        if (m.goalBudgetUsd !== undefined) lines.push("需预留美元金额 · /dispatch " + key + " 金额");
+        else actions.push({ label: w.plan.length ? "选择执行步骤" : "选择执行器", run: c => this.dispatch(c, w) });
       }
-      if (!onController && !state.recoveryPending) lines.push("修改 /revise " + key + " 新需求 | 验收条件");
-      lines.push("取消 /cancel " + key);
+      if (this.canRevise(w)) lines.push("修改 /revise " + key + " 新需求 | 验收条件");
+      if (remoteCancellation(this.deps.store, w, o => this.readable(o))) lines.push("取消 /cancel " + key);
       if (!m.paused && dot.brain.kind === "api" && dot.model) {
         lines.push("提问 /ask " + key + " 问题", "查看私聊回复 /reply " + key);
         actions.push({ label: "私聊回复", run: c => this.ask(c, w, "") });
       }
-      if (evidence && !onController && !state.recoveryPending && !m.paused) lines.push("核对 /review " + key + " 验收项编号 通过或失败 核对依据");
+      if (evidence && this.canReview(w)) lines.push("核对 /review " + key + " 验收项编号 通过或失败 核对依据");
     }
     this.say(ctx, prefix + " " + key, lines, actions, this.guard(w), w, edit);
   }
@@ -609,45 +651,80 @@ export class Conversation {
         dotId: dot.id, text, managed: { ...address, sessionId: binding.sessionId },
       } }, valid) }], valid, w);
   }
+  private step(ctx: Context, w: WorkOrder, args: string[]) {
+    const { store } = this.deps;
+    const attempt = remoteStepAttempt(store, w);
+    const step = attempt && w.plan.find(s => s.id === attempt.stepId);
+    const m = w.managed!;
+    if (!attempt || !step || m.paused || this.execution(w).uncertain || !readyDot(this.dot(w.dotId)))
+      return this.say(ctx, "没有可核对的已结束步骤，请先查进度");
+    const [id, verdict, ...reason] = args;
+    const failure = reason.join(" ").trim();
+    const lines = [w.id + " · 版本 " + m.revision, w.title, this.execution(w).location,
+      step.id + " · " + step.title, "轮次 " + attempt.turnId + " · " + attempt.status,
+      ...[attempt.report && "报告 " + attempt.report, attempt.checkStatus && "检查 " + attempt.checkStatus,
+        attempt.checkRunId, attempt.checkpointCommit, attempt.proofHead, attempt.checkTree].filter((s): s is string => !!s)];
+    const orderValid = this.guard(w);
+    const valid = () => orderValid() && !this.execution(w).uncertain && readyDot(this.dot(w.dotId)) &&
+      hash(remoteStepAttempt(store, w)) === hash(attempt);
+    const command = "/step " + code(w.id) + " " + step.id;
+    if (!args.length) return this.say(ctx, "核对当前步骤", [...lines, command + " 通过", command + " 失败 原因"], [], valid, w);
+    if (id !== step.id || (verdict === "失败" ? !failure || failure.length > 500 : verdict !== "通过" || !!failure))
+      return this.say(ctx, "请核对步骤编号和决定", [command + " 通过", command + " 失败 原因（1 至 500 字）"]);
+    const body: CommandBody = { type: "work_order.control", payload: { action: "confirm_step",
+      workOrderId: w.id, revision: m.revision, stepId: step.id, turnId: attempt.turnId, ...(failure && { failure }) } };
+    const summary = ["步骤核对", ...lines, failure ? "失败 · " + failure : "通过 · 保留平台检查要求，后续步骤另行派发"].join(" · ");
+    this.say(ctx, "核对本步执行记录", [summary], [
+      { label: "发起验证 · " + step.id + " " + verdict, run: c => this.challenge(c, summary, body, valid) },
+    ], valid, w);
+  }
   private review(ctx: Context, w: WorkOrder, args: string[]) {
-    if (w.plan.length || w.executionPolicy.strategy === "workflow")
+    if (remoteSteps(w) === null)
       return this.say(ctx, "请在主控逐步核对计划与验收");
     if (recoveryPending(w)) return this.say(ctx, "请先在主控核实原轮次，再验收");
+    if (!this.canReview(w)) return this.say(ctx, "当前不可验收，请核对任务状态和步骤");
     const [criterionId, verdict, ...rest] = args;
     const evidence = rest.join(" ").trim();
     const m = w.managed!;
     const criterion = m.criteria.find(c => c.id === criterionId && c.status === "pending");
     if (!criterion || !["通过", "失败"].includes(verdict ?? "") || !evidence || evidence.length > 500)
       return this.say(ctx, "请核对验收项", ["使用 /evidence " + code(w.id) + " 查看编号。核对依据为 1 到 500 字。"]);
-    const valid = this.guard(w);
-    const summary = ["人工验收", w.id, w.title, "版本 " + m.revision, criterion.id, criterion.title, verdict!, evidence].join(" · ");
+    const orderValid = this.guard(w);
+    const valid = () => orderValid() && this.canReview(w);
+    const summary = ["人工验收", w.id, w.title, this.execution(w).location, "版本 " + m.revision,
+      criterion.id, criterion.title, criterion.rule?.checkName, verdict!, evidence].filter(Boolean).join(" · ");
     const body: CommandBody = { type: "work_order.review", payload: { workOrderId: w.id, revision: m.revision,
       criterionId: criterion.id, status: verdict === "通过" ? "passed" : "failed", evidence } };
     this.say(ctx, "记录人工核对", [summary, "通过全部验收项会结束任务，提交后需修订才能重做。"],
       [{ label: "发起验证", run: c => this.challenge(c, summary, body, valid) }], valid, w);
   }
-  private dispatch(ctx: Context, w: WorkOrder, amounts: string[] = []) {
-    if (w.plan.length || w.executionPolicy.strategy === "workflow")
+  private dispatch(ctx: Context, w: WorkOrder, amounts: string[] = [], stepId?: string): void {
+    if (remoteSteps(w) === null)
       return this.say(ctx, "请在主控逐步核对计划与派发");
     const m = w.managed!;
     if (this.execution(w).uncertain) return this.say(ctx, "请先在主控核对执行机、收尾和费用");
     const scope = m.scope;
     const machine = scope.kind === "host" ? scope.machineId : scope.kind === "project" ?
       this.deps.store.get("projects", scope.projectId)?.machineId : undefined;
-    if (machine === undefined || WORK_ORDER_TERMINAL.includes(w.status) || w.budget.reached || m.paused ||
-        m.blockedBy || m.agentId || m.strictBudget || m.criteria.some(c => c.status !== "pending") ||
-        !dependenciesReady(this.deps.store, m))
+    if (machine === undefined || !this.canDispatch(w))
       return this.say(ctx, "当前任务不可派发");
     const reserveUsd = amounts.length === 1 && /^\d+(?:\.\d{1,6})?$/.test(amounts[0]!) ? Number(amounts[0]) : undefined;
     if (m.goalBudgetUsd === undefined ? amounts.length > 0 : !reserveUsd || reserveUsd > m.goalBudgetUsd ||
         (w.budget.costUsd !== null && reserveUsd > w.budget.costUsd))
       return this.say(ctx, m.goalBudgetUsd === undefined ? "此任务不需要预留金额，请核对参数" :
         "请输入有效的预留金额 · /dispatch " + code(w.id) + " 美元金额");
+    const candidates = dispatchSteps(w);
+    if (w.plan.length && !stepId) return this.list(ctx, "选择本次步骤 · " + code(w.id), candidates.map(s => ({
+      label: [s.id, s.managed?.kind === "review" ? "只读审查" : "执行", s.title].join(" · "),
+      run: c => this.dispatch(c, w, amounts, s.id),
+    })), 0, this.guard(w));
+    const step = candidates.find(s => s.id === stepId);
+    if (stepId && !step) return this.say(ctx, expired);
     const actions: Action[] = [];
     for (const rt of listRuntimes(this.deps.store, this.deps.clock.now()).filter(r => r.enabled)) {
       if (rt.machineId !== machine) continue;
       for (const preset of ["read_only", "workspace_write"] as const) {
-        if (preset === "workspace_write" && (scope.kind !== "project" ||
+        if (preset === "workspace_write" && (!stepWritable(w, stepId) || scope.kind !== "project" ||
           !["workspace_write", "full_access"].includes(this.dot(w.dotId)?.permissionCeiling ?? ""))) continue;
         const label = (preset === "read_only" ? "只读" : "工作区写入") + " · " + rt.name;
         const stamp = () => hash([this.dot(w.dotId), remoteRuntimeVersion(this.deps, rt.id),
@@ -656,12 +733,13 @@ export class Conversation {
           scope.kind === "project" && scope.workspaceId && this.deps.store.get("workspaces", scope.workspaceId)]);
         const before = stamp();
         const orderValid = this.guard(w);
-        const valid = () => orderValid() && stamp() === before && !this.execution(w).uncertain;
+        const valid = () => orderValid() && stamp() === before && this.canDispatch(w);
         actions.push({ label, run: c => {
           if (!valid()) return this.say(c, expired);
           const body: CommandBody = { type: "work_order.dispatch",
-            payload: { workOrderId: w.id, runtimeId: rt.id, revision: m.revision, preset, reserveUsd } };
+            payload: { workOrderId: w.id, runtimeId: rt.id, revision: m.revision, preset, reserveUsd, ...(stepId && { stepId }) } };
           const lines = [w.id + " · 版本 " + m.revision, w.title, w.description, "验收 · " + m.criteria.map(c => c.title).join("；"),
+            ...(step ? ["仅此步骤 · " + step.id + " · " + step.title + (step.managed?.kind === "review" ? " · 独立只读审查" : "")] : []),
             label + " · " + rt.id, "模型 · " + (runtimeDefaultModel(rt, this.deps.store.settings().codex.defaultModel) ?? "驱动默认模型"), machine ?? "本机",
             scope.kind === "project" ? scope.projectId + " · " + scope.workspaceId : "电脑任务",
             "执行器断网 · 模型可能产生费用 · 预算 " + (w.budget.costUsd ?? "未设置")];
@@ -684,8 +762,9 @@ export class Conversation {
     const m = w.managed!;
     const address = { workOrderId: w.id, revision: m.revision };
     if (op === "revise" && m.paused && recoveryPending(w)) return this.say(ctx, "请先在主控核实原轮次，再修订");
-    if (op === "revise" && (w.plan.length || w.executionPolicy.strategy === "workflow"))
-      return this.say(ctx, "请在主控逐步核对计划与修订");
+    const steps = remoteSteps(w);
+    if (op === "revise" && (!steps || m.criteria.some(c => c.rule?.checkName || c.rule?.applicableWhen)))
+      return this.say(ctx, "请在主控逐步核对计划与验收规则后修订");
     if (op === "accept") {
       const dot = this.dot(w.dotId);
       if (!dot || m.paused || m.blockedBy || m.accepted || m.agentId || !dependenciesReady(this.deps.store, m))
@@ -722,8 +801,10 @@ export class Conversation {
     }
     const criteria = rest.length ? rest : m.criteria.map(x => x.title);
     this.say(ctx, "已暂停，确认修订 " + code(w.id), ["原要求 · " + w.description, "新要求 · " + description,
+      ...(steps?.length ? ["保留全部步骤和依赖，原步骤执行及核对记录不再适用于新版，需重新派发。", ...w.plan.map(s => s.id + " · " + s.title)] : []),
       "验收 · " + criteria.join("；"), "修订会清空本版验收结论。完成后请单独恢复。"], [{
-      label: "保存修订", run: c => this.execute(c, { type: "work_order.control", payload: { ...address, action: "revise", description, criteria } }, valid),
+      label: "保存修订", run: c => this.execute(c, { type: "work_order.control",
+        payload: { ...address, action: "revise", description, criteria, ...(steps?.length && { steps }) } }, valid),
     }], valid, w);
   }
   private mayReadRequest(r: Request) {
@@ -802,8 +883,11 @@ export class Conversation {
     if (!this.current() || !this.binding.account) return {};
     const dots = this.binding.allow.map(id => this.dot(id)).filter((d): d is Dot => !!d);
     const available = dots.filter(readyDot);
-    const selected = thread === undefined ? undefined : this.chosen.get(thread) ?? this.binding.defaultDot;
-    const chief = available.some(d => d.role === "chief" && d.status === "idle" && (!selected || selected === d.id) && d.brain.kind === "api" && d.model);
+    // 平台菜单各话题共用，取已选话题和新会话默认值的交集。/help 只核对当前话题。
+    const selected = thread === undefined ? [...new Set([this.binding.defaultDot, ...this.chosen.values()])] :
+      [this.chosen.get(thread) ?? this.binding.defaultDot];
+    const chief = selected.every(id => available.some(d => d.id === id && d.role === "chief" &&
+      d.status === "idle" && d.brain.kind === "api" && d.model));
     const specialist = available.some(d => d.role === "specialist");
     const orders = this.deps.store.find("workOrders", {}).filter(w => this.readable(w) && !w.managed?.supersededBy);
     const active = orders.filter(w => !WORK_ORDER_TERMINAL.includes(w.status));
@@ -816,20 +900,23 @@ export class Conversation {
       const d = this.dot(w.dotId);
       return d?.brain.kind === "api" && !!d.model;
     };
-    const simple = (w: WorkOrder) => !w.plan.length && w.executionPolicy.strategy !== "workflow" && !recoveryPending(w);
+    const verify = this.deps.vault.mode() === "passphrase";
     const allowed: Record<keyof typeof BOT_MENU, boolean> = {
       help: true, settings: true, verification: !!this.pending() && (!this.verification || thread === undefined || this.verification.ctx.e.thread === thread),
       dots: !!dots.length, use: !!dots.length, default: !!dots.length,
-      new: specialist, plan: !!this.deps.plan && chief && specialist, tasks: !!dots.length, status: !!dots.length,
+      new: specialist && selected.every(id => available.some(d => d.id === id)) &&
+        available.some(d => d.id === this.binding.defaultDot),
+      plan: !!this.deps.plan && chief && specialist, tasks: !!dots.length, status: !!dots.length,
       evidence: !!orders.length, open: !!orders.length, goal: orders.some(w => w.managed!.members?.every(id => orders.some(o => o.id === id))),
       ask: ready.some(askable), reply: orders.some(askable),
       pause: active.some(w => !w.managed!.paused),
       resume: active.some(w => w.managed!.paused && !w.managed!.blockedBy && !this.execution(w).uncertain),
-      cancel: !!active.length, revise: active.some(simple), inbox: this.deps.store.find("requests", { status: "pending" }).some(r => this.mayReadRequest(r)),
-      review: this.deps.vault.mode() === "passphrase" && ready.some(w => simple(w) && w.managed!.criteria.some(c => c.status === "pending")),
+      cancel: active.some(w => remoteCancellation(this.deps.store, w, o => this.readable(o))),
+      revise: active.some(w => this.canRevise(w)), inbox: this.deps.store.find("requests", { status: "pending" }).some(r => this.mayReadRequest(r)),
+      review: verify && ready.some(w => this.canReview(w)),
+      step: verify && ready.some(w => !!remoteStepAttempt(this.deps.store, w) && !this.execution(w).uncertain),
       accept: ready.some(w => !w.managed!.accepted && !w.managed!.agentId && w.managed!.criteria.every(c => c.status === "pending")),
-      dispatch: ready.some(w => simple(w) && !w.managed!.agentId && !w.managed!.strictBudget && !w.budget.reached &&
-        w.managed!.scope.kind !== "materials" && w.managed!.criteria.every(c => c.status === "pending") && !this.execution(w).uncertain),
+      dispatch: ready.some(w => this.canDispatch(w)),
     };
     return Object.fromEntries(Object.entries(BOT_MENU).filter(([k]) => allowed[k as keyof typeof BOT_MENU]));
   }
@@ -838,6 +925,8 @@ export class Conversation {
     this.audiences.add(this.audience(e.thread));
     const ctx = { e, key };
     if (!this.chosen.has(e.thread)) this.chosen.set(e.thread, this.binding.defaultDot);
+    if (e.kind === "menu" && !Object.hasOwn(this.menu(e.thread), e.command))
+      return this.say(ctx, "本话题当前不可用，请发送 /help");
     const text = e.kind === "callback" ? "/do " + e.ref : e.kind === "menu" ? "/" + e.command : e.text.trim();
     if (this.deps.redact(text) !== text || noSecrets.test(text)) return this.say(ctx, "请勿在聊天中发送密钥或口令");
     const match = /^\/(\w+)(?:\s+([\s\S]*))?$/.exec(text);
@@ -847,7 +936,7 @@ export class Conversation {
     if (cmd === "do") {
       const a = this.choices.get(id);
       if (!a || a.thread !== e.thread || a.expires <= Date.now() || !a.valid() ||
-          (e.replyTo && !a.ids.includes(e.replyTo)) || (e.kind === "callback" && !e.replyTo) ||
+          (e.replyTo && !a.ids.includes(e.replyTo)) || (e.kind === "callback" && (!e.replyTo || !a.buttons)) ||
           (args.length && (!a.answer || e.kind !== "message"))) return this.say(ctx, expired);
       if (a.answer && !args.length) return this.say(ctx, "请在原卡的 /do 引用后填写答案，原引用仍有效");
       const answer = arg.slice(id.length).trim();
@@ -874,7 +963,7 @@ export class Conversation {
       if (!arg) this.chosen.set(e.thread, this.binding.defaultDot);
       return this.begin(ctx, arg);
     }
-    if (text.startsWith("/") && !["tasks", "status", "evidence", "open", "pause", "resume", "cancel", "revise", "dispatch", "ask", "reply", "review", "goal", "accept"].includes(cmd)) {
+    if (text.startsWith("/") && !["tasks", "status", "evidence", "open", "pause", "resume", "cancel", "revise", "dispatch", "ask", "reply", "review", "step", "goal", "accept"].includes(cmd)) {
       const options = Object.keys(this.menu(e.thread)).filter(k => k.startsWith(cmd));
       return this.say(ctx, "未执行，请选择完整命令", options.length ? options.map(k => "/" + k) : ["/help"]);
     }
@@ -897,13 +986,14 @@ export class Conversation {
       "已配对的私网浏览器可搜索短号 " + code(w.id) + "，核对名称和执行机后再操作。"], [], this.guard(w), w);
     const query = !cmd && quoted && quotedQuery(text);
     if (query) return this.status(ctx, w, "任务", query === "evidence");
-    if (!cmd && quoted && (w.plan.length || w.executionPolicy.strategy === "workflow") && quotedStop(text)) {
-      if (w.managed!.paused || WORK_ORDER_TERMINAL.includes(w.status)) return this.status(ctx, w);
+    if (!cmd && quoted && (w.plan.length || !this.canRevise(w))) {
+      if (w.managed!.paused || WORK_ORDER_TERMINAL.includes(w.status) || !quotedStop(text)) return this.status(ctx, w);
       return this.control(ctx, w, "pause", "");
     }
     if (cmd === "dispatch") return this.dispatch(ctx, w, args);
     if (cmd === "goal") return this.goal(ctx, w);
     if (cmd === "review") return this.review(ctx, w, args);
+    if (cmd === "step") return this.step(ctx, w, args);
     if (cmd === "ask" && !args.length) return this.say(ctx, "请在编号后输入问题");
     if (cmd === "ask" || cmd === "reply") return this.ask(ctx, w, cmd === "ask" ? args.join(" ") : "");
     if (cmd === "status" || cmd === "evidence") return this.status(ctx, w, "任务", cmd === "evidence");

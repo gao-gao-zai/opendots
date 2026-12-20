@@ -22,7 +22,7 @@ const interaction = base.extend({
   user_openid: openid, type: z.union([z.literal(11), z.literal(12)]),
   data: z.object({ resolved: z.object({ button_data: id.optional(), feature_id: id.optional(), message_id: id.optional() }) }),
 });
-export function qqEvent(type: string, raw: unknown, bot: string): BotEvent | null {
+export function qqEvent(type: string, raw: unknown, bot: string, packetId?: unknown): BotEvent | null {
   const d = base.safeParse(raw).data;
   if (!d || (d.application_id !== undefined && d.application_id !== bot) ||
     ["group_openid", "group_member_openid", "guild_id", "channel_id", "forward", "forward_origin"].some(k => k in d)) return null;
@@ -39,7 +39,11 @@ export function qqEvent(type: string, raw: unknown, bot: string): BotEvent | nul
   const i = interaction.safeParse(raw).data;
   if (!i || (i.scene !== "c2c" && i.chat_type !== 2)) return null;
   const resolved = i.data.resolved;
-  const who = { ...peer, account: i.user_openid, at: i.timestamp ? peer.at : Date.now() };
+  // ACK and deduplication use the interaction ID. Passive replies require the
+  // envelope ID, with the official SDK fallback for packets without an ID.
+  const replyEventId = packetId === undefined ? "INTERACTION_CREATE:" + i.id : id.safeParse(packetId).data;
+  if (!replyEventId) return null;
+  const who = { ...peer, replyEventId, account: i.user_openid, at: i.timestamp ? peer.at : Date.now() };
   if (i.type === 12) {
     const key = resolved.feature_id;
     if (!key || !Object.hasOwn(BOT_MENU, key)) return null;
@@ -77,7 +81,7 @@ export async function gateway(url: string, bot: string, token: string, hooks: Ho
     ws.onmessage = e => {
       if (closed || hooks.signal.aborted) return;
       try {
-        const packet = JSON.parse(String(e.data)) as { op: number; s?: number; t?: string; d: unknown };
+        const packet = JSON.parse(String(e.data)) as { id?: unknown; op: number; s?: number; t?: string; d: unknown };
         if (packet.op === 10) {
           const ms = z.object({ heartbeat_interval: z.int().min(1000).max(180000) }).parse(packet.d).heartbeat_interval;
           if (heartbeat) return close(1006);
@@ -99,7 +103,7 @@ export async function gateway(url: string, bot: string, token: string, hooks: Ho
             ready = true;
             hooks.ready(true, "已连接官方 C2C 网关");
           } else if (ready) {
-            const event = qqEvent(packet.t, packet.d, bot);
+            const event = qqEvent(packet.t, packet.d, bot, packet.id);
             if (event) void hooks.accept(event).catch(() => close(1006));
           }
         }
@@ -110,9 +114,9 @@ export async function gateway(url: string, bot: string, token: string, hooks: Ho
   });
 }
 const sent = z.object({ id, ext_info: z.object({ ref_idx: id.optional() }).optional() });
-function receipt(data: unknown): Receipt {
+function receipt(data: unknown, buttons = false): Receipt {
   const r = sent.parse(data);
-  return { state: "sent", id: r.id, index: r.ext_info?.ref_idx };
+  return { state: "sent", id: r.id, index: r.ext_info?.ref_idx, buttons };
 }
 export function qq(config: Endpoint, clientSecret: string): Transport {
   const { features: f, botId: appId } = config;
@@ -160,21 +164,29 @@ export function qq(config: Endpoint, clientSecret: string): Transport {
     async ack(e, signal) {
       await json(api + "/interactions/" + encodeURIComponent(e.eventId), { code: 0 }, signal, await auth(signal), "PUT");
     },
-    async send(e, card, signal, _edit, visible = () => true) {
+    async send(e, card, signal, _edit, visible = () => true, latestFinal) {
+      if (!e.eventId.trim() || !Number.isFinite(e.at) || (e.kind !== "message" && !e.replyEventId?.trim()))
+        return { state: "rejected" };
       const expires = e.at + 300_000;
       const path = api + "/v2/users/" + openid.parse(e.account);
       let started = false;
+      let finished = false;
       const post = async (stream: boolean, body: object) => {
         const key = await auth(signal);
         if (Date.now() >= expires) throw new Refused(410);
-        if (!visible()) {
+        if (finished || !visible()) {
           if (!started) throw new Superseded();
-          throw new Refused(410);
+          const current = latestFinal?.();
+          if (!current || current.buttons.length) throw new Refused(410);
+          const full = render(cardText(current, 1600), current.title).markdown;
+          if (full.length > 1600) throw new Refused(410);
+          body = { ...body, content_raw: full, input_state: 10 };
+          finished = true;
         }
         return json(path + (stream ? "/stream_messages" : "/messages"), body, signal, key);
       };
       const seq = randomInt(1, 65536);
-      const anchor = { msg_seq: seq, ...(e.kind === "message" ? { msg_id: e.eventId } : { event_id: e.eventId }) };
+      const anchor = { msg_seq: seq, ...(e.kind === "message" ? { msg_id: e.eventId } : { event_id: e.replyEventId }) };
       const text = cardText(card, 1600);
       const formatted = render(text, card.title);
       const frames = previews(card);
@@ -187,19 +199,19 @@ export function qq(config: Endpoint, clientSecret: string): Transport {
           try {
             first = sent.parse(await post(true, { ...frame, content_raw: escape(frames[0]!), input_state: 1, index: 0 }));
           } catch (error) {
-            if (!(error instanceof Refused) || error.retry || error.status >= 500) throw error;
+            if (!(error instanceof Refused) || error.retry || error.status !== 400) throw error;
           }
           stream = false;
           if (first) {
             started = true;
             for (let index = 1; index <= frames.length; index++) {
               await delay(500, undefined, { signal });
-              if (!visible() || Date.now() >= expires) return { state: "expired" };
+              if (Date.now() >= expires || (!visible() && !latestFinal?.())) return { state: "expired" };
               const done = index === frames.length;
               const next = { ...frame, content_raw: done ? formatted.markdown : escape(frames[index]!),
                 stream_msg_id: first.id, input_state: done ? 10 : 1, index };
               const result = await deliver(async () => receipt(await post(true, next)), signal, expires);
-              if (done || result.state !== "sent") return result;
+              if (done || finished || result.state !== "sent") return result;
             }
             return { state: "unknown" };
           }
@@ -214,9 +226,9 @@ export function qq(config: Endpoint, clientSecret: string): Transport {
               action: { type: 1, data: b.ref, permission: { type: 2 }, unsupport_tips: "请用 /do 操作" } }],
           })) } } : undefined;
           try {
-            return receipt(await post(false, { ...anchor, msg_type: 2, markdown, keyboard }));
+            return receipt(await post(false, { ...anchor, msg_type: 2, markdown, keyboard }), !!keyboard);
           } catch (error) {
-            if (!(error instanceof Refused) || error.retry || ![400, 403, 200].includes(error.status)) throw error;
+            if (!(error instanceof Refused) || error.retry || error.status !== 400) throw error;
           }
         }
         return receipt(await post(false, { ...anchor, msg_type: 0, content: text }));

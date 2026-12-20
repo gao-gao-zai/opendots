@@ -97,6 +97,7 @@ export function telegram(config: Endpoint, credential: string, owner: string | n
       await call("answerCallbackQuery", { callback_query_id: event.eventId }, signal);
     },
     async send(event, card, signal, edit, visible = () => true) {
+      if (!event.eventId.trim() || (owner && event.account !== owner)) return { state: "rejected" };
       const text = cardText(card, 4096);
       const peer = { chat_id: event.account, message_thread_id: event.thread ? Number(event.thread) : undefined };
       if (!edit && config.features.stream && event.kind === "message") {
@@ -120,7 +121,8 @@ export function telegram(config: Endpoint, credential: string, owner: string | n
             inline_keyboard: card.buttons.map(b => [{ text: b.label, callback_data: b.ref }]),
           } : undefined,
         }, signal);
-        return { state: "sent" as const, id: String(z.object({ message_id: z.int().positive() }).parse(result).message_id) };
+        return { state: "sent" as const, id: String(z.object({ message_id: z.int().positive() }).parse(result).message_id),
+          buttons: rich && config.features.buttons && !!card.buttons.length };
       };
       return deliver(async () => {
         try {
