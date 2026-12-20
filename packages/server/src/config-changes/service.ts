@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import {
   CACHE_TTL_MARGIN_MIN, cacheTtlMin, CONFIG_FIELDS, configRuntimeMessage, PATROL_MIN_INTERVAL_MIN, patrolIntervalProblem, WORK_ORDER_OPEN,
   type CommandBody, type ConfigChange, type ConfigField, type ConfigGrant, type ConfigOperation, type ConfigView,
-  type Delivery, type ManagedAddress, type Settings,
+  type Agent, type Delivery, type ManagedAddress, type Settings,
 } from "@opendots/contracts";
 import { managedBinding, patrolIntervalMs, sha256Hex } from "@opendots/core";
 import { guideAvailable } from "../agent-guide/guide.ts";
@@ -33,6 +33,14 @@ const conflict = (): never => { throw new HttpError("conflict", "授权或配置
 const cmdId = (id: string) => "cmd:config:" + id;
 const dotOverride = (field: ConfigField) => field === "patrolIntervalMin";
 const interval = (field: ConfigField) => dotOverride(field) || field === "patrol.intervalMin";
+
+const queueLabels: Record<NonNullable<Agent["queuedReason"]>, string> = {
+  concurrency: "执行并发已满", account_limited: "账号受限", workspace_not_ready: "工作区未就绪",
+  write_lock: "等待工作区写锁", spawn_approval: "等待启动批准", cost_cap: "达到花费上限",
+  work_order_budget: "达到本单预算上限", platform_paused: "全局暂停", host_environment: "等待电脑环境就绪",
+  host_concurrency: "电脑任务并发已满", host_write_lock: "等待电脑写锁", workflow_stage: "等待前置工作流阶段",
+  machine_unavailable: "机器暂不可用",
+};
 
 type GlobalField = Exclude<ConfigField, "patrolIntervalMin">;
 // 每个全局选项只读写一个确定的叶子。绝不从工具参数接收路径、对象或补丁。
@@ -77,6 +85,7 @@ export class ConfigChanges {
   private readonly deps: Deps;
   private readonly grants = new Map<string, Grant>();
   private readonly local = new Map<string, string>();
+  private readonly owners = new WeakMap<Delivery, string>();
   private readonly origins = new WeakMap<Delivery, string[]>();
 
   constructor(deps: Deps) { this.deps = deps; }
@@ -112,6 +121,7 @@ export class ConfigChanges {
   bind(dl: Delivery, commandId: string | null) {
     const owner = commandId && this.local.get(commandId);
     if (!owner || !dl.managed || dl.managed.audience) return;
+    this.owners.set(dl, owner);
     this.origins.set(dl, this.active().filter(g => g.owner === owner && g.sessionId === dl.managed!.sessionId).map(g => g.id));
   }
 
@@ -147,6 +157,27 @@ export class ConfigChanges {
     const turn = this.deps.store.get("dotTurns", "managed:" + dl.id);
     if (!turn || turn.endedAt || turn.sessionId !== dl.sessionId || turn.dotId !== dl.dotId) return [];
     return this.active().filter(g => ids.includes(g.id) && g.sessionId === dl.sessionId && g.dotId === dl.dotId);
+  }
+
+  // A paired local turn may inspect its own scheduler result without a configuration grant.
+  // Never disclose another task's identity, locks, limits or account details.
+  canDiagnose(dl: Delivery) {
+    const owner = this.owners.get(dl);
+    const turn = this.deps.store.get("dotTurns", "managed:" + dl.id);
+    const binding = dl.managed && this.scope(dl.managed)?.binding;
+    return !!(owner && this.session(owner) && turn && !turn.endedAt && turn.dotId === dl.dotId &&
+      turn.sessionId === dl.sessionId && binding?.sessionId === dl.sessionId && binding?.dotId === dl.dotId);
+  }
+
+  diagnose(dl: Delivery) {
+    if (!this.canDiagnose(dl)) return conflict();
+    const order = this.deps.store.get("workOrders", dl.managed!.workOrderId)!;
+    const id = order.managed!.agentId;
+    const agent = id && this.deps.store.get("agents", id);
+    const result = !agent || agent.workOrderId !== order.id || agent.dotId !== dl.dotId ? "本单没有可核对的当前执行器" :
+      agent.status !== "queued" ? "本单当前执行器未排队" :
+      agent.queuedReason ? "本单正在排队，调度器记录为" + queueLabels[agent.queuedReason] : "本单正在排队，尚无明确的调度原因";
+    return result + "。不能据此推断其他瓶颈。未更改配置，未生成提议。";
   }
 
   fields(dl: Delivery) { return this.allowed(dl).map(g => g.field); }
@@ -214,7 +245,7 @@ export class ConfigChanges {
         (field === "patrol.intervalMin" ? "，还需满足沿用默认值的模型缓存约束" : "") +
         "。配置版本 " + s.version + "，全局版本 " + s.settingsVersion + "。未更改配置。" + CONFIG_FIELDS[field].impact;
     }
-    if (after === s.value) return "已为该值，没有差异，未生成提议。";
+    if (after === s.value || (s.value === null && after === s.effective)) return "已为该值，没有差异，未生成提议。";
     const p = this.propose(g, after, dl.id, null);
     return "已生成提议 " + p.id + "，" + field + " 生效值 " + p.effectiveBefore + " → " + p.effectiveAfter +
       "。" + CONFIG_FIELDS[field].impact + "尚未更改配置，请在主控的配置代改页面核对并单独批准。";

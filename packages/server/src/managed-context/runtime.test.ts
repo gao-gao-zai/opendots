@@ -212,7 +212,11 @@ describe("受管会话", () => {
     const { contexts, store, runtime } = setup();
     const source = contexts.change(dotId, a, "save", save);
     expect(contexts.change(dotId, a, "save", save)).toEqual(source);
-    const share = { kind: "share", layer: "role", sourceId: source.id, sourceVersion: 1, title: "中文", body: "偏好中文", confirmed: true } as const;
+    const draft = { layer: "role", sourceId: source.id, sourceVersion: 1 } as const;
+    const share = { kind: "share", ...draft, ...contexts.preview(dotId, a, { ...draft, content: { title: "中文", body: "偏好中文" } }), confirmed: true } as const;
+    expect(contexts.ownerPage(undefined, "", 0).items).toHaveLength(1);
+    expect(() => contexts.change(dotId, a, "other-layer", { ...share, layer: "personal" })).toThrow("受众");
+    expect(() => contexts.change(dotId, a, "other-body", { ...share, body: "新内容" })).toThrow("重新预览");
     expect(ManagedMemoryAction.safeParse({ ...share, confirmed: false }).success).toBe(false);
     expect(() => contexts.change(dotId, b, "bad", share)).toThrow();
     expect(() => contexts.change(dotId, b, "save", save)).toThrow();
@@ -223,12 +227,51 @@ describe("受管会话", () => {
     expect(store.searchMemories(dotId, needle, { limit: 5 }).hits).toEqual([]);
     purgeLeak(db, { reveal: () => null, values: () => [] }, { outputsDir: "missing", reportsDir: "missing" }, { values: [needle], secretNames: [] });
     expect(JSON.stringify(db.all("SELECT * FROM managed_memories"))).not.toContain(needle);
+    expect(contexts.read(dotId, b, "中文").memories).toEqual([]);
     expect(() => contexts.change(dotId, a, "old-share", { ...share, body: needle })).toThrow("来源记忆已变化");
     expect(contexts.read(dotId, b, needle).memories).toEqual([]);
     contexts.change(dotId, a, "delete", { kind: "delete", id: source.id });
     expect(contexts.read(dotId, b).memories).toEqual([]);
     await runtime.stop();
   });
+});
+
+it("本人核对脱敏候选，旧版本、撤权和归档记忆只能查阅及按版本删除", async () => {
+  const { contexts, store, runtime, projector, dot, bus } = setup();
+  const h = await makeHarness({ managedContexts: contexts, store, sink: bus });
+  const archive = API + "/managed-memories";
+  const { id } = contexts.change(dotId, a, "save", { ...save, title: "同名", body: "private-A /repo/A/file a@example.com" });
+  const address = { ...a, sessionId: contexts.read(dotId, a).sessionId };
+  const draft = { layer: "role", sourceId: id, sourceVersion: 1 } as const;
+  const preview = await h.request("POST", API + "/dots/" + dotId + "/managed-context/preview", { body: { address, draft } });
+  expect(preview.status).toBe(200);
+  const candidate = await preview.json() as { title: string; body: string; preview: string };
+  expect(candidate.title + candidate.body).not.toMatch(/同名|private-A|repo|example/);
+  expect(contexts.read(dotId, b).memories).toEqual([]);
+  const copy = contexts.change(dotId, address, "share", { ...draft, ...candidate, kind: "share", confirmed: true });
+  expect(contexts.ownerPage(dotId, "", 0).items[0]).toMatchObject({ id: copy.id, state: "current", sourceVersion: 1 });
+  contexts.ownerDelete(copy.id, 1, "revoke");
+  expect(() => contexts.change(dotId, address, "replay", { ...draft, ...candidate, kind: "share", confirmed: true })).toThrow("重新预览");
+  expect(contexts.read(dotId, b).memories).toEqual([]);
+  contexts.change(dotId, address, "edit", { kind: "edit", id, version: 1, title: "now", body: "current" });
+  const order = store.get("workOrders", a.workOrderId)!;
+  projector.upsert("workOrders", { ...order, managed: { ...order.managed!, revision: 2 } });
+  expect(contexts.ownerPage(dotId, "current", 0).items[0]).toMatchObject({ state: "history", sessionId: null, revision: 1 });
+  expect(() => contexts.change(dotId, { ...a, revision: 2 }, "stale", { kind: "restore", id, version: 2, from: 1 })).toThrow();
+  projector.upsert("dots", { ...dot, contextGeneration: 2 });
+  expect(contexts.read(dotId, { ...a, revision: 2 }).memories).toEqual([]);
+  projector.upsert("dots", { ...dot, archivedAt: dot.createdAt });
+  const listing = await h.request("GET", archive);
+  expect(listing.headers.get("cache-control")).toContain("no-store");
+  expect(await listing.json()).toMatchObject({ items: [{ id, state: "archived", version: 2, sessionId: null }] });
+  expect(await (await h.request("GET", archive + "/" + id + "/history")).json()).toMatchObject([{ version: 1 }]);
+  const remove = (version: number) => h.request("POST", archive + "/" + id + "/delete", { body: { version, commandId: "rm" } });
+  expect((await remove(1)).status).toBe(409);
+  expect((await remove(2)).status).toBe(200);
+  expect((await remove(2)).status).toBe(200);
+  for (const table of ["managed_memories", "managed_memory_origin", "managed_memory_history", "managed_memory_fts"])
+    expect(db.all("SELECT * FROM " + table)).toEqual([]);
+  await runtime.stop();
 });
 
 it("owner HTTP reads and sends only within the selected order and revision", async () => {
@@ -273,7 +316,7 @@ it("an admin API token cannot recover managed data via known IDs, list, hierarch
     expect(response.status).toBe(200);
     expect(await response.text()).not.toMatch(/only-A|private-A/);
   }
-  for (const path of ["/work-orders/wo_A?managed=1", "/agents/ag_1", "/agents/ag_1/model-usage", "/dots/dot_1/managed-context?workOrderId=wo_A&revision=1"]) {
+  for (const path of ["/managed-memories", "/managed-memories/guessed/history", "/work-orders/wo_A?managed=1", "/agents/ag_1", "/agents/ag_1/model-usage", "/dots/dot_1/managed-context?workOrderId=wo_A&revision=1"]) {
     const response = await h.bearer("GET", API + path, token);
     expect([403, 404]).toContain(response.status);
     expect(await response.text()).not.toMatch(/only-A|private-A/);

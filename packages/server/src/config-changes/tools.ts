@@ -5,6 +5,7 @@ import { guideDescription, guideInput, readGuide } from "../agent-guide/guide.ts
 import { HttpError } from "../http/errors.ts";
 import type { ConfigChanges } from "./service.ts";
 
+const diagnose = z.strictObject({});
 const read = z.strictObject({ field: ConfigField });
 const receipt = read.extend({ id: z.uuid() });
 const propose = read.extend({ value: z.int().nonnegative().nullable() }).refine(
@@ -14,11 +15,15 @@ const denied = "无法执行该请求。每轮仅可查手册或操作一个获�
 
 /** 受管 API 轮次只允许一次调用，按当前任务裁剪定义，执行前重新校验。没有工具循环或附加模型请求。 */
 export function managedTools(dl: Delivery, service?: ConfigChanges) {
-  const fields = service?.fields(dl) ?? [];
+  // Text can only narrow an existing grant. Diagnostics must never become proposals
+  // even if the model asks for a configuration change in the same turn.
+  const diagnostic = /为什么|为何|怎么回事|(?:排队|很慢|这么慢|太慢).*(?:原因|怎么|[?？])|诊断|不要改|只查|\bwhy\b/iu.test(dl.text);
+  const fields = diagnostic ? [] : service?.fields(dl) ?? [];
   const tool = (name: string, description: string, input: z.ZodType) => ({
     name, description, parameters: z.toJSONSchema(input, { target: "draft-7" }),
   });
   const tools = [tool("read_guide", guideDescription, guideInput)];
+  if (service?.canDiagnose(dl)) tools.push(tool("queue_diagnose", "只读诊断本单执行器为何排队。询问慢或排队原因时优先使用，不改配置。", diagnose));
   if (fields.length) {
     const field = z.enum(fields);
     const canInherit = fields.includes("patrolIntervalMin");
@@ -41,6 +46,7 @@ export function managedTools(dl: Delivery, service?: ConfigChanges) {
       }
       if (!service || !tools.some(t => t.name === name)) return denied;
       try {
+        if (name === "queue_diagnose" && diagnose.safeParse(args).success) return service.diagnose(dl);
         if (name === "config_read") {
           const parsed = read.safeParse(args);
           if (parsed.success && fields.includes(parsed.data.field)) return service.tool(dl, parsed.data.field);

@@ -123,11 +123,15 @@ function rewriteAll(db: Db, redactor: Redactor, needles: string, report: PurgeLe
       const body = redactor.text(row.body);
       if (title !== row.title || body !== row.body) {
         invalidated.add(row.id);
-        db.run("UPDATE managed_memory_history SET title=?, body=? WHERE rowid=?", title, body, row.rowid);
+        db.run("DELETE FROM managed_memory_history WHERE rowid=?", row.rowid);
       }
     }
     // Do not archive the unredacted value. Invalidate stale edit and restore previews in other windows.
-    for (const id of invalidated) db.run("UPDATE managed_memories SET version=version+1 WHERE id=?", id);
+    for (const id of invalidated) {
+      // A rewritten copy need not contain the literal needle. Revoke all copies of an affected source.
+      db.run("DELETE FROM managed_memories WHERE source_id=?", id);
+      db.run("UPDATE managed_memories SET version=version+1 WHERE id=?", id);
+    }
     // FTS delete records alone can retain old trigrams in shadow segments.
     db.exec("INSERT INTO managed_memory_fts(managed_memory_fts) VALUES('rebuild')");
     rewriteJsonColumn(db, redactor, needles, { table: "settings", key: "key", column: "value_json" });

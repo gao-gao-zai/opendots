@@ -72,9 +72,9 @@ async function setup(file = ":memory:") {
   const h = await makeHarness({ store, configChanges: service, sessions, clock, sink: bus, gate: () => "open" });
   const post = async (body: unknown, cookie = h.cookie) => (await h.request("POST", path, { body, cookie })).status;
   const grant = (field: ConfigField) => post({ action: "grant", field, ...address });
-  const send = async (cookie = h.cookie, managed = address) => {
+  const send = async (cookie = h.cookie, managed = address, text = "只处理我选中的字段") => {
     clock.advance(10);
-    const body = { managed, commandId: "web-" + ++n, text: "只处理我选中的字段" };
+    const body = { managed, commandId: "web-" + ++n, text };
     expect((await h.request("POST", "/api/v1/dots/dot_1/messages", { body, cookie })).status).toBe(200);
   };
   const run = async (args: Parameters<typeof fauxToolCall>[1], name = "config_propose", cookie = h.cookie, managed = address) => {
@@ -92,6 +92,33 @@ async function setup(file = ":memory:") {
 }
 
 describe("配置差异与本人授权", () => {
+  it("诊断只采用本单调度记录，不需要字段授权，也不能借已授字段创建提议", async () => {
+    const { projector, order, run, grant, service, inputs, faux, send } = await setup();
+    projector.upsert("workOrders", { ...order, managed: { ...order.managed!, agentId: "ag_1" } });
+    const agent = fx.agent({ workOrderId: order.id, title: "private-agent", queuedReason: "write_lock" });
+    projector.upsert("agents", agent);
+    expect(await run({}, "queue_diagnose")).toContain("等待工作区写锁");
+    expect(inputs.at(-1)).not.toMatch(/private-agent|config_propose|foreign-secret/);
+    expect(await run({ agentId: agent.id }, "queue_diagnose")).toContain("无法执行");
+    projector.upsert("agents", { ...agent, workOrderId: "other", queuedReason: "account_limited" });
+    expect(await run({}, "queue_diagnose")).toContain("没有可核对");
+    expect(await grant(patrol)).toBe(200);
+    faux.setResponses([call("config_propose", { field: patrol, value: 30 })]);
+    await send(undefined, address, "为什么这么慢？");
+    await runtime.drain();
+    expect(inputs.at(-1)).toContain("queue_diagnose");
+    expect(inputs.at(-1)).not.toContain("config_propose");
+    expect(service.view().operations).toEqual([]);
+  });
+
+  it("沿用默认巡检已满足目标时不创建对象覆盖", async () => {
+    const { run, grant, service, store } = await setup();
+    await grant(patrol);
+    expect(await run({ field: patrol, value: 15 })).toContain("没有差异");
+    expect(service.view().operations).toEqual([]);
+    expect(store.get("dots", "dot_1")?.patrolIntervalMin).toBeNull();
+  });
+
   it("仅向选中会话开放指定字段，模型夹带字段或普通批准不能写配置", async () => {
     const { h, grant, post, inputs, service, store, run, opts } = await setup();
     expect((await h.request("GET", path, { cookie: null })).status).toBe(401);
