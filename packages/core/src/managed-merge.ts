@@ -77,6 +77,23 @@ export function revokeMerges(d: Draft, workOrderId: string, mergeId?: string) {
   return changed;
 }
 
+/** Git revision expressions and fallback refs have no reliable workspace owner.
+ * When an order owns a worktree, require exact local branches throughout this project. */
+export function orderRefScope(view: StateView, projectId: string, workOrderId: string | null, refs: readonly string[]) {
+  const owned = view.find("workspaces", { projectId }).filter(ws => ws.workOrderId);
+  if (!owned.length && !workOrderId) return { exact: false, problem: null };
+  if (refs.some(ref => !/^[a-zA-Z0-9_][a-zA-Z0-9_./-]*$/.test(ref) || /^(refs\/|HEAD$|[0-9a-f]{40,64}$)/i.test(ref)))
+    return { exact: true, problem: "存在任务专属工作区，请指定本地分支短名" };
+  const names = new Set(refs.map(ref => ref.toLowerCase()));
+  const dotId = workOrderId ? view.get("workOrders", workOrderId)?.dotId ?? null : null;
+  for (const ws of owned) {
+    if (!ws.branch || !names.has(ws.branch.toLowerCase())) continue;
+    const problem = workspaceOrderProblem(view, ws.id, workOrderId, dotId);
+    if (problem) return { exact: true, problem };
+  }
+  return { exact: true, problem: null };
+}
+
 /** Recheck both refs at submission, dequeue and actual execution. */
 export function branchOrderProblem(view: StateView, merge: Pick<Merge, "dotId" | "projectId" | "workOrderId" | "sourceBranch" | "targetBranch">) {
   if (merge.workOrderId !== null) {
@@ -84,13 +101,7 @@ export function branchOrderProblem(view: StateView, merge: Pick<Merge, "dotId" |
     if (!order || order.dotId !== merge.dotId || order.status === "rejected" || order.status === "canceled")
       return "合并任务单不存在、已停止或负责人不符";
   }
-  const refs = [merge.sourceBranch, merge.targetBranch].map(ref => ref.replace(/^refs\/heads\//i, "").toLowerCase());
-  for (const ws of view.find("workspaces", { projectId: merge.projectId })) {
-    if (!ws.workOrderId || !ws.branch || !refs.includes(ws.branch.toLowerCase())) continue;
-    const mismatch = workspaceOrderProblem(view, ws.id, merge.workOrderId, merge.dotId);
-    if (mismatch) return mismatch;
-  }
-  return null;
+  return orderRefScope(view, merge.projectId, merge.workOrderId, [merge.sourceBranch, merge.targetBranch]).problem;
 }
 
 export function mergeProblem(view: StateView, merge: Merge): string | null {

@@ -208,17 +208,20 @@ describe("通知器", () => {
     const shared = memStorage();
     const first = harness(shared);
     const second = harness(shared);
-    const qc = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, gcTime: Infinity } } });
+    second.state.leader = false;
+    const newCache = () => new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, gcTime: Infinity } } });
+    const original = newCache(), qc = newCache();
     const services = { queryClient: qc, api: {}, live: { isLive: () => true } } as unknown as Services;
     const render = () => renderToStaticMarkup(createElement(ServicesContext.Provider, { value: services },
       createElement(QueryClientProvider, { client: qc }, createElement(InboxPage))));
-    for (const key of [qk.dots(), qk.requests({ status: "pending" }), qk.notifications({ status: "unread" }), qk.workOrders()])
-      qc.setQueryData(key, { items: [], nextCursor: null });
+    for (const cache of [original, qc])
+      for (const key of [qk.dots(), qk.requests({ status: "pending" }), qk.notifications({ status: "unread" }), qk.workOrders()])
+        cache.setQueryData(key, { items: [], nextCursor: null });
     const item = workOrder({ title: "发布", managed: {
       goalId: "g", goalTitle: "交付", members: ["wo_1"], scope: { kind: "materials" }, revision: 1, paused: false,
       dependsOn: [], criteria: [{ id: "c", title: "核对", status: "pending" }], history: [],
     } });
-    qc.setQueryData(qk.workOrder(item.id), { id: item.id, agents: [] });
+    for (const cache of [original, qc]) cache.setQueryData(qk.workOrder(item.id), { id: item.id, agents: [] });
     const approval = request({ kind: "spawn_approval", agentId: null, title: "请确认派出", body: "只读核对",
       data: { preset: "read_only", network: false, workspaceId: "ws_1", title: "核对", workOrderId: item.id },
       options: [{ id: "approve", label: "批准" }, { id: "reject", label: "拒绝" }] });
@@ -230,9 +233,20 @@ describe("通知器", () => {
     ];
     const deliver = (h: Harness, e: StoredEvent) => {
       h.notifier.handleEvent(e);
-      applyCacheOps(qc, planCacheOps(e));
+      applyCacheOps(h === first ? original : qc, planCacheOps(e));
     };
-    for (const h of [first, first, second, second]) for (const e of events) deliver(h, e);
+    for (const e of events) {
+      deliver(second, e);
+      deliver(first, e);
+    }
+    expect(first.shown.map(n => n.tag)).toEqual([approval.id]);
+    first.state.live = false;
+    first.state.leader = false;
+    second.state.leader = true;
+    for (const e of events) deliver(second, e);
+    first.state.live = true;
+    for (const e of events) deliver(first, e);
+    expect(original.getQueryData(qk.workOrders())).toEqual(qc.getQueryData(qk.workOrders()));
     const rows = qc.getQueryData<{ items: typeof item[] }>(qk.workOrders())!.items;
     expect(rows).toHaveLength(2);
     expect(managedRows(rows, item.dotId, "g")).toEqual([item]);
@@ -248,6 +262,7 @@ describe("通知器", () => {
     deliver(second, reqEvent({ ...approval, status: "answered" }));
     expect(render()).not.toContain(">批准派出</button>");
     expect(second.shown).toEqual([]);
+    original.clear();
     qc.clear();
   });
 

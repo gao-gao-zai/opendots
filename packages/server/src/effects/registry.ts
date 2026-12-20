@@ -14,7 +14,7 @@ import {
   type Project,
   type Workspace,
 } from "@opendots/contracts";
-import { managedCheckpointProblem, managedSources, mergeProblem } from "@opendots/core";
+import { managedCheckpointProblem, managedSources, mergeProblem, orderRefScope } from "@opendots/core";
 import { verifyMergeSources } from "../git/merge.ts";
 import { agentStateDir, removeAgentStateDir } from "../agents/dirs.ts";
 import { cleanHostEnvironment, HostEnvironmentError, prepareHostEnvironment, validateHostEnvironment, type RemoteHostEnvironments } from "../agents/host-environment.ts";
@@ -110,7 +110,9 @@ export function createEffectHandlers(deps: EffectRegistryDeps): EffectHandlers {
   const protectedCheckpoints = (m: import("@opendots/contracts").Merge) => {
     const sources = managedSources(store, m.projectId, m);
     if (sources.unresolved) throw new EffectFatalError("config_mismatch", "受管来源尚未核实");
-    return m.approval || sources.names.size || sources.checkpoints.length ? sources.checkpoints : undefined;
+    const scope = orderRefScope(store, m.projectId, m.workOrderId, [m.sourceBranch, m.targetBranch]);
+    if (scope.problem) throw new EffectFatalError("config_mismatch", scope.problem);
+    return scope.exact || m.approval || sources.names.size || sources.checkpoints.length ? sources.checkpoints : undefined;
   };
   const authorizeMerge = (m: import("@opendots/contracts").Merge) => {
     const current = need(store.get("merges", m.id), "合并 ");
@@ -286,6 +288,8 @@ export function createEffectHandlers(deps: EffectRegistryDeps): EffectHandlers {
     "workspace.create_worktree": async (e) => {
       const w = ws(e.body.payload.workspaceId);
       const prj = project(w.projectId);
+      const scope = orderRefScope(store, prj.id, w.workOrderId, [w.baseRef ?? prj.defaultBranch]);
+      if (scope.problem) throw new EffectFatalError("config_mismatch", scope.problem);
       const m = machineOf(w);
       // 服务器上放 `clients/<实例编号>/worktrees/<项目>/<工作区>`（6.2，D-351），路径按 posix 算好
       const host = hostOn(m);
@@ -299,6 +303,7 @@ export function createEffectHandlers(deps: EffectRegistryDeps): EffectHandlers {
           workOrderId: w.workOrderId,
           shortName: w.shortName,
           baseRef: w.baseRef,
+          exactBase: scope.exact,
           defaultBranch: prj.defaultBranch,
         }),
       );

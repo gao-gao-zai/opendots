@@ -2,7 +2,7 @@
 // 工作区（2.3、6.1）和合并（6.6）的命令，以及动作结果里要用的工作区、合并步骤。
 import type { CheckRun, Merge, Project, Workspace } from "@opendots/contracts";
 import { mergeCheckpoints, posixAbsPathProblem, selectChecks } from "@opendots/contracts";
-import { branchOrderProblem, mergeConfigHash, mergeProblem } from "../managed-merge.ts";
+import { branchOrderProblem, mergeConfigHash, mergeProblem, orderRefScope } from "../managed-merge.ts";
 import { projectMachineId } from "./machine.ts";
 import { workflowWorkspaceBlocker } from "./workflow-state.ts";
 import type { HandlerMap } from "../decide.ts";
@@ -193,6 +193,8 @@ export function retryMerge(d: Draft, mergeId: string, why: string): void {
  */
 function newWorktree(d: Draft, prj: Project, x: { baseRef: string | null; shortName: string | null; workOrderId: string | null }): Workspace {
   if (!prj.isGitRepo) reject("invalid_state", "项目目录不是 git 仓库，不能新开 worktree");
+  const mismatch = orderRefScope(d, prj.id, x.workOrderId, [x.baseRef ?? prj.defaultBranch]).problem;
+  if (mismatch) reject("forbidden", mismatch);
   const id = d.newId("workspace");
   const ws = d.put("workspaces", {
     id,
@@ -231,8 +233,9 @@ export const workspaceHandlers: H = {
     const prj = must(d, "projects", p.projectId, "项目");
     if (!dot.projectIds.includes(prj.id)) reject("forbidden", "这个项目没有绑定给你");
     if (p.workOrderId) {
-      const wo = must(d, "workOrders", p.workOrderId, "任务单");
-      if (wo.dotId !== dot.id) reject("forbidden", "这张任务单不属于你");
+      const wo = d.get("workOrders", p.workOrderId);
+      if (!wo || wo.dotId !== dot.id) reject("forbidden", "这张任务单不属于你");
+      if (wo.status === "rejected" || wo.status === "canceled") reject("forbidden", "该任务单已停止");
       requireAccepted(d, wo);
     }
     if (p.kind === "project_root") {

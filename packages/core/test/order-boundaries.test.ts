@@ -22,10 +22,14 @@ it("T05 同一 Dot 的 B 工作区不可借 A 单、省略或伪造单号来创�
   for (const workOrderId of [undefined, a, "wo_forged"]) {
     const denied = [
       s.try("dot", { type: "agent.spawn", payload: { ...start, dotId, workOrderId } }),
-      ...[branch, "refs/heads/" + branch].map(sourceBranch => s.try("dot", {
+      ...[branch, "refs/heads/" + branch, branch + "~0", "HEAD", "a".repeat(40)].map(sourceBranch => s.try("dot", {
         type: "branch.merge", payload: { dotId, projectId, sourceBranch, workOrderId },
       })),
       s.try("dot", { type: "branch.merge", payload: { dotId, projectId, sourceBranch: "other", targetBranch: branch, workOrderId } }),
+      s.try("dot", { type: "branch.merge", payload: { dotId, projectId, sourceBranch: "other", targetBranch: branch + "^0", workOrderId } }),
+      ...[branch, "refs/heads/" + branch, branch + "^0"].map(baseRef => s.try("dot", {
+        type: "workspace.request", payload: { dotId, projectId, kind: "worktree", workOrderId, baseRef },
+      })),
     ];
     for (const result of denied) expect(result).toMatchObject({ ok: false, code: "forbidden" });
     expect(JSON.stringify(denied)).not.toMatch(/private-b|b-path/);
@@ -36,6 +40,11 @@ it("T05 同一 Dot 的 B 工作区不可借 A 单、省略或伪造单号来创�
   expect(s.state.find("merges", {})).toEqual([]);
   expect(s.pending("agent.start")).toEqual([]);
   expect(s.pending("merge.prepare")).toEqual([]);
+  expect(s.pending("workspace.create_worktree")).toEqual([]);
+  expect(s.try("user", { type: "workspace.create", payload: { projectId, baseRef: branch } })).toMatchObject({ ok: false, code: "forbidden" });
+  expect(s.try("dot", { type: "workspace.request", payload: {
+    dotId, projectId, kind: "worktree", workOrderId: b, baseRef: branch,
+  } }).ok).toBe(true);
   // The rejected writer never took the lock. A matching owner starts immediately.
   const writer = spawn(s, dotId, workspaceId, { workOrderId: b });
   expect(boot(s, writer.agentId).status).toBe("running");
@@ -152,7 +161,7 @@ it("T08 同一目标合并排队且发布待批，暂停改为只打包后两项
 });
 
 it("T23 旧单待批且消息未送达，拒单后关联改派，旧材料留在原处，归档后不能补批", () => {
-  const { s, chief, spec, spec2, rootWs } = setupA();
+  const { s, chief, spec, spec2, rootWs, projectId } = setupA();
   const secret = "private-original-179";
   const old = createOrder(s, chief, spec, { description: secret });
   accept(s, spec, old);
@@ -164,6 +173,9 @@ it("T23 旧单待批且消息未送达，拒单后关联改派，旧材料留在
   expect(s.get("requests", requestId).status).toBe("pending");
   expect(s.try("user", archive)).toMatchObject({ ok: false, code: "conflict" });
   expect(update(s, spec, old, { status: "rejected", rejectReason: "需要其他负责人" }).ok).toBe(true);
+  expect(s.try("dot", { type: "workspace.request", payload: {
+    dotId: spec, projectId, workOrderId: old, kind: "existing_dir", path: "/old",
+  } })).toMatchObject({ ok: false, code: "forbidden" });
   expect(s.get("agents", agentId).status).toBe("archived");
   expect(s.get("requests", requestId).status).toBe("cancelled");
   const next = createOrder(s, chief, spec2, { title: "新负责人", description: "只核对公开信息", basedOnWorkOrderId: old });

@@ -41,6 +41,8 @@ test("T13 only the original live session can recover a paid proposal after a cra
       { title: "准备", description: "核对清单", criteria: ["有出处"], dependsOn: [], candidate: null },
     ] };
     sc.model.script(fauxAssistantMessage(JSON.stringify(answer)), fauxAssistantMessage("没有可靠结果"));
+    for (const commandId of [undefined, " "]) expect((await post({ commandId })).status).toBe(400);
+    expect(sc.model.requests).toHaveLength(0);
     const paid = await post();
     expect(paid.status).toBe(200);
     expect(paid.body).toMatchObject({ title: answer.title });

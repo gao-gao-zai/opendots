@@ -46,7 +46,7 @@ export { approvalReviewContext, approvalReviewRequestHash, approvalReviewPolicyH
 export * from "./model-catalog.ts";
 
 export { skillSnapshotForDot } from "./handlers/skills-models.ts";
-export { managedSources, mergeProblem } from "./managed-merge.ts";
+export { managedSources, mergeProblem, orderRefScope } from "./managed-merge.ts";
 export { goalCost, unresolvedCost } from "./goal-cost.ts";
 export { legacyWork } from "./legacy-work.ts";
 export { repairScopeCurrent } from "./managed-repair.ts";

@@ -106,6 +106,7 @@ export async function planGoal(
     const { commandId, prompt, scope } = request;
     const planner = deps.goalPlanner;
     if (planner?.disableNewGoals) throw new HttpError("invalid_state", "主控已关闭新目标入口，未请求模型");
+    if (owner && !commandId?.trim()) throw badRequest("请提供请求编号，以便重试时核对原回执");
     const chief = deps.store.find("dots", { role: "chief" }).find(d => !d.archivedAt && allowed(d.id));
     if (!chief?.model || chief.brain.kind !== "api" || !planner) throw new HttpError("invalid_state", "请配置使用 API 模型的总 Dot，或手动规划");
     const guard = () => {

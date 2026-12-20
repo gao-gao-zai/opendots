@@ -377,6 +377,18 @@ export class GitRepo {
     return this.resolveCommit(name);
   }
 
+  /** A work-order boundary must use the exact branch that the caller checked.
+   * Never resolve a revision expression, symbolic alias, tag or fallback ref. */
+  async exactLocalBranch(name: string): Promise<string> {
+    const ref = "refs/heads/" + name;
+    if (!/^[a-zA-Z0-9_][a-zA-Z0-9_./-]*$/.test(name) || name.startsWith("refs/") ||
+        await this.test(["symbolic-ref", "-q", ref], { allowCodes: [128] }))
+      throw new GitError("failed", "只允许使用本地分支短名");
+    const oid = await this.out(["show-ref", "--verify", "--hash", ref]);
+    if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(oid)) throw new GitError("failed", "本地分支不存在");
+    return oid;
+  }
+
   async head(): Promise<string | null> {
     return this.resolveCommit("HEAD");
   }

@@ -64,6 +64,16 @@ describe("分支名", () => {
 });
 
 describe("createWorktree（6.1）", () => {
+  it("T05 任务专属工作区只认已校验的本地分支，不能改用标签、符号引用或修订表达式", async () => {
+    rawGit(env, root, ["tag", "tag-only", "main"]);
+    rawGit(env, root, ["symbolic-ref", "refs/heads/alias", "refs/heads/main"]);
+    for (const baseRef of ["tag-only", "alias", "main~0"]) {
+      await expect(createWorktree(input({ baseRef, exactBase: true }))).rejects.toThrow();
+    }
+    const w = await createWorktree(input({ baseRef: "main", exactBase: true }));
+    expect(w.headCommit).toBe(rawGit(env, root, ["rev-parse", "main"]).trim());
+  });
+
   it("在数据目录下新开 worktree，分支 opendots/<任务单>-<短名>，重名加 -2", async () => {
     const a = await createWorktree(input());
     expect(a.path).toBe(path.join(env.dir, "data", "worktrees", "prj_1", "ws_0000aaaabbbb"));

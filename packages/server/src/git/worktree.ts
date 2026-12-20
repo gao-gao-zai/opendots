@@ -220,6 +220,8 @@ export interface CreateWorktreeInput {
   shortName: string | null;
   /** 起点（分支或提交）；为空用项目默认分支（D-93）。 */
   baseRef: string | null;
+  /** The core checked ownership by local branch name. Do not resolve another ref. */
+  exactBase?: boolean;
   defaultBranch: string;
 }
 
@@ -248,7 +250,7 @@ export async function createWorktree(input: CreateWorktreeInput): Promise<Create
   }
   await host.fs.mkdirp(host.pathApi.dirname(wtPath));
   const start = input.baseRef ?? input.defaultBranch;
-  const startCommit = await root.resolveBranch(start);
+  const startCommit = input.exactBase ? await root.exactLocalBranch(start) : await root.resolveBranch(start);
   if (!startCommit) throw new GitError("failed", `起点 ${start} 不存在`);
   if (reuseBranch && (await root.resolveBranch(reuseBranch))) {
     await root.run(["worktree", "add", wtPath, reuseBranch]);

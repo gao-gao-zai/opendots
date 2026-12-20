@@ -36,16 +36,7 @@ interface ApprovedRefs {
  * whether the caller chose a branch alias or a descendant in another order. */
 export async function verifyMergeSources(repo: GitRepo, source: string, target: string, checkpoints: readonly string[],
   prepared?: string | null, approval?: Pick<ApprovedRefs, "sourceCommit" | "targetCommit">) {
-  const exact = async (name: string) => {
-    const ref = "refs/heads/" + name;
-    if (!/^[a-zA-Z0-9_][a-zA-Z0-9_./-]*$/.test(name) || name.startsWith("refs/") ||
-        await repo.test(["symbolic-ref", "-q", ref], { allowCodes: [128] }))
-      throw new GitError("failed", "只允许合并本地分支");
-    const oid = await repo.out(["show-ref", "--verify", "--hash", ref]);
-    if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(oid)) throw new GitError("failed", "本地分支不存在");
-    return oid;
-  };
-  const sourceId = await exact(source), targetId = await exact(target);
+  const sourceId = await repo.exactLocalBranch(source), targetId = await repo.exactLocalBranch(target);
   if (approval && (sourceId !== approval.sourceCommit || targetId !== approval.targetCommit))
     throw new GitError("failed", "核对受管来源时分支已变化，请重新批准");
   for (const checkpoint of checkpoints) {
