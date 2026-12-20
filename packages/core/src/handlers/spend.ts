@@ -2,8 +2,9 @@
 // Agent 的花费落盘（m5-spec 6.1、6.2）：agent.spend.record 把这一轮的累计用量和花费写进 AgentTurn.spend（替换，不累加；seq 只增），
 // 跨过上限时打断有计量的 Agent（budget.interruptMetered）、任务单到 80%、100% 时提醒；"暂停 Dot 并通知你"由服务端补上
 // （proxy/spend.ts，Dot 空闲时提交 dot.pause），和调度里的 cost_cap 挡住成对。C 块的文件。
+import { goalCost, unresolvedCost } from "../goal-cost.ts";
 import type { AgentSpend, AgentTurn } from "@opendots/contracts";
-import { anyCapConfigured, capStatus, dotMetered, periodKey, totalCapStatus } from "../cost.ts";
+import { anyCapConfigured, capStatus, dotMetered, periodKey, reachedUsd, totalCapStatus } from "../cost.ts";
 import { workflowBudgetProblem, updateWorkflow } from "./workflow-state.ts";
 import { setAgent } from "./helpers.ts";
 import type { HandlerMap } from "../decide.ts";
@@ -11,7 +12,7 @@ import type { Draft } from "../draft.ts";
 import { budgetOnPause, checkWorkOrderBudget, interruptMeteredAgent, interruptMeteredAgents } from "./budget.ts";
 import { must, notify, oneLine, reject } from "./helpers.ts";
 
-type H = Pick<HandlerMap, "agent.spend.record">;
+type H = Pick<HandlerMap, "agent.spend.record" | "work_order.reconcile_cost">;
 
 /** 不计量的来源：记下 token，但美元数不计入（m5-spec 6.1："走订阅额度，不计入花费"、"登录方式不明，花费没有计入"）。 */
 const UNMETERED = new Set<AgentSpend["source"]>(["unmetered", "unknown_auth"]);
@@ -124,6 +125,12 @@ function applySpendLimits(d: Draft, turn: AgentTurn, spend: AgentSpend): void {
     // 任务单预算（m5-spec 6.7）：按这一轮开始时的归属。
     const wo = turn.workOrderId ? d.get("workOrders", turn.workOrderId) : null;
     if (wo) checkWorkOrderBudget(d, wo);
+    const limit = wo?.managed?.goalBudgetUsd;
+    if (wo?.managed && limit && reachedUsd(goalCost(d, wo).totalUsd, limit)) {
+      for (const sibling of d.find("workOrders", { "managed.goalId": wo.managed.goalId })) {
+        for (const running of d.find("agents", { workOrderId: sibling.id, status: "running" })) interruptMeteredAgent(d, running);
+      }
+    }
   }
 }
 
@@ -156,6 +163,27 @@ export function reconcileReportedSpend(d: Draft): void {
 }
 
 export const spendHandlers: H = {
+  "work_order.reconcile_cost"(d, cmd) {
+    if (d.viaClient || /^cmd:(bot|console):/.test(cmd.commandId)) reject("forbidden", "仅主控本人可核对账单");
+    const p = cmd.body.payload;
+    const wo = must(d, "workOrders", p.workOrderId, "任务单");
+    const turn = must(d, "agentTurns", p.turnId, "轮次");
+    const prev = turn.spend;
+    if (!wo.managed || wo.managed.revision !== p.revision || turn.workOrderId !== wo.id ||
+        (prev?.seq ?? null) !== p.expectedSeq || !unresolvedCost(turn)) reject("conflict", "费用或任务已变化，请刷新后核对");
+    if (p.costUsd < (prev?.costUsd ?? reportedSpend(turn)?.costUsd ?? 0)) reject("bad_request", "账单总额不能低于已计入金额");
+    // Keep the runtime sequence unchanged. A newer cumulative provider receipt
+    // supersedes this owner-confirmed bill, retaining the audit and original period.
+    const spend: AgentSpend = {
+      seq: prev?.seq ?? 0, requests: prev?.requests ?? 0, inputTokens: prev?.inputTokens ?? 0, outputTokens: prev?.outputTokens ?? 0,
+      cacheReadTokens: prev?.cacheReadTokens ?? 0, cacheWriteTokens: prev?.cacheWriteTokens ?? 0,
+      cacheWrite1hTokens: prev?.cacheWrite1hTokens ?? 0, model: prev?.model ?? turn.reportedCost?.model ?? null,
+      costUsd: p.costUsd, source: "measured", priceRef: "owner-confirmed", complete: true,
+    };
+    writeSpend(d, { ...turn, costReview: { at: d.now, evidence: p.evidence, costUsd: p.costUsd, priorSeq: p.expectedSeq } }, spend);
+    applySpendLimits(d, turn, spend);
+    d.result = { turnId: turn.id, costUsd: spend.costUsd };
+  },
   "agent.spend.record"(d, cmd) {
     if (cmd.actor !== "runtime") reject("forbidden", "只有平台能记花费");
     const p = cmd.body.payload;

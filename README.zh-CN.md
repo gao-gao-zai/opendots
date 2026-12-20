@@ -367,7 +367,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\package\build-window
 
 ## 文档
 
-[Agent 操作手册](docs/agent-guide/README.md)介绍开发版运行原理、配置入口、核验与恢复。Agent 目前可以据此给出修改方案，代改配置所需的独立授权功能仍在规划中。
+[Agent 操作手册](docs/agent-guide/README.md)介绍开发版运行原理、配置入口、核验与恢复。支持工具的 Agent 可以按需查阅手册。主控受管会话中的 API 专业 Dot 可获准提议修改本 Dot 巡检间隔或全局并发上限，须由本人逐次批准。详见 [v0.2.0 开发进度与操作步骤](docs/v0.2.0/07-implementation.md)。
 
 设计文档和实现记录主要是中文。
 

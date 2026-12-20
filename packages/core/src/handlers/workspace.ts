@@ -2,6 +2,7 @@
 // 工作区（2.3、6.1）和合并（6.6）的命令，以及动作结果里要用的工作区、合并步骤。
 import type { CheckRun, Merge, Project, Workspace } from "@opendots/contracts";
 import { posixAbsPathProblem, selectChecks } from "@opendots/contracts";
+import { mergeConfigHash, mergeProblem } from "../managed-merge.ts";
 import { projectMachineId } from "./machine.ts";
 import { workflowWorkspaceBlocker } from "./workflow-state.ts";
 import type { HandlerMap } from "../decide.ts";
@@ -23,7 +24,7 @@ import {
   workspaceWriteLockHeld,
 } from "./helpers.ts";
 
-type H = Pick<HandlerMap, "workspace.request" | "workspace.remove" | "workspace.reinit" | "branch.merge" | "workspace.create" | "branch.merge.skip_checks">;
+type H = Pick<HandlerMap, "workspace.request" | "workspace.remove" | "workspace.reinit" | "branch.merge" | "workspace.create" | "branch.merge.skip_checks" | "work_order.merge">;
 
 /** 还没建好的 worktree 用占位路径，建好后由 workspace.create_worktree 的结果填上（6.1）。 */
 export const PENDING_PATH_PREFIX = "pending:";
@@ -108,6 +109,8 @@ const MAX_MERGE_ATTEMPTS = 3;
 
 export function startMerge(d: Draft, mergeId: string): void {
   const m = must(d, "merges", mergeId, "合并");
+  const problem = mergeProblem(d, m);
+  if (problem) return finishMerge(d, m.id, "blocked", "merge_result", problem);
   d.update("merges", m.id, { status: "preparing", attempt: m.attempt + 1, message: null });
   d.effect({ type: "merge.prepare", payload: { mergeId: m.id, projectId: m.projectId, targetBranch: m.targetBranch } });
 }
@@ -118,6 +121,7 @@ function mergeText(m: Merge, head: string): string {
 
 export function finishMerge(d: Draft, mergeId: string, status: Merge["status"], kind: "merge_result" | "merge_conflict" | "merge_check_failed" | "target_branch_busy", text: string): void {
   const m = d.update("merges", mergeId, { status, message: clip(text, 2000) });
+  if (m.approval) return; // 详情展示结果，禁止将旧版检查输出转投新会话。
   deliver(d, { dotId: m.dotId, kind, source: "platform", text: mergeText(m, text), attrs: { merge: m.id, ...(m.workOrderId ? { work_order: m.workOrderId } : {}) } });
 }
 
@@ -126,7 +130,11 @@ export function afterPrepare(d: Draft, mergeId: string, skipCheck: boolean): voi
   const m = must(d, "merges", mergeId, "合并");
   const approved = d.find("commandConfigs", { projectId: m.projectId, kind: "check", status: "approved" });
   const checks = selectChecks(approved, { when: "before_merge" });
-  if (skipCheck || checks.length === 0 || m.checkSkip === "user_approved") {
+  if (m.approval) {
+    const problem = mergeProblem(d, { ...m, status: "checking" });
+    if (problem) return finishMerge(d, m.id, "blocked", "merge_result", problem);
+  }
+  if (!m.approval && (skipCheck || checks.length === 0 || m.checkSkip === "user_approved")) {
     tryApply(d, m.id);
     return;
   }
@@ -140,6 +148,8 @@ export function afterPrepare(d: Draft, mergeId: string, skipCheck: boolean): voi
  * （branch.merge.skip_checks，只有你能发）。告诉 Dot：它不能代你点。
  */
 export function mergeChecksSkippedNoSandbox(d: Draft, mergeId: string): void {
+  if (d.get("merges", mergeId)?.approval)
+    return finishMerge(d, mergeId, "blocked", "merge_result", "受管合并必须通过沙箱检查，不能跳过");
   d.update("merges", mergeId, { checkSkip: "awaiting_user" });
   finishMerge(
     d,
@@ -153,6 +163,8 @@ export function mergeChecksSkippedNoSandbox(d: Draft, mergeId: string): void {
 /** 应用之前核对签出目标分支的那个工作区的写锁（6.6 第 3 步）。 */
 export function tryApply(d: Draft, mergeId: string): void {
   const m = must(d, "merges", mergeId, "合并");
+  const problem = mergeProblem(d, { ...m, status: "applying" });
+  if (problem) return finishMerge(d, m.id, "blocked", "merge_result", problem);
   if (m.checkedOutAt) {
     const ws = d.find("workspaces", { projectId: m.projectId, path: m.checkedOutAt })[0];
     if (ws && workspaceWriteLockHeld(d, ws.id)) {
@@ -167,6 +179,7 @@ export function tryApply(d: Draft, mergeId: string): void {
 /** 目标分支在准备之后动过：回到第 1 步，次数有上限（6.6）。 */
 export function retryMerge(d: Draft, mergeId: string, why: string): void {
   const m = must(d, "merges", mergeId, "合并");
+  if (m.approval) return finishMerge(d, m.id, "blocked", "merge_result", "分支已变化，请重新核对提交后批准");
   if (m.attempt >= MAX_MERGE_ATTEMPTS) {
     finishMerge(d, m.id, "failed", "merge_result", `合并失败：目标分支一直在变（${why}），已经重试 ${m.attempt} 次。`);
     return;
@@ -281,6 +294,34 @@ export const workspaceHandlers: H = {
     d.result = { workspaceId: ws.id, status: next.status };
   },
 
+  "work_order.merge"(d, cmd) {
+    if (d.viaClient || /^cmd:(bot|console):/.test(cmd.commandId)) reject("forbidden", "仅主控本人可批准合并");
+    const p = cmd.body.payload;
+    const order = must(d, "workOrders", p.workOrderId, "任务单");
+    const managed = order.managed;
+    const scope = managed?.scope;
+    if (!managed || scope?.kind !== "project" || !scope.workspaceId) reject("forbidden", "需要固定的项目工作区");
+    if ((managed.mergeVersion ?? 0) !== p.mergeVersion) reject("conflict", "合并批准已变化，请刷新并重新核对");
+    const mergeVersion = p.mergeVersion + 1;
+    if (d.find("merges", { workOrderId: order.id }).some(row => row.approval?.revision === p.revision &&
+        (row.status === "queued" || MERGE_ACTIVE.includes(row.status) || row.status === "merged")))
+      reject("conflict", "本版已有在途或已完成的合并");
+    const id = d.newId("merge");
+    const merge: Merge = {
+      id, projectId: scope.projectId, dotId: order.dotId, workOrderId: order.id,
+      sourceBranch: p.sourceBranch, targetBranch: p.targetBranch, status: "queued",
+      approval: { revision: p.revision, mergeVersion, workspaceId: scope.workspaceId, sourceCommit: p.sourceCommit,
+        targetCommit: p.targetCommit, configHash: mergeConfigHash(d, scope.projectId) },
+      oldTarget: null, mergeCommit: null, tree: null, conflictFiles: [], checkRunId: null, tempWorkspaceId: null,
+      checkedOutAt: null, attempt: 0, message: null, createdAt: d.now, updatedAt: d.now, checkSkip: null,
+    };
+    d.update("workOrders", order.id, { managed: { ...managed, mergeVersion }, updatedAt: d.now });
+    const problem = mergeProblem(d, merge);
+    if (problem) reject("forbidden", problem);
+    d.put("merges", merge);
+    d.result = () => ({ mergeId: id, status: d.get("merges", id)!.status });
+  },
+
   "branch.merge"(d, cmd) {
     const p = cmd.body.payload;
     const dot = must(d, "dots", p.dotId, "Dot");
@@ -327,6 +368,7 @@ export const workspaceHandlers: H = {
    */
   "branch.merge.skip_checks"(d, cmd) {
     const m = must(d, "merges", cmd.body.payload.mergeId, "合并");
+    if (m.approval || mergeProblem(d, m)) reject("forbidden", "受管合并不允许跳过检查");
     if (m.status !== "blocked" || m.checkSkip !== "awaiting_user") reject("invalid_state", "这个合并不在等\"不跑检查直接合并\"");
     d.update("merges", m.id, { status: "queued", checkSkip: "user_approved", attempt: 0, message: null });
     // 同一个"项目 + 目标分支"一次只处理一个，由 schedule 开始（6.6）。

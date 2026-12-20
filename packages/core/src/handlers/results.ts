@@ -12,6 +12,7 @@ import {
   type EffectResultOf,
   type EffectType,
 } from "@opendots/contracts";
+import { observeDeliveryHead } from "./managed-delivery.ts";
 import { workflowCaptureResult } from "./workflow.ts";
 import { applyApprovalReview } from "./approval-review.ts";
 import { workflowTurnFinished, updateWorkflowOperation } from "./workflow-state.ts";
@@ -93,6 +94,7 @@ function sessionStarted(d: Draft, x: Ctx<"agent.start"> | Ctx<"agent.ensure_sess
       return x.note(`Agent 已经是 ${a.status}，进程不在了`);
     }
     setAgent(d, a.id, a.status === "starting" ? { ...patch, status: "running", briefSent: true } : patch);
+    if (a.workspaceId && r.headCommit) observeDeliveryHead(d, a.workspaceId, r.headCommit);
     return;
   }
   if (a.executionKind === "host") setAgent(d, a.id, { briefSent: true, pendingIntent: null });
@@ -313,6 +315,7 @@ function checkpointResult(d: Draft, x: Ctx<"checkpoint.commit">): void {
       notify(d, "checkpoint_failed", "检查点提交失败", `${a?.title ?? p.agentId}：${err}。改动还在工作目录里。`, { dotId: a?.dotId ?? null, agentId: p.agentId });
     }
   }
+  if (r?.head) observeDeliveryHead(d, p.workspaceId, r.head);
   const removed = r?.artifactsRemoved ?? [];
   if (r && (r.excludedArtifacts.length > 0 || removed.length > 0)) {
     // 只去掉这次确认已经不算产物的条目，不整个替换：共享工作区上别的检查可能刚加了新的。
@@ -426,15 +429,19 @@ function prepareResult(d: Draft, x: Ctx<"merge.prepare">): void {
 function mergeCheckResult(d: Draft, x: Ctx<"merge.check">): void {
   const id = x.body.payload.mergeId;
   const m = d.get("merges", id);
+  if (m?.revokedAt) return x.note("合并批准已撤销");
   const cr = m?.checkRunId ? d.get("checkRuns", m.checkRunId) : null;
   const r = x.result;
   // 没有沙箱，检查没跑（m4-spec 第 10 节）：检查记为取消，合并等你点"不跑检查直接合并"。
   const noSandbox = x.outcome === "succeeded" && r?.noSandbox === true;
-  const status = noSandbox ? "cancelled" : x.outcome === "succeeded" && r ? r.status : x.outcome === "cancelled" ? "cancelled" : "failed";
+  const invalidTree = m?.approval && r && (r.status === "passed" || r.tree === null) &&
+    (r.phase !== "check" || !r.tree || r.tree !== m.tree);
+  const status = noSandbox ? "cancelled" : invalidTree ? "failed" : x.outcome === "succeeded" && r ? r.status : x.outcome === "cancelled" ? "cancelled" : "failed";
   const results = noSandbox ? noSandboxResults(r?.results ?? [], "合并检查", noSandboxWhere(d, m?.projectId)) : (r?.results ?? cr?.results ?? []);
-  if (cr) d.put("checkRuns", { ...cr, status, results, tree: status === "passed" ? (m?.tree ?? null) : null, completedAt: d.now });
+  if (cr) d.put("checkRuns", { ...cr, status, results, tree: status === "passed" ? (m?.approval ? r?.tree ?? null : m?.tree ?? null) : null, completedAt: d.now });
   if (!m || m.status !== "checking") return x.note("合并不在 checking");
   if (noSandbox) return mergeChecksSkippedNoSandbox(d, id);
+  if (invalidTree) return finishMerge(d, id, "check_failed", "merge_check_failed", "初始化或检查后的文件树与批准版本不一致，未合并");
   if (status === "passed") return tryApply(d, id);
   const lines = (r?.results ?? []).map((c) => `- ${c.name}：${c.status}${c.exitCode !== null ? `（退出码 ${c.exitCode}）` : ""}\n${clip(c.outputTail, 1500)}`);
   const phase = r?.phase === "init" ? "临时工作区初始化失败" : "项目检查没通过";
@@ -444,7 +451,11 @@ function mergeCheckResult(d: Draft, x: Ctx<"merge.check">): void {
 function applyResult(d: Draft, x: Ctx<"merge.apply">): void {
   const id = x.body.payload.mergeId;
   if (!mergeActive(d, id, "applying")) return x.note("合并不在 applying");
-  if (x.outcome !== "succeeded" || !x.result) return mergeEffectFailed(d, id, "应用", x);
+  if (x.outcome !== "succeeded" || !x.result) {
+    if (d.get("merges", id)?.approval)
+      return finishMerge(d, id, "blocked", "merge_result", "合并未收到明确回执，请核对 Git 分支后再操作。" + failText(x));
+    return mergeEffectFailed(d, id, "应用", x);
+  }
   const r = x.result;
   const m = d.get("merges", id)!;
   switch (r.outcome) {
@@ -464,6 +475,7 @@ function applyResult(d: Draft, x: Ctx<"merge.apply">): void {
     case "head_moved":
       return retryMerge(d, id, r.message ?? r.outcome);
     case "dirty":
+      if (m.approval) return finishMerge(d, id, "blocked", "merge_result", r.message ?? "合并结果待核实，请检查目标分支");
       if (r.message?.startsWith("target_busy:")) {
         // 应用时才发现目标分支所在的工作区有可写的 Agent（写锁被占）：不算"工作目录脏"，不打扰你（6.6 第 3 步）。
         finishMerge(d, id, "blocked", "target_branch_busy", `目标分支 ${m.targetBranch} 签出的工作区里有可写的 Agent 正在干活，没有合并。等它结束后再请求合并。`);

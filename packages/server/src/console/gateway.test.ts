@@ -83,7 +83,7 @@ describe("独立的私网控制台", () => {
   it("并发重试只建一单，跨端操作拒绝过期版本，撤销后其他设备独立", async () => {
     const { access, store, post, action, pair, close } = await setup();
     try {
-      const d = await pair(["create", "control"]);
+      const d = await pair(["create", "control", "accept"]);
       const other = await pair(["control"]);
       const id = randomUUID();
       const submit = (body: object, token = d.cookie) => post("/act", body, token);
@@ -98,6 +98,12 @@ describe("独立的私网控制台", () => {
       expect(await (await post("/receipt", { id }, other.cookie)).json()).toEqual({ state: "unknown" });
       expect((await submit({ id, action: { ...action, title: "changed" } })).status).toBe(403);
       const pause = { op: "pause", id: work, revision: 1 };
+      const accept = { op: "accept", id: work, target: action.target, revision: 1 };
+      expect((await submit({ id: randomUUID(), action: accept }, other.cookie)).status).toBe(403);
+      expect((await submit({ id: randomUUID(), action: { ...accept, target: "other" } })).status).toBe(403);
+      expect(await (await submit({ id: randomUUID(), action: accept })).json()).toMatchObject({ state: "accepted" });
+      expect(store.get("workOrders", work)?.managed?.accepted?.via).toBe("confirm");
+      expect(store.get("workOrders", work)?.managed?.agentId).toBeFalsy();
       expect(await (await submit({ id: randomUUID(), action: pause })).json()).toMatchObject({ state: "accepted" });
       expect((await submit({ id: randomUUID(), action: { ...pause, op: "cancel" } }, other.cookie)).status).toBe(403);
       access.revoke(d.id);
@@ -162,8 +168,24 @@ describe("独立的私网控制台", () => {
   it("只读申请须由主控独立核验，验证后只能派发一次，撤销作废旧验证", async () => {
     const { access, store, bus, post, pair, action, close } = await setup();
     try {
-      const target = access.info(origin).targets.find(t => t.label.includes("电脑只读"))!.id;
+      const target = access.info(origin).targets.find(t => t.label.startsWith("项目助手") && t.label.includes("电脑只读"))!.id;
       const d = await pair(["create", "request"], target);
+      const dotIdForBudget = store.find("dots", { name: "项目助手" })[0]!.id;
+      const created = await bus.submit({ actor: "user", issuedAt: new Date().toISOString(), commandId: randomUUID(),
+        body: { type: "goal.create", payload: { title: "共享限额", budgetUsd: 2, items: [{
+          title: "用量核查", description: "核对用量", criteria: ["有依据"], dotId: dotIdForBudget,
+          scope: { kind: "host", machineId: null }, budgetUsd: 1,
+        }] } } });
+      expect(created.status).toBe("accepted");
+      const limited = store.find("workOrders", { title: "用量核查" })[0]!;
+      const requestBudget = (reserveUsd?: number) => post("/act", { id: randomUUID(),
+        action: { op: "request", id: limited.id, revision: 1, runtime: "rt:codex", reserveUsd } }, d.cookie);
+      expect((await requestBudget()).status).toBe(403);
+      expect((await requestBudget(1.5)).status).toBe(403);
+      expect(await (await requestBudget(0.5)).json()).toMatchObject({ state: "pending" });
+      const budgetCard = access.info(origin).approvals[0]!;
+      expect(budgetCard.summary).toContain("预留 USD 0.5");
+      await expect(access.verify(budgetCard.id, "wrong", () => true)).rejects.toThrow();
       const send = async (action: unknown) => (await post("/act", { id: randomUUID(), action }, d.cookie)).json() as Promise<{ order: string; state: string }>;
       const first = await send({ ...action, target });
       const req = { op: "request", id: first.order, revision: 1, runtime: "rt:codex" };

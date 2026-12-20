@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 本机的 MCP 服务（m1-spec 4.7、D-159）：Streamable HTTP，只监听 127.0.0.1，路径 /mcp。
-// 每代 Agent 进程一个临时令牌，令牌绑定这个 Agent 和代次。工具只有一个 submit_report，
+// 每代 Agent 进程一个临时令牌，令牌绑定这个 Agent 和代次。除只读手册外提供 submit_report，
 // 被调用时提交命令 agent.report.submit，编号 cmd:mcp:<agentId>:<代次>:<MCP 请求编号>（5.2）。
 //
 // 里程碑 7（m7-spec 第 5 节）：服务器上的 Agent 经助手的转发端口连回来。转发进来的连接不经本机的监听，
@@ -15,6 +15,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { Report, ids as cmdIds } from "@opendots/contracts";
+import { guideInput, readGuide, guideDescription } from "../agent-guide/guide.ts";
 import type { Clock, CommandSink, IdGen, Paths } from "../types.ts";
 import type { Logger } from "../process/api.ts";
 import { REPORT_TEXT_LIMIT, renderReportText, reportTextLength, truncateReport } from "./report-text.ts";
@@ -312,6 +313,10 @@ export class McpReportServer {
       },
       async (args, extra) => this.#submitReport(session, Report.parse(args), extra.requestId),
     );
+    server.registerTool("read_guide", {
+      title: "查阅 OpenDots 手册", description: guideDescription, inputSchema: guideInput.shape,
+      annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
+    }, async args => ({ content: [{ type: "text" as const, text: readGuide(args) }] }));
     return session;
   }
 

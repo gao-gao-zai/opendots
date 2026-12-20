@@ -73,7 +73,7 @@ describe("005_info_task_cost.sql", () => {
     const db = m004Database();
     expect(indexColumns(db, "info_tasks_by_dot_started")).toEqual(["dot_id", "started_at"]);
     // 006 只加新表，跟着一起跑（见 migration-006.test.ts）。
-    expect(runMigrations(db)).toEqual(["005_info_task_cost.sql", "006_memory_compaction.sql", "007_agent_runtimes.sql", "008_process_owner_runtime.sql", "009_process_owner_dot.sql", "010_budget_schedules.sql", "011_api_tokens.sql", "012_platform_state.sql", "013_agent_execution_kind.sql", "014_skills_workflows.sql", "015_machines.sql", "016_builtin_runtime.sql", "017_approval_review_cost.sql", "018_antigravity_runtime.sql", "019_pending_reported_cost.sql", "020_managed_context.sql"]);
+    expect(runMigrations(db)).toEqual(["005_info_task_cost.sql", "006_memory_compaction.sql", "007_agent_runtimes.sql", "008_process_owner_runtime.sql", "009_process_owner_dot.sql", "010_budget_schedules.sql", "011_api_tokens.sql", "012_platform_state.sql", "013_agent_execution_kind.sql", "014_skills_workflows.sql", "015_machines.sql", "016_builtin_runtime.sql", "017_approval_review_cost.sql", "018_antigravity_runtime.sql", "019_pending_reported_cost.sql", "020_managed_context.sql", "021_config_changes.sql"]);
     expect(columns(db, "info_tasks")).toContain("cost_usd");
     expect(db.all("SELECT info_task_id, cost_usd FROM info_tasks ORDER BY info_task_id")).toEqual(INFOS.map((t) => ({ info_task_id: t.id, cost_usd: null })));
     expect(indexColumns(db, "info_tasks_by_dot_started")).toEqual(["dot_id", "started_at", "cost_usd"]);

@@ -422,6 +422,22 @@ describe("检查和初始化的编排（真实 Git，模拟沙箱进程）", () 
     expect(r.message).toContain("boom");
   });
 
+  it.each(["init", "check", "clean"])("受管合并只认可批准的干净树 · %s", async phase => {
+    const tempPath = path.join(env.dir, "wt", "managed-merge");
+    const expectedTree = rawGit(env, root, ["rev-parse", "HEAD^{tree}"]).trim();
+    const mergeCommit = rawGit(env, root, ["rev-parse", "HEAD"]).trim();
+    const fake = scripted(["init", "check"].map(stage => ({ run: (spec: SpawnSpec) => {
+      expect(existsSync(path.join(spec.cwd, ".env"))).toBe(false);
+      if (stage === phase) write(spec.cwd, "README.md", "modified\n");
+    } })));
+    const result = await runMergeCheck({ ...sandbox(), processes: fake.processes, git: env.git, projectRoot: root,
+      tempPath, expectedTree, mergeCommit, copyIgnored: [".env"], initConfigs: [cfg("init", "install", "install")],
+      checkConfigs: [cfg("check", "test", "test")], checkRunId: "chk_managed_tree" });
+    expect(result).toMatchObject(phase === "clean" ? { status: "passed", tree: expectedTree } : { status: "failed", phase, tree: null });
+    expect(fake.calls).toHaveLength(phase === "init" ? 1 : 2);
+    expect(existsSync(tempPath)).toBe(false);
+  });
+
   it("合并检查在临时 worktree 中运行，成功及初始化失败都会清理", async () => {
     write(root, "feature.txt", "feature\n");
     const head = commitAll(env, root, "feature");

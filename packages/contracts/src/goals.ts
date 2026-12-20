@@ -16,11 +16,12 @@ export const GoalScope = z.discriminatedUnion("kind", [
 export type GoalScope = z.infer<typeof GoalScope>;
 
 export const GoalCreate = z.strictObject({
+  budgetUsd: z.number().positive().optional(), strictBudget: z.boolean().optional(),
   title,
   items: z.array(z.strictObject({
     dotId: id, title, description, scope: GoalScope, criteria,
     dependsOn: z.array(z.number().int().nonnegative()).max(15).optional(),
-    budgetUsd: z.number().positive().optional(),
+    allowMerge: z.boolean().optional(), budgetUsd: z.number().positive().optional(),
   })).min(1).max(16),
 });
 export const GoalControl = z.strictObject({
@@ -34,12 +35,28 @@ export const OrderReview = z.strictObject({
   ...address, criterionId: id, status: z.enum(["passed", "failed"]),
   evidence: z.string().trim().min(1).max(4000),
 });
+const reference = z.strictObject({ ...address, criterionId: id });
+const summary = z.string().trim().min(1).max(1500);
 export const OrderControl = z.discriminatedUnion("action", [
+  z.strictObject({ ...address, action: z.literal("cancel_merge"), mergeId: id }),
+  z.strictObject({ ...address, action: z.literal("accept"), dotId: id, generation: revision }),
+  z.strictObject({ ...address, action: z.literal("share"), source: reference, summary, confirmed: z.literal(true),
+    dotId: id, generation: revision }),
+  z.strictObject({ ...address, action: z.literal("revoke"), source: reference }),
   z.strictObject({ ...address, action: z.literal("pause") }),
   z.strictObject({ ...address, action: z.literal("resume") }),
   z.strictObject({ ...address, action: z.literal("revise"), description, criteria }),
 ]);
+const sha = z.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/);
+export const OrderMerge = z.strictObject({
+  ...address, mergeVersion: z.int().nonnegative(), sourceBranch: id, targetBranch: id, sourceCommit: sha, targetCommit: sha,
+});
+export const OrderReconcileCost = z.strictObject({
+  ...address, turnId: id, expectedSeq: z.number().int().nonnegative().nullable(),
+  costUsd: z.number().nonnegative(), evidence: z.string().trim().min(1).max(500),
+});
 export const OrderDispatch = z.strictObject({
+  reserveUsd: z.number().positive().optional(),
   ...address, runtimeId: id, preset: z.enum(["read_only", "workspace_write"]), model: id.optional(),
 });
 const Criterion = z.object({
@@ -47,16 +64,33 @@ const Criterion = z.object({
   id, title: z.string(), status: z.enum(["pending", "passed", "failed", "na"]),
   evidence: z.string().optional(), reviewedAt: z.string().optional(), source: z.enum(["owner", "check"]).optional(),
 });
+const Accepted = z.object({
+  dotId: id, revision, generation: revision, scopeId: id, at: z.string(),
+  via: z.enum(["confirm", "dispatch", "review"]),
+  dependencies: z.array(z.object({ ...address, criterionIds: z.array(id) })),
+});
+const Receipt = reference.extend({
+  turnId: id.optional(), checkRunId: id.optional(), checkpointCommit: id.optional(), checkTree: id.optional(),
+  sharedAt: z.string(),
+});
+const SharedInput = Receipt.extend({ summary, scopeId: id, generation: revision, sourceSessionId: id });
+export type SharedInput = z.infer<typeof SharedInput>;
+
 export const ManagedOrder = z.object({
+  mergeVersion: z.int().nonnegative().optional(),
+  goalBudgetUsd: z.number().positive().optional(), strictBudget: z.boolean().optional(), allowMerge: z.boolean().optional(),
   goalId: id, goalTitle: title, revision, scope: GoalScope, members: z.array(id).optional(),
   replaces: id.optional(), supersededBy: id.optional(),
+  accepted: Accepted.optional(), inputs: z.array(SharedInput).optional(), blockedBy: z.string().optional(), changedHead: id.optional(),
   originPermits: z.array(z.string().max(512)).max(2).optional(),
   dependsOn: z.array(id), paused: z.boolean(), criteria: z.array(Criterion),
   agentId: id.optional(),
   runtimeHash: z.string().optional(),
   executionSessionId: id.optional(),
   history: z.array(z.object({
-    revision, description, criteria: z.array(Criterion), agentId: id.optional(), changedAt: z.string(),
+    // Historical snapshots may predate managed input validation or have redacted text.
+    revision, description: z.string(), criteria: z.array(Criterion), agentId: id.optional(), changedAt: z.string(),
+    accepted: Accepted.optional(), inputs: z.array(Receipt).optional(), reason: z.string().optional(),
   })),
 });
 export type ManagedOrder = z.infer<typeof ManagedOrder>;
@@ -70,6 +104,7 @@ export function goalSummary(orders: readonly WorkOrder[]) {
   for (const key of ids) {
     const o = byId.get(key);
     if (!o?.managed) missing++;
+    else if (o.managed.blockedBy && o.status !== "canceled") missing++;
     else if (o.status === "completed" && o.managed.criteria.length && o.managed.criteria.every(c => c.status === "passed")) completed++;
     else if (o.status === "canceled") canceled++;
     else if (o.status === "failed" || o.status === "rejected" || o.managed.criteria.some(c => c.status === "failed")) failed++;
@@ -101,9 +136,9 @@ export function goalReport(orders: readonly WorkOrder[]) {
     const unchecked = m.criteria.filter(c => c.status === "pending");
     const checks = new Set(passed.map(c => c.checkRunId).filter(Boolean)).size;
     const waiting = m.dependsOn.some(key => indexed.get(key)?.status !== "completed");
-    const status = order.status === "canceled" ? "已取消" : order.status === "completed" && passed.length === m.criteria.length
+    const status = order.status === "canceled" ? "已取消" : m.blockedBy ? "前置材料失效，待修订" : order.status === "completed" && passed.length === m.criteria.length
       ? "已验收" : failed.length ? "验收未通过" : m.paused ? "暂停中" : waiting ? "等待前置项" :
-      m.agentId ? "已派发，待核对结果" : "待办理";
+      m.agentId ? "已派发，待核对结果" : m.accepted ? "已接单" : "待接单";
     return { id, title: order.title, revision: m.revision, status, passed: passed.length,
       total: m.criteria.length, checks, failed: failed.map(c => c.title), unchecked: unchecked.map(c => c.title) };
   });

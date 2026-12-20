@@ -110,6 +110,7 @@ import { redactingLogger } from "./runtime/file-logger.ts";
 import { acquireInstanceLock, type InstanceLock } from "./runtime/instance-lock.ts";
 import { StartupCheckError, argon2Problem, nodeVersionOk, startupProblems } from "./runtime/self-check.ts";
 import { PrivateConsole } from "./console/gateway.ts";
+import { ConfigChanges } from "./config-changes/service.ts";
 import { createMessaging } from "./messaging/service.ts";
 import { planGoal, type GoalPlanner } from "./http/goal-preview.ts";
 import { GateController } from "./runtime/gate.ts";
@@ -1004,7 +1005,11 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
   const workspaceIo = { git, store, remote: (machineId: string) => machines.workspaceIo(machineId) };
   const managedContexts = new ManagedContexts(db, store, redactText);
   const resolveBrain = opts.dot?.resolveModel ?? ((ref: ModelRef) => resolveDotModel(ref, { vault, settings }));
+  const configChanges = new ConfigChanges({
+    db, store, clock, bus, vault, sessions: gatedSessions, open: () => gate.gate() === "open",
+  });
   const managedRuntime = new ManagedRuntime({
+    configChanges,
     sink: bus, feed: bus, store, clock, contexts: managedContexts, resolveModel: resolveBrain, redactText,
     ...(opts.dot?.streamSimple ? { streamSimple: opts.dot.streamSimple } : {}),
     enabled: () => !gate.isHeld(),
@@ -1475,6 +1480,7 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
     const port = requestedPort === 0 ? await freePort() : requestedPort;
     const pairing = new PairingManager({ port, clock });
     const httpApp = createHttpApp({
+      configChanges,
       managedContexts,
       privateConsole,
       messaging,

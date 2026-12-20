@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { expect, it } from "vitest";
 import { CommandBody, goalReport, goalSummary } from "@opendots/contracts";
-import { boot, endTurn, report, setup, spawn, MODEL } from "./regress/helpers.ts";
+import { boot, endTurn, report, setup, spawn, worktree, MODEL } from "./regress/helpers.ts";
 import { setupA } from "./m2-a-helpers.ts";
 import { managedAgentProblem } from "../src/index.ts";
 
@@ -239,4 +239,131 @@ it("rotating a model credential revokes its managed execution, leaving unrelated
   putKey("account");
   expect(managedAgentProblem(s.state, agent, agent.createdAt)).toBeTruthy();
   expect(s.get("agents", agent.id).archivePending || s.get("agents", agent.id).status === "archived").toBeTruthy();
+});
+
+const accept = (workOrderId: string, dotId: string, revision = 1, generation = 1) =>
+  CommandBody.parse({ type: "work_order.control", payload: { action: "accept", workOrderId, revision, dotId, generation } });
+const reference = (workOrderId: string, revision = 1) => ({ workOrderId, revision, criterionId: "r" + revision + "-c1" });
+const share = (workOrderId: string, dotId: string, source: ReturnType<typeof reference>) =>
+  CommandBody.parse({ type: "work_order.control", payload: { action: "share", workOrderId, revision: 1,
+    dotId, generation: 1, confirmed: true, summary: "仅披露此摘要", source } });
+
+it("binds acceptance to the specialist, generation and upstream verdict without dispatching", () => {
+  const { s, item, project, dotId, open } = fixture();
+  const [a, b] = open(item, { ...project, dependsOn: [0] }) as [string, string];
+  expect(s.try("user", accept(b, dotId))).toMatchObject({ ok: false });
+  s.run("user", review(a));
+  expect(s.try("user", accept(b, "another"))).toMatchObject({ ok: false });
+  expect(s.try("user", accept(b, dotId, 1, 2))).toMatchObject({ ok: false });
+  expect(s.try("dot", accept(b, dotId))).toMatchObject({ ok: false });
+  s.run("user", accept(b, dotId));
+  expect(s.get("workOrders", b).managed?.accepted).toMatchObject({
+    revision: 1, dotId, via: "confirm", dependencies: [{ workOrderId: a, revision: 1, criterionIds: ["r1-c1"] }],
+  });
+  expect(s.try("user", accept(b, dotId))).toMatchObject({ ok: false });
+  expect(s.state.find("agents", {})).toHaveLength(0);
+  s.run("user", control(b, 1, "revise"));
+  expect(s.get("workOrders", b).managed?.accepted).toBeUndefined();
+  expect(s.get("workOrders", b).managed?.history[0]?.accepted?.dotId).toBe(dotId);
+  expect(s.try("user", accept(b, dotId))).toMatchObject({ ok: false });
+  s.run("user", accept(b, dotId, 2));
+});
+
+it("revoking an exact shared version invalidates dependent verdicts, never unrelated work", () => {
+  const { s, item, dotId, open } = fixture();
+  const [a, b, c, separate] = open({ ...item, description: "上游敏感原文" }, { ...item, dependsOn: [0] },
+    { ...item, dependsOn: [1] }, item) as [string, string, string, string];
+  expect(s.try("user", share(b, dotId, reference(a)))).toMatchObject({ ok: false });
+  s.run("user", review(a));
+  s.run("user", review(separate));
+  expect(s.try("user", share(b, dotId, reference(separate)))).toMatchObject({ ok: false });
+  expect(s.try("user", share(b, dotId, reference(a, 2)))).toMatchObject({ ok: false });
+  s.run("user", share(b, dotId, reference(a)));
+  const target = s.get("workOrders", b);
+  expect(target.managed?.inputs).toMatchObject([{ ...reference(a), summary: "仅披露此摘要" }]);
+  expect(JSON.stringify(target)).not.toContain("上游敏感原文");
+  expect(s.try("user", review(b))).toMatchObject({ ok: false });
+  s.run("user", review(b, 2));
+  s.run("user", share(c, dotId, reference(b, 2)));
+  s.run("user", review(c, 2));
+  expect(goalSummary(s.state.find("workOrders", {})).completed).toBe(4);
+  const revoke = CommandBody.parse({ type: "work_order.control", payload: { action: "revoke", workOrderId: b, revision: 2, source: reference(a) } });
+  s.run("user", revoke);
+  expect(s.try("user", revoke)).toMatchObject({ ok: false });
+  for (const id of [b, c]) {
+    const order = s.get("workOrders", id);
+    expect(order).toMatchObject({ status: "working", result: null,
+      managed: { revision: 3, paused: true, inputs: [], criteria: [{ status: "pending" }] } });
+    expect(order.managed?.history.at(-1)?.criteria[0]?.status).toBe("passed");
+    expect(order.managed?.blockedBy).toContain("撤销");
+    expect(JSON.stringify(order)).not.toContain("仅披露此摘要");
+    expect(s.try("user", control(id, 3, "resume"))).toMatchObject({ ok: false });
+    expect(s.try("user", review(id, 2))).toMatchObject({ ok: false });
+  }
+  expect(goalSummary(s.state.find("workOrders", {}))).toMatchObject({ status: "blocked", completed: 2 });
+  s.run("user", control(b, 3, "revise"));
+  s.run("user", control(b, 4, "resume"));
+  expect(s.get("workOrders", b).managed?.blockedBy).toBeUndefined();
+});
+
+it("cross-owner revocation stops the consumer and rebinding cannot restore its old authorization", () => {
+  const { s, item, project, projectId, dotId, open } = fixture();
+  const { dotId: sourceDot } = s.run("user", { type: "dot.create",
+    payload: { name: "材料来源", model: MODEL, projectIds: [projectId] } }).result as { dotId: string };
+  const [a, b] = open({ ...item, dotId: sourceDot, description: "内部凭据路径" }, { ...project, dependsOn: [0] }) as [string, string];
+  s.run("user", review(a));
+  s.run("user", share(b, dotId, reference(a)));
+  s.run("user", dispatch(b, 2));
+  const agent = s.get("agents", s.get("workOrders", b).managed!.agentId!);
+  expect(JSON.stringify(agent)).toContain("仅披露此摘要");
+  expect(JSON.stringify(agent)).not.toContain("内部凭据路径");
+  expect(managedAgentProblem(s.state, agent, agent.createdAt)).toBeNull();
+  for (const projectIds of [[], [projectId]]) {
+    s.run("user", CommandBody.parse({ type: "dot.update", payload: { dotId: sourceDot, projectIds } }));
+    expect(managedAgentProblem(s.state, agent, agent.createdAt)).toBeTruthy();
+    expect(s.get("workOrders", b).managed).toMatchObject({ paused: true, inputs: [] });
+  }
+});
+
+it("a later observed workspace HEAD invalidates only consumers of that checkpoint", () => {
+  const { s, item, project, projectId, dotId, open } = fixture();
+  // Only platform-managed worktrees produce checkpoint.commit on turn completion.
+  const workspaceId = worktree(s, dotId, projectId);
+  const source = { ...project, scope: { ...project.scope, workspaceId } };
+  const [a, b, other] = open(source, { ...item, dependsOn: [0] }, { ...item, dependsOn: [0] }) as [string, string, string];
+  s.run("user", { type: "work_order.dispatch", payload: { workOrderId: a, revision: 1, runtimeId: "rt:codex", preset: "workspace_write" } });
+  const id = s.get("workOrders", a).managed!.agentId!;
+  const requestId = s.get("agents", id).spawnApprovalRequestId;
+  if (requestId) s.run("user", { type: "request.respond", payload: { requestId, by: "user", optionId: "approve" } });
+  boot(s, id);
+  report(s, id);
+  endTurn(s, id);
+  const commit = "a".repeat(40);
+  s.succeed(s.one("checkpoint.commit"), { commit, skipped: null, head: commit, excludedLarge: [], excludedArtifacts: [] });
+  s.run("user", review(a));
+  s.run("user", share(b, dotId, reference(a)));
+  expect(s.get("workOrders", b).managed?.inputs?.[0]?.checkpointCommit).toBe(commit);
+  s.run("user", review(b, 2));
+  const { agentId } = spawn(s, dotId, workspaceId, { preset: "read_only" });
+  boot(s, agentId); // This separate session reports HEAD c0ffee, different from the verified commit.
+  expect(s.get("workOrders", a).managed?.changedHead).toBe("c0ffee");
+  expect(s.get("workOrders", b).managed?.blockedBy).toContain("提交已变化");
+  expect(s.get("workOrders", b).status).toBe("working");
+  expect(s.get("workOrders", other).managed?.paused).toBe(false);
+  expect(s.try("user", share(other, dotId, reference(a)))).toMatchObject({ ok: false });
+});
+
+it("keeps only version references on the superseded order without transferring its shared text", () => {
+  const { s, item, dotId, open } = fixture();
+  const [a, b] = open(item, { ...item, dependsOn: [0] }) as [string, string];
+  s.run("user", review(a));
+  s.run("user", share(b, dotId, reference(a)));
+  s.run("user", control(b, 2, "pause"));
+  const { dotId: replacement } = s.run("user", { type: "dot.create",
+    payload: { name: "接手者", model: MODEL } }).result as { dotId: string };
+  const { workOrderId } = s.run("user", CommandBody.parse({ type: "work_order.reassign",
+    payload: { workOrderId: b, revision: 3, item: { ...item, dotId: replacement } } })).result as { workOrderId: string };
+  const old = s.get("workOrders", b);
+  expect(old.managed?.history.at(-1)?.inputs).toMatchObject([reference(a)]);
+  expect(JSON.stringify([old, s.get("workOrders", workOrderId)])).not.toContain("仅披露此摘要");
 });

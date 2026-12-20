@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+import { registerConfigChanges } from "../config-changes/http.ts";
 import { registerManagedContext } from "./managed-context.ts";
 // HTTP 层入口（m1-spec 7）：Host/Origin 校验、配对、会话 Cookie、REST、SSE、OpenAPI、静态文件。
 // 里程碑 2（m2-spec 8.1）：CSP、两个探测接口（info-probes.ts）。
@@ -172,6 +173,7 @@ export function createHttpApp(deps: HttpAppDeps & TrayHttpDeps): Hono {
 
   registerConsoleSettings(app, deps);
   registerMessaging(app, deps);
+  registerConfigChanges(app, deps);
   registerGoalPreview(app, deps);
   registerReadRoutes(app, deps);
   registerManagedContext(app, deps);

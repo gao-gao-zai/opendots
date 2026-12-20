@@ -13,7 +13,7 @@ import {
 import type { Context, Hono } from "hono";
 import { cleanText, SECRET_PLACEHOLDER } from "../info/scan.ts";
 import { createRedactor } from "../secrets/redact.ts";
-import { clientOf, invalidTokenResponse } from "./auth.ts";
+import { clientOf, invalidTokenResponse, readSessionToken, sessionHashOf } from "./auth.ts";
 import type { HttpAppDeps } from "./deps.ts";
 import { RUNTIME_COMMAND_ROUTES } from "./runtimes.ts";
 import { apiErrorResponse, badRequest, normalizeCode, zodDetails } from "./errors.ts";
@@ -126,7 +126,11 @@ export async function submitCommandRoute(c: Context, route: CommandRoute, deps: 
       const issues = parsed.error.issues.map((i) => ({ ...i, path: trimPath(i.path) }));
       throw badRequest("请求参数不对", zodDetails(issues));
     }
-    const outcome = await deps.sink.submit(parsed.data);
+    const token = !client && route.command === "dot.message.send" && body.managed ? readSessionToken(c.req.header("cookie")) : null;
+    const submit = () => deps.sink.submit(parsed.data);
+    const outcome = token && deps.configChanges
+      ? await deps.configChanges.fromWeb(commandId, sessionHashOf(token), submit)
+      : await submit();
     if (outcome.status === "accepted") {
       const result = outcome.result ?? null;
       return { ok: true, commandId: given, outcome, result: cleaned ? withHidden(result, cleaned.hidden) : result };

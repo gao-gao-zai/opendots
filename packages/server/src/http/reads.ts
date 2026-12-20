@@ -29,7 +29,7 @@ import {
   type WorkOrderDetail,
   type Workspace,
 } from "@opendots/contracts";
-import { buildMemoryIndex, externalUsageLimits, windowOverrideOf, workOrderCostParts, type Collection, type Entities, type Where } from "@opendots/core";
+import { buildMemoryIndex, externalUsageLimits, windowOverrideOf, goalCost, workOrderCostParts, type Collection, type Entities, type Where } from "@opendots/core";
 import type { Context, Hono } from "hono";
 import { API_PREFIX } from "./commands.ts";
 import { listRuntimes } from "./runtimes.ts";
@@ -329,6 +329,11 @@ function readHandlers(deps: HttpAppDeps, get: (path: string, h: (c: Context) => 
     };
     // 已经花了多少（审查 WO-1）：求和只在 core（不变量 17），网页照这个显示"已花 / 预算"
     const cost = workOrderCostParts(store, workOrderId);
+    if (wo.managed) {
+      detail.goalCost = goalCost(store, wo);
+      detail.managedMerges = store.find("merges", { workOrderId }, { orderBy: "createdAt", desc: true })
+        .map(({ id, status, message, targetBranch }) => ({ id, status, message, targetBranch }));
+    }
     detail.cost = { totalUsd: cost.total, agentsUsd: cost.agents, infoUsd: cost.info, reviewUsd: cost.review };
     return c.json(detail);
   });

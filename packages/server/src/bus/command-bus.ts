@@ -214,7 +214,7 @@ export class CommandBus implements CommandSink, EventFeed {
   private decideAndWrite(cmd: Command): TxResult {
     const { db, store, clock, ids } = this.deps;
     const dup = store.receipt(cmd.commandId);
-    const protectedKinds = ["goal.create", "goal.control", "work_order.review", "work_order.control", "work_order.dispatch", "work_order.reassign"];
+    const protectedKinds = ["goal.create", "goal.control", "work_order.review", "work_order.control", "work_order.dispatch", "work_order.reassign", "work_order.merge", "work_order.reconcile_cost"];
     const managed = protectedKinds.includes(cmd.body.type) || (cmd.body.type === "dot.message.send" && cmd.body.payload.managed);
     // Parsed schema fields have deterministic order. Issue time changes on reconnect.
     const fingerprint = managed ? createHash("sha256").update(JSON.stringify([cmd.actor, cmd.body])).digest("hex") : null;

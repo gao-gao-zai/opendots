@@ -8,6 +8,7 @@ export function managedRecord(view: Pick<StateView, "get">, row: unknown): boole
   if (r.managed !== undefined) return true;
   if (typeof r.sessionId === "string" && r.sessionId.startsWith("managed:")) return true;
   const agent = typeof r.agentId === "string" ? view.get("agents", r.agentId) : null;
+  if (typeof r.mergeId === "string" && view.get("merges", r.mergeId)?.approval) return true;
   const attrs = r.attrs as Record<string, unknown> | undefined;
   const data = r.data as Record<string, unknown> | undefined;
   const ids = [r.workOrderId, agent?.workOrderId, attrs?.work_order, data?.workOrderId, r.basedOnWorkOrderId];
@@ -16,7 +17,7 @@ export function managedRecord(view: Pick<StateView, "get">, row: unknown): boole
 
 const scoped = new Set<Collection>([
   "workOrders", "agents", "agentTurns", "items", "requests", "notifications", "deliveries",
-  "dotMails", "dotTurns", "infoTasks", "checkRuns", "workflows", "workflowArtifacts", "processes",
+  "dotMails", "dotTurns", "infoTasks", "checkRuns", "merges", "workflows", "workflowArtifacts", "processes",
 ]);
 
 /** 在分页、命中数和截断前去除受管记录。只用于展示，不能拿来做计费、锁或启动资格决策。 */

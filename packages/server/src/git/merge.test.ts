@@ -27,6 +27,51 @@ function branch(name: string, file: string, content: string, from = "main"): str
 
 const rev = (r: string) => rawGit(env, root, ["rev-parse", r]).trim();
 
+it("legacy merges cannot import a managed checkpoint through another branch, descendant, tag or revision", async () => {
+  const checkpoint = branch("managed", "owned.txt", "protected");
+  rawGit(env, root, ["branch", "alias", checkpoint]);
+  rawGit(env, root, ["tag", "shadow", checkpoint]);
+  branch("child", "other.txt", "other", "managed");
+  branch("unrelated", "public.txt", "ok");
+  const prepare = (source: string) => prepareMerge({ git: env.git, projectRoot: root, source, target: "main",
+    passedTrees: [], protectedCheckpoints: [checkpoint] });
+  for (const name of ["alias", "child", "shadow", "managed^0", "refs/heads/managed", checkpoint])
+    await expect(prepare(name)).rejects.toThrow();
+  expect((await prepare("unrelated")).conflicted).toBe(false);
+});
+
+it("approval for B does not authorize an ancestor from A unless the target already contains it", async () => {
+  const prior = branch("order-A", "private.txt", "unapproved");
+  const sourceCommit = branch("order-B", "approved.txt", "approved", "order-A");
+  rawGit(env, root, ["branch", "release", "main"]);
+  const prepare = () => prepareMerge({ git: env.git, projectRoot: root, source: "order-B", target: "release",
+    approved: { source: "order-B", sourceCommit, targetCommit: rev("release"), authorize: () => {} },
+    passedTrees: [], protectedCheckpoints: [prior] });
+  await expect(prepare()).rejects.toThrow("批准范围之外");
+  expect(rev("release")).toBe(rev("main"));
+  rawGit(env, root, ["branch", "-f", "release", prior]);
+  expect((await prepare()).conflicted).toBe(false);
+});
+
+it("checks both refs atomically and never repeats an uncertain managed update", async () => {
+  const sourceCommit = branch("topic", "feature.txt", "yes");
+  rawGit(env, root, ["branch", "release", "main"]);
+  const targetCommit = rev("release");
+  const approved = { source: "topic", sourceCommit, targetCommit, authorize: () => {} };
+  const prepared = await prepareMerge({ git: env.git, projectRoot: root, source: "topic", target: "release", passedTrees: [], approved });
+  const input = { git: env.git, projectRoot: root, target: "release", oldTarget: targetCommit,
+    mergeCommit: prepared.mergeCommit!, isWriteLockFree: true };
+  expect((await applyMerge({ ...input, approved: { ...approved, reconcileOnly: true } })).outcome).toBe("dirty");
+  expect(rev("release")).toBe(targetCommit);
+  rawGit(env, root, ["branch", "-f", "topic", targetCommit]);
+  expect((await applyMerge({ ...input, approved: { ...approved, reconcileOnly: false } })).outcome).toBe("stale");
+  expect(rev("release")).toBe(targetCommit);
+  rawGit(env, root, ["branch", "-f", "topic", sourceCommit]);
+  expect((await applyMerge({ ...input, approved: { ...approved, reconcileOnly: false } })).outcome).toBe("merged");
+  expect(rev("release")).toBe(prepared.mergeCommit);
+  expect((await applyMerge({ ...input, approved: { ...approved, reconcileOnly: true } })).outcome).toBe("merged");
+});
+
 describe("conflictCheck（6.6）", () => {
   it("每对活动分支以及每个分支和目标分支，只报有冲突的", async () => {
     branch("a", "shared.txt", "1\nA\n3\n");

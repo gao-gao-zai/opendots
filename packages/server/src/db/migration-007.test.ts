@@ -95,7 +95,7 @@ describe("007_agent_runtimes.sql", () => {
 
   it("里程碑 3 的库跑 007：新表是空的；再跑一遍什么都不做", () => {
     const db = m3Database();
-    expect(runMigrations(db)).toEqual(["007_agent_runtimes.sql", "008_process_owner_runtime.sql", "009_process_owner_dot.sql", "010_budget_schedules.sql", "011_api_tokens.sql", "012_platform_state.sql", "013_agent_execution_kind.sql", "014_skills_workflows.sql", "015_machines.sql", "016_builtin_runtime.sql", "017_approval_review_cost.sql", "018_antigravity_runtime.sql", "019_pending_reported_cost.sql", "020_managed_context.sql"]);
+    expect(runMigrations(db)).toEqual(["007_agent_runtimes.sql", "008_process_owner_runtime.sql", "009_process_owner_dot.sql", "010_budget_schedules.sql", "011_api_tokens.sql", "012_platform_state.sql", "013_agent_execution_kind.sql", "014_skills_workflows.sql", "015_machines.sql", "016_builtin_runtime.sql", "017_approval_review_cost.sql", "018_antigravity_runtime.sql", "019_pending_reported_cost.sql", "020_managed_context.sql", "021_config_changes.sql"]);
     expect(db.get<{ n: number }>("SELECT COUNT(*) AS n FROM agent_runtimes")?.n).toBe(0);
     expect(runMigrations(db)).toEqual([]);
   });

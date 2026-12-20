@@ -75,10 +75,15 @@ describe("McpReportServer", () => {
     await expect(connect(url, "bad")).rejects.toThrow();
   });
 
-  it("工具定义：只有 submit_report，带标注和中文说明", async () => {
+  it("汇报与只读手册使用同一进程认证，查询手册不提交命令", async () => {
     const client = await connect(url, s.server.issueToken("ag_tools", 1, null));
     const { tools } = await client.listTools();
-    expect(tools.map((t) => t.name)).toEqual(["submit_report"]);
+    expect(tools.map((t) => t.name)).toEqual(["submit_report", "read_guide"]);
+    expect(tools[1]?.annotations?.readOnlyHint).toBe(true);
+    const count = s.commands.length;
+    const page = await client.callTool({ name: "read_guide", arguments: { chapter: "settings", query: "maxConcurrentAgents" } });
+    expect(page.content).toEqual([expect.objectContaining({ text: expect.stringContaining("maxConcurrentAgents") })]);
+    expect(s.commands).toHaveLength(count);
     const t = tools[0]!;
     expect(t.annotations).toMatchObject({ destructiveHint: false, openWorldHint: false });
     expect(t.description).toMatch(/汇报/);

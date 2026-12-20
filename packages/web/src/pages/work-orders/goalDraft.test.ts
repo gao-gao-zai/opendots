@@ -11,7 +11,8 @@ import { blankProfile, draftOf, readDraft, templateFields, templates } from "../
 import { handoverWorkOrders } from "../agents/handover.ts";
 import { filterWorkOrders, matchesWorkOrderSearch } from "./workOrders.ts";
 import { ManagedPanel } from "./ManagedPanel.tsx";
-import { blankItem, executors, goalPreview, proposalItems, recommend, replacementPreview, type Directory } from "./goalDraft.ts";
+import { ManagedSettlement } from "./ManagedSettlement.tsx";
+import { availableWorkspaces, scopeLabel, mergePreview, blankItem, executors, goalPreview, proposalItems, recommend, replacementPreview, type Directory } from "./goalDraft.ts";
 
 const first = dot({ responsibility: { ...blankProfile, defaultDuty: "开发" } });
 const second = dot({ id: "dot_2", responsibility: { ...blankProfile, defaultProjects: ["prj_1"] } });
@@ -74,6 +75,65 @@ describe("职责建档与范围推荐", () => {
     expect(goalPreview(d, "目标", [{ ...a, scope: { kind: "project", projectId: "prj_1", workspaceId: "ws_2" } }])).toBeNull();
     expect(goalPreview(d, "目标", [b])).toBeNull();
     expect(goalPreview(d, "目标", [a, b])?.items.map((x) => x.dependsOn)).toEqual([[], [0]]);
+  });
+
+  it("同名项目显示机器与编号，排除已绑定、跨机器或临时合并工作区", () => {
+    expect(scopeLabel(d, project)).toContain("prj_1");
+    expect(scopeLabel(d, { kind: "project", projectId: "prj_2" })).toContain("server");
+    const directory = { ...d, workspaces: [...d.workspaces, workspace({ id: "occupied", workOrderId: "wo_other" }),
+      workspace({ id: "cross", machineId: "server" }), workspace({ id: "merge", kind: "merge_temp" })] };
+    expect(availableWorkspaces(directory, "prj_1").map(w => w.id)).toEqual(["ws_1"]);
+    for (const workspaceId of ["occupied", "cross", "merge"]) {
+      const item = { ...blankItem(first.id, { kind: "project", projectId: "prj_1", workspaceId }),
+        description: "检查", criteria: "有记录" };
+      expect(goalPreview(directory, "目标", [item])).toBeNull();
+    }
+  });
+
+  it("合并确认绑定批准版本，撤销后相同提交也须重审，进行中的合并只允许撤销", () => {
+    const m: ManagedOrder = { revision: 1, goalId: "g", goalTitle: "目标", allowMerge: true, scope: project,
+      criteria: [{ id: "r1-c1", title: "结果", status: "passed", checkpointCommit: "a".repeat(40) }],
+      dependsOn: [], paused: false, history: [] };
+    const preview = (order: ManagedOrder) => mergePreview("wo_1", order, "od/x", "main", "b".repeat(40));
+    const old = preview(m);
+    const current = preview({ ...m, mergeVersion: 2 });
+    expect(old.merge?.mergeVersion).toBe(0);
+    expect(current.merge?.mergeVersion).toBe(2);
+    expect(current.fingerprint).not.toBe(old.fingerprint);
+    const render = (status: string) => {
+      const wo = { ...workOrder({ status: "completed", managed: m }), agents: [], infoTasks: [], dotMails: [],
+        managedMerges: [{ id: "merge", status, targetBranch: "main", message: null }] };
+      return ssr()(createElement(ManagedSettlement, { wo, m, d }));
+    };
+    expect(render("checking")).toContain("撤销合并批准");
+    expect(render("checking")).not.toContain("单独批准合并");
+    expect(render("merged")).not.toContain("单独批准合并");
+    expect(render("blocked")).toContain("单独批准合并");
+  });
+
+  it("接单前提供摘要预览，撤销后显示阻塞并隐藏派发与验收", () => {
+    const m: ManagedOrder = { revision: 1, goalId: "g", goalTitle: "目标", members: ["wo_1", "wo_2"],
+      scope: project, criteria: [{ id: "r1-c1", title: "结果", status: "pending" }], dependsOn: ["wo_2"], paused: false, history: [] };
+    const prior = workOrder({ id: "wo_2", status: "completed", managed: { ...m, dependsOn: [],
+      criteria: [{ id: "r1-c1", title: "摘要依据", status: "passed", evidence: "原始证据不可默认带入" }] } });
+    const render = (order: ManagedOrder) => {
+      const wo = { ...workOrder({ managed: order }), agents: [], infoTasks: [], dotMails: [] };
+      return ssr(qc => {
+        qc.setQueryData(qk.projects(), { items: d.projects });
+        qc.setQueryData(qk.dots(), { items: d.dots });
+        qc.setQueryData(qk.workspaces(), { items: d.workspaces });
+        qc.setQueryData(qk.machines(), emptyPage);
+        qc.setQueryData(qk.runtimes(), emptyPage);
+        qc.setQueryData(qk.workOrders(), { items: [wo, prior] });
+      })(createElement(ManagedPanel, { wo, m: order }));
+    };
+    const pending = render(m);
+    expect(pending).toContain("核对负责人并接单");
+    expect(pending).toContain("从已验收的前置项分享摘要");
+    expect(pending).not.toMatch(/原始证据不可默认带入|选择执行器并派发|人工核对<\/summary>/);
+    const blocked = render({ ...m, paused: true, blockedBy: "共享已撤销，需重新核对" });
+    expect(blocked).toContain("共享已撤销，需重新核对");
+    expect(blocked).not.toMatch(/核对负责人并接单|选择执行器并派发|恢复任务/);
   });
 
   it("改派必须重新指定不同的负责人、范围、标题和验收，只提交本次填入的字段", () => {

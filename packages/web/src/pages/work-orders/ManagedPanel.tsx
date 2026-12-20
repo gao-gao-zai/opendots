@@ -8,13 +8,15 @@ import { useWorkOrders } from "../../api/queries.ts";
 import { useServices } from "../../api/services.ts";
 import { Button } from "../../components/Button.tsx";
 import { ConfirmDialog } from "../../components/Dialog.tsx";
-import { FormRows, SelectRow, TextAreaRow } from "../../components/fields.tsx";
+import { ManagedSettlement } from "./ManagedSettlement.tsx";
+import { FormRows, TextRow, SelectRow, TextAreaRow } from "../../components/fields.tsx";
 import { ErrorBox } from "../../components/ui.tsx";
 import { links } from "../../lib/router.ts";
 import { WORK_ORDER_DONE } from "../../lib/status.ts";
 import { AttemptEvidence, ProofReferences, useAttemptEvidence } from "./AcceptanceChecks.tsx";
 import { Reassign } from "./Reassign.tsx";
-import { GoalControls } from "./GoalControls.tsx";
+import { DeliveryInputs } from "./DeliveryInputs.tsx";
+import { GoalControls, useGoalDisconnected } from "./GoalControls.tsx";
 import { ManagedConversation } from "./ManagedConversation.tsx";
 import { useDirectory } from "./GoalButton.tsx";
 import { candidateProblem, executors, lines, scopeLabel, type Directory } from "./goalDraft.ts";
@@ -28,12 +30,12 @@ const verdict = { pending: "待验收", passed: "已通过", failed: "未通过"
 function useManagedAction(wo: WorkOrderDetail, path: "control" | "dispatch" | "review", done?: () => void) {
   const { queryClient } = useServices();
   const refresh = () => {
-    void queryClient.invalidateQueries({ queryKey: qk.workOrder(wo.id) });
+    for (const id of wo.managed?.members ?? [wo.id]) void queryClient.invalidateQueries({ queryKey: qk.workOrder(id) });
     void queryClient.invalidateQueries({ queryKey: ["workOrders"] });
   };
   const action = useCommand((payload: Record<string, unknown>) => ({
     method: "POST", path: "/work-orders/" + encodeURIComponent(wo.id) + "/" + path, body: payload,
-  }), { onSuccess: () => { done?.(); refresh(); } });
+  }), { reuseUnknownReceipt: true, onSuccess: () => { done?.(); refresh(); } });
   return { ...action, send: (payload: Record<string, unknown>) => {
     if (!action.isPending) action.mutate(payload, { onError: refresh });
   } };
@@ -80,6 +82,7 @@ function Dispatch({ wo, m, d }: Props & { d: Directory }) {
   const [preset, setPreset] = useState<"read_only" | "workspace_write">("read_only");
   const [runtimeId, setRuntimeId] = useState("");
   const [model, setModel] = useState("");
+  const [reserve, setReserve] = useState("");
   const [confirm, setConfirm] = useState<string | null>(null);
   const action = useManagedAction(wo, "dispatch", () => setConfirm(null));
   const owner = d.dots.find((x) => x.id === wo.dotId);
@@ -94,12 +97,14 @@ function Dispatch({ wo, m, d }: Props & { d: Directory }) {
   const canWrite = s.kind === "project" && owner.permissionCeiling !== "read_only";
   const choices = executors(d, s, preset);
   const rt = choices.find((x) => x.id === runtimeId);
-  const valid = !!rt && (!model || rt.status.models.includes(model)) && (canWrite || preset === "read_only");
-  const fingerprint = JSON.stringify([m.revision, owner.updatedAt, rt?.id, rt?.updatedAt, rt?.accountId, preset, model, rt?.defaultModel, scopeLabel(d, s)]);
+  const reserveUsd = Number(reserve);
+  const valid = !m.strictBudget && (!m.goalBudgetUsd || (Number.isFinite(reserveUsd) && reserveUsd > 0)) && !!rt && (!model || rt.status.models.includes(model)) && (canWrite || preset === "read_only");
+  const fingerprint = JSON.stringify([m.revision, m.goalBudgetUsd, reserve, owner.updatedAt, rt?.id, rt?.updatedAt, rt?.accountId, preset, model, rt?.defaultModel, scopeLabel(d, s)]);
   return <details className="fold">
     <summary>选择执行器并派发</summary>
     <div className="fold-body">
       <FormRows>
+        {m.goalBudgetUsd && <TextRow label="本次预留（美元）" hint="填写正数。若有未核对费用，需先回到原单对账。" value={reserve} onChange={setReserve} />}
         <SelectRow label="本次权限" value={preset} onChange={(p) => { setPreset(p); setRuntimeId(""); setModel(""); }}
           options={canWrite ? [{ value: "read_only", label: "只读" }, { value: "workspace_write", label: "工作区写入" }] : [{ value: "read_only", label: "只读" }]} />
         <SelectRow label="执行器" value={runtimeId} onChange={(v) => { setRuntimeId(v); setModel(""); }}
@@ -112,11 +117,13 @@ function Dispatch({ wo, m, d }: Props & { d: Directory }) {
         confirmDisabled={!valid || confirm !== fingerprint} pending={action.isPending} error={action.error}
         onCancel={() => setConfirm(null)} onConfirm={() => {
           if (!valid || confirm !== fingerprint) return;
-          const { workOrderId: _id, ...body } = OrderDispatch.parse({ workOrderId: wo.id, revision: m.revision, runtimeId, preset, ...(model && { model }) });
+          const { workOrderId: _id, ...body } = OrderDispatch.parse({ workOrderId: wo.id, revision: m.revision, runtimeId, preset, ...(m.goalBudgetUsd && { reserveUsd }), ...(model && { model }) });
           action.send(body);
         }}>
         <p>{wo.title} · {scopeLabel(d, s)}</p>
+        {m.goalBudgetUsd && <p>本次预留 {reserveUsd} 美元，目标共享预算 {m.goalBudgetUsd} 美元。实际费用可能超出预留。</p>}
         <p>{rt?.name} · {model || rt?.defaultModel || "默认模型"} · {preset === "read_only" ? "只读" : "允许写入此工作区"} · 禁止联网</p>
+        {m.inputs?.map(i => <p className="msg-text" key={i.workOrderId}>同时发送获准摘要 · {i.workOrderId} 第 {i.revision} 版 · {i.summary}</p>)}
         <p>会将本项要求与验收清单交给执行器，可能产生费用。沿用任务单、Dot 和平台预算，仍需满足平台审批。</p>
         {confirm !== fingerprint && <p role="alert">配置已变化，请返回核对。</p>}
       </ConfirmDialog>
@@ -148,7 +155,7 @@ function Revise({ wo, m }: Props) {
         <p className="msg-text">{wo.description}{"\n"}{m.criteria.map((c) => c.title).join("\n")}</p>
         <strong>第 {m.revision + 1} 版</strong>
         <p className="msg-text">{description}{"\n"}{text}</p>
-        <p>保留原记录，重新逐项验收。不会自动重派。</p>
+        <p>保留原记录，清空接单确认与获准摘要，重新逐项验收。不会自动重派。</p>
       </ConfirmDialog>
     </div>
   </details>;
@@ -156,6 +163,7 @@ function Revise({ wo, m }: Props) {
 
 export function ManagedPanel({ wo, m, compact = false }: Props & { compact?: boolean }) {
   const d = useDirectory();
+  const disconnected = useGoalDisconnected();
   const orders = useWorkOrders({});
   const attempt = useAttemptEvidence(m, wo.id);
   const control = useManagedAction(wo, "control");
@@ -164,7 +172,10 @@ export function ManagedPanel({ wo, m, compact = false }: Props & { compact?: boo
   const siblings = orders.data?.items.filter((x) => x.managed?.goalId === m.goalId && !x.managed.supersededBy) ?? [];
   const waiting = m.dependsOn.filter((id) => !siblings.some((x) => x.id === id && x.status === "completed" && x.managed?.criteria.every((c) => c.status === "passed")));
   const settled = m.criteria.filter((c) => c.status === "passed").length;
-  const ready = active && !m.paused && !waiting.length && !orders.error;
+  const expired = !!m.accepted && (m.accepted.revision !== m.revision || (!!owner && m.accepted.generation !== (owner.contextGeneration ?? 1)));
+  const ready = active && !disconnected && !m.paused && !m.blockedBy && !expired && !waiting.length && !orders.error;
+  const processing = ready && (!!m.accepted || !!m.agentId || m.criteria.some(c => c.status !== "pending"));
+  const version = [wo.id, m.revision, owner?.contextGeneration ?? 1].join("/");
   return <section className="goal-summary">
     <h2>{m.goalTitle} · 第 {m.revision} 版</h2>
     {m.replaces && <a className="link" href={links.workOrder(m.replaces)}>查看被接替的原单</a>}
@@ -172,14 +183,19 @@ export function ManagedPanel({ wo, m, compact = false }: Props & { compact?: boo
       <GoalControls m={m} items={siblings} compact={compact} />}
     <div className="goal-actions">
       <DotChip dotId={wo.dotId} />
-      <strong>{!active ? "已结束" : m.paused ? "已暂停" : waiting.length ? "等待前置项" : m.criteria.some((c) => c.status === "failed") ? "验收未通过" : m.agentId ? "已派发" : "待办理"}</strong>
-      {active && <Button disabled={control.isPending} onClick={() => control.send({ revision: m.revision, action: m.paused ? "resume" : "pause" })}>
+      <strong>{!active ? "已结束" : m.paused ? "已暂停" : waiting.length ? "等待前置项" : m.criteria.some((c) => c.status === "failed") ? "验收未通过" : m.agentId ? "已派发" : m.accepted ? "已接单" : "待接单"}</strong>
+      {active && !m.blockedBy && <Button disabled={control.isPending || (m.paused && disconnected)} onClick={() => control.send({ revision: m.revision, action: m.paused ? "resume" : "pause" })}>
         {m.paused ? "恢复任务" : "暂停并停止执行"}
       </Button>}
     </div>
     {active && m.paused && <p>已阻止新执行。请在 Agent 时间线确认停止结果，恢复不会自动重派。</p>}
     <ErrorBox error={control.error ?? d.error ?? orders.error} />
     <p>{scopeLabel(d, m.scope)}</p>
+    {!compact && !disconnected && <ManagedSettlement key={wo.id + ":" + m.revision} wo={wo} m={m} d={d} />}
+    {m.blockedBy && <p role="alert">{m.blockedBy}</p>}
+    {expired && active && !m.paused && <p role="alert">原接单已过期，请核对当前权限和执行结果后修订。</p>}
+    {!compact && !m.supersededBy && <DeliveryInputs key={version} wo={wo} m={m} d={d} siblings={siblings}
+      ready={ready && !d.error && !d.pending} pending={control.isPending} send={control.send} />}
     {m.agentId && <AttemptEvidence agentId={m.agentId} attempt={attempt} />}
     {siblings.length > 1 && <details className="fold" open={!!waiting.length}>
       <summary>同一目标与依赖 · {siblings.length} 项</summary>
@@ -191,18 +207,21 @@ export function ManagedPanel({ wo, m, compact = false }: Props & { compact?: boo
     <h3>验收清单 · {settled} / {m.criteria.length} 已通过</h3>
     {m.criteria.map((c) => <div className="card goal-summary" key={c.id}>
       <Evidence c={c} />
-      {!compact && ready && c.status === "pending" && <Review wo={wo} m={m} c={c} blocked={attempt.blocked} />}
+      {!compact && processing && c.status === "pending" && <Review key={version} wo={wo} m={m} c={c} blocked={attempt.blocked} />}
     </div>)}
     {compact ? <a className="link" href={links.workOrder(wo.id)}>打开详情核对与办理</a> : <>
-      {ready && !d.error && !d.pending && <Dispatch wo={wo} m={m} d={d} />}
-      {active && <Revise wo={wo} m={m} />}
-      {active && m.paused && m.members?.includes(wo.id) && !d.error && !d.pending && (
-        <Reassign d={d} currentId={wo.dotId} workOrderId={wo.id} revision={m.revision} />
+      {processing && !d.error && !d.pending && <Dispatch key={version} wo={wo} m={m} d={d} />}
+      {active && !disconnected && <Revise key={version} wo={wo} m={m} />}
+      {active && !disconnected && m.paused && m.members?.includes(wo.id) && !d.error && !d.pending && (
+        <Reassign key={version} d={d} currentId={wo.dotId} workOrderId={wo.id} revision={m.revision} />
       )}
-      {owner && !d.error && <ManagedConversation key={owner.contextGeneration ?? 1} dot={owner} workOrderId={wo.id} m={m} ready={ready} />}
+      {owner && !d.error && <ManagedConversation key={version} dot={owner} workOrderId={wo.id} m={m} ready={ready} />}
       {m.history.map((h) => <details className="fold" key={h.revision}>
         <summary>历史 · 第 {h.revision} 版 · <DayTime iso={h.changedAt} /></summary>
         <div className="fold-body goal-summary">
+          {h.reason && <p>{h.reason}</p>}
+          {h.accepted && <p>第 {h.accepted.revision} 版接单 · {h.accepted.dotId} · <DayTime iso={h.accepted.at} /></p>}
+          {h.inputs?.map(i => <p key={i.workOrderId}>曾引用 {i.workOrderId} · 第 {i.revision} 版 · {i.criterionId}</p>)}
           <p className="msg-text">{h.description}</p>
           {h.criteria.map((c) => <div key={c.id}><Evidence c={c} /></div>)}
           {h.agentId && <a href={links.agent(h.agentId)}>旧版执行记录</a>}

@@ -28,6 +28,8 @@ export const USER_ONLY_COMMANDS: ReadonlySet<CommandType> = new Set<CommandType>
   "work_order.review",
   "work_order.control",
   "work_order.dispatch",
+  "work_order.merge",
+  "work_order.reconcile_cost",
   "work_order.reassign",
   "skill.install",
   "skill.set_enabled",

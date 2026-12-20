@@ -271,7 +271,7 @@ async function main(argv: string[]): Promise<number> {
   // 用 node 直接跑 tsdown 的 bin（Windows 上 node 不让不带 shell 起 .cmd）
   await run(process.execPath, [tsdownBin(), "-c", join(PKG_DIR, "tsdown.config.ts")], {
     cwd: REPO,
-    env: { ...process.env, OPENDOTS_PACKAGE_OUT: bundleDir },
+    env: { ...process.env, OPENDOTS_PACKAGE_OUT: bundleDir, OPENDOTS_BUILD_COMMIT: commit },
     inherit: true,
   });
   // 助手：packages/remote-helper 自己的 tsdown 配置（和 pnpm -F @opendots/remote-helper build 打的是同一份），扫描在下面和四个入口一起做

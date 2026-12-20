@@ -327,6 +327,8 @@ export const EffectResults = {
     checkedOutAt: S.nullable(),
   }),
   "merge.check": z.object({
+    /** 受管合并必须返回检查实际观察到的干净文件树。 */
+    tree: S.nullable().optional(),
     status: z.enum(["passed", "failed", "timed_out", "cancelled"]),
     results: z.array(CheckResultItem),
     phase: z.enum(["init", "check"]),

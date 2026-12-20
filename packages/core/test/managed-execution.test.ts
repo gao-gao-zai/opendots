@@ -1,0 +1,162 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+import { expect, it } from "vitest";
+import { goalCost, legacyView, managedSources, mergeProblem, MemoryState, localDayRange, dotCostOnDay } from "../src/index.ts";
+import { boot, endTurn, report, setup, worktree } from "./regress/helpers.ts";
+
+function fixture(strictBudget = false) {
+  const { s, projectId, rootWs, dotId } = setup();
+  const item = { title: "审查", dotId, description: "核对结果", criteria: ["通过"],
+    scope: { kind: "project" as const, projectId, workspaceId: rootWs } };
+  const { workOrderIds: [a, b] } = s.run("user", { type: "goal.create", payload: {
+    title: "共享预算", budgetUsd: 1, strictBudget, items: [item, item],
+  } }).result as { workOrderIds: [string, string] };
+  const dispatch = (workOrderId: string, reserveUsd?: number) => ({ type: "work_order.dispatch",
+    payload: { workOrderId, revision: 1, runtimeId: "rt:codex", preset: "read_only", reserveUsd } } as const);
+  return { s, a, b, dispatch, ledger: () => goalCost(s.state, s.get("workOrders", a)) };
+}
+
+it("strict and missing reservations fail before creating an agent", () => {
+  for (const strict of [true, false]) {
+    const { s, a, dispatch } = fixture(strict);
+    expect(s.try("user", dispatch(a, strict ? 0.1 : undefined))).toMatchObject({ ok: false, code: "limit_exceeded" });
+    expect(s.state.find("agents", {})).toHaveLength(0);
+  }
+});
+
+it("holds a shared reservation through missing receipts and replaces a manual bill with newer cumulative spend", () => {
+  const { s, a, b, dispatch, ledger } = fixture();
+  s.run("user", dispatch(a, 0.65));
+  expect(ledger().reservedUsd).toBe(0.65);
+  expect(s.try("user", dispatch(b, 0.4))).toMatchObject({ ok: false, code: "limit_exceeded" });
+  const id = s.get("workOrders", a).managed!.agentId!;
+  const turnId = boot(s, id).currentTurnId!;
+  report(s, id);
+  endTurn(s, id);
+  expect(ledger()).toMatchObject({ totalUsd: 0, reservedUsd: 0.65, unresolved: 1 });
+  expect(s.try("user", dispatch(b, 0.1))).toMatchObject({ ok: false });
+  const day = localDayRange(Date.parse(s.now));
+  s.advance(3 * 86400_000);
+  for (let n = 0; n < 2; n++) {
+    s.run("startup", { type: "runtime.reconcile", payload: { startedAt: s.now, firstStart: false } });
+    expect(ledger()).toMatchObject({ totalUsd: 0, reservedUsd: 0.65, unresolved: 1 });
+  }
+  const bill = { type: "work_order.reconcile_cost", payload: {
+    workOrderId: a, revision: 1, turnId, expectedSeq: null, costUsd: 0.2, evidence: "账单 #7",
+  } } as const;
+  expect(s.try("user", { ...bill, payload: { ...bill.payload, workOrderId: b } })).toMatchObject({ ok: false });
+  s.run("user", bill);
+  expect(s.try("user", bill)).toMatchObject({ ok: false });
+  expect(ledger()).toMatchObject({ totalUsd: 0.2, reservedUsd: 0, unresolved: 0 });
+  const spend = { ...s.get("agentTurns", turnId).spend!, seq: 1, costUsd: 0.4 };
+  for (let n = 0; n < 2; n++) s.run("runtime", { type: "agent.spend.record", payload: { agentId: id, turnId, spend } });
+  expect(ledger().totalUsd).toBe(0.4);
+  const owner = s.get("workOrders", a).dotId;
+  expect(dotCostOnDay(s.state, owner, day)).toBe(0.4);
+  expect(dotCostOnDay(s.state, owner, localDayRange(Date.parse(s.now)))).toBe(0);
+  const rebuilt = new MemoryState();
+  for (const entry of s.state.log) rebuilt.applyEvent(JSON.parse(JSON.stringify(entry.body)), entry.commandId);
+  expect(goalCost(rebuilt, rebuilt.get("workOrders", a)!)).toEqual(ledger());
+  expect(s.get("agentTurns", turnId).costReview?.costUsd).toBe(0.2);
+  expect(s.try("user", dispatch(b, 0.61))).toMatchObject({ ok: false });
+  s.run("user", dispatch(b, 0.6));
+  expect(ledger().reservedUsd).toBe(0.6);
+});
+
+it("keeps acceptance separate from a one-shot, commit-bound merge and refuses a sandbox waiver", () => {
+  const { s, projectId, dotId } = setup();
+  const sourceBranch = "opendots/feature";
+  const workspaceId = worktree(s, dotId, projectId, sourceBranch);
+  const { requestId } = s.run("user", { type: "command_config.propose", payload: {
+    projectId, kind: "check", name: "test", commandLine: "pnpm test", runOn: { afterReport: false, beforeMerge: true },
+  } }).result as { requestId: string };
+  s.run("user", { type: "request.respond", payload: { requestId, optionId: "approve", by: "user" } });
+  const { workOrderIds: [workOrderId] } = s.run("user", { type: "goal.create", payload: {
+    title: "开发", items: [{ dotId, title: "提交", description: "修复", criteria: ["通过"], allowMerge: true,
+      scope: { kind: "project", projectId, workspaceId } }],
+  } }).result as { workOrderIds: [string] };
+  const address = { workOrderId, revision: 1 };
+  s.run("user", { type: "work_order.dispatch", payload: { ...address, runtimeId: "rt:codex", preset: "workspace_write" } });
+  const id = s.get("workOrders", workOrderId).managed!.agentId!;
+  const approval = s.get("agents", id).spawnApprovalRequestId;
+  if (approval) s.run("user", { type: "request.respond", payload: { requestId: approval, by: "user", optionId: "approve" } });
+  boot(s, id);
+  report(s, id);
+  endTurn(s, id);
+  const sourceCommit = "a".repeat(40), targetCommit = "b".repeat(40);
+  s.succeed(s.one("checkpoint.commit"), { commit: sourceCommit, skipped: null, head: sourceCommit, excludedLarge: [], excludedArtifacts: [] });
+  s.run("user", { type: "work_order.review", payload: { ...address, criterionId: "r1-c1", status: "passed", evidence: "核对提交" } });
+  expect(s.pending("merge.prepare")).toHaveLength(0);
+  expect(s.try("dot", { type: "branch.merge", payload: { dotId, projectId, sourceBranch } })).toMatchObject({ ok: false });
+  const currentMerge = () => ({ type: "work_order.merge", payload: { ...address,
+    mergeVersion: s.get("workOrders", workOrderId).managed!.mergeVersion ?? 0,
+    sourceCommit, targetCommit, sourceBranch, targetBranch: "main" } } as const);
+  const merge = currentMerge();
+  expect(s.try("user", { ...merge, payload: { ...merge.payload, sourceCommit: targetCommit } })).toMatchObject({ ok: false });
+  const { mergeId } = s.run("user", merge).result as { mergeId: string };
+  expect(s.try("user", merge)).toMatchObject({ ok: false, code: "conflict" });
+  expect(s.try("user", currentMerge())).toMatchObject({ ok: false, code: "conflict" });
+  const authorized = s.get("merges", mergeId);
+  expect(currentMerge().payload.mergeVersion).toBe(1);
+  expect(authorized.approval?.mergeVersion).toBe(1);
+  const stale = { ...authorized, approval: { ...authorized.approval!, mergeVersion: 2 } };
+  expect(mergeProblem(s.state, stale)).toContain("变化");
+  expect(managedSources(s.state, projectId, stale).checkpoints).toEqual([sourceCommit]);
+  expect(mergeProblem(s.state, authorized)).toBeNull();
+  expect(managedSources(s.state, projectId).checkpoints).toEqual([sourceCommit]);
+  expect(managedSources(s.state, projectId, authorized).checkpoints).toEqual([]);
+  expect(managedSources(s.state, projectId, { ...authorized, workOrderId: "other" }).checkpoints).toEqual([sourceCommit]);
+  expect(managedSources(s.state, projectId, { ...authorized, approval: { ...authorized.approval!, revision: 2 } }).checkpoints).toEqual([sourceCommit]);
+  expect(legacyView(s.state).get("merges", mergeId)).toBeNull();
+  s.succeed(s.one("merge.prepare"), { conflicted: false, conflictFiles: [], mergeCommit: "m1", tree: "t1",
+    oldTarget: targetCommit, skipCheck: true, checkedOutAt: null });
+  expect(legacyView(s.state).find("checkRuns", { mergeId })).toHaveLength(0);
+  s.succeed(s.one("merge.check"), { status: "passed", results: [], phase: "check", noSandbox: true });
+  expect(s.try("user", { type: "branch.merge.skip_checks", payload: { mergeId } })).toMatchObject({ ok: false });
+  expect(s.pending("merge.apply")).toHaveLength(0);
+  expect(s.try("user", merge)).toMatchObject({ ok: false, code: "conflict" });
+  const pending = s.run("user", currentMerge()).result as { mergeId: string };
+  const beforeRevoke = currentMerge();
+  s.run("user", { type: "work_order.control", payload: { ...address, action: "cancel_merge", mergeId: pending.mergeId } });
+  expect(s.pending("merge.prepare")).toHaveLength(0);
+  expect(s.try("user", beforeRevoke)).toMatchObject({ ok: false, code: "conflict" });
+  const goalId = s.get("workOrders", workOrderId).managed!.goalId;
+  for (const action of ["pause", "cancel"] as const) {
+    const beforeStop = currentMerge();
+    s.run("user", { type: "goal.control", payload: { goalId, revisions: [address], action } });
+    expect(s.try("user", beforeStop)).toMatchObject({ ok: false, code: "conflict" });
+    const inCheck = s.run("user", currentMerge()).result as { mergeId: string };
+    const duringCheck = currentMerge();
+    s.succeed(s.one("merge.prepare"), { conflicted: false, conflictFiles: [], mergeCommit: "m1", tree: "t1",
+      oldTarget: targetCommit, skipCheck: false, checkedOutAt: null });
+    s.run("user", { type: "goal.control", payload: { goalId, revisions: [address], action } });
+    expect(s.get("merges", inCheck.mergeId)).toMatchObject({ status: "blocked", revokedAt: s.now });
+    expect(s.try("user", duringCheck)).toMatchObject({ ok: false, code: "conflict" });
+    expect(s.pending("merge.prepare")).toHaveLength(0);
+    expect(s.pending("merge.check")).toHaveLength(0);
+    expect(s.pending("merge.apply")).toHaveLength(0);
+  }
+  const mismatch = s.run("user", currentMerge()).result as { mergeId: string };
+  s.succeed(s.one("merge.prepare"), { conflicted: false, conflictFiles: [], mergeCommit: "m1", tree: "t1",
+    oldTarget: targetCommit, skipCheck: false, checkedOutAt: null });
+  s.succeed(s.one("merge.check"), { status: "passed", results: [], phase: "check", tree: "wrong" });
+  expect(s.get("merges", mismatch.mergeId).status).toBe("check_failed");
+  expect(s.pending("merge.apply")).toHaveLength(0);
+  const next = s.run("user", currentMerge()).result as { mergeId: string };
+  s.succeed(s.one("merge.prepare"), { conflicted: false, conflictFiles: [], mergeCommit: "m2", tree: "t2",
+    oldTarget: targetCommit, skipCheck: false, checkedOutAt: null });
+  const commandConfigId = s.state.find("commandConfigs", { projectId, kind: "check", status: "approved" })[0]!.id;
+  s.succeed(s.one("merge.check"), { status: "passed", phase: "check", tree: "t2", results: [{
+    commandConfigId, name: "test", commandLine: "pnpm test", status: "passed", exitCode: 0, durationMs: 1,
+    outputTail: "", outputFile: null,
+  }] });
+  const applying = s.one("merge.apply");
+  const duringApply = currentMerge();
+  s.state.setEffectStatus(applying.effectId, "running", s.now);
+  s.run("user", { type: "goal.control", payload: { goalId, revisions: [address], action: "pause" } });
+  expect(s.get("merges", next.mergeId)).toMatchObject({ status: "applying", revokedAt: s.now });
+  expect(mergeProblem(s.state, s.get("merges", next.mergeId))).toContain("已撤销");
+  s.succeed(applying, { outcome: "stale", mergeCommit: null, message: "moved" });
+  expect(s.get("merges", next.mergeId).status).toBe("blocked");
+  expect(s.try("user", duringApply)).toMatchObject({ ok: false, code: "conflict" });
+  expect(s.pending("merge.prepare")).toHaveLength(0);
+});

@@ -2,7 +2,7 @@
 import { z } from "zod";
 
 const id = z.string().min(1).max(256);
-export const ConsolePermission = z.enum(["create", "revise", "control", "request"]);
+export const ConsolePermission = z.enum(["create", "revise", "control", "request", "accept"]);
 export type ConsolePermission = z.infer<typeof ConsolePermission>;
 export const ConsoleAdmin = z.discriminatedUnion("action", [
   z.strictObject({ action: z.literal("start"), address: z.string().max(64), host: z.string().max(253),
@@ -10,7 +10,7 @@ export const ConsoleAdmin = z.discriminatedUnion("action", [
     cert: z.string().max(65_536), key: z.string().max(16_384), acknowledge: z.literal(true) }),
   z.strictObject({ action: z.enum(["stop", "invite"]) }),
   z.strictObject({ action: z.literal("approve"), id, check: id, hours: z.int().min(1).max(168),
-    targets: z.array(id).min(1).max(128), permissions: z.array(ConsolePermission).max(4),
+    targets: z.array(id).min(1).max(128), permissions: z.array(ConsolePermission).max(ConsolePermission.options.length),
     maxUsd: z.number().min(0.01).max(10000) }),
   z.strictObject({ action: z.literal("revoke"), id }),
   z.strictObject({ action: z.literal("verify"), id, passphrase: z.string().min(1).max(1024) }),

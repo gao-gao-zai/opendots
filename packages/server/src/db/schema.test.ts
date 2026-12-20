@@ -52,6 +52,7 @@ import { defaultMigrationsDir, listMigrations } from "./migrate.ts";
 const RECEIPT_STATUS = ["accepted", "rejected"] as const;
 
 const EXPECTED: Record<string, readonly (string | number)[]> = {
+  "config_changes.decision": ["approved", "rejected", "conflict"],
   "command_receipts.status": RECEIPT_STATUS,
   "effects.status": EffectStatus.options,
   "command_configs.kind": CommandConfigKind.options,

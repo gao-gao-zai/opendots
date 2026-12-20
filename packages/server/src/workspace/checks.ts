@@ -350,6 +350,8 @@ export async function runInit(input: RunInitInput): Promise<InitOutcome> {
 }
 
 export interface RunMergeCheckInput extends SandboxContext {
+  /** 受管合并只接受这一棵树。初始化也禁止联网、复制被忽略文件。 */
+  expectedTree?: string;
   git: Git;
   projectRoot: string;
   /** 临时 worktree 的路径（比如 <worktreesDir>/<项目>/<mergeId>）。 */
@@ -374,6 +376,8 @@ export async function runMergeCheck(input: RunMergeCheckInput): Promise<MergeChe
     const init = await runInit({
       ...input,
       workspacePath: input.tempPath,
+      network: input.expectedTree === undefined,
+      copyIgnored: input.expectedTree === undefined ? input.copyIgnored : [],
       configs: input.initConfigs,
       runId: `${input.checkRunId}-init`,
       owner,
@@ -384,6 +388,11 @@ export async function runMergeCheck(input: RunMergeCheckInput): Promise<MergeChe
       return { status: "failed", results: [...init.results, ...input.checkConfigs.map((c) => skippedItem(c, note))], phase: "check", noSandbox: true };
     }
     if (init.status !== "passed") return { status: init.status, results: init.results, phase: "init" };
+    if (input.expectedTree !== undefined) {
+      const actual = await cleanTree(input.git.repo(input.tempPath), []).catch(() => null);
+      if (!actual || actual !== input.expectedTree)
+        return { status: "failed", results: init.results, phase: "init", tree: null };
+    }
     const checks = await runChecks({
       ...input,
       workspacePath: input.tempPath,
@@ -393,7 +402,10 @@ export async function runMergeCheck(input: RunMergeCheckInput): Promise<MergeChe
       agentId: null,
       owner,
     });
-    return { status: checks.status, results: [...init.results, ...checks.results], phase: "check", ...(checks.noSandbox ? { noSandbox: true as const } : {}) };
+    const verified = input.expectedTree === undefined || checks.tree === input.expectedTree;
+    return { status: verified ? checks.status : "failed", results: [...init.results, ...checks.results], phase: "check",
+      ...(input.expectedTree !== undefined && { tree: verified ? checks.tree : null }),
+      ...(checks.noSandbox ? { noSandbox: true as const } : {}) };
   } finally {
     if (!input.keepWorktree) await removeWorktree(input.git, input.projectRoot, input.tempPath);
   }

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { stopRevokedExecutions } from "./lifecycle.ts";
-import { hasManagedTurn, managedBinding } from "../managed-context.ts";
+import { revokeDeliveryAccess } from "./managed-delivery.ts";
+import { dependenciesReady, hasManagedTurn, managedBinding } from "../managed-context.ts";
 // Dot 的命令（2.3、3.2、3.7、3.8）。
 import {
   AGENT_NOT_ARCHIVED,
@@ -483,7 +483,7 @@ export const dotHandlers: H = {
       patch.contextGeneration = (dot.contextGeneration ?? 1) + 1;
     }
     const next = setDot(d, p.dotId, patch);
-    if (patch.contextGeneration) stopRevokedExecutions(d, dot.id);
+    if (patch.contextGeneration) revokeDeliveryAccess(d, dot.id);
     // 名字、职责、绑定的项目真的变了：给其他 Dot 投 held 的名册通知（m2-spec 3.6 第 4 条）。
     const changes: string[] = [];
     if (next.name !== dot.name) changes.push(`名字从「${oneLine(dot.name, 60)}」改成「${oneLine(next.name, 60)}」`);
@@ -714,7 +714,8 @@ export const dotHandlers: H = {
       if (!managed) reject("forbidden", "受管会话无效或授权已变更");
       const order = d.get("workOrders", managed.workOrderId)!;
       if (dot.brain.kind !== "api" || !dot.model) reject("invalid_state", "当前大脑无法隔离原生线程。请使用 API 大脑。");
-      if (!WORK_ORDER_OPEN.includes(order.status) || order.managed?.paused || d.platformState("paused") ||
+      if (!order.managed || !dependenciesReady(d, order.managed)) reject("invalid_state", "前置交付尚未通过验收");
+      if (!WORK_ORDER_OPEN.includes(order.status) || order.managed.paused || d.platformState("paused") ||
           !["idle", "running"].includes(dot.status) || dot.rotating || dot.compacting ||
           capStatus(d, dot.id, Date.parse(d.now))) reject("invalid_state", "受管会话当前不可运行，请检查状态和预算");
       if (p.text.length > 24000 || !p.text.trim()) reject("bad_request", "消息为空或过长");
@@ -793,7 +794,7 @@ export const dotHandlers: H = {
         const order = d.get("workOrders", managed.workOrderId);
         if (dot.status !== "idle" || dot.rotating || dot.compacting || dot.brain.kind !== "api" || !dot.model ||
             d.platformState("paused") || !order?.managed || order.managed.paused || !WORK_ORDER_OPEN.includes(order.status) ||
-            managedBinding(d, dot, managed)?.sessionId !== p.sessionId || d.count("dotTurns", { dotId: dot.id, endedAt: null }) ||
+            !dependenciesReady(d, order.managed) || managedBinding(d, dot, managed)?.sessionId !== p.sessionId || d.count("dotTurns", { dotId: dot.id, endedAt: null }) ||
             capStatus(d, dot.id, Date.parse(d.now))) reject("invalid_state", "受管会话当前不可运行");
       }
     } else {
@@ -847,7 +848,8 @@ export const dotHandlers: H = {
     if (managed) {
       const order = d.get("workOrders", managed.workOrderId);
       if (p.managedReply && dot.status === "running" && !d.platformState("paused") && order?.managed &&
-          !order.managed.paused && WORK_ORDER_OPEN.includes(order.status) && managedBinding(d, dot, managed)?.sessionId === p.sessionId) {
+          !order.managed.paused && WORK_ORDER_OPEN.includes(order.status) && dependenciesReady(d, order.managed) &&
+          managedBinding(d, dot, managed)?.sessionId === p.sessionId) {
         deliver(d, { dotId: dot.id, managed, kind: "platform_notice", source: "platform", text: p.managedReply,
           attrs: { reply_to: p.managedDeliveryId! } });
       }

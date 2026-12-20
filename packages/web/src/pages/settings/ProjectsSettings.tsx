@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+import { GoalButton } from "../work-orders/GoalButton.tsx";
 // 设置 → 项目：登记、修改文档规则和要复制的被忽略文件；检查命令和初始化命令的列表和提议（批准在收件箱里）。
 // 里程碑 7（m7-spec 13.2）：登记表单三种来源、clone 进度（ProjectCreate.tsx）；服务器上的项目写"在 gpu1 上"。
 // 样子：上面一组项目（点一个在下面改它），下面是选中项目的设置行、命令列表和提议命令的表单。
@@ -64,6 +65,7 @@ function ProjectEditor({ project }: { project: Project }) {
     >
       <div className="set-item-head">
         <h2>{project.name}</h2>
+        <GoalButton scope={{ kind: "project", projectId: project.id }} />
         {!project.isGitRepo && <Tag>不是 git 仓库</Tag>}
       </div>
       <p className="set-item-note mono">{projectWhere(project, machineNames)}</p>

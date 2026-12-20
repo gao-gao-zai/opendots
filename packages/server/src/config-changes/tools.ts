@@ -1,0 +1,53 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+import { ConfigField, type Delivery } from "@opendots/contracts";
+import { z } from "zod";
+import { guideDescription, guideInput, readGuide } from "../agent-guide/guide.ts";
+import { HttpError } from "../http/errors.ts";
+import type { ConfigChanges } from "./service.ts";
+
+const read = z.strictObject({ field: ConfigField });
+const receipt = read.extend({ id: z.uuid() });
+const propose = read.extend({ value: z.int().positive().nullable() });
+const denied = "无法执行该请求。每轮仅可查手册或操作一个获准字段。请在主控核对任务、授权和参数。";
+
+/** 受管 API 轮次只允许一次调用，按当前任务裁剪定义，执行前重新校验。没有工具循环或附加模型请求。 */
+export function managedTools(dl: Delivery, service?: ConfigChanges) {
+  const fields = service?.fields(dl) ?? [];
+  const tool = (name: string, description: string, input: z.ZodType) => ({
+    name, description, parameters: z.toJSONSchema(input, { target: "draft-7" }),
+  });
+  const tools = [tool("read_guide", guideDescription, guideInput)];
+  if (fields.length) {
+    const field = z.enum(fields);
+    tools.push(tool("config_read", "查看本次授权的实际生效值、来源、约束和版本。", read.extend({ field })),
+      tool("config_receipt", "仅凭用户提供的操作编号核对本任务、本版本和本字段的提议、保存状态与当前读回值。", receipt.extend({ field })),
+      tool("config_propose", "仅当用户明确要求更改时为当前专业 Dot 提议巡检分钟数（null 恢复继承）或全局并发上限。只生成差异，需主控本人确认。", propose.extend({ field })));
+  }
+  return {
+    tools,
+    invoke(name: string, args: unknown): string {
+      if (name === "read_guide") {
+        const parsed = guideInput.safeParse(args);
+        return parsed.success ? readGuide(parsed.data) : denied;
+      }
+      if (!service || !tools.some(t => t.name === name)) return denied;
+      try {
+        if (name === "config_read") {
+          const parsed = read.safeParse(args);
+          if (parsed.success && fields.includes(parsed.data.field)) return service.tool(dl, parsed.data.field);
+        }
+        if (name === "config_receipt") {
+          const parsed = receipt.safeParse(args);
+          if (parsed.success && fields.includes(parsed.data.field)) return service.receipt(dl, parsed.data.field, parsed.data.id);
+        }
+        if (name === "config_propose") {
+          const parsed = propose.safeParse(args);
+          if (parsed.success && fields.includes(parsed.data.field)) return service.tool(dl, parsed.data.field, parsed.data.value);
+        }
+      } catch (error) {
+        if (error instanceof HttpError && error.code === "bad_request") return error.message;
+      }
+      return denied;
+    },
+  };
+}

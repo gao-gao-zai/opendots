@@ -165,6 +165,13 @@ it.each(["telegram", "qq"])("private %s through real authenticated HTTP, vault, 
     expect(browser.status).toBe("accepted");
     expect((await send(resume)).card.title).toContain("失效");
     expect(app.store.get("workOrders", id)?.managed?.revision).toBe(3);
+    expect((await send("/accept " + id)).card.title).toContain("核对负责人");
+    const confirmOwner = button("确认接单");
+    await send({ ...confirmOwner, account: "other" });
+    expect(app.store.get("workOrders", id)?.managed?.accepted).toBeUndefined();
+    await send(confirmOwner);
+    expect(app.store.get("workOrders", id)?.managed?.accepted).toMatchObject({ revision: 3, via: "confirm" });
+    expect(app.store.get("workOrders", id)?.managed?.agentId).toBeFalsy();
     await send("/revise " + id + " 只读核对 | 交付记录");
     expect(app.store.get("workOrders", id)?.managed?.paused).toBe(true);
     await send(button("保存修订"));
@@ -200,12 +207,24 @@ it.each(["telegram", "qq"])("private %s through real authenticated HTTP, vault, 
     const planned = app.store.find("workOrders", {}).filter(o => o.managed?.goalTitle === "两项交付");
     expect(planned).toHaveLength(2);
     expect(planned.find(o => o.title === "写报告")!.managed!.dependsOn).toEqual([planned.find(o => o.title === "列清单")!.id]);
+    const pendingId = planned.find(o => o.title === "写报告")!.id;
+    expect((await send("/status " + pendingId)).card.buttons.some(b => b.label.includes("接单"))).toBe(false);
+    expect((await send("/accept " + pendingId)).card.buttons.some(b => b.label.includes("确认接单"))).toBe(false);
     expect(app.store.find("agents", {})).toHaveLength(0);
     expect(inputs).toHaveLength(beforePlanning + 1);
     if (platform === "telegram") {
       const passphrase = "offline verification for private challenge";
       await app.vault.enablePassphrase(passphrase);
       await send("/use " + original);
+      await app.run("user", { type: "goal.create", payload: { title: "共享预算", budgetUsd: 2, items: [{
+        title: "受限盘点", description: "检查运行状态", scope: { kind: "host", machineId: null },
+        dotId: original, budgetUsd: 1, criteria: ["无需修改"],
+      }] } });
+      const limitedId = app.store.find("workOrders", { title: "受限盘点" })[0]!.id;
+      for (const amount of ["", " 0", " 1.5", " 0.5 extra"])
+        expect((await send("/dispatch " + limitedId + amount)).card.title).toContain("预留金额");
+      await send("/dispatch " + limitedId + " 0.5");
+      expect((await send(button("只读"))).card.lines.join(" ")).toContain("本次预留 USD 0.5");
       await send("列出运行状态 | 不作变更");
       await send(button("电脑只读"));
       await send(button("确认建单"));

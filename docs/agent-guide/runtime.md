@@ -40,7 +40,7 @@
 
 ## 上下文和数据去向
 
-受管对话由[会话绑定](../../packages/core/src/managed-context.ts)关联 Dot、授权代次、目标、单号、修订、资源和机器身份。私聊另加绑定受众标识，不能用另一个聊天账号或旧绑定读取回复。[受管运行时](../../packages/server/src/managed-context/runtime.ts)只做隔离的 API 问答，无执行工具。重启后不会自动重发结果未知的付费提问。
+受管对话由[会话绑定](../../packages/core/src/managed-context.ts)关联 Dot、授权代次、目标、单号、修订、资源和机器身份。私聊另加绑定受众标识，不能用另一个聊天账号或旧绑定读取回复。[受管运行时](../../packages/server/src/managed-context/runtime.ts)支持隔离 API 问答和受限配置提议，不能执行或批准配置写入。重启后不会自动重发结果未知的付费提问。
 
 [受管记忆](../../packages/server/src/managed-context/store.ts)按任务、资源及用户主动共享的范围读取。不能假设旧版 Markdown 记忆与受管记忆通用。私聊提问不会自动读取本机记忆或原始报告。已授权查看一张单，也不能顺着依赖读取另一张单的私密内容。[旧入口过滤](../../packages/core/src/visibility.ts)还会让部分旧工具看不到受管记录。
 

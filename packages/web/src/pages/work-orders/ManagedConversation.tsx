@@ -10,6 +10,7 @@ import { ConfirmDialog } from "../../components/Dialog.tsx";
 import { FormRows, SelectRow, TextAreaRow, TextRow } from "../../components/fields.tsx";
 import { ErrorBox, Loading } from "../../components/ui.tsx";
 import { useReadOnly } from "../../lib/readOnly.ts";
+import { links } from "../../lib/router.ts";
 
 const layers = { task: "本版任务", resource: "项目或设备", personal: "个人偏好", role: "职责约定" };
 const kinds = { user: "你", report: "执行报告", summary: "摘要", reply: "负责人", wake: "平台" };
@@ -91,6 +92,9 @@ export function ManagedConversation({ dot, workOrderId, m, ready }: {
           hint="调用 API 大脑可能产生费用。发消息不会授权派发。" onSend={(text) => send.mutateAsync(text)} /> :
           <p>{ready ? "本版隔离会话仅支持 API 大脑。" : "当前任务暂不可发送消息。"}</p>}
         <Button viewOnly size="sm" disabled={context.isFetching} onClick={reload}>刷新会话</Button>
+        {ready && dot.brain.kind === "api" && <a href={links.settings("config-changes", workOrderId)}>
+          管理本单的配置代改授权与提议
+        </a>}
         <h3>本次可用记忆</h3>
         {v.memories.map((entry) => <details key={entry.id} className="fold">
           <summary>{layers[entry.layer]} · {entry.title}</summary>

@@ -157,6 +157,7 @@ export function planCacheOps(event: StoredEvent): CacheOp[] {
         ...entityOps("agents", qk.agent(body.payload.id), body.payload),
         ...(body.payload.executionKind === "host" ? [{ op: "invalidate" as const, key: qk.agentHostEnvironment(body.payload.id) }] : []),
         ...detailChild(body.payload.workOrderId, "agents", body.payload),
+        ...(body.payload.managedReserveUsd ? [{ op: "invalidate" as const, key: ["workOrder"] }] : []),
         { op: "hierarchy", change: { kind: "agent", entity: body.payload } },
       ];
     case "agent_turn.updated": {
@@ -167,7 +168,8 @@ export function planCacheOps(event: StoredEvent): CacheOp[] {
         // 里程碑 5（m5-spec 6.2）：这一轮的花费（spend）算在开始时所属的 Dot 上
         ...(turn.spend ? costOps() : []),
         // 任务单详情里平台算好的已花（m5-spec 6.7，审查 WO-1）：按这一轮开始时的归属
-        ...(turn.spend && turn.workOrderId ? [{ op: "invalidate" as const, key: qk.workOrder(turn.workOrderId) }] : []),
+        ...(turn.workOrderId && turn.status !== "running" ? [{ op: "invalidate" as const, key: ["workOrder"] }] : []),
+        ...(turn.spend && turn.workOrderId && turn.status === "running" ? [{ op: "invalidate" as const, key: qk.workOrder(turn.workOrderId) }] : []),
       ];
     }
     case "item.updated": {
@@ -185,7 +187,10 @@ export function planCacheOps(event: StoredEvent): CacheOp[] {
     case "check_run.updated":
       return [{ op: "entity", key: qk.checkRun(body.payload.id), entity: body.payload, ifPresent: true }];
     case "merge.updated":
-      return entityOps("merges", qk.merge(body.payload.id), body.payload);
+      return [
+        ...entityOps("merges", qk.merge(body.payload.id), body.payload),
+        ...(body.payload.approval && body.payload.workOrderId ? [{ op: "invalidate" as const, key: qk.workOrder(body.payload.workOrderId) }] : []),
+      ];
     // 里程碑 2 的新实体（m2-spec 7.3）。
     case "dot_mail.updated":
       return [

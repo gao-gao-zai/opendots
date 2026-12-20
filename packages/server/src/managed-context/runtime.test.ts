@@ -258,3 +258,64 @@ it("drops an in-flight private answer after unlinking and never releases it to t
   expect(store.get("dots", dotId)?.status).toBe("idle");
   await runtime.stop();
 });
+
+it("reopens projected handoff references without importing private source messages, then drops in-flight replies on revocation", async () => {
+  const { store, projector, contexts, bus, runtime, send, clock, faux, inputs } = setup();
+  const members = [a.workOrderId, b.workOrderId];
+  for (const key of members) {
+    const order = store.get("workOrders", key)!;
+    projector.upsert("workOrders", { ...order, managed: { ...order.managed!, members,
+      dependsOn: key === b.workOrderId ? [a.workOrderId] : [],
+      criteria: [{ id: "r1-c1", title: "核实", status: "pending" }] } });
+  }
+  const source = { ...a, criterionId: "r1-c1" };
+  const command = (id: string) => ({ commandId: "handoff-" + id, actor: "user" as const, issuedAt: clock.now() });
+  const reviewed = await bus.submit({ ...command("review"), body: { type: "work_order.review",
+    payload: { ...source, status: "passed", evidence: needle } } });
+  expect(reviewed, JSON.stringify(reviewed)).toMatchObject({ status: "accepted" });
+  const shared = await bus.submit({ ...command("share"), body: { type: "work_order.control",
+    payload: { ...b, action: "share", source, confirmed: true, generation: 1, dotId, summary: "approved-digest" } } });
+  expect(shared, JSON.stringify(shared)).toMatchObject({ status: "accepted" });
+  const address = { ...b, revision: 2 };
+  const reopened = new ManagedContexts(db, new SqliteStore(db), text => text);
+  expect(reopened.read(dotId, address).sessionId).toBe(contexts.read(dotId, address).sessionId);
+  expect(() => reopened.read(dotId, b)).toThrow();
+  const gate = new Gate();
+  faux.setResponses([gated(gate, fauxAssistantMessage("must-not-leak"))]);
+  expect((await send(address, "整理")).status).toBe("accepted");
+  await gate.entered;
+  expect(inputs[0]).toContain("approved-digest");
+  expect(inputs[0]).not.toMatch(/only-A|private-A/);
+  const revoked = await bus.submit({ ...command("revoke"), body: { type: "work_order.control",
+    payload: { ...address, action: "revoke", source } } });
+  expect(revoked, JSON.stringify(revoked)).toMatchObject({ status: "accepted" });
+  await runtime.drain();
+  expect(gate.aborted).toBe(true);
+  expect(() => reopened.read(dotId, address)).toThrow();
+  expect(reopened.read(dotId, { ...b, revision: 3 }).messages).toEqual([]);
+  expect(JSON.stringify(store.find("deliveries", {}))).not.toContain("must-not-leak");
+  await runtime.stop();
+});
+
+it("unregistering a workspace aborts its in-flight conversation and rejects stale windows", async () => {
+  const { store, projector, bus, runtime, contexts, send, clock, faux } = setup();
+  const ws = fx.workspace({ kind: "existing_dir", projectId: "A" });
+  projector.upsert("workspaces", ws);
+  const order = store.get("workOrders", a.workOrderId)!;
+  projector.upsert("workOrders", { ...order, managed: { ...order.managed!,
+    scope: { kind: "project", projectId: "A", workspaceId: ws.id } } });
+  const stale = { ...a, sessionId: contexts.read(dotId, a).sessionId };
+  const gate = new Gate();
+  faux.setResponses([gated(gate, fauxAssistantMessage("removed-workspace-reply"))]);
+  expect((await send(stale, "正在检查")).status).toBe("accepted");
+  await gate.entered;
+  const removed = await bus.submit({ commandId: "unregister", actor: "user", issuedAt: clock.now(),
+    body: { type: "workspace.remove", payload: { workspaceId: ws.id } } });
+  expect(removed, JSON.stringify(removed)).toMatchObject({ status: "accepted" });
+  await runtime.drain();
+  expect(gate.aborted).toBe(true);
+  expect(() => contexts.read(dotId, stale)).toThrow();
+  expect((await send(stale, "旧窗口")).status).toBe("rejected");
+  expect(JSON.stringify(store.find("deliveries", {}))).not.toContain("removed-workspace-reply");
+  await runtime.stop();
+});

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { GoalCreate, type AgentRuntime, type Dot, type GoalScope, type MachineView, type Project, type Workspace } from "@opendots/contracts";
+import { GoalCreate, OrderMerge, type ManagedOrder, type AgentRuntime, type Dot, type GoalScope, type MachineView, type Project, type Workspace } from "@opendots/contracts";
 import { brainRuntimeReason } from "../dots/brainForm.ts";
 
 export interface Directory {
@@ -8,6 +8,12 @@ export interface Directory {
   machines: readonly MachineView[];
   runtimes: readonly AgentRuntime[];
   workspaces: readonly Workspace[];
+}
+
+export function mergePreview(workOrderId: string, m: ManagedOrder, sourceBranch: string, targetBranch: string, targetCommit: string) {
+  const merge = OrderMerge.safeParse({ workOrderId, revision: m.revision, mergeVersion: m.mergeVersion ?? 0,
+    sourceBranch, targetBranch, sourceCommit: m.criteria[0]?.checkpointCommit, targetCommit }).data;
+  return { merge, fingerprint: merge ? JSON.stringify(merge) : "" };
 }
 
 export function machineLabel(d: Directory, id: string | null) {
@@ -21,6 +27,13 @@ export function scopeLabel(d: Directory, scope: GoalScope) {
   if (!p) return "未登记的项目 · " + scope.projectId;
   const w = d.workspaces.find((x) => x.id === scope.workspaceId && x.projectId === p.id);
   return [p.name, machineLabel(d, p.machineId), w?.path ?? p.rootPath, p.id, w?.branch, scope.workspaceId].filter(Boolean).join(" · ");
+}
+
+export function availableWorkspaces(d: Directory, projectId: string) {
+  const project = d.projects.find(p => p.id === projectId);
+  if (!project) return [];
+  return d.workspaces.filter(w => w.projectId === project.id && w.machineId === project.machineId &&
+    w.status === "ready" && w.kind !== "merge_temp" && !w.workOrderId);
 }
 
 export function candidateProblem(dot: Dot, scope: GoalScope, d: Directory) {
@@ -84,6 +97,7 @@ export interface ItemDraft {
   description: string;
   criteria: string;
   duty: string;
+  allowMerge?: boolean;
   proposed?: string;
   dependsOn: number[];
 }
@@ -131,12 +145,12 @@ export function goalPreview(d: Directory, title: string, items: readonly ItemDra
     const s = item.scope;
     if (!s || item.dependsOn.some((n) => n < 0 || n >= i)) return null;
     if (s.kind === "project" && (!d.projects.some((p) => p.id === s.projectId) ||
-      (s.workspaceId && !d.workspaces.some((w) => w.id === s.workspaceId && w.projectId === s.projectId && w.status === "ready" && w.kind !== "merge_temp")))) return null;
+      (s.workspaceId && !availableWorkspaces(d, s.projectId).some(w => w.id === s.workspaceId)))) return null;
     if (s.kind === "host" && s.machineId !== null && !d.machines.some((m) => m.id === s.machineId)) return null;
     const { dot } = recommend(d, s, selectionFor(item));
     if (new Set(lines(item.criteria)).size !== lines(item.criteria).length) return null;
     if (!dot) return null;
-    body.push({ dotId: dot.id, title: item.title || title, description: item.description, scope: s, criteria: lines(item.criteria), dependsOn: item.dependsOn });
+    body.push({ ...(item.allowMerge && s.kind === "project" && s.workspaceId && { allowMerge: true }), dotId: dot.id, title: item.title || title, description: item.description, scope: s, criteria: lines(item.criteria), dependsOn: item.dependsOn });
   }
   return GoalCreate.safeParse({ title, items: body }).data ?? null;
 }

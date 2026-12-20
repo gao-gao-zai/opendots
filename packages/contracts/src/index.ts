@@ -29,3 +29,4 @@ export * from "./clone.ts";
 export * from "./managed-context.ts";
 export * from "./messaging.ts";
 export * from "./private-console.ts";
+export * from "./config-changes.ts";

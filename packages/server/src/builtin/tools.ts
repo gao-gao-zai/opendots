@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+import { guideDescription, guideInput, readGuide } from "../agent-guide/guide.ts";
+import { chapters } from "../agent-guide/source.ts";
 // 内置轻量助手（P0-C，D-357～D-359）：平台侧工具集构造，按档位开放工具、绑定批准、执行工具宿主 RPC 与直接实现 submit_report。
 import { randomBytes } from "node:crypto";
 import { mkdir, rename, writeFile } from "node:fs/promises";
@@ -481,6 +483,19 @@ export function createBuiltinTools(ctx: BuiltinToolsContext): AgentTool<any>[] {
       if (out.status === "rejected") throw new Error(redact(out.message));
       return textResult("建议已进入用户收件箱，等待用户决定；没有执行操作或保存设置。", { ok: true });
     },
+  });
+
+  tools.push({
+    name: "read_guide", label: "查阅 OpenDots 手册", description: guideDescription,
+    parameters: {
+      type: "object", properties: {
+        chapter: { type: "string", enum: [...chapters] },
+        query: { type: "string", maxLength: 80 },
+        offset: { type: "integer", minimum: 0 },
+      }, additionalProperties: false,
+    },
+    execute: async (_id: string, params: Record<string, unknown>) =>
+      textResult(readGuide(guideInput.parse(params)), { ok: true }),
   });
 
   // 直接在平台内实现 submit_report（Spec 4.4、D-357），不经过 HTTP MCP

@@ -16,10 +16,14 @@ const buttons = { pause: "暂停整个目标", resume: "恢复整个目标", can
 type Action = keyof typeof buttons;
 const inert = createStore({ state: "live" as const });
 
+export function useGoalDisconnected() {
+  const { live } = useServices();
+  return useStore(live.status ?? inert).state !== "live";
+}
+
 export function GoalControls({ m, items, compact }: { m: ManagedOrder; items: WorkOrder[]; compact: boolean }) {
-  const { live, queryClient } = useServices();
-  const conn = useStore(live.status ?? inert);
-  const stale = conn.state !== "live";
+  const { queryClient } = useServices();
+  const stale = useGoalDisconnected();
   const ids = m.members ?? [];
   const key = m.goalId;
   const refresh = () => {
@@ -36,7 +40,7 @@ export function GoalControls({ m, items, compact }: { m: ManagedOrder; items: Wo
   const versions = JSON.stringify(revisions);
   const command = useCommand((action: Action) => ({
     method: "POST", path: "/goals/" + encodeURIComponent(key) + "/control", body: { action, revisions },
-  }), { onSuccess: () => { setConfirm(null); refresh(); } });
+  }), { reuseUnknownReceipt: true, onSuccess: () => { setConfirm(null); refresh(); } });
   const active = items.filter((x) => !WORK_ORDER_DONE.includes(x.status));
   const state = goalSummary(items);
   const report = !compact && items.length > 1 ? goalReport(items) : null;
@@ -57,7 +61,7 @@ export function GoalControls({ m, items, compact }: { m: ManagedOrder; items: Wo
     {complete && active.length > 0 && !compact && items.length > 1 && <div className="goal-actions">
       {(["pause", "resume", "cancel"] as const).map((action) => {
         if (action === "pause" && !active.some((x) => !x.managed!.paused)) return null;
-        if (action === "resume" && !active.some((x) => x.managed!.paused)) return null;
+        if (action === "resume" && !active.some((x) => x.managed!.paused && !x.managed!.blockedBy)) return null;
         return <Button key={action} disabled={command.isPending || (stale && action === "resume")} onClick={() => {
           command.reset();
           if (action === "pause") command.mutate(action, { onError: refresh });
@@ -70,7 +74,7 @@ export function GoalControls({ m, items, compact }: { m: ManagedOrder; items: Wo
       confirmVariant={confirm?.action === "cancel" ? "danger" : "primary"} pending={command.isPending} error={command.error}
       confirmDisabled={changed || (stale && confirm?.action === "resume")} onCancel={() => setConfirm(null)}
       onConfirm={() => { if (confirm && !changed) command.mutate(confirm.action, { onError: refresh }); }}>
-      <p>{confirm?.action === "cancel" ? "取消所有未结束的任务单，保留已验收结果。已发生的操作无法撤销。" : "恢复尚未结束的暂停项。不会自动重派执行器。"}</p>
+      <p>{confirm?.action === "cancel" ? "取消所有未结束的任务单，保留已验收结果。已发生的操作无法撤销。" : "恢复尚未结束的暂停项。分享失效的任务仍需先修订。不会自动重派执行器。"}</p>
       {active.map((o) => <p key={o.id}>{o.title} · 第 {o.managed!.revision} 版</p>)}
       {changed && <p role="alert">版本发生变化，请返回重新核对。</p>}
     </ConfirmDialog>

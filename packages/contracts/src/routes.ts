@@ -34,6 +34,8 @@ export const COMMAND_ROUTES: readonly CommandRoute[] = [
   { method: "POST", path: "/goals/:id/control", command: "goal.control", params: { id: "goalId" }, tokenScope: "web" },
   { method: "POST", path: "/work-orders/:id/review", command: "work_order.review", params: { id: "workOrderId" }, tokenScope: "web" },
   { method: "POST", path: "/work-orders/:id/control", command: "work_order.control", params: { id: "workOrderId" }, tokenScope: "web" },
+  { method: "POST", path: "/work-orders/:id/merge", command: "work_order.merge", params: { id: "workOrderId" }, tokenScope: "web" },
+  { method: "POST", path: "/work-orders/:id/reconcile-cost", command: "work_order.reconcile_cost", params: { id: "workOrderId" }, tokenScope: "web" },
   { method: "POST", path: "/work-orders/:id/dispatch", command: "work_order.dispatch", params: { id: "workOrderId" }, tokenScope: "web" },
   { method: "POST", path: "/skills", command: "skill.install", params: {}, tokenScope: "web" },
   { method: "POST", path: "/skills/:id/enabled", command: "skill.set_enabled", params: {id:"id"}, tokenScope: "web" },
@@ -254,6 +256,11 @@ export type WorkOrderDetail = WorkOrder & {
   dotMails: DotMail[];
   /** 里程碑 5（m5-spec 6.7、11.2）：平台算好的花费（core 的 workOrderCostParts，网页不自己加总）。老的后台没有。 */
   cost?: WorkOrderCost;
+  goalCost?: {
+    totalUsd: number; reservedUsd: number; unresolved: number; unmetered: number;
+    pending: { turnId: string; expectedSeq: number | null; knownUsd: number; startedAt: string }[];
+  };
+  managedMerges?: { id: string; status: string; message: string | null; targetBranch: string }[];
 };
 
 /** 任务单已经花了多少：按开始时归属的 Agent 轮次、信息搜集和自动审核，不含 Dot 自己的对话。 */

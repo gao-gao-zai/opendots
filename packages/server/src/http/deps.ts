@@ -65,6 +65,7 @@ export interface InfoProbeUsage {
 }
 
 export interface HttpAppDeps {
+  configChanges?: import("../config-changes/service.ts").ConfigChanges;
   managedContexts?: import("../managed-context/store.ts").ManagedContexts;
   privateConsole?: import("../console/gateway.ts").PrivateConsole;
   messaging?: import("../messaging/service.ts").Messaging;

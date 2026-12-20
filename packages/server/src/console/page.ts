@@ -69,13 +69,19 @@ function card(w,d){
   ui("h2",w.title,p); ui("p",target.label,p);
   ui("small","发起端 "+w.source+" · 已计量 USD "+w.spent.toFixed(4)+" · 预算 USD "+(w.budget??"未设")+" · "+w.id,p);
   if(w.agent)ui("p","执行器 "+w.agent,p);
+  if(w.accepted)ui("p","本版已接单",p);
+  if(w.blocked)ui("p","前置材料已失效，请在主控核对。",p);
+  else if(!w.ready)ui("p","等待前置交付通过验收。",p);
+  if(w.strict)ui("p","严格限额下，当前执行器不可派发。",p);
   const list=ui("ul","",p);for(const c of w.criteria)ui("li",c.status+" · "+c.title+(c.evidence?" — "+c.evidence:""),list);
   if(w.closed)return;
   const addr={id:w.id,revision:w.revision};
   const act=(op,more={})=>send({...addr,op,...more});
+  if(!w.paused&&!w.accepted&&w.ready&&!w.agent&&target.ready&&w.budget&&w.budget<=d.maxUsd&&d.permissions.includes("accept"))
+    button(p,"确认接单",()=>{if(confirm("确认 "+target.label+" 接手第 "+w.revision+" 版？不会启动执行器。更换材料需先修订。"))return act("accept",{target:w.target})});
   if(d.permissions.includes("control")){
     if(!w.paused)button(p,"暂停",()=>act("pause"));
-    else if(target.ready)button(p,"恢复",()=>{if(confirm("重新检查授权后恢复此版本？"))return act("resume")});
+    else if(!w.blocked&&target.ready)button(p,"恢复",()=>{if(confirm("重新检查授权后恢复此版本？"))return act("resume")});
     button(p,"取消任务",()=>{if(confirm("将停止此任务，已发生的费用和改动无法撤回。继续？"))return act("cancel")});
   }
   if(w.paused&&target.ready&&d.permissions.includes("revise"))button(p,"修改计划",()=>{
@@ -83,9 +89,13 @@ function card(w,d){
     const criteria=prompt("新的验收条件，用 | 分隔",w.criteria.map(c=>c.title).join("|"));
     if(criteria&&confirm("保存新版本并清空原有验收结论？"))return act("revise",{description,criteria:criteria.split("|")});
   });
-  if(!w.paused&&!w.agent&&target.ready&&w.budget&&w.budget<=d.maxUsd&&d.permissions.includes("request"))
+  if(!w.paused&&!w.agent&&w.ready&&!w.strict&&target.ready&&w.budget&&w.budget<=d.maxUsd&&d.permissions.includes("request"))
     for(const r of target.runtimes)button(p,"申请只读派发 · "+r.name,()=>{
-      if(confirm("由 "+d.label+" 调度，在 "+target.label+" 仅以只读、执行器断网方式执行。预算 USD "+w.budget+"，需主控本人独立核验。"))return act("request",{runtime:r.id});
+      const amount=w.reserve?prompt("本次预留金额（美元），实际费用可能更高。"):null;
+      if(w.reserve&&amount===null)return;
+      const reserveUsd=w.reserve?Number(amount):undefined;
+      if(w.reserve&&!(reserveUsd>0&&reserveUsd<=w.budget))return alert("请填写不超过本单预算的正数。");
+      if(confirm("由 "+d.label+" 调度，在 "+target.label+" 仅以只读、执行器断网方式执行。预算 USD "+w.budget+(w.reserve?"，预留 USD "+reserveUsd:"")+"，需主控本人独立核验。"))return act("request",{runtime:r.id,reserveUsd});
     });
 }
 async function sync(){

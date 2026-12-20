@@ -1,0 +1,314 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
+import type { CommandBody, ConfigField, ConfigOperation } from "@opendots/contracts";
+import { decide, patrolDueAt } from "@opendots/core";
+import { afterEach, describe, expect, it } from "vitest";
+import { CommandBus } from "../bus/command-bus.ts";
+import { openDatabase, type Db } from "../db/database.ts";
+import { createFaux, Gate, gated } from "../dot/testing/faux.ts";
+import { HttpError } from "../http/errors.ts";
+import { FakeClock, FakeSessions, makeHarness, pair } from "../http/test-helpers.ts";
+import { ManagedRuntime } from "../managed-context/runtime.ts";
+import { ManagedContexts } from "../managed-context/store.ts";
+import { fx } from "../store/fixtures.ts";
+import { Projector } from "../store/projector.ts";
+import { SqliteStore } from "../store/sqlite-store.ts";
+import { ConfigChanges } from "./service.ts";
+
+let db: Db;
+let runtime: ManagedRuntime;
+afterEach(async () => { await runtime?.stop(); db?.close(); });
+
+const path = "/api/v1/config-changes";
+const address = { workOrderId: "wo_1", revision: 1 };
+const patrol = "patrolIntervalMin";
+const global = "maxConcurrentAgents";
+const passphrase = "private-vault-test-only";
+const approve = ({ id, digest }: ConfigOperation) => ({ action: "approve", id, digest });
+const call = (name: string, args: Parameters<typeof fauxToolCall>[1]) =>
+  fauxAssistantMessage([fauxToolCall(name, args)], { stopReason: "toolUse" });
+
+async function setup(file = ":memory:") {
+  db = openDatabase(file);
+  const store = new SqliteStore(db);
+  const projector = new Projector(db);
+  const dot = fx.dot();
+  projector.upsert("dots", dot);
+  projector.upsert("dots", fx.dot({ id: "other", name: dot.name, charter: "foreign-secret", currentSessionId: null }));
+  projector.upsert("dotSessions", fx.dotSession({ systemPrompt: "legacy-secret" }));
+  const order = fx.workOrder({ status: "working", managed: {
+    goalId: "goal", goalTitle: "request", revision: 1, scope: { kind: "materials" },
+    criteria: [], dependsOn: [], paused: false, history: [],
+  } });
+  projector.upsert("workOrders", order);
+  const clock = new FakeClock();
+  const sessions = new FakeSessions();
+  let n = 0;
+  const bus = new CommandBus({ db, store, clock, decide, ids: { newId: kind => kind + String(++n).padStart(6, "0") }, logger: { error() {} } });
+  const opts = { compatible: true, verification: () => Promise.resolve() };
+  const vault = { async verifyBotOwner(value: string) {
+    if (value !== passphrase) throw new HttpError("wrong_passphrase", "核验失败");
+    await opts.verification();
+  } };
+  const restart = () => new ConfigChanges({ db, store, bus, clock, sessions, vault, open: () => true, compatible: () => opts.compatible });
+  const service = restart();
+  const contexts = new ManagedContexts(db, store, text => text);
+  const { faux, streamSimple } = createFaux();
+  const inputs: string[] = [];
+  const errors: string[] = [];
+  runtime = new ManagedRuntime({
+    configChanges: service, contexts, clock, sink: bus, feed: bus, store,
+    resolveModel: async () => ({ model: faux.getModel() }),
+    streamSimple: (model, context, options) => {
+      inputs.push(JSON.stringify(context));
+      return streamSimple(model, context, options);
+    },
+    enabled: () => true, onError: () => { errors.push("error"); },
+  });
+  runtime.start();
+  const h = await makeHarness({ store, configChanges: service, sessions, clock, sink: bus, gate: () => "open" });
+  const post = async (body: unknown, cookie = h.cookie) => (await h.request("POST", path, { body, cookie })).status;
+  const grant = (field: ConfigField) => post({ action: "grant", field, ...address });
+  const send = async (cookie = h.cookie, managed = address) => {
+    clock.advance(10);
+    const body = { managed, commandId: "web-" + ++n, text: "只处理我选中的字段" };
+    expect((await h.request("POST", "/api/v1/dots/dot_1/messages", { body, cookie })).status).toBe(200);
+  };
+  const run = async (args: Parameters<typeof fauxToolCall>[1], name = "config_propose", cookie = h.cookie, managed = address) => {
+    faux.setResponses([call(name, args)]);
+    await send(cookie, managed);
+    await runtime.drain();
+    expect(errors).toEqual([]);
+    return contexts.read(dot.id, managed).messages.at(-1)?.text;
+  };
+  const change = async (body: CommandBody) => {
+    expect((await bus.submit({ actor: "user", commandId: "owner-" + ++n, issuedAt: clock.now(), body })).status).toBe("accepted");
+  };
+  const latest = () => service.view().operations[0]!;
+  return { dot, order, projector, opts, h, service, store, clock, run, grant, post, latest, change, restart, inputs, faux, send, sessions };
+}
+
+describe("配置差异与本人授权", () => {
+  it("仅向选中会话开放指定字段，模型夹带字段或普通批准不能写配置", async () => {
+    const { h, grant, post, inputs, service, store, run, opts } = await setup();
+    expect((await h.request("GET", path, { cookie: null })).status).toBe(401);
+    const args = { field: patrol, value: 30 };
+    await run(args);
+    expect(inputs[0]).not.toContain("config_propose");
+    expect(service.view().grants).toEqual([]);
+    opts.compatible = false;
+    expect(await grant(patrol)).toBe(403);
+    opts.compatible = true;
+    expect(await grant(patrol)).toBe(200);
+    expect(await run({ field: patrol }, "config_read")).toContain("继承全局");
+    expect(inputs.at(-1)).not.toContain(global);
+    await run({ ...args, approval: false });
+    await run({ field: global, value: 9 });
+    await run({ ...args, dotId: "other" });
+    await run({ field: "secrets", value: 1 });
+    await run(args, "config_propose", await pair(h));
+    expect(inputs.at(-1)).not.toContain("config_propose");
+    expect(await post({ action: "approve", approved: true })).toBe(400);
+    expect(service.view().operations).toEqual([]);
+    expect(store.get("dots", "dot_1")?.patrolIntervalMin).toBeNull();
+    expect(JSON.stringify([inputs, service.view()])).not.toMatch(/foreign-secret|legacy-secret|private-vault-test-only/);
+  });
+
+  it("回执限原任务、版本、会话和字段，重新授权后能核实旧操作与现值的差异", async () => {
+    const { grant, post, run, latest, change, service, order, projector, h } = await setup();
+    await grant(patrol);
+    await run({ field: patrol, value: 27 });
+    const op = latest();
+    const query = { id: op.id, field: patrol };
+    expect(await run(query, "config_receipt")).toContain("尚未批准");
+    expect(await post(approve(op))).toBe(200);
+    expect(await run(query, "config_receipt")).toContain("当前配置与写后版本一致");
+    await post({ action: "revoke", id: service.view().grants[0]!.id });
+    expect(await run(query, "config_receipt")).toContain("无法执行");
+    await grant(global);
+    expect(await run({ ...query, field: global }, "config_receipt")).toContain("无法执行");
+    const other = { workOrderId: "wo_2", revision: 1 };
+    projector.upsert("workOrders", { ...order, id: other.workOrderId });
+    expect(await post({ action: "grant", ...other, field: patrol })).toBe(200);
+    expect(await run(query, "config_receipt", h.cookie, other)).toContain("无法执行");
+    await grant(patrol);
+    await change({ type: "dot.update", payload: { dotId: "dot_1", patrolIntervalMin: 35 } });
+    expect(await run(query, "config_receipt")).toMatch(/已保存.*提议值 27.*当前读回 35.*不一致/);
+    projector.upsert("workOrders", { ...order, managed: { ...order.managed!, revision: 2 } });
+    const next = { ...address, revision: 2 };
+    expect(await post({ action: "grant", ...next, field: patrol })).toBe(200);
+    expect(await run(query, "config_receipt", h.cookie, next)).toContain("无法执行");
+  });
+
+  it("读取、提议和回执不进入后续模型历史，撤销前后都保留用户可见的结果", async () => {
+    const { grant, run, latest, inputs, post, service, faux, send } = await setup();
+    await grant(patrol);
+    expect(await run({ field: patrol }, "config_read")).toContain("生效值 15");
+    await run({ field: patrol, value: 26 });
+    const op = latest();
+    expect(await run({ field: patrol, id: op.id }, "config_receipt")).toContain("提议值 26");
+    await post({ action: "revoke", id: service.view().grants[0]!.id });
+    faux.setResponses([fauxAssistantMessage("正常回复"), fauxAssistantMessage("继续")]);
+    await send();
+    await runtime.drain();
+    await send();
+    await runtime.drain();
+    expect(inputs.at(-1)).toContain("正常回复");
+    expect(JSON.stringify(inputs)).not.toContain(op.id);
+    expect(JSON.stringify(inputs)).not.toMatch(/生效值 15|提议值 26|已生成提议/);
+    expect(inputs.at(-1)).not.toMatch(/config_receipt|config_read|config_propose/);
+  });
+
+  it("外部执行器、远程来源任务、旧授权代次和跨会话审批均无效", async () => {
+    const { h, grant, run, projector, dot, order, post, latest, store } = await setup();
+    projector.upsert("dots", { ...dot, brain: { kind: "codex", runtimeId: "external", model: null,
+      effort: null, contextWindow: null, readOnlyCommandsAck: true } });
+    expect(await grant(patrol)).toBe(403);
+    projector.upsert("dots", dot);
+    projector.upsert("workOrders", { ...order, managed: { ...order.managed!, originPermits: ["cmd:console:remote"] } });
+    expect(await grant(patrol)).toBe(403);
+    projector.upsert("workOrders", order);
+    expect(await grant(patrol)).toBe(200);
+    await run({ field: patrol, value: 30 });
+    const op = approve(latest());
+    expect(await post(op, await pair(h))).toBe(409);
+    projector.upsert("dots", { ...dot, contextGeneration: 2 });
+    expect(await post(op)).toBe(409);
+    expect(store.get("dots", dot.id)?.patrolIntervalMin).toBeNull();
+  });
+
+  it("模拟时钟核对巡检，重复批准只消费一次，重启后读回并重新批准恢复继承", async () => {
+    const { run, grant, post, latest, store, clock, projector, restart, service, change } = await setup();
+    expect(await grant(patrol)).toBe(200);
+    await run({ field: patrol, value: 30 });
+    const op = latest();
+    expect(op).toMatchObject({ before: null, after: 30, effectiveBefore: 15, status: "pending" });
+    expect(restart().view().operations[0]?.status).toBe("conflict");
+    expect((await Promise.all([post(approve(op)), post(approve(op))])).sort()).toEqual([200, 409]);
+    expect(restart().view().operations[0]).toMatchObject({ status: "saved", verified: true });
+    expect(store.get("dots", "other")?.patrolIntervalMin).toBeNull();
+    expect(store.settings().patrol.intervalMin).toBe(15);
+    await run({ field: patrol, value: 30 });
+    expect(service.view().operations).toHaveLength(1);
+    projector.upsert("agents", fx.agent({ status: "running", runningSince: clock.now() }));
+    const due = (min: number) => patrolDueAt(store, store.get("dots", "dot_1")!, clock.nowMs() + min * 60_000, 15);
+    expect(due(29)).toBe("还没到巡检时间");
+    expect(due(30)).toHaveProperty("agents");
+    expect(await post({ action: "restore", id: op.id })).toBe(200);
+    expect(store.get("dots", "dot_1")?.patrolIntervalMin).toBe(30);
+    expect(latest()).toMatchObject({ after: null, restoreOf: op.id });
+    expect(await post(approve(latest()))).toBe(200);
+    expect(store.get("dots", "dot_1")?.patrolIntervalMin).toBeNull();
+    await change({ type: "settings.update", payload: { patch: { patrol: { intervalMin: 20 } } } });
+    expect(store.settings().patrol.intervalMin).toBe(20);
+    expect(await post({ action: "restore", id: op.id })).toBe(409);
+  });
+
+  it("全局并发需要独立验证，拒绝篡改、过期、重放，保留运行中 Agent", async () => {
+    const { run, grant, post, latest, store, projector, opts, clock, inputs } = await setup();
+    await grant(global);
+    await run({ field: global, value: 1 });
+    const op = approve(latest());
+    expect(await post(op)).toBe(403);
+    expect(await post({ ...op, passphrase: "wrong" })).toBe(403);
+    expect(await post({ ...op, passphrase, value: 4 })).toBe(400);
+    expect(await post({ ...op, passphrase, digest: "a".repeat(64) })).toBe(409);
+    opts.verification = async () => { clock.advance(180_001); };
+    expect(await post({ ...op, passphrase })).toBe(409);
+    expect(latest().status).toBe("expired");
+    expect(store.settings().maxConcurrentAgents).toBe(6);
+    opts.verification = async () => {};
+    await run({ field: global, value: 1 });
+    const next = { ...approve(latest()), passphrase };
+    for (const id of ["active-1", "active-2"]) projector.upsert("agents", fx.agent({ id, status: "running" }));
+    expect(await post(next)).toBe(200);
+    expect(await post(next)).toBe(409);
+    expect(latest()).toMatchObject({ status: "saved", verified: true });
+    expect(store.settings().maxConcurrentAgents).toBe(1);
+    expect(store.count("agents", { status: "running" })).toBe(2);
+    expect(JSON.stringify([inputs, db.all("SELECT * FROM config_changes")])).not.toContain(passphrase);
+  });
+
+  it("配置改后改回、拒绝、授权代次或任务版本变化均要求重新预览", async () => {
+    const { run, grant, post, latest, store, change, projector, order, service } = await setup();
+    await grant(patrol);
+    const propose = async () => { await run({ field: patrol, value: 28 }); return approve(latest()); };
+    const aba = await propose();
+    for (const patrolIntervalMin of [25, null]) await change({ type: "dot.update", payload: { dotId: "dot_1", patrolIntervalMin } });
+    expect(await post(aba)).toBe(409);
+    const rejected = await propose();
+    expect(await post({ action: "reject", id: rejected.id })).toBe(200);
+    expect(await post(rejected)).toBe(409);
+    const revoked = await propose();
+    await post({ action: "revoke", id: service.view().grants[0]!.id });
+    await grant(patrol);
+    expect(await post(revoked)).toBe(409);
+    const stale = await propose();
+    projector.upsert("workOrders", { ...order, managed: { ...order.managed!, revision: 2 } });
+    expect(await post(stale)).toBe(409);
+    expect(store.get("dots", "dot_1")?.patrolIntervalMin).toBeNull();
+  });
+
+  it("排队期间授权不回溯，后续撤销配对也使验证失效", async () => {
+    const { grant, send, faux, service, run, latest, post, opts, sessions, store } = await setup();
+    const gate = new Gate();
+    faux.setResponses([gated(gate, fauxAssistantMessage("ok")), call("config_propose", { field: global, value: 3 })]);
+    await send();
+    await gate.entered;
+    await send();
+    await grant(global);
+    gate.open();
+    await runtime.drain();
+    expect(service.view().operations).toEqual([]);
+    await run({ field: global, value: 3 });
+    opts.verification = async () => { sessions.rows.clear(); };
+    expect(await post({ ...approve(latest()), passphrase })).toBe(409);
+    expect(store.settings().maxConcurrentAgents).toBe(6);
+  });
+
+  it("关闭数据库后从原操作编号对账，旧会话的提议不能继续批准", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "config-owner-"));
+    try {
+      const file = join(dir, "state.sqlite");
+      const first = await setup(file);
+      await first.grant(global);
+      await first.run({ field: global, value: 2 });
+      const op = approve(first.latest());
+      expect(await first.post({ ...op, passphrase })).toBe(200);
+      await first.run({ field: global, value: 4 });
+      const pending = approve(first.latest());
+      await runtime.stop();
+      db.close();
+      const second = await setup(file);
+      const response = await second.h.request("GET", path + "/" + op.id);
+      expect(await response.json()).toMatchObject({ status: "saved", verified: true, after: 2 });
+      expect(await second.post({ ...pending, passphrase })).toBe(409);
+      expect(second.service.view().grants).toEqual([]);
+      expect(second.store.settings().maxConcurrentAgents).toBe(2);
+    } finally {
+      await runtime.stop();
+      db.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("事务中断回滚，写后值不一致不能报告生效或覆盖后续配置", async () => {
+    const { grant, run, latest, post, store, change } = await setup();
+    await grant(patrol);
+    await run({ field: patrol, value: 25 });
+    const op = approve(latest());
+    db.exec("CREATE TEMP TRIGGER reject_save BEFORE INSERT ON command_receipts BEGIN SELECT RAISE(ABORT,'offline'); END");
+    expect(await post(op)).toBe(409);
+    expect(latest().status).toBe("pending");
+    expect(store.get("dots", "dot_1")?.patrolIntervalMin).toBeNull();
+    db.exec("DROP TRIGGER reject_save");
+    expect(await post(op)).toBe(200);
+    await change({ type: "dot.update", payload: { dotId: "dot_1", patrolIntervalMin: 35 } });
+    expect(latest()).toMatchObject({ status: "saved", verified: false });
+    expect(await post({ action: "restore", id: op.id })).toBe(409);
+    expect(store.get("dots", "dot_1")?.patrolIntervalMin).toBe(35);
+  });
+});

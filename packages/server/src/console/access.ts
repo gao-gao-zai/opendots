@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { workOrderCost } from "@opendots/core";
+import { dependenciesReady, workOrderCost } from "@opendots/core";
 import { randomBytes, randomUUID } from "node:crypto";
 import { z } from "zod";
 import { WORK_ORDER_TERMINAL, type CommandBody, type ConsoleAdmin, type ConsoleAudit, type ConsoleInfo,
@@ -24,8 +24,9 @@ const address = { id: uid, revision: z.int().positive() };
 export const Intent = z.discriminatedUnion("op", [
   z.strictObject({ op: z.literal("create"), target: uid, title: body.max(140), description: body, criteria, budget: z.number().min(.01) }),
   z.strictObject({ op: z.enum(["pause", "resume", "cancel"]), ...address }),
+  z.strictObject({ op: z.literal("accept"), target: uid, ...address }),
   z.strictObject({ op: z.literal("revise"), ...address, description: body, criteria }),
-  z.strictObject({ op: z.literal("request"), ...address, runtime: uid }),
+  z.strictObject({ op: z.literal("request"), ...address, runtime: uid, reserveUsd: z.number().positive().max(10000).optional() }),
 ]);
 type Intent = z.infer<typeof Intent>;
 const random = () => randomBytes(32).toString("base64url");
@@ -184,6 +185,8 @@ export class Access {
         id: w.id, title: redact(w.title), target: t.id, revision: m.revision, status: w.status, paused: m.paused,
         closed: WORK_ORDER_TERMINAL.includes(w.status), spent: workOrderCost(store, w.id), budget: w.budget.costUsd, source: source?.label ?? "主控或其他入口",
         agent: agent && agent.workOrderId === w.id && agent.dotId === w.dotId ? agent.status : null,
+        accepted: !!m.accepted, blocked: !!m.blockedBy,
+        ready: !m.blockedBy && dependenciesReady(store, m), reserve: m.goalBudgetUsd !== undefined, strict: !!m.strictBudget,
         criteria: m.criteria.map(c => ({ title: redact(c.title), status: c.status, evidence: c.evidence && redact(c.evidence).slice(0, 500) })),
       }];
     });
@@ -214,13 +217,22 @@ export class Access {
       if (!t) deny();
       target = t;
       const address = { workOrderId: order.id, revision: action.revision };
-      const permission = action.op === "request" || action.op === "revise" ? action.op : "control";
+      const permission = action.op === "request" || action.op === "revise" || action.op === "accept" ? action.op : "control";
       if (!d.permissions.includes(permission)) deny();
       if (action.op !== "pause" && action.op !== "cancel" &&
         (!target.ready || !order.budget.costUsd || order.budget.reached || workOrderCost(this.deps.store, order.id) >= order.budget.costUsd || order.budget.costUsd > d.maxUsd)) deny("机器未就绪或预算不符");
       if (action.op === "request") {
-        if (!t.runtimes.some(r => r.id === action.runtime) || order.managed.paused || order.managed.agentId) deny();
-        body = { type: "work_order.dispatch", payload: { ...address, runtimeId: action.runtime, preset: "read_only" } };
+        const m = order.managed;
+        if (!t.runtimes.some(r => r.id === action.runtime) || m.paused || m.agentId || m.blockedBy || m.strictBudget ||
+            !dependenciesReady(this.deps.store, m)) deny();
+        const reserveUsd = action.reserveUsd;
+        if (m.goalBudgetUsd === undefined ? reserveUsd !== undefined :
+            !reserveUsd || reserveUsd > Math.min(m.goalBudgetUsd, order.budget.costUsd ?? 0, d.maxUsd)) deny("请核对预留金额");
+        body = { type: "work_order.dispatch", payload: { ...address, runtimeId: action.runtime, preset: "read_only", reserveUsd } };
+      } else if (action.op === "accept") {
+        const dot = this.deps.store.get("dots", t.dotId);
+        if (!dot || action.target !== t.id || order.managed.accepted || order.managed.paused || order.managed.blockedBy) deny();
+        body = { type: "work_order.control", payload: { ...address, action: "accept", dotId: t.dotId, generation: dot.contextGeneration ?? 1 } };
       } else if (action.op === "cancel") {
         body = { type: "work_order.cancel", payload: { workOrderId: order.id, by: "user", dotId: null, reason: "已配对的设备取消" } };
       } else if (action.op === "revise") {
@@ -273,7 +285,8 @@ export class Access {
         const expires = Date.now() + 180000;
         const key = randomUUID();
         const summary = this.deps.redact([d.label, target.label, order.id, "版本 " + action.revision, order.title, order.description,
-          order.acceptanceCriteria, action.runtime, "只读 · 执行器断网 · 预算 USD " + order.budget.costUsd].join(" · "));
+          order.acceptanceCriteria, action.runtime, "只读 · 执行器断网 · 预算 USD " + order.budget.costUsd,
+          action.reserveUsd ? "预留 USD " + action.reserveUsd + "，实际费用可能更高" : "无预留"].join(" · "));
         this.approvals.set(key, { id: key, command, body, target, action, summary, device: d, expires, valid: () => Date.now() < expires && valid() });
         this.audit(d, action.op, "待主控验证", command, order.id, target.machine, action.revision);
         return this.finish(command, { state: "pending" });

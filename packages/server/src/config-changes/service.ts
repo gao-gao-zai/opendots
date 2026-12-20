@@ -1,0 +1,261 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+import { randomUUID } from "node:crypto";
+import {
+  CACHE_TTL_MARGIN_MIN, cacheTtlMin, PATROL_MIN_INTERVAL_MIN, patrolIntervalProblem, WORK_ORDER_OPEN,
+  type CommandBody, type ConfigChange, type ConfigField, type ConfigGrant, type ConfigOperation, type ConfigView,
+  type Delivery, type ManagedAddress,
+} from "@opendots/contracts";
+import { managedBinding, patrolIntervalMs, sha256Hex } from "@opendots/core";
+import { guideAvailable } from "../agent-guide/guide.ts";
+import type { CommandBus } from "../bus/command-bus.ts";
+import type { Db } from "../db/database.ts";
+import { HttpError } from "../http/errors.ts";
+import type { Clock, ReadStore, WebSessionStore } from "../types.ts";
+
+type Deps = {
+  db: Db;
+  store: ReadStore;
+  clock: Clock;
+  sessions: WebSessionStore;
+  bus: Pick<CommandBus, "submitGuarded">;
+  vault: { verifyBotOwner(passphrase: string): Promise<void> };
+  open: () => boolean;
+  compatible?: () => boolean;
+};
+
+type Grant = ConfigGrant & { sessionId: string; owner: string };
+type Proposal = Omit<ConfigOperation, "status" | "verified" | "digest"> & {
+  grantId: string; sessionId: string; deliveryId: string | null; version: number; settingsVersion: number;
+};
+type Row = { proposal: string; decision: "approved" | "rejected" | "conflict" | null };
+const conflict = (): never => { throw new HttpError("conflict", "授权或配置版本已失效，请重新授权并预览"); };
+const cmdId = (id: string) => "cmd:config:" + id;
+const patrol = (field: ConfigField) => field === "patrolIntervalMin";
+
+/** 只在当前主控进程维护授权。每条操作绑定来源会话和授权随机编号，重启无权继续旧提议。 */
+export class ConfigChanges {
+  private readonly deps: Deps;
+  private readonly grants = new Map<string, Grant>();
+  private readonly local = new Map<string, string>();
+  private readonly origins = new WeakMap<Delivery, string[]>();
+
+  constructor(deps: Deps) { this.deps = deps; }
+
+  /** 仅本地已配对 HTTP 入口可以标记发起者。消息内容、模型参数和外部命令都不能指定。 */
+  async fromWeb<T>(commandId: string, owner: string, submit: () => Promise<T>): Promise<T> {
+    if (this.local.has(commandId)) return conflict();
+    this.local.set(commandId, owner);
+    try { return await submit(); } finally { this.local.delete(commandId); }
+  }
+
+  /** 在 bus 同步发布投递事件时固定当时可用的授权，排队中的旧消息不自动获得新权限。 */
+  bind(dl: Delivery, commandId: string | null) {
+    const owner = commandId && this.local.get(commandId);
+    if (!owner || !dl.managed || dl.managed.audience) return;
+    this.origins.set(dl, this.active().filter(g => g.owner === owner && g.sessionId === dl.managed!.sessionId).map(g => g.id));
+  }
+
+  private scope(address: ManagedAddress) {
+    const { store } = this.deps;
+    const order = store.get("workOrders", address.workOrderId);
+    const dot = order && store.get("dots", order.dotId);
+    if (!order?.managed || order.managed.paused || order.managed.supersededBy || order.managed.blockedBy ||
+        order.managed.originPermits?.length || !WORK_ORDER_OPEN.includes(order.status) || store.platformState("paused") ||
+        !dot || dot.role === "chief" || dot.brain.kind !== "api" || !dot.model || dot.rotating || dot.compacting ||
+        !["idle", "running"].includes(dot.status) || address.audience) return null;
+    const binding = managedBinding(store, dot, address);
+    return binding && { dot, binding };
+  }
+
+  private session(owner: string) {
+    const { open, sessions, clock } = this.deps;
+    return open() && Date.parse(sessions.get(owner)?.expiresAt ?? "") > clock.nowMs();
+  }
+
+  private compatible() { return (this.deps.compatible ?? guideAvailable)(); }
+
+  private active() {
+    for (const [id, g] of this.grants) {
+      if (g.expires <= this.deps.clock.nowMs() || !this.session(g.owner) || !this.scope(g)) this.grants.delete(id);
+    }
+    return [...this.grants.values()];
+  }
+
+  private allowed(dl: Delivery) {
+    const ids = this.origins.get(dl);
+    if (!ids || !dl.managed || dl.managed.audience || !this.compatible()) return [];
+    const turn = this.deps.store.get("dotTurns", "managed:" + dl.id);
+    if (!turn || turn.endedAt || turn.sessionId !== dl.sessionId || turn.dotId !== dl.dotId) return [];
+    return this.active().filter(g => ids.includes(g.id) && g.sessionId === dl.sessionId && g.dotId === dl.dotId);
+  }
+
+  fields(dl: Delivery) { return this.allowed(dl).map(g => g.field); }
+
+  /** 以实际配置命令的事件序号检测 ABA。普通对话更新 Dot 运行状态不导致配置提议自失效。 */
+  private snapshot(g: Pick<ConfigGrant, "field" | "dotId">) {
+    const { db, store } = this.deps;
+    const dot = store.get("dots", g.dotId);
+    if (!dot?.model) return conflict();
+    const settings = store.settings();
+    const settingsVersion = db.get<{ v: number }>("SELECT coalesce(max(sequence),0) v FROM events WHERE event_type='settings.updated'")!.v;
+    const version = !patrol(g.field) ? settingsVersion : db.get<{ v: number }>(
+      `SELECT coalesce(max(e.sequence),0) v FROM events e JOIN command_receipts r ON e.command_id=r.command_id
+       WHERE e.stream_id=? AND e.event_type='dot.updated' AND r.command_type='dot.update'`, g.dotId)!.v;
+    const value = patrol(g.field) ? dot.patrolIntervalMin : settings.maxConcurrentAgents;
+    const effective = value ?? settings.patrol.intervalMin;
+    const ttl = cacheTtlMin(dot.model);
+    return { version, settingsVersion, value, effective, model: dot.model, interval: settings.patrol.intervalMin,
+      min: patrol(g.field) ? PATROL_MIN_INTERVAL_MIN : 1, max: patrol(g.field) && ttl !== null ? ttl - CACHE_TTL_MARGIN_MIN : null };
+  }
+
+  /** 当前授权可核对同一任务会话的旧操作。先核对受众，其他任务和不存在的编号给出相同拒绝。 */
+  receipt(dl: Delivery, field: ConfigField, id: string): string {
+    const g = this.allowed(dl).find(g => g.field === field);
+    if (!g) return conflict();
+    const row = this.get(id);
+    const p = JSON.parse(row.proposal) as Proposal;
+    if (p.id !== id || p.sessionId !== g.sessionId || p.workOrderId !== g.workOrderId || p.revision !== g.revision ||
+        p.dotId !== g.dotId || p.field !== g.field) return conflict();
+    const op = this.describe(row);
+    const state = { pending: "尚未批准", expired: "提议已过期", rejected: "已拒绝", conflict: "授权或配置版本失效", saved: "已保存" };
+    const actual = this.snapshot(g);
+    const label = (value: number | null, effective: number) => value === null ? "继承全局值 " + effective : String(value);
+    const check = op.status !== "saved" ? "未应用这项提议" :
+      op.verified ? "当前配置与写后版本一致" : "当前配置或版本与写后记录不一致";
+    return "操作 " + id + " · " + field + " · " + state[op.status] + "。提议值 " + label(op.after, op.effectiveAfter) +
+      "，当前读回 " + label(actual.value, actual.effective) + "。" + check + "。";
+  }
+
+  tool(dl: Delivery, field: ConfigField, after?: number | null): string {
+    const g = this.allowed(dl).find(g => g.field === field);
+    if (!g) return conflict();
+    const s = this.snapshot(g);
+    if (after === undefined) {
+      const source = !patrol(field) ? "全局设置" : s.value === null ? "继承全局 patrol.intervalMin" : "当前专业 Dot 覆盖";
+      return field + " 生效值 " + s.effective + "，来源为" + source + "。最小值 " + s.min +
+        (s.max === null ? "" : "，最大值 " + s.max) + "。配置版本 " + s.version + "，全局版本 " + s.settingsVersion + "。未更改配置。";
+    }
+    if (after === s.value) return "已为该值，没有差异，未生成提议。";
+    const p = this.propose(g, after, dl.id, null);
+    return "已生成提议 " + p.id + "，" + field + " 生效值 " + p.effectiveBefore + " → " + p.effectiveAfter +
+      "。尚未更改配置，请在主控的配置变更页面核对并单独批准。";
+  }
+
+  private propose(g: Grant, after: number | null, deliveryId: string | null, restoreOf: string | null) {
+    const s = this.snapshot(g);
+    if (!this.compatible() || after === s.value || (after === null && !patrol(g.field)) ||
+        (after !== null && ((!Number.isSafeInteger(after) && !(restoreOf && patrol(g.field) && Number.isFinite(after))) || after < s.min))) return conflict();
+    const effectiveAfter = after ?? s.interval;
+    if (patrol(g.field)) {
+      const problem = patrolIntervalProblem(effectiveAfter, s.model);
+      if (problem) throw new HttpError("bad_request", problem);
+    }
+    const p: Proposal = {
+      id: randomUUID(), grantId: g.id, sessionId: g.sessionId, dotId: g.dotId, workOrderId: g.workOrderId, revision: g.revision,
+      field: g.field, before: s.value, after, effectiveBefore: s.effective, effectiveAfter, version: s.version,
+      settingsVersion: s.settingsVersion, deliveryId, restoreOf, expires: Math.min(g.expires, this.deps.clock.nowMs() + 180_000),
+    };
+    this.deps.db.run("INSERT INTO config_changes (id,proposal) VALUES (?,?)", p.id, JSON.stringify(p));
+    return p;
+  }
+
+  private get(id: string) {
+    const row = this.deps.db.get<Row>("SELECT proposal,decision FROM config_changes WHERE id=?", id);
+    if (!row) return conflict();
+    return row;
+  }
+
+  private describe(row: Row): ConfigOperation {
+    const p = JSON.parse(row.proposal) as Proposal;
+    const { id, workOrderId, revision, dotId, field, before, after, effectiveBefore, effectiveAfter, expires, restoreOf } = p;
+    const result: ConfigOperation = {
+      id, digest: sha256Hex(row.proposal), workOrderId, revision, dotId, field, before, after, effectiveBefore,
+      effectiveAfter, expires, restoreOf, verified: false, status: "conflict",
+    };
+    if (row.decision === "approved") {
+      const receipt = this.deps.db.get<{ status: string }>("SELECT status FROM command_receipts WHERE command_id=?", cmdId(p.id));
+      if (receipt?.status === "accepted") {
+        result.status = "saved";
+        const dot = this.deps.store.get("dots", dotId);
+        if (dot?.model) {
+          const s = this.snapshot(p);
+          const effective = patrol(field) ? patrolIntervalMs(dot, s.interval) / 60_000 : this.deps.store.settings().maxConcurrentAgents;
+          result.verified = s.value === after && effective === effectiveAfter && this.writtenVersion(p) === s.version;
+        }
+      }
+    } else if (row.decision) result.status = row.decision;
+    else if (expires <= this.deps.clock.nowMs()) result.status = "expired";
+    else if (this.grants.has(p.grantId) && this.compatible()) {
+      const s = this.snapshot(p);
+      if (s.version === p.version && s.settingsVersion === p.settingsVersion && s.value === p.before &&
+          s.effective === p.effectiveBefore) result.status = "pending";
+    }
+    return result;
+  }
+
+  private writtenVersion(p: Proposal) {
+    return this.deps.db.get<{ sequence: number }>(
+      "SELECT sequence FROM events WHERE command_id=? AND event_type=? ORDER BY sequence DESC LIMIT 1",
+      cmdId(p.id), patrol(p.field) ? "dot.updated" : "settings.updated")?.sequence;
+  }
+
+  operation(id: string): ConfigOperation {
+    this.active();
+    return this.describe(this.get(id));
+  }
+
+  view(): ConfigView {
+    const grants = this.active().map(({ id, workOrderId, revision, dotId, field, expires }) => ({ id, workOrderId, revision, dotId, field, expires }));
+    const operations = this.deps.db.all<Row>("SELECT proposal,decision FROM config_changes ORDER BY rowid DESC LIMIT 100").map(r => this.describe(r));
+    return { grants, operations, compatible: this.compatible() };
+  }
+
+  async change(input: ConfigChange, owner: string, connected: () => boolean) {
+    const { db, clock, vault, bus } = this.deps;
+    const valid = () => connected() && this.session(owner);
+    if (!valid()) return conflict();
+    const active = this.active();
+    if (input.action === "grant") {
+      const scope = this.scope(input);
+      if (!scope || !this.compatible()) throw new HttpError("forbidden", "需要可用手册和可对话的受管任务单，限 API 专业 Dot");
+      for (const g of active) if (g.workOrderId === input.workOrderId && g.field === input.field) this.grants.delete(g.id);
+      const id = randomUUID();
+      this.grants.set(id, { id, owner, workOrderId: input.workOrderId, revision: input.revision, field: input.field,
+        dotId: scope.dot.id, sessionId: scope.binding.sessionId, expires: clock.nowMs() + 900_000 });
+      return;
+    }
+    if (input.action === "revoke") { this.grants.delete(input.id); return; }
+    const row = this.get(input.id);
+    const p = JSON.parse(row.proposal) as Proposal;
+    if (input.action === "reject") {
+      if (!db.run("UPDATE config_changes SET decision='rejected',decided_at=? WHERE id=? AND decision IS NULL", clock.nowMs(), p.id).changes) return conflict();
+      return;
+    }
+    if (input.action === "restore") {
+      const g = active.find(g => g.owner === owner && g.sessionId === p.sessionId && g.field === p.field);
+      if (!g || this.describe(row).status !== "saved") return conflict();
+      const s = this.snapshot(g);
+      if (this.writtenVersion(p) !== s.version || s.value !== p.after) return conflict();
+      this.propose(g, p.before, null, p.id);
+      return;
+    }
+    const mayApply = () => {
+      if (!valid() || !this.active().some(g => g.id === p.grantId && g.owner === owner)) return false;
+      const op = this.describe(this.get(p.id));
+      return op.status === "pending" && op.digest === input.digest;
+    };
+    if (!mayApply()) return conflict();
+    if (!patrol(p.field)) {
+      if (!input.passphrase) throw new HttpError("forbidden", "全局变更需要本次密钥库口令验证");
+      await vault.verifyBotOwner(input.passphrase);
+    }
+    const body: CommandBody = patrol(p.field)
+      ? { type: "dot.update", payload: { dotId: p.dotId, patrolIntervalMin: p.after } }
+      : { type: "settings.update", payload: { patch: { maxConcurrentAgents: p.after! } } };
+    // guard 与领域决定、事件、投影和回执在同一 BEGIN IMMEDIATE 内执行。失败回滚不留下已消费的授权。
+    const outcome = await bus.submitGuarded({ actor: "user", commandId: cmdId(p.id), issuedAt: clock.now(), body }, () =>
+      mayApply() && !this.deps.store.receipt(cmdId(p.id)) &&
+      db.run("UPDATE config_changes SET decision='approved',decided_at=? WHERE id=? AND decision IS NULL", clock.nowMs(), p.id).changes === 1);
+    if (outcome.status !== "accepted" || outcome.duplicate) return conflict();
+  }
+}

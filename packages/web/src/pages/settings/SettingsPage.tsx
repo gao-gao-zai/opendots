@@ -27,6 +27,7 @@ import { ModelProfilesSettings } from "./ModelProfilesSettings.tsx";
 import { NotifySettings } from "./NotifySettings.tsx";
 import { PatrolSettings } from "./PatrolSettings.tsx";
 import { PrivateConsoleSettings } from "./PrivateConsoleSettings.tsx";
+import { ConfigChanges } from "./ConfigChanges.tsx";
 import { ProjectsSettings } from "./ProjectsSettings.tsx";
 import { ProvidersSecrets } from "./ProvidersSecrets.tsx";
 import { RuntimeDrawer, RuntimesSettings, runtimeDrawerItem } from "./RuntimesSettings.tsx";
@@ -39,6 +40,7 @@ import { WorkspacesSettings } from "./WorkspacesSettings.tsx";
 
 const TABS: { id: SettingsSection; label: string }[] = [
   { id: "general", label: "常规" },
+  { id: "config-changes", label: "配置代改" },
   { id: "shortcuts", label: kbText.section },
   { id: "notify", label: notifyText.section },
   { id: "private-bots", label: "私用机器人" },
@@ -78,6 +80,8 @@ function Section({ route }: { route: Extract<Route, { page: "settings" }> }): Re
       return <ProvidersSecrets />;
     case "private-console":
       return <PrivateConsoleSettings />;
+    case "config-changes":
+      return <ConfigChanges key={route.itemId} initialOrder={route.itemId} />;
     case "machines":
       return <MachinesSettings itemId={route.itemId} />;
     case "projects":

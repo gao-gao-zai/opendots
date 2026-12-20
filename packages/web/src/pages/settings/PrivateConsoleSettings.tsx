@@ -9,6 +9,7 @@ import { Section } from "../../components/Layout.tsx";
 const names: Record<ConsolePermission, string> = {
   create: "登记任务", control: "暂停、恢复和取消", revise: "修订已暂停的任务",
   request: "申请只读派发（需在主控核验口令）",
+  accept: "确认本版负责人接单（不会启动执行器）",
 };
 type Submit = { send: (input: ConsoleAdmin) => Promise<void>; busy: boolean };
 const time = (n: number) => new Date(n).toLocaleString();

@@ -105,6 +105,12 @@ export const WorkOrderDetailSchema = WorkOrder.extend({
   agents: z.array(Agent),
   infoTasks: z.array(InfoTask),
   dotMails: z.array(DotMail),
+  cost: z.object({ totalUsd: z.number(), agentsUsd: z.number(), infoUsd: z.number(), reviewUsd: z.number().optional() }).optional(),
+  goalCost: z.object({
+    totalUsd: z.number(), reservedUsd: z.number(), unresolved: z.number(), unmetered: z.number(),
+    pending: z.array(z.object({ turnId: z.string(), expectedSeq: z.number().nullable(), knownUsd: z.number(), startedAt: z.string() })),
+  }).optional(),
+  managedMerges: z.array(z.object({ id: z.string(), status: z.string(), message: z.string().nullable(), targetBranch: z.string() })).optional(),
 });
 
 export const InfoLogEntrySchema = z.object({

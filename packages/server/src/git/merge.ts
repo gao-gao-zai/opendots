@@ -25,7 +25,42 @@ export const MERGE_TARGET_LOCKED = "target_locked";
  */
 export const MERGE_PLATFORM_LOCK = "platform_lock";
 
+interface ApprovedRefs {
+  source: string;
+  sourceCommit: string;
+  targetCommit: string;
+  authorize: () => void;
+}
+
+/** Reject every newly introduced managed checkpoint outside this approval,
+ * whether the caller chose a branch alias or a descendant in another order. */
+export async function verifyMergeSources(repo: GitRepo, source: string, target: string, checkpoints: readonly string[],
+  prepared?: string | null, approval?: Pick<ApprovedRefs, "sourceCommit" | "targetCommit">) {
+  const exact = async (name: string) => {
+    const ref = "refs/heads/" + name;
+    if (!/^[a-zA-Z0-9_][a-zA-Z0-9_./-]*$/.test(name) || name.startsWith("refs/") ||
+        await repo.test(["symbolic-ref", "-q", ref], { allowCodes: [128] }))
+      throw new GitError("failed", "只允许合并本地分支");
+    const oid = await repo.out(["show-ref", "--verify", "--hash", ref]);
+    if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(oid)) throw new GitError("failed", "本地分支不存在");
+    return oid;
+  };
+  const sourceId = await exact(source), targetId = await exact(target);
+  if (approval && (sourceId !== approval.sourceCommit || targetId !== approval.targetCommit))
+    throw new GitError("failed", "核对受管来源时分支已变化，请重新批准");
+  for (const checkpoint of checkpoints) {
+    if (!/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(checkpoint)) throw new GitError("failed", "受管检查点未确认");
+    if (await repo.test(["merge-base", "--is-ancestor", checkpoint, targetId])) continue;
+    if (await repo.test(["merge-base", "--is-ancestor", checkpoint, sourceId]) ||
+        (prepared && await repo.test(["merge-base", "--is-ancestor", checkpoint, prepared])))
+      throw new GitError("failed", "来源包含本次批准范围之外的受管检查点，请先核对该任务");
+  }
+  return { sourceId, targetId };
+}
+
 export interface PrepareMergeInput {
+  protectedCheckpoints?: readonly string[];
+  approved?: ApprovedRefs;
   git: Git;
   projectRoot: string;
   source: string;
@@ -45,11 +80,19 @@ async function treeOf(repo: GitRepo, commit: string): Promise<string> {
  */
 export async function prepareMerge(input: PrepareMergeInput): Promise<MergePrepareResult> {
   const repo = input.git.repo(input.projectRoot);
-  const oldTarget = await repo.resolveBranch(input.target);
+  const exact = input.protectedCheckpoints && await verifyMergeSources(repo, input.source, input.target, input.protectedCheckpoints, null, input.approved);
+  const oldTarget = exact?.targetId ?? await repo.resolveBranch(input.target);
   if (!oldTarget) throw new GitError("failed", `目标分支 ${input.target} 不存在`);
-  const source = await repo.resolveBranch(input.source);
+  const source = exact?.sourceId ?? await repo.resolveBranch(input.source);
   if (!source) throw new GitError("failed", `分支 ${input.source} 不存在`);
   const where = await checkedOutAt(repo, input.target);
+  if (input.approved) {
+    if (where || source !== input.approved.sourceCommit || oldTarget !== input.approved.targetCommit ||
+        await repo.resolveCommit("refs/heads/" + input.source) !== source ||
+        await repo.resolveCommit("refs/heads/" + input.target) !== oldTarget)
+      throw new GitError("failed", "批准的分支已变化或目标分支已签出，请重新核对");
+    input.approved.authorize();
+  }
 
   if (await repo.test(["merge-base", "--is-ancestor", source, oldTarget])) {
     const tree = await treeOf(repo, oldTarget);
@@ -77,6 +120,7 @@ export async function prepareMerge(input: PrepareMergeInput): Promise<MergePrepa
 }
 
 export interface ApplyMergeInput {
+  approved?: ApprovedRefs & { reconcileOnly: boolean };
   git: Git;
   projectRoot: string;
   target: string;
@@ -110,6 +154,27 @@ export async function applyMerge(input: ApplyMergeInput): Promise<MergeApplyResu
   const ref = `refs/heads/${input.target}`;
   const current = await repo.resolveCommit(ref);
   if (!current) throw new GitError("failed", `目标分支 ${input.target} 不存在`);
+  if (input.approved) {
+    const a = input.approved;
+    if (current === input.mergeCommit) return result("merged", current, null);
+    if (a.reconcileOnly) return result("dirty", null, "上次合并结果待核实，请检查 Git 历史。未重复写入");
+    if (current !== a.targetCommit || input.oldTarget !== a.targetCommit || await checkedOutAt(repo, input.target))
+      return result("stale", null, "目标已变化或已签出");
+    // Both refs participate in one Git transaction. No revision expressions,
+    // alternate ref namespaces, symbolic refs or writes into checked-out trees.
+    const sourceRef = "refs/heads/" + a.source;
+    if (![a.source, input.target].every(b => /^[a-zA-Z0-9_][a-zA-Z0-9_./-]*$/.test(b)) ||
+        ![a.sourceCommit, a.targetCommit, input.mergeCommit].every(s => /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(s)) ||
+        await repo.out(["show", "-s", "--format=%P", input.mergeCommit]) !== a.targetCommit + " " + a.sourceCommit)
+      return result("stale", null, "提交与批准的来源和目标不一致");
+    a.authorize();
+    const update = await repo.run(["update-ref", "--no-deref", "--stdin", "-m", "opendots approved merge"], {
+      input: "verify " + sourceRef + " " + a.sourceCommit + "\nupdate " + ref + " " + input.mergeCommit + " " + a.targetCommit + "\n",
+      allowCodes: [1, 128],
+    });
+    if (update.code === 0) return result("merged", input.mergeCommit, null);
+    return result("stale", null, "提交已变化或分支无法锁定");
+  }
   if (current === input.mergeCommit || (await repo.test(["merge-base", "--is-ancestor", input.mergeCommit, current]))) {
     return result("merged", input.mergeCommit, null);
   }

@@ -698,6 +698,7 @@ export const Agent = z.object({
    * 只有这种不另要批写明风险的卡片；新建时还没探测完、后来才探测成"用不了"的，照样要你批。
    */
   noSandboxRiskAccepted: z.boolean().optional(),
+  managedReserveUsd: z.number().positive().optional(),
 });
 export type Agent = z.infer<typeof Agent>;
 
@@ -781,6 +782,8 @@ export const AgentTurn = z.object({
   workOrderId: z.string().nullable().default(null),
   /** 这一轮的累计花费（agent.spend.record 替换，不累加）。 */
   spend: AgentSpend.nullable().default(null),
+  costReview: z.object({ costUsd: z.number().nonnegative(), evidence: z.string(), at: Iso,
+    priorSeq: z.number().int().nonnegative().nullable() }).optional(),
   /** 自报花费的起点与本轮最后一次有效读数。记账完成时一起清除，老轮次没有起点就不推算。 */
   reportedCost: z.object({
     startUsd: z.number().nonnegative(),
@@ -956,6 +959,12 @@ export const CheckRun = z.object({
 export type CheckRun = z.infer<typeof CheckRun>;
 
 export const Merge = z.object({
+  revokedAt: Iso.optional(),
+  approval: z.object({
+    mergeVersion: z.int().positive().optional(),
+    revision: z.number().int().positive(), sourceCommit: z.string(), targetCommit: z.string(),
+    workspaceId: z.string(), configHash: z.string(),
+  }).optional(),
   id: z.string(),
   projectId: z.string(),
   dotId: z.string(),

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+import { GoalButton } from "../work-orders/GoalButton.tsx";
 // 设置 → 工作区：状态、磁盘占用，重新初始化和清理（m1-spec 2.3、6.1）。
 // 里程碑 2 你可以直接新开 worktree（m2-spec 6.1、8.2）：不用批准，建好之后在"新建 Agent"里选它。
 // 每个工作区按谁在用它来叫（任务单 #12、Agent「…」，见 workspaceNames.ts），分支只写短名；
@@ -30,7 +31,7 @@ function CreateWorktree({ defaultProjectId }: { defaultProjectId: string }) {
   const projects = useProjects();
   const [projectId, setProjectId] = useState(defaultProjectId);
   const [created, setCreated] = useState<string | null>(null);
-  const options = [{ value: "", label: "选一个项目" }, ...(projects.data?.items ?? []).map((p) => ({ value: p.id, label: p.name }))];
+  const options = [{ value: "", label: "选一个项目" }, ...(projects.data?.items ?? []).map((p) => ({ value: p.id, label: [p.name, p.machineId ?? "本机", p.rootPath, p.id].join(" · ") }))];
   return (
     <Fold summary="新开 worktree" className="set-fold">
       <div className="set-stack">
@@ -75,6 +76,8 @@ function WorkspaceActions({ w, name }: { w: Workspace; name: string }) {
             {copied}
           </span>
         )}
+        {w.status === "ready" && !w.workOrderId && w.kind !== "merge_temp" &&
+          <GoalButton scope={{ kind: "project", projectId: w.projectId, workspaceId: w.id }} />}
         {w.status === "init_failed" && (
           <Button size="sm" disabled={reinit.isPending} onClick={() => reinit.mutate()}>
             重新初始化
@@ -169,7 +172,7 @@ export function WorkspacesSettings() {
             <option value="">全部项目</option>
             {projects.data?.items.map((p) => (
               <option key={p.id} value={p.id}>
-                {p.name}
+                {[p.name, p.machineId ?? "本机", p.rootPath, p.id].join(" · ")}
               </option>
             ))}
           </select>

@@ -14,7 +14,7 @@ import { ConfirmDialog } from "../../components/Dialog.tsx";
 import { FormRows, PickRow, SelectRow, TextAreaRow, TextRow } from "../../components/fields.tsx";
 import { ErrorBox, Loading } from "../../components/ui.tsx";
 import { links, navigate } from "../../lib/router.ts";
-import { blankItem, candidateProblem, executors, goalPreview, machineLabel, recommend, scopeLabel, proposalItems, selectionFor, type Directory, type ItemDraft, type SuggestedGoal } from "./goalDraft.ts";
+import { availableWorkspaces, blankItem, candidateProblem, executors, goalPreview, machineLabel, recommend, scopeLabel, proposalItems, selectionFor, type Directory, type ItemDraft, type SuggestedGoal } from "./goalDraft.ts";
 import "./goals.css";
 
 export function useDirectory() {
@@ -64,7 +64,7 @@ export function ItemFields({ item, earlier, d, change, owner, reassign = false }
         <SelectRow label="固定工作区" ariaLabel="固定工作区" value={s.workspaceId ?? ""}
           hint="派发前必须有固定工作区。切换工作区会清空本项草稿。"
           onChange={(id) => change(blankItem(owner, { kind: "project", projectId: s.projectId, ...(id && { workspaceId: id }) }))}
-          options={[{ value: "", label: "不指定 · 本单将无法派发" }, ...d.workspaces.filter((w) => w.projectId === s.projectId && w.status === "ready" && w.kind !== "merge_temp")
+          options={[{ value: "", label: "不指定 · 本单将无法派发" }, ...availableWorkspaces(d, s.projectId)
             .map((w) => ({ value: w.id, label: [w.branch, w.path, w.id].filter(Boolean).join(" · ") }))]} />
       )}
       {!s && item.description && <p className="goal-summary msg-text">{item.title} · {item.description}</p>}
@@ -85,6 +85,8 @@ export function ItemFields({ item, earlier, d, change, owner, reassign = false }
         <TextRow label="交付项" hint={reassign ? "请重新填写标题" : "留空沿用目标标题"} maxLength={160} value={item.title} onChange={(title) => set({ title })} />
         <TextAreaRow label="具体要求与禁止事项" value={item.description} onChange={(description) => set({ description })} />
         <TextAreaRow label="验收清单" hint="每行一条，最多 20 条，每条最多 1000 字。" value={item.criteria} onChange={(criteria) => set({ criteria })} />
+        {!reassign && s.kind === "project" && !!s.workspaceId && d.projects.some(p => p.id === s.projectId && p.machineId === null) &&
+          <PickRow label="验收后允许本人另行批准合并到本机默认分支" checked={!!item.allowMerge} onChange={allowMerge => set({ allowMerge })} />}
         {earlier.map((other, i) => <PickRow key={i} label={"等待第 " + (i + 1) + " 项验收 · " + other.title}
           checked={item.dependsOn.includes(i)} onChange={(on) => set({ dependsOn: on ? [...item.dependsOn, i] : item.dependsOn.filter((n) => n !== i) })} />)}
       </>}
@@ -124,12 +126,17 @@ function Proposal({ scope, onApply }: { scope: GoalScope | null; onApply: (p: Su
   </details>;
 }
 
-function GoalEditor({ owner, close }: { owner: string; close: () => void }) {
+function GoalEditor({ owner, scope, close }: { owner: string; scope: GoalScope | null; close: () => void }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const d = useDirectory();
   const [title, setTitle] = useState("");
-  const [items, setItems] = useState([blankItem(owner)]);
-  const preview = goalPreview(d, title, items);
+  const [items, setItems] = useState([blankItem(owner, scope)]);
+  const [budget, setBudget] = useState("");
+  const [strict, setStrict] = useState(false);
+  const draft = goalPreview(d, title, items);
+  const budgetUsd = Number(budget);
+  const preview = !budget.trim() ? draft : draft && Number.isFinite(budgetUsd) && budgetUsd > 0
+    ? { ...draft, budgetUsd, strictBudget: strict } : null;
   const [questions, setQuestions] = useState<string[]>([]);
   const proposalScope = items.length === 1 ? items[0]?.scope ?? null : null;
   const [confirmation, setConfirmation] = useState<typeof preview>(null);
@@ -166,7 +173,10 @@ function GoalEditor({ owner, close }: { owner: string; close: () => void }) {
           }} />
         )}
         {questions.map((q, i) => <p className="notice" key={i}>请在具体要求里澄清 · {q}</p>)}
-        <FormRows><TextRow label="目标标题" maxLength={160} value={title} onChange={setTitle} /></FormRows>
+        <FormRows><TextRow label="目标标题" maxLength={160} value={title} onChange={setTitle} />
+          <TextRow label="目标共享预算（美元）" value={budget} onChange={setBudget} hint="选填正数。所有交付项、修订和改派共享。预留无法截断已发出的计费调用。" />
+          {!!budget.trim() && <PickRow label="严格限额（当前执行器无法保证上限，将禁止派发）" checked={strict} onChange={setStrict} />}
+        </FormRows>
         {items.map((item, i) => <section key={i}>
           <h2>交付项 {i + 1}</h2>
           <ItemFields item={item} earlier={items.slice(0, i)} d={d} owner={owner} change={(v) => setItems(items.map((x, j) => j === i ? v : x))} />
@@ -185,11 +195,13 @@ function GoalEditor({ owner, close }: { owner: string; close: () => void }) {
         confirmDisabled={changed} pending={create.isPending} error={create.error}
         onCancel={() => { if (!create.isPending) setConfirmation(null); }}
         onConfirm={() => { if (!changed && confirmation && !create.isPending) create.mutate(confirmation); }}>
-        <p>只登记任务单。派发前需单独确认执行器和权限，费用暂未知，沿用 Dot 与平台预算。</p>
+        <p>只登记任务单。请在详情页确认接单，派发前还需单独确认执行器和权限，费用暂未知，沿用 Dot 与平台预算。</p>
         {questions.map((q, i) => <p className="notice" key={i}>请确认已澄清 · {q}</p>)}
+        {confirmation?.budgetUsd && <p>共享预算 {confirmation.budgetUsd} 美元 · {confirmation.strictBudget ? "严格限额，当前无法派发" : "派发前预留，实际费用可能超过预留"}</p>}
         {confirmation?.items.map((x, i) => <section key={i} className="goal-summary">
           <strong>{i + 1}. {x.title} · {d.dots.find((o) => o.id === x.dotId)?.name} · {x.dotId}</strong>
           <p>{scopeLabel(d, x.scope)}</p>
+          {x.allowMerge && <p>验收后允许本人另行批准合并，不会自动合并或发布。</p>}
           <p className="msg-text">{x.description}</p>
           <ul>{x.criteria.map((c, j) => <li key={j}>{c}</li>)}</ul>
           {!!x.dependsOn?.length && <p>等待第 {x.dependsOn.map((n) => n + 1).join("、")} 项</p>}
@@ -200,10 +212,10 @@ function GoalEditor({ owner, close }: { owner: string; close: () => void }) {
   );
 }
 
-export function GoalButton({ owner = "" }: { owner?: string }) {
+export function GoalButton({ owner = "", scope = null }: { owner?: string; scope?: GoalScope | null }) {
   const [open, setOpen] = useState(false);
   return <>
     <Button viewOnly onClick={() => setOpen(true)}>新建目标</Button>
-    {open && <GoalEditor owner={owner} close={() => setOpen(false)} />}
+    {open && <GoalEditor key={JSON.stringify([owner, scope])} owner={owner} scope={scope} close={() => setOpen(false)} />}
   </>;
 }

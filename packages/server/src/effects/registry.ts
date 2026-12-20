@@ -12,6 +12,8 @@ import {
   type Project,
   type Workspace,
 } from "@opendots/contracts";
+import { managedSources, mergeProblem } from "@opendots/core";
+import { verifyMergeSources } from "../git/merge.ts";
 import { agentStateDir, removeAgentStateDir } from "../agents/dirs.ts";
 import { cleanHostEnvironment, HostEnvironmentError, prepareHostEnvironment, validateHostEnvironment, type RemoteHostEnvironments } from "../agents/host-environment.ts";
 import type { AgentSupervisor } from "../agents/supervisor.ts";
@@ -103,6 +105,17 @@ async function gitOp<T>(fn: () => Promise<T>): Promise<T> {
 
 export function createEffectHandlers(deps: EffectRegistryDeps): EffectHandlers {
   const { store, paths } = deps;
+  const protectedCheckpoints = (m: import("@opendots/contracts").Merge) => {
+    const sources = managedSources(store, m.projectId, m);
+    if (sources.unresolved) throw new EffectFatalError("config_mismatch", "受管来源尚未核实");
+    return m.approval || sources.names.size || sources.checkpoints.length ? sources.checkpoints : undefined;
+  };
+  const authorizeMerge = (m: import("@opendots/contracts").Merge) => {
+    const current = need(store.get("merges", m.id), "合并 ");
+    const problem = mergeProblem(store, current);
+    if (problem || current.status !== m.status || current.mergeCommit !== m.mergeCommit)
+      throw new EffectFatalError("config_mismatch", problem ?? "合并状态已改变");
+  };
   const ws = (id: string): Workspace => need(store.get("workspaces", id), `工作区 ${id} `);
   const project = (id: string): Project => need(store.get("projects", id), `项目 ${id} `);
   /** 机器记录在（删了的机器上的动作直接失败，4.8）。 */
@@ -374,13 +387,15 @@ export function createEffectHandlers(deps: EffectRegistryDeps): EffectHandlers {
       // 检查通过过的文件树：Agent 的项目检查，以及这个项目之前通过的合并检查（6.6 第 2 步、D-152 第 2 点）。
       // 只算跑过、并且通过了现在每一条"合并前跑"的检查命令的（6.4：交回汇报后跑的可能只是其中一部分）。
       const mergeChecks = selectChecks(configs(prj.id, "check"), { when: "before_merge" });
-      const passedTrees = store
+      const passedTrees = m.approval ? [] : store
         .find("checkRuns", { status: "passed" })
         .filter((c) => c.tree && (c.kind === "merge_check" ? (c.mergeId ? store.get("merges", c.mergeId)?.projectId === prj.id : false) : c.kind === "check" && inProject.has(c.workspaceId)))
         .filter((c) => coversChecks(c, mergeChecks))
         .map((c) => c.tree!);
       const git = gitOn(machineOfProject(prj));
-      return gitOp(() => prepareMerge({ git, projectRoot: prj.rootPath, source: m.sourceBranch, target: m.targetBranch, passedTrees }));
+      authorizeMerge(m);
+      return gitOp(() => prepareMerge({ git, projectRoot: prj.rootPath, source: m.sourceBranch, target: m.targetBranch,
+        passedTrees, protectedCheckpoints: protectedCheckpoints(m), approved: m.approval && { ...m.approval, source: m.sourceBranch, authorize: () => authorizeMerge(m) } }));
     },
 
     "merge.check": async (e, ctx) => {
@@ -389,14 +404,25 @@ export function createEffectHandlers(deps: EffectRegistryDeps): EffectHandlers {
       const machine = machineOfProject(prj);
       awaitRemoteRun(machine, null, "跑合并检查");
       const host = hostOn(machine);
+      const context = await sandbox(machine, ctx.signal);
+      if (m.approval) {
+        const repo = gitOn(machine).repo(prj.rootPath);
+        if (await repo.resolveCommit("refs/heads/" + m.sourceBranch) !== m.approval.sourceCommit ||
+            await repo.resolveCommit("refs/heads/" + m.targetBranch) !== m.approval.targetCommit)
+          throw new EffectFatalError("config_mismatch", "合并检查前分支已变化");
+      }
+      const protectedRefs = protectedCheckpoints(m);
+      if (protectedRefs) await gitOp(() => verifyMergeSources(gitOn(machine).repo(prj.rootPath), m.sourceBranch, m.targetBranch, protectedRefs, m.mergeCommit, m.approval));
+      authorizeMerge(m);
       return runMergeCheck({
-        ...(await sandbox(machine, ctx.signal)),
+        ...context,
         git: gitOn(machine),
         projectRoot: prj.rootPath,
         // 临时 worktree 放在那台机器的 worktree 目录里（服务器上按 posix，6.2）
         tempPath: host.pathApi.join(host.dirs.worktrees, prj.id, m.id),
         mergeCommit: need(m.mergeCommit, "合并提交 "),
-        copyIgnored: prj.copyIgnoredFiles,
+        expectedTree: m.approval ? need(m.tree, "受管合并文件树 ") : undefined,
+        copyIgnored: m.approval ? [] : prj.copyIgnoredFiles,
         initConfigs: configs(prj.id, "init"),
         checkConfigs: selectChecks(configs(prj.id, "check"), { when: "before_merge" }),
         checkRunId: need(m.checkRunId, "合并检查 "),
@@ -414,8 +440,16 @@ export function createEffectHandlers(deps: EffectRegistryDeps): EffectHandlers {
       const holder = m.checkedOutAt ? store.find("workspaces", { projectId: prj.id, path: m.checkedOutAt }).find((w) => w.status !== "removed") : null;
       const isWriteLockFree = !holder
         || !store.find("agents", { workspaceId: holder.id, status: [...AGENT_HOLDS_WRITE_LOCK] }).some((a) => a.preset !== "read_only");
+      const reconcileOnly = e.attemptCount > 1 || !!m.revokedAt;
+      if (!m.approval || !reconcileOnly) {
+        const protectedRefs = protectedCheckpoints(m);
+        if (protectedRefs) await gitOp(() => verifyMergeSources(git.repo(prj.rootPath), m.sourceBranch, m.targetBranch, protectedRefs, m.mergeCommit, m.approval));
+        authorizeMerge(m);
+      }
       return gitOp(() =>
         applyMerge({
+          approved: m.approval && { ...m.approval, source: m.sourceBranch, authorize: () => authorizeMerge(m),
+            reconcileOnly },
           git,
           projectRoot: prj.rootPath,
           target: m.targetBranch,

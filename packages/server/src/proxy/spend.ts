@@ -75,6 +75,9 @@ const ENDED = new Set<AgentTurn["status"]>(["completed", "interrupted", "failed"
 
 /** Codex Agent 一轮里按采样累计的 token（usage.updated 的 sample）。 */
 interface SampleAcc {
+  agentId: string;
+  generation: number;
+  completed: boolean;
   requests: number;
   inputTokens: number;
   outputTokens: number;
@@ -242,11 +245,18 @@ export function createSpendService(deps: BlockDeps): SpendService {
       }
       return;
     }
-    if (ev.type !== "usage.updated" || !ev.sample) return;
     const cur = agentSources.get(agentId);
     if (!cur || cur.generation !== generation) return;
+    if (ev.type === "turn.terminal") {
+      const acc = samples.get(ev.turnId);
+      if (acc?.agentId === agentId && acc.generation === generation) acc.completed = ev.status === "completed";
+      return;
+    }
+    if (ev.type !== "usage.updated" || !ev.sample || ev.isEstimate) return;
     const s = ev.sample;
-    const acc = samples.get(s.turnId) ?? { requests: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 };
+    const acc = samples.get(s.turnId) ?? { agentId, generation, completed: false,
+      requests: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 };
+    if (acc.agentId !== agentId || acc.generation !== generation || acc.completed) return;
     acc.requests += 1;
     acc.inputTokens += s.inputTokens;
     acc.outputTokens += s.outputTokens;
@@ -267,6 +277,12 @@ export function createSpendService(deps: BlockDeps): SpendService {
     const rt = a ? store.get("agentRuntimes", a.runtimeId) : null;
     if (!a || !rt || (rt.kind !== "codex" && rt.kind !== "antigravity")) return null;
     const s = samples.get(turn.id);
+    const managedEstimate = info.source === "token_estimate" && turn.workOrderId &&
+      store.get("workOrders", turn.workOrderId)?.managed;
+    // Some adapters fill absent token counters with zero. Neither that nor a price alone
+    // proves a zero bill. Leave the turn unresolved for the owner's reconciliation.
+    if (managedEstimate && (!s || s.agentId !== turn.agentId || s.generation !== info.generation ||
+        !(s.inputTokens || s.outputTokens || s.cacheReadTokens || s.cacheWriteTokens))) return null;
     const tokens = {
       inputTokens: s?.inputTokens ?? 0,
       outputTokens: s?.outputTokens ?? 0,
@@ -284,7 +300,8 @@ export function createSpendService(deps: BlockDeps): SpendService {
       costUsd: choice ? costOf(tokens, choice.price) : null,
       source: info.source,
       priceRef: choice?.ref ?? null,
-      complete: true,
+      // A failed/interrupted turn can still have billable partial usage.
+      complete: !managedEstimate || (turn.status === "completed" && !!s?.completed),
     };
   }
 

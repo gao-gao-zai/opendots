@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+import { GoalButton } from "../work-orders/GoalButton.tsx";
 // 设置 → 机器（m7-spec 13.1）：登记的 SSH 服务器。上面一组机器（点一个在下面看它），下面是选中机器的状态、指纹和身份的确认卡、
 // 没确认清掉的进程、检测表、机器设置和按钮。纯逻辑（叫法、核对、按钮能不能点、确认文字）在 machines.ts。
 // 机器的命令只有你在网页上能发（D-352）：管理员令牌、Dot 都发不了。
@@ -574,6 +575,7 @@ function MachineDetail({ m, onRemoved }: { m: MachineView; onRemoved: (r: Remove
     <>
       <div className="set-item-head">
         <h2>{m.name}</h2>
+        <GoalButton scope={{ kind: "host", machineId: m.id }} />
         <StatusDot kind={linkKind(m)} label={linkText(m)} />
         {m.facts?.isolation === "pgroup" && <Tag tone="warn">进程组</Tag>}
       </div>

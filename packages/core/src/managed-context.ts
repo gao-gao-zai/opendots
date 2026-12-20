@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import type { Dot, ManagedAddress, ManagedBinding } from "@opendots/contracts";
+import type { Dot, ManagedAddress, ManagedBinding, ManagedOrder } from "@opendots/contracts";
 import { sha256Hex } from "./sha256.ts";
 import type { StateView } from "./state.ts";
 
@@ -7,7 +7,16 @@ export function hasManagedTurn(store: Pick<StateView, "find">, dotId: string): b
   return store.find("dotTurns", { dotId, endedAt: null }).some(t => t.sessionId.startsWith("managed:"));
 }
 
-export function managedBinding(view: Pick<StateView, "get">, dot: Dot, address: ManagedAddress): ManagedBinding | null {
+export function dependenciesReady(d: StateView, m: ManagedOrder): boolean {
+  return m.dependsOn.every(id => {
+    const upstream = d.get("workOrders", id);
+    return upstream?.managed?.goalId === m.goalId && upstream.status === "completed" &&
+      !upstream.managed.supersededBy && !upstream.managed.blockedBy && upstream.managed.criteria.length > 0 &&
+      upstream.managed.criteria.every(c => c.status === "passed");
+  });
+}
+
+function localBinding(view: Pick<StateView, "get">, dot: Dot, address: ManagedAddress): ManagedBinding | null {
   const order = view.get("workOrders", address.workOrderId);
   const managed = order?.managed;
   if (!order || !managed || order.dotId !== dot.id || dot.archivedAt || managed.revision !== address.revision) return null;
@@ -16,7 +25,11 @@ export function managedBinding(view: Pick<StateView, "get">, dot: Dot, address: 
   if (scope.kind === "project") {
     const project = view.get("projects", scope.projectId);
     if (!project || !dot.projectIds.includes(project.id)) return null;
-    if (scope.workspaceId && view.get("workspaces", scope.workspaceId)?.projectId !== project.id) return null;
+    if (scope.workspaceId) {
+      const ws = view.get("workspaces", scope.workspaceId);
+      if (!ws || ws.projectId !== project.id || ws.machineId !== project.machineId ||
+          ws.status !== "ready" || ws.workOrderId || ws.kind === "merge_temp") return null;
+    }
     machineId = project.machineId;
   } else if (scope.kind === "host") {
     machineId = scope.machineId;
@@ -37,6 +50,49 @@ export function managedBinding(view: Pick<StateView, "get">, dot: Dot, address: 
   if (address.sessionId !== undefined && address.sessionId !== sessionId) return null;
   return { dotId: dot.id, goalId, workOrderId: order.id, revision: managed.revision, scopeId, generation, sessionId,
     ...(address.audience ? { audience: address.audience } : {}) };
+}
+
+/** Check every referenced source on each read, including after restart or reauthorization. */
+export function managedBinding(view: Pick<StateView, "get">, dot: Dot, address: ManagedAddress): ManagedBinding | null {
+  const binding = localBinding(view, dot, address);
+  if (!binding) return null;
+  const pending = [binding];
+  const seen = new Set<string>();
+  while (pending.length) {
+    const current = pending.pop()!;
+    if (seen.has(current.workOrderId)) continue;
+    seen.add(current.workOrderId);
+    const managed = view.get("workOrders", current.workOrderId)?.managed;
+    if (!managed || seen.size > 16) return null;
+    for (const input of managed.inputs ?? []) {
+      if (input.generation !== current.generation || input.scopeId !== current.scopeId ||
+          !managed.dependsOn.includes(input.workOrderId)) return null;
+      const source = view.get("workOrders", input.workOrderId);
+      const m = source?.managed;
+      if (!source || !m || source.status !== "completed" || m.goalId !== binding.goalId ||
+          m.blockedBy || m.changedHead || m.supersededBy || m.paused || !m.criteria.every(c => c.status === "passed")) return null;
+      const proof = m.criteria.find(c => c.id === input.criterionId);
+      if (!proof || proof.turnId !== input.turnId || proof.checkRunId !== input.checkRunId ||
+          proof.checkpointCommit !== input.checkpointCommit || proof.checkTree !== input.checkTree) return null;
+      if (proof.turnId) {
+        const turn = view.get("agentTurns", proof.turnId);
+        if (!turn || turn.workOrderId !== source.id || turn.agentId !== m.agentId || turn.status !== "completed" ||
+            turn.report?.status !== "done" || turn.checkpointError || (turn.checkpointCommit ?? undefined) !== proof.checkpointCommit ||
+            (turn.checkRunId ?? undefined) !== proof.checkRunId) return null;
+        if (proof.checkRunId) {
+          const check = view.get("checkRuns", proof.checkRunId);
+          if (!check || check.status !== "passed" || check.turnId !== turn.id || check.agentId !== turn.agentId ||
+              (check.tree ?? undefined) !== proof.checkTree || !check.results.length || check.results.some(r => r.status !== "passed")) return null;
+        }
+      }
+      const owner = view.get("dots", source.dotId);
+      const upstream = owner && localBinding(view, owner, { workOrderId: source.id, revision: input.revision,
+        sessionId: input.sourceSessionId });
+      if (!upstream) return null;
+      pending.push(upstream);
+    }
+  }
+  return binding;
 }
 
 /** 调用方须用当前已验证的账号、私聊和绑定代次生成 audience，不能接收消息文本中指定的受众。 */

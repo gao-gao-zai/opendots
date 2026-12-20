@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { managedBinding, readBotReply } from "@opendots/core";
+import { dependenciesReady, managedBinding, readBotReply, workOrderCost } from "@opendots/core";
 import { listRuntimes } from "../http/runtimes.ts";
 import { BOT_MENU, type CommandBody, goalReport, WORK_ORDER_TERMINAL, type BotCard, type BotEvent, type BotView,
   type Dot, type GoalScope, type Request, type WorkOrder } from "@opendots/contracts";
@@ -288,13 +288,25 @@ export class Conversation {
     const actions: Action[] = [];
     const lines = [dot.name + " · " + w.title, "版本 " + m.revision + " · " + (m.paused ? "暂停" : w.status),
       "验收通过 " + m.criteria.filter(c => c.status === "passed").length + "/" + m.criteria.length];
+    lines.push("已计量 USD " + workOrderCost(this.deps.store, w.id).toFixed(4) + " · 预算 USD " + (w.budget.costUsd ?? "未设"));
+    if (m.accepted) lines.push("已接单 · 第 " + m.accepted.revision + " 版");
+    const ready = !m.blockedBy && dependenciesReady(this.deps.store, m);
+    if (!ready) lines.push("前置交付未完成或已失效，请在主控核对。");
     if (evidence) for (const c of m.criteria) lines.push([c.id, c.status, c.title, c.evidence].filter(Boolean).join(" · "));
     else actions.push({ label: "查看验收证据", run: c => this.status(c, w, prefix, true) });
     if ((m.members?.length ?? 0) > 1) actions.push({ label: "交付汇总", run: c => this.goal(c, w) });
     if (!WORK_ORDER_TERMINAL.includes(w.status)) {
       const op = m.paused ? "resume" : "pause";
-      actions.push({ label: m.paused ? "恢复" : "暂停", run: c => this.control(c, w, op, "") });
-      if (!m.agentId && !m.paused && m.scope.kind !== "materials") actions.push({ label: "选择执行器", run: c => this.dispatch(c, w) });
+      if (!m.paused || !m.blockedBy) actions.push({ label: m.paused ? "恢复" : "暂停", run: c => this.control(c, w, op, "") });
+      if (!m.accepted && ready && !m.paused && !m.agentId && m.criteria.every(c => c.status === "pending")) {
+        lines.push("接单 /accept " + key);
+        actions.push({ label: "核对接单", run: c => this.control(c, w, "accept", "") });
+      }
+      if (ready && !m.agentId && !m.paused && m.scope.kind !== "materials") {
+        if (m.strictBudget) lines.push("严格限额下，当前执行器不可派发。");
+        else if (m.goalBudgetUsd !== undefined) lines.push("需预留美元金额 · /dispatch " + key + " 金额");
+        else actions.push({ label: "选择执行器", run: c => this.dispatch(c, w) });
+      }
       lines.push("修改 /revise " + key + " 新需求 | 验收条件", "取消 /cancel " + key);
       if (!m.paused && dot.brain.kind === "api" && dot.model) {
         lines.push("提问 /ask " + key + " 问题", "查看私聊回复 /reply " + key);
@@ -364,12 +376,18 @@ export class Conversation {
     this.say(ctx, "记录人工核对", [summary, "通过全部验收项会结束任务，提交后需修订才能重做。"],
       [{ label: "发起验证", run: c => this.challenge(c, summary, body, valid) }], valid, w);
   }
-  private dispatch(ctx: Context, w: WorkOrder) {
+  private dispatch(ctx: Context, w: WorkOrder, amounts: string[] = []) {
     const m = w.managed!;
     const scope = m.scope;
     const machine = scope.kind === "host" ? scope.machineId : scope.kind === "project" ?
       this.deps.store.get("projects", scope.projectId)?.machineId : undefined;
-    if (machine === undefined || m.paused || m.agentId) return this.say(ctx, "当前任务不可派发");
+    if (machine === undefined || m.paused || m.blockedBy || m.agentId || m.strictBudget || !dependenciesReady(this.deps.store, m))
+      return this.say(ctx, "当前任务不可派发");
+    const reserveUsd = amounts.length === 1 && /^\d+(?:\.\d{1,6})?$/.test(amounts[0]!) ? Number(amounts[0]) : undefined;
+    if (m.goalBudgetUsd === undefined ? amounts.length > 0 : !reserveUsd || reserveUsd > m.goalBudgetUsd ||
+        (w.budget.costUsd !== null && reserveUsd > w.budget.costUsd))
+      return this.say(ctx, m.goalBudgetUsd === undefined ? "此任务不需要预留金额，请核对参数" :
+        "请输入有效的预留金额 · /dispatch " + code(w.id) + " 美元金额");
     const actions: Action[] = [];
     for (const rt of listRuntimes(this.deps.store, this.deps.clock.now()).filter(r => r.enabled)) {
       if (rt.machineId !== machine) continue;
@@ -387,10 +405,11 @@ export class Conversation {
         actions.push({ label, run: c => {
           if (!valid()) return this.say(c, expired);
           const body: CommandBody = { type: "work_order.dispatch",
-            payload: { workOrderId: w.id, runtimeId: rt.id, revision: m.revision, preset } };
+            payload: { workOrderId: w.id, runtimeId: rt.id, revision: m.revision, preset, reserveUsd } };
           const lines = [w.id + " · 版本 " + m.revision, w.title, w.description, label, machine ?? "本机",
             scope.kind === "project" ? scope.projectId + " · " + scope.workspaceId : "电脑任务",
             "执行器断网 · 模型可能产生费用 · 预算 " + (w.budget.costUsd ?? "未设置")];
+          if (reserveUsd) lines.push("本次预留 USD " + reserveUsd + "，实际费用可能更高。");
           const high = preset !== "read_only" || scope.kind === "host" || machine !== null || !w.budget.costUsd || w.budget.costUsd > 1;
           this.say(c, "批准本次派发", lines, [{ label: (high ? "发起验证 · " : "允许派发 · ") + label,
             run: next => high ? this.challenge(next, lines.join(" · "), body, valid) : this.execute(next, body, valid) }], valid, w);
@@ -403,6 +422,17 @@ export class Conversation {
     const valid = this.guard(w);
     const m = w.managed!;
     const address = { workOrderId: w.id, revision: m.revision };
+    if (op === "accept") {
+      const dot = this.dot(w.dotId);
+      if (!dot || m.paused || m.blockedBy || m.accepted || m.agentId || !dependenciesReady(this.deps.store, m))
+        return this.say(ctx, expired);
+      const generation = dot.contextGeneration ?? 1;
+      return this.say(ctx, "核对负责人 · " + code(w.id), [
+        dot.name + " · " + w.title, "第 " + m.revision + " 版 · 验收项 " + m.criteria.length,
+        "仅确认本版负责人，不启动执行器，不批准配置变更。接单后更换材料需先修订。",
+      ], [{ label: "确认接单", run: c => this.execute(c, { type: "work_order.control",
+        payload: { ...address, action: "accept", dotId: w.dotId, generation } }, valid) }], valid, w);
+    }
     if (op === "pause" || op === "resume")
       return this.execute(ctx, { type: "work_order.control", payload: { ...address, action: op } }, valid);
     if (op === "cancel") return this.say(ctx, "确认取消 " + code(w.id), [w.title, "将停止相关执行，已发生的费用和改动不会撤回。"], [{
@@ -502,7 +532,7 @@ export class Conversation {
       if (!arg) this.chosen.set(e.thread, this.binding.defaultDot);
       return this.begin(ctx, arg);
     }
-    if (text.startsWith("/") && !["tasks", "status", "evidence", "open", "pause", "resume", "cancel", "revise", "dispatch", "ask", "reply", "review", "goal"].includes(cmd)) {
+    if (text.startsWith("/") && !["tasks", "status", "evidence", "open", "pause", "resume", "cancel", "revise", "dispatch", "ask", "reply", "review", "goal", "accept"].includes(cmd)) {
       const options = Object.keys(BOT_MENU).filter(k => k.startsWith(cmd));
       return this.say(ctx, "未执行，请选择完整命令", options.length ? options.map(k => "/" + k) : ["/help"]);
     }
@@ -522,7 +552,7 @@ export class Conversation {
     if (quoted && (quoted.target !== w.id || quoted.revision !== w.managed!.revision))
       return this.say(ctx, "引用或版本不一致，请重新查询 /status " + code(w.id));
     if (cmd === "open") return this.say(ctx, "主控 → 任务单", [w.id, w.title], [], this.guard(w));
-    if (cmd === "dispatch") return this.dispatch(ctx, w);
+    if (cmd === "dispatch") return this.dispatch(ctx, w, args);
     if (cmd === "goal") return this.goal(ctx, w);
     if (cmd === "review") return this.review(ctx, w, args);
     if (cmd === "ask" && !args.length) return this.say(ctx, "请在编号后输入问题");
