@@ -4,7 +4,7 @@ import { previews, qqEscape as escape, render } from "./render.ts";
 import { randomInt } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
-import { cardText, deliver, json, Refused, type Endpoint, type Hooks, type Receipt, type Transport } from "./transport.ts";
+import { cardText, deliver, json, Refused, Superseded, type Endpoint, type Hooks, type Receipt, type Transport } from "./transport.ts";
 
 const api = "https://api.bot.qq.com";
 const openid = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/);
@@ -163,9 +163,14 @@ export function qq(config: Endpoint, clientSecret: string): Transport {
     async send(e, card, signal, _edit, visible = () => true) {
       const expires = e.at + 300_000;
       const path = api + "/v2/users/" + openid.parse(e.account);
+      let started = false;
       const post = async (stream: boolean, body: object) => {
         const key = await auth(signal);
-        if (Date.now() >= expires || !visible()) throw new Refused(410);
+        if (Date.now() >= expires) throw new Refused(410);
+        if (!visible()) {
+          if (!started) throw new Superseded();
+          throw new Refused(410);
+        }
         return json(path + (stream ? "/stream_messages" : "/messages"), body, signal, key);
       };
       const seq = randomInt(1, 65536);
@@ -186,6 +191,7 @@ export function qq(config: Endpoint, clientSecret: string): Transport {
           }
           stream = false;
           if (first) {
+            started = true;
             for (let index = 1; index <= frames.length; index++) {
               await delay(500, undefined, { signal });
               if (!visible() || Date.now() >= expires) return { state: "expired" };

@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { fauxAssistantMessage } from "@earendil-works/pi-ai";
 import { expect, it, vi } from "vitest";
 import type { BotCard, BotEvent, BotView } from "@opendots/contracts";
+import { Projector } from "../store/projector.ts";
 import { createOpenDots } from "../app.ts";
 import { createFaux, Gate, gated } from "../dot/testing/faux.ts";
 import { createProcessManager } from "../process/index.ts";
@@ -19,8 +20,9 @@ const mock = vi.hoisted(() => {
   const make = ({ platform }: { platform: string }) => ({
     capabilities: { edit: platform === "telegram", replyMs: platform === "qq" ? 300_000 : null },
     listen: async (h: Hooks) => { received.push(h); h.ready(true, "mock"); },
-    send: async (e: BotEvent, card: BotCard, signal: AbortSignal, edit?: string) => {
+    send: async (e: BotEvent, card: BotCard, signal: AbortSignal, edit?: string, visible = () => true) => {
       await beforeSend(signal);
+      if (!visible()) return { state: "expired", superseded: true };
       const id = String(sent.length + 1);
       sent.push({ e, card, id, edit });
       return { state: "sent", id };
@@ -165,12 +167,27 @@ it.each(["telegram", "qq"])("private %s through real authenticated HTTP, vault, 
     const create = button("确认建单");
     await send({ ...create, account: "other" });
     expect(mock.ack).not.toHaveBeenCalledWith(expect.objectContaining({ account: "other" }), expect.anything());
-    await send(create);
+    // T47：慢事务尚未写入，平台已收到有效按钮的唯一回执。
+    const gateCreate = new Gate();
+    const submitCreate = app.bus.submitGuarded.bind(app.bus);
+    const stalled = vi.spyOn(app.bus, "submitGuarded").mockImplementationOnce(async (cmd, guard) => {
+      await gateCreate.wait(hooks().signal);
+      return submitCreate(cmd, guard);
+    });
+    mock.ack.mockClear();
+    const creating = send(create);
+    try {
+      await gateCreate.entered;
+      expect(mock.ack).toHaveBeenCalledExactlyOnceWith(create, hooks().signal);
+      expect(app.store.find("workOrders", {})).toHaveLength(0);
+    } finally { gateCreate.open(); stalled.mockRestore(); }
+    await creating;
     expect(app.store.find("workOrders", {})).toHaveLength(1);
     const accepted = mock.sent.at(-1)!;
     expect(accepted.card.lines.join(" ")).toContain(platform === "telegram" ? "Telegram 本人私聊" : "QQ 本人私聊");
     const pause = button("暂停");
     await send(create);
+    expect(mock.ack).toHaveBeenCalledTimes(1);
     expect(mock.sent.at(-1)).toBe(accepted);
     await send({ ...create, eventId: "duplicate" });
     expect(app.store.find("workOrders", {})).toHaveLength(1);
@@ -521,11 +538,23 @@ it.each(["telegram", "qq"])("private %s through real authenticated HTTP, vault, 
       expect(final.edit).toBe(platform === "telegram" ? receipt.id : undefined);
       expect(final.e.thread).toBe(receipt.e.thread);
       expect(final.card.buttons).toHaveLength(0);
-      const reviewed = await app.run("user", { type: "work_order.review", payload: {
-        workOrderId: task.id, revision: 1, criterionId: task.managed!.criteria[0]!.id, status: "passed", evidence: "核验依据不在通知中",
-      } });
-      expect(reviewed.status).toBe("accepted");
+      // T48：限流重试或取令牌尚未发出等待帧时，主控已得到终态。不得吞掉终态或重复发送。
+      const frame = new Gate();
+      const projector = new Projector(app.db);
       const count = mock.sent.length;
+      projector.upsert("workOrders", { ...task, status: "input_required" });
+      mock.beforeSend.mockImplementationOnce(signal => frame.wait(signal));
+      try {
+        await vi.advanceTimersByTimeAsync(10_001);
+        await frame.entered;
+        projector.upsert("workOrders", task);
+        const reviewed = await app.run("user", { type: "work_order.review", payload: {
+          workOrderId: task.id, revision: 1, criterionId: task.managed!.criteria[0]!.id, status: "passed", evidence: "核验依据不在通知中",
+        } });
+        expect(reviewed.status).toBe("accepted");
+      } finally { frame.open(); }
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(mock.sent).toHaveLength(count);
       await vi.advanceTimersByTimeAsync(10_001);
       const notice = mock.sent.at(-1)!;
       expect(notice.e.account).toBe("owner");

@@ -3,7 +3,10 @@ import type { BotCapabilities, BotCard, BotEvent, BotFeatures, BotPlatform } fro
 import { setTimeout as delay } from "node:timers/promises";
 
 export type Endpoint = { platform: BotPlatform; botId: string; features: BotFeatures };
-export type Receipt = { state: "sent"; id: string; index?: string } | { state: "expired" | "rejected" | "unknown" };
+export type Receipt = { state: "sent"; id: string; index?: string } | { state: "expired"; superseded?: true } | { state: "rejected" | "unknown" };
+
+// 判定旧帧尚未送出时，观察器可以继续获取新快照。已开始的流和送达未知不适用。
+export class Superseded extends Error {}
 export interface Hooks {
   signal: AbortSignal;
   menu?(): Record<string, string>;
@@ -51,6 +54,7 @@ export async function deliver(run: () => Promise<Receipt>, signal: AbortSignal, 
     try {
       return await run();
     } catch (e) {
+      if (e instanceof Superseded) return { state: "expired", superseded: true };
       if (!(e instanceof Refused)) return { state: "unknown" };
       if (!e.retry || attempt || e.retry > 10_000) return { state: "rejected" };
       await delay(e.retry, undefined, { signal }).catch(() => {});

@@ -245,6 +245,9 @@ class Bot {
             db.run("UPDATE bot_receipts SET state=?,message=?,ref=? WHERE key=?", sent.state,
               sent.state === "sent" ? sent.id : null, sent.state === "sent" ? sent.index ?? null : null, key);
             if (watches.get(id) !== watch) continue;
+            // 限流等待或获取 QQ 令牌期间，任务可能已完成。旧帧确实没发出时保留原额度，
+            // 下一轮从投影读最新状态。解绑、过期、已开始的流和送达未知都不能沿用。
+            if (sent.state === "expired" && sent.superseded && changed(watch)) continue;
             if (sent.state !== "sent" || next.terminal || !edit) watches.delete(id);
             else watch.initial = next;
           }

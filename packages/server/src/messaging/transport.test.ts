@@ -62,6 +62,17 @@ it("QQ stream uses one sequence, cumulative replacement and DONE, never sends af
   expect(await bot.send({ ...event, at: Date.now() - 301000 }, card, signal)).toEqual({ state: "expired" });
   expect(calls).toHaveLength(3);
 });
+it("marks only a superseded unsent update as replaceable after Telegram throttling or QQ authorization", async () => {
+  const telegramCalls = responses(Response.json({ error_code: 429, parameters: { retry_after: 1 } }, { status: 429 }));
+  const update = await telegramBot().send(event, card, signal, "22", () => telegramCalls.length === 0);
+  expect(update).toEqual({ state: "expired", superseded: true });
+  expect(telegramCalls.map(call => call.url.split("/").pop())).toEqual(["editMessageText"]);
+  const qqCalls = responses({ access_token: "token" });
+  expect(await qqBot().send(event, card, signal, undefined, () => qqCalls.length === 0))
+    .toEqual({ state: "expired", superseded: true });
+  expect(qqCalls).toHaveLength(1);
+});
+
 it("falls back after explicit format rejection and never retries an ambiguous send", async () => {
   const calls = responses({ access_token: "token" }, Response.json({}, { status: 400 }), { id: "m" });
   const bot = qqBot();

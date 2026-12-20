@@ -76,7 +76,7 @@ async function setup(reportedUsd?: number) {
   }
   const target = access.info(origin).targets.find(t => t.label.startsWith("项目助手") && t.label.includes("资料整理"))!.id;
   const action = { op: "create", target, title: "检查", description: "列出结果", budget: 1, criteria: ["说明依据"] };
-  async function pair(permissions: ConsolePermission[] = [], t = target) {
+  async function pair(permissions: ConsolePermission[] = [], t: string | string[] = target) {
     const label = "手机";
     const token = access.issue();
     const res = await post("/join", { label, token });
@@ -86,7 +86,7 @@ async function setup(reportedUsd?: number) {
     expect((await post("/join", { label, token })).status).toBe(403);
     expect((await post("/snapshot", {}, cookie)).status).toBe(401);
     expect(await (await post("/claim", {}, cookie)).json()).toEqual({ pending: true });
-    access.approve({ action: "approve", check: pending.check, id: pending.id, hours: 1, maxUsd: 2, targets: [t], permissions });
+    access.approve({ action: "approve", check: pending.check, id: pending.id, hours: 1, maxUsd: 2, targets: Array.isArray(t) ? t : [t], permissions });
     const claim = await post("/claim", {}, cookie);
     const auth = claim.headers.get("set-cookie")!;
     expect(auth).toContain("Secure; HttpOnly; SameSite=Strict; Path=/");
@@ -367,10 +367,11 @@ describe("独立的私网控制台", () => {
       const bot = new Conversation(deps, { platform: "telegram", account: "owner", botId: "1", epoch: randomUUID(),
         features: { buttons: false, markdown: false, stream: false, template: "" },
         enabled: true, since: 0, secretName: "", defaultDot: dot.id, allow: [dot.id] }, () => true, () => {});
-      const read = async (command = "/status", suffix = "") => {
+      const qq = new Conversation(deps, { ...bot.binding, platform: "qq", epoch: randomUUID() }, () => true, () => {});
+      const read = async (command = "/status", suffix = "", channel = bot) => {
         const cards: BotCard[] = [];
-        bot.onSend = (_event, _key, output) => { if (output.visible()) cards.push(output.card); };
-        await bot.run({ kind: "message", eventId: randomUUID(), account: "owner", thread: "", at: Date.now(),
+        channel.onSend = (_event, _key, output) => { if (output.visible()) cards.push(output.card); };
+        await channel.run({ kind: "message", eventId: randomUUID(), account: "owner", thread: "", at: Date.now(),
           text: command + " " + code + suffix }, randomUUID());
         expect(cards).toHaveLength(1);
         return cards[0]!;
@@ -378,6 +379,7 @@ describe("独立的私网控制台", () => {
       const status = (await read()).lines.join(" ");
       expect(status).toMatch(/同名.*工作区.*server-a/);
       expect(status).toContain("发起端 · 私网浏览器");
+      expect((await read("/status", "", qq)).lines.join(" ")).toBe(status);
       // T49：离线适配器与官方状态通知使用同一业务投影。伪造能力不能调用控制和审批。
       const event = { kind: "message" as const, eventId: "1", thread: "", account: "local", at: Date.now(),
         text: "/status " + code, trusted: true, canApprove: true, platform: "telegram" };
@@ -390,6 +392,7 @@ describe("独立的私网控制台", () => {
       ]), new AbortController().signal, { account: "local", thread: "", code, read: readProgress });
       expect(readProgress).toHaveBeenCalledTimes(1);
       const expected = bot.progress(order.id)!.card;
+      expect(qq.progress(order.id)?.card).toEqual(expected);
       expect(output).toEqual([[expected.title, ...expected.lines].join("\n")]);
       expect(store.get("workOrders", order.id)!.managed!.paused).toBe(false);
       expect(status).not.toMatch(/主控本机|ws_local|SHA256:|手机/);
@@ -399,6 +402,14 @@ describe("独立的私网控制台", () => {
       expect((await read()).lines.join(" ")).toContain("不能据此认定已停止");
       const progress = bot.progress(order.id)!.card;
       expect(progress.lines).toContain("执行机或收尾状态待核实");
+      expect(qq.progress(order.id)?.card).toEqual(progress);
+      const replay = () => replayStatus(plainSimulator(text => output.push(text), [event]), new AbortController().signal,
+        { account: "local", thread: "", code, read: () => qq.progress(order.id)?.card });
+      await replay();
+      expect(output[1]).toBe([progress.title, ...progress.lines].join("\n"));
+      qq.binding.allow = [];
+      await replay();
+      expect(output).toHaveLength(2);
       expect(JSON.stringify(progress)).not.toMatch(/server-a|同名|ws_remote/);
       expect(await (await send({ op: "pause", id: order.id, revision: 1 })).json()).toMatchObject({ state: "accepted" });
       expect((await read()).buttons.some(b => b.label === "恢复")).toBe(false);
@@ -549,6 +560,71 @@ describe("独立的私网控制台", () => {
       expect((await post("/receipt", { id }, phone.cookie)).status).toBe(401);
     } finally { close(); }
   });
+  it("负责人暂停阻止旧草稿、跨负责人登记和付费提案，排队后再核对一次", async () => {
+    const { store, access, bus, pair, action, projector, post, inputs, faux, close } = await setup();
+    const gate = new Gate();
+    try {
+      projector.upsert("dots", fx.dot({ role: "chief", projectIds: [], name: "规划助手" }));
+      const a = store.find("dots", { name: "项目助手" })[0]!;
+      const b = store.find("dots", { name: "不在许可中" })[0]!;
+      const pause = (dot: typeof a) => projector.upsert("dots", { ...dot, status: "paused", pauseReason: "user" });
+      const target = action.target;
+      const other = access.info(origin).targets.find(t => t.label.startsWith(b.name) && t.label.includes("资料整理"))!.id;
+      const device = await pair(["create", "plan"], [target, other]);
+      const send = (action: object, id = randomUUID()) => post("/act", { id, action }, device.cookie);
+      const plan = { op: "plan", target, prompt: "两项" };
+      const item = { title: "第一项", description: "核对资料", criteria: ["依据"], dependsOn: [], candidate: null };
+      const answer = () => fauxAssistantMessage(JSON.stringify({ title: "提案", questions: [],
+        items: [item, { ...item, title: "第二项" }] }));
+      faux.setResponses([answer(), gated(gate, answer())]);
+      const proposal = randomUUID();
+      expect(await (await send(plan, proposal)).json()).toMatchObject({ state: "accepted" });
+      const assigned = { target: other, budget: 1 };
+      const register = { op: "register", target, proposal, assignments: [assigned, assigned] };
+      pause(a);
+      for (const request of [action, plan, register]) expect((await send(request)).status).toBe(403);
+      expect(await (await post("/receipt", { id: proposal }, device.cookie)).json()).toEqual({ state: "accepted" });
+      expect(inputs).toHaveLength(1);
+      projector.upsert("dots", a);
+      // 提案已排队，发起模型请求前负责人暂停，不能产生一次 API 请求。
+      const submitPreview = bus.submit.bind(bus);
+      const preview = vi.spyOn(bus, "submit").mockImplementationOnce(async cmd => {
+        const result = await submitPreview(cmd);
+        pause(a);
+        return result;
+      });
+      expect((await send(plan)).status).toBe(403);
+      preview.mockRestore();
+      expect(inputs).toHaveLength(1);
+      projector.upsert("dots", a);
+      pause(b);
+      expect((await send(register)).status).toBe(403);
+      projector.upsert("dots", b);
+      const submit = bus.submitGuarded.bind(bus);
+      for (const [request, owner] of [[action, a], [register, b]] as const) {
+        const spy = vi.spyOn(bus, "submitGuarded").mockImplementationOnce((cmd, guard) => {
+          expect(guard?.()).toBe(true);
+          const pending = submit(cmd, guard);
+          pause(owner);
+          expect(guard?.()).toBe(false);
+          return pending;
+        });
+        expect(await (await send(request)).json()).toMatchObject({ state: "rejected" });
+        expect(spy).toHaveBeenCalledTimes(1);
+        spy.mockRestore();
+        projector.upsert("dots", owner);
+      }
+      // 已开始计费的轮次仍需结算，但目标已停用时不能返回或缓存提案。
+      const pending = send(plan);
+      await gate.entered;
+      pause(a);
+      gate.open();
+      expect((await pending).status).toBe(403);
+      expect(inputs).toHaveLength(2);
+      expect(store.find("workOrders", {})).toHaveLength(0);
+    } finally { gate.open(); close(); }
+  });
+
   it("多项登记只消费原端提案一次，保留依赖，逐项核验目标与预算", async () => {
     const { store, pair, action, projector, post, faux, close } = await setup();
     try {

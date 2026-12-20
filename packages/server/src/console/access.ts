@@ -410,12 +410,12 @@ export class Access {
           plan.draft.questions.length || plan.draft.items.length !== action.assignments.length ||
           plan.draft.target !== action.target) deny("提案已失效或仍有待确认问题");
       const original = targets.find(t => t.id === action.target);
-      if (!original?.ready) deny();
+      if (!original || !this.selectable(d, original)) deny();
       target = original;
       const items = plan.draft.items.map((item, i) => {
         const assignment = action.assignments[i]!;
         const t = targets.find(t => t.id === assignment.target);
-        if (!t?.ready || assignment.budget > d.maxUsd) deny();
+        if (!t || !this.selectable(d, t) || assignment.budget > d.maxUsd) deny();
         const expectedRemoteTarget = remoteTarget(this.deps.store, t.scope);
         if (expectedRemoteTarget === null) deny();
         return { ...item, scope: t.scope, dotId: t.dotId, expectedRemoteTarget, budgetUsd: assignment.budget };
@@ -423,7 +423,7 @@ export class Access {
       body = { type: "goal.create", payload: { title: plan.draft.title, items } };
     } else if (action.op === "create") {
       const t = targets.find(t => t.id === action.target);
-      if (!t?.ready || !d.permissions.includes("create") || action.budget > d.maxUsd) deny();
+      if (!t || !d.permissions.includes("create") || !this.selectable(d, t) || action.budget > d.maxUsd) deny();
       target = t;
       const { title, description, criteria, budget } = action;
       body = { type: "goal.create", payload: { title, items: [
@@ -501,18 +501,18 @@ export class Access {
     this.clean();
     const command = "cmd:console:" + d.id + ":" + id;
     const plan = this.drafts.get(d.id);
-    if (plan?.command === command && !plan.used && d.chief && d.chief === this.chief()?.key && this.targets(d).some(t => t.id === plan.draft.target))
+    if (plan?.command === command && !plan.used && d.chief && d.chief === this.chief()?.key && this.targets(d).some(t => t.id === plan.draft.target && this.selectable(d, t)))
       return { state: "accepted", draft: plan.draft } as const;
     return this.receipts.get(command)?.result ?? { state: "unknown" } as const;
   }
   private async preview(d: Device, command: string, action: Extract<Intent, { op: "plan" }>): Promise<Result> {
     const chief = this.chief();
     const target = this.targets(d).find(t => t.id === action.target);
-    if (!chief || !this.deps.plan || !target?.ready || !d.permissions.includes("plan") || chief.key !== d.chief) deny();
+    if (!chief || !this.deps.plan || !target || !this.selectable(d, target) || !d.permissions.includes("plan") || chief.key !== d.chief) deny();
     const signal = AbortSignal.any([this.content.signal, d.controller.signal,
       AbortSignal.timeout(Math.max(0, Math.min(60000, d.expires - Date.now())))]);
     const valid = () => this.live(d) && !signal.aborted && this.chief()?.key === d.chief &&
-      this.targets(d).some(t => t.id === target.id && t.ready);
+      this.targets(d).some(t => t.id === target.id && this.selectable(d, t));
     this.finish(command, { state: "planning" });
     let proposal: Proposal;
     try {

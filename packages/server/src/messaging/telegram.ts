@@ -104,7 +104,7 @@ export function telegram(config: Endpoint, credential: string, owner: string | n
       }
       const formatted = render(text, card.title);
       const send = async (rich: boolean, mid?: string) => {
-        if (!visible()) return { state: "expired" as const };
+        if (!visible()) return { state: "expired" as const, superseded: true as const };
         const result = await call(mid ? "editMessageText" : "sendMessage", {
           ...(mid ? { chat_id: event.account, message_id: Number(mid) } : peer),
           text: rich ? formatted.plain : text, link_preview_options: { is_disabled: true }, protect_content: true,
