@@ -96,7 +96,9 @@ function downgradeToM3(dataDir: string): void {
           db.run("UPDATE events SET payload_json = ? WHERE sequence = ?", JSON.stringify(p), r.sequence);
         }
       }
-      // 在原库上撤销新结构。重跑 020 至 023 时应与真正的旧库一样。
+      // 在原库上撤销新结构。重跑 020 至 025 时应与真正的旧库一样。
+      db.exec("DROP INDEX work_orders_by_dot_updated");
+      db.exec("DROP INDEX work_orders_by_updated");
       db.exec("DROP INDEX config_dot_version");
       db.exec("DROP INDEX config_settings_version");
       db.exec("DROP TABLE config_changes");
@@ -254,7 +256,7 @@ test("场景 104：里程碑 3 的老事件重放成 rt:codex、Codex 的能力�
   const raw = sc.app.db;
   expect(columns(raw, "command_receipts")).toContain("managed_request_hash");
   expect(raw.all("SELECT name FROM sqlite_master WHERE name IN ('managed_memories', 'managed_memory_receipts', 'deliveries_by_session_time')")).toHaveLength(3);
-  expect(raw.all<{ version: number }>("SELECT version FROM schema_migrations ORDER BY version").map((r) => Number(r.version))).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24]);
+  expect(raw.all<{ version: number }>("SELECT version FROM schema_migrations ORDER BY version").map((r) => Number(r.version))).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25]);
   expect(projectionMeta(raw)?.schemaVersion).toBe(PROJECTION_SCHEMA_VERSION);
 
   // ---- 老 Agent 投影成 rt:codex、Codex 的能力常量 ----

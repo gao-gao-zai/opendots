@@ -5,6 +5,7 @@
 import { createHash } from "node:crypto";
 import { realpathSync, statSync } from "node:fs";
 import { isAbsolute } from "node:path";
+import { performance } from "node:perf_hooks";
 import {
   Command,
   CommandRejected,
@@ -44,8 +45,10 @@ export interface CommandBusDeps {
   logger?: BusLogger;
   /** 入库前按 contracts 校验事件，默认开。 */
   validateEvents?: boolean;
-  /** 连续处理多少条命令后让出事件循环，默认 64。 */
+  /** 每批最多处理多少条命令，默认 64。达到时间预算也会提前让出。 */
   batchSize?: number;
+  /** 只用于计算批次耗时的单调时钟（毫秒），测试可以手动推进。 */
+  monotonicNow?: () => number;
   /** 让出事件循环的方式，默认 setImmediate（测试可以换成同步或假的）。 */
   defer?: (fn: () => void) => void;
 }
@@ -56,8 +59,10 @@ interface Job {
   resolve: (o: CommandOutcome) => void;
 }
 
-/** 在模块加载时拿到真的 setImmediate，测试装上假定时器也不影响队列。 */
+/** 调度与业务时钟分开，测试装上假定时器也不影响队列。 */
 const realSetImmediate: (fn: () => void) => void = globalThis.setImmediate.bind(globalThis);
+const realNow = performance.now.bind(performance);
+const BATCH_BUDGET_MS = 8;
 
 /** 解析失败时用的报错：只列前几条。 */
 function describeIssues(issues: readonly { path: readonly PropertyKey[]; message: string }[]): string {
@@ -143,15 +148,22 @@ export class CommandBus implements CommandSink, EventFeed {
     if (this.draining) return;
     this.draining = true;
     const batch = this.deps.batchSize ?? 64;
+    const now = this.deps.monotonicNow ?? realNow;
     let n = 0;
     try {
+      const started = now();
       while (this.queue.length > 0) {
-        if (n >= batch) {
-          // 让出事件循环，免得一大批命令把 HTTP 请求饿死。
+        // 只在两条命令之间让出，单次慢提交、同步发布或通知可能已经用完预算。
+        if (n > 0 && (n >= batch || now() - started >= BATCH_BUDGET_MS)) {
           this.scheduled = true;
-          (this.deps.defer ?? realSetImmediate)(() => {
+          const resume = () => {
             this.scheduled = false;
             this.drain();
+          };
+          (this.deps.defer ?? realSetImmediate)(() => {
+            // 自定义 defer 若同步回调，等本批退出后再进 drain。
+            if (this.draining) queueMicrotask(resume);
+            else resume();
           });
           return;
         }

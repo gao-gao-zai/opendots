@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 长期运行时的热路径查询（D-03）：读模型不裁剪（D-129），已结束的任务单、已归档的 Agent、以前的 Dot 轮次会一直累积。
 // 这里用 EXPLAIN QUERY PLAN 核对这些查询走索引、不整表扫描：成本只和"在办的"或"今天的"有关，不随历史线性增长。
-// SQL 用 where.ts 拼，和 SqliteStore 实际执行的一模一样；表结构是跑完全部迁移的（004_history_indexes.sql）。
+// SQL 用 where.ts 拼，和 SqliteStore 实际执行的一模一样；表结构是跑完全部迁移的。
 import { AGENT_HOLDS_SLOT, AGENT_NOT_ARCHIVED, INFO_TASK_ACTIVE, WORK_ORDER_OPEN, WORK_ORDER_TERMINAL } from "@opendots/contracts";
 import type { Collection, FindOptions } from "@opendots/core";
 import { afterAll, describe, expect, it } from "vitest";
@@ -39,6 +39,15 @@ function expectIndexed(plan: string, index: string | [string, string][], constra
 }
 
 const TODAY = { gte: "2026-11-15T16:00:00.000Z", lt: "2026-11-16T16:00:00.000Z" };
+
+it("最新 50 张单及单个 Dot 的最新 50 张单沿索引读取，不额外排序", () => {
+  const opts = { orderBy: "updatedAt", desc: true, limit: 50 };
+  const recent = find("workOrders", {}, opts);
+  const scoped = find("workOrders", { dotId: "dot_s" }, opts);
+  expect(recent).toContain("USING INDEX work_orders_by_updated");
+  expectIndexed(scoped, "work_orders_by_dot_updated", "dot_id=?");
+  for (const plan of [recent, scoped]) expect(plan).not.toContain("TEMP B-TREE");
+});
 
 describe("状态板（每批投递都算一次，m2-spec 3.3）只读在办的", () => {
   it("总 Dot 下发的、没结束的任务单：work_orders_by_issuer", () => {

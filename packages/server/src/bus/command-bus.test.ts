@@ -281,7 +281,7 @@ describe("CommandBus：串行和发布顺序", () => {
     const deferred: (() => void)[] = [];
     const { bus } = setup(
       (_v, c) => out({ events: [ntf((c.body.payload as { notificationId: string }).notificationId)] }),
-      { batchSize: 2, defer: (fn) => deferred.push(fn) },
+      { batchSize: 2, monotonicNow: () => 0, defer: (fn) => deferred.push(fn) },
     );
     const ps = [1, 2, 3, 4, 5].map((i) => bus.submit(cmd(`c${i}`, `n${i}`)));
     await Promise.resolve();
@@ -293,6 +293,77 @@ describe("CommandBus：串行和发布顺序", () => {
     expect(bus.pending).toBe(0);
     const outs = await Promise.all(ps);
     expect(outs.map((o) => o.status)).toEqual(["accepted", "accepted", "accepted", "accepted", "accepted"]);
+  });
+
+  it("计入提交后通知的耗时，跨批保持顺序、出队复核和空闲等待", async () => {
+    let ms = 0;
+    let authorized = true;
+    const deferred: (() => void)[] = [];
+    const seen: unknown[] = [];
+    const { bus, db, store } = setup(
+      (_v, c) => {
+        ms += 3;
+        return out({ events: [ntf(c.commandId)] });
+      },
+      {
+        monotonicNow: () => ms,
+        defer: (fn) => deferred.push(fn),
+        onCommitted: ({ commandId }) => {
+          seen.push(commandId);
+          ms += 1;
+        },
+      },
+    );
+    const nested: Promise<unknown>[] = [];
+    bus.subscribe((e) => {
+      seen.push([e.commandId, db.inTransaction, store.lastSequence()]);
+      if (e.commandId === "a") nested.push(bus.submit(cmd("nested")));
+    });
+    const jobs = [
+      bus.submit(cmd("a")), bus.submit(cmd("b")),
+      bus.submitGuarded(cmd("a"), () => authorized), // 再读 a 的回执也要复核
+      bus.submit(cmd("c")), bus.submit(cmd("d")),
+    ];
+    let idle = false;
+    const done = bus.idle().then(() => { idle = true; });
+    await Promise.resolve();
+    expect(seen).toEqual([["a", false, 1], "a", ["b", false, 2], "b"]);
+    expect(bus.pending).toBe(4);
+    expect(deferred).toHaveLength(1);
+    expect(idle).toBe(false);
+
+    authorized = false;
+    ms += 100; // 让出期间经过的时间不占下一批预算
+    deferred.shift()!();
+    await expect(jobs[2]).resolves.toMatchObject({ status: "rejected", code: "forbidden", duplicate: false });
+    expect(seen.slice(4)).toEqual([["c", false, 3], "c", ["d", false, 4], "d"]);
+    expect(bus.pending).toBe(1);
+    expect(deferred).toHaveLength(1);
+    expect(idle).toBe(false);
+
+    deferred.shift()!();
+    await Promise.all([...jobs, ...nested, done]);
+    expect(seen.slice(8)).toEqual([["nested", false, 5], "nested"]);
+    expect(idle).toBe(true);
+    expect(bus.pending).toBe(0);
+    expect(deferred).toHaveLength(0);
+  });
+
+  it("单条慢命令超时也会完整提交，同步 defer 不丢失下一批", async () => {
+    let ms = 0;
+    const defer = vi.fn((fn: () => void) => fn());
+    const { bus, store } = setup((_v, c) => {
+      ms += 50;
+      return out({ events: [ntf(c.commandId)] });
+    }, { monotonicNow: () => ms, defer });
+    const jobs = [bus.submit(cmd("first")), bus.submit(cmd("second"))];
+    await Promise.resolve();
+    expect(store.receipt("first")?.status).toBe("accepted");
+    expect(store.receipt("second")).toBeNull();
+    expect(bus.pending).toBe(1);
+    await bus.idle();
+    expect((await Promise.all(jobs)).map((o) => o.status)).toEqual(["accepted", "accepted"]);
+    expect(defer).toHaveBeenCalledTimes(1);
   });
 });
 
