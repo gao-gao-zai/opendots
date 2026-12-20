@@ -238,8 +238,8 @@ describe("probeSandbox 的 Windows 输出（假 codex：照 Windows 上的样子
   });
 });
 
-// 真实集成命令使用 sh、/tmp、/proc，只适用于 Linux；codex sandbox 不调用模型。
-describe.skipIf(process.platform !== "linux" || !hasCodex())("probeSandbox（真实 codex sandbox）", () => {
+// Linux 启动失败也要在没有安装 Codex 的构建机上验证。
+describe.skipIf(process.platform !== "linux")("probeSandbox（Linux）", () => {
   let env: TestEnv;
   let input: SandboxProbeInput;
   beforeEach(() => {
@@ -260,15 +260,17 @@ describe.skipIf(process.platform !== "linux" || !hasCodex())("probeSandbox（真
   });
   afterEach(() => env.cleanup());
 
-  it("正常的沙箱：四项都通过，临时工作区跑完删掉", async () => {
-    const r = await probeSandbox(input);
-    expect(r).toEqual({ ok: true, message: null });
-    expect(existsSync(input.workDir)).toBe(false);
-  });
+  describe.skipIf(process.platform !== "linux" || !hasCodex())("真实 codex sandbox", () => {
+    it("正常的沙箱：四项都通过，临时工作区跑完删掉", async () => {
+      const r = await probeSandbox(input);
+      expect(r).toEqual({ ok: true, message: null });
+      expect(existsSync(input.workDir)).toBe(false);
+    });
 
-  it("联网跑：能发现断网没生效", async () => {
-    const r = await probeSandbox({ ...input, network: true });
-    expect(r).toEqual({ ok: false, message: "沙箱 的就绪检查没通过：断网时还能连上网络" });
+    it("联网跑：能发现断网没生效", async () => {
+      const r = await probeSandbox({ ...input, network: true });
+      expect(r).toEqual({ ok: false, message: "沙箱 的就绪检查没通过：断网时还能连上网络" });
+    });
   });
 
   it("codex 起不来：说明原因", async () => {
