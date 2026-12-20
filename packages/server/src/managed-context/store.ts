@@ -7,6 +7,11 @@ import { HttpError } from "../http/errors.ts";
 import { canUseFts, ftsQuery, matchesAll, searchTerms } from "../memory/search.ts";
 import type { ReadStore } from "../types.ts";
 
+// A separate prefix keeps pre-023 Dot-wide audiences unchanged. User input never supplies a resource ID.
+const resourceAudience = (b: ManagedBinding) => "scope:" + b.scopeId;
+const shareTargetColumn = `CASE WHEN source_id IS NULL THEN NULL WHEN audience_id=dot_id THEN 'dot'
+  WHEN audience_id LIKE 'scope:%' THEN 'resource' END AS shareTarget`;
+
 /** 一个数据库对应一个个人实例。当前只支持本机本人，每份共享副本仅该专业 Dot 可用。 */
 export class ManagedContexts {
   // Only pending preview fingerprints live in memory. Confirming consumes the token,
@@ -54,7 +59,7 @@ export class ManagedContexts {
     const terms = searchTerms(q);
     where.push(...terms.map(() => "(instr(lower(m.title), lower(?)) OR instr(lower(m.body), lower(?)))"));
     const rows = this.db.all<Omit<OwnerMemory, "dotName" | "state">>(`SELECT m.id, m.dot_id AS dotId, m.generation,
-      m.layer,m.title,m.body,m.version,m.source_id AS sourceId,o.work_order_id AS workOrderId,
+      m.layer,m.title,m.body,m.version,m.source_id AS sourceId,${shareTargetColumn},o.work_order_id AS workOrderId,
       o.revision,o.session_id AS sessionId,o.scope_kind AS scopeKind,o.resource_id AS resourceId,o.source_version AS sourceVersion
       FROM managed_memories m LEFT JOIN managed_memory_origin o ON o.memory_id=m.id
       ${where.length ? "WHERE " + where.join(" AND ") : ""} ORDER BY m.rowid DESC LIMIT 31 OFFSET ?`,
@@ -122,6 +127,8 @@ export class ManagedContexts {
         order.managed?.paused || order.managed?.blockedBy || order.managed?.supersededBy)
       throw new HttpError("not_found", "找不到可共享的记忆");
     if (source.version !== draft.sourceVersion) throw new HttpError("conflict", "来源记忆已变化，请重新预览并确认共享");
+    if (draft.target === "resource" && order.managed!.scope.kind === "materials")
+      throw new HttpError("bad_request", "资料任务没有可以跨单共享的项目或设备");
     const origin = this.db.get<{ workOrderId: string }>(
       "SELECT work_order_id AS workOrderId FROM managed_memory_origin WHERE memory_id=?", source.id)!;
     const original = this.store.get("workOrders", origin.workOrderId)!;
@@ -142,20 +149,23 @@ export class ManagedContexts {
     if (content.title.length > 160 || content.body.length > 8192)
       throw new HttpError("bad_request", "脱敏后内容过长，请缩短后重试");
     const digest = sha256Hex(JSON.stringify([
-      b.sessionId, source.id, source.version, draft.layer, content.title, content.body,
+      b.sessionId, source.id, source.version, draft.layer, draft.target,
+      draft.target === "resource" ? resourceAudience(b) : dotId, content.title, content.body,
     ]));
     return { ...content, digest };
   }
 
   private visible(b: ManagedBinding, id: string | null = null, terms: string[] = []): ManagedMemory[] {
     const indexed = terms.length > 0 && canUseFts(terms);
-    return this.db.all<ManagedMemory>(`SELECT id, layer, title, body, version, source_id AS sourceId
+    return this.db.all<ManagedMemory>(`SELECT id, layer, title, body, version, source_id AS sourceId, ${shareTargetColumn}
       FROM managed_memories WHERE dot_id=? AND generation=? AND
       ((layer='task' AND audience_id=?) OR (layer='resource' AND audience_id=?) OR
-       (layer IN ('personal','role') AND audience_id=?)) AND (? IS NULL OR id=?)
+       (layer IN ('personal','role') AND (audience_id=? OR (source_id IS NOT NULL AND audience_id=? AND
+         EXISTS (SELECT 1 FROM managed_memory_origin WHERE memory_id=managed_memories.id AND scope_kind IN ('project','host'))))))
+      AND (? IS NULL OR id=?)
       ${indexed ? "AND id IN (SELECT memory_id FROM managed_memory_fts WHERE managed_memory_fts MATCH ?)" : ""}
       ORDER BY rowid DESC`,
-      b.dotId, b.generation, b.sessionId, b.scopeId, b.dotId, id, id, ...(indexed ? [ftsQuery(terms)] : []));
+      b.dotId, b.generation, b.sessionId, b.scopeId, b.dotId, resourceAudience(b), id, id, ...(indexed ? [ftsQuery(terms)] : []));
   }
 
   read(dotId: string, address: ManagedAddress, q = "", beforeId?: string): ManagedContextView {
@@ -229,11 +239,12 @@ export class ManagedContexts {
           throw new HttpError("conflict", "来源记忆已变化，请重新预览并确认共享");
         if (action.kind === "share") {
           const checked = this.candidate(dotId, address, { sourceId: action.sourceId, sourceVersion: action.sourceVersion,
-            layer: action.layer, content: { title: action.title, body: action.body } });
+            layer: action.layer, target: action.target, content: { title: action.title, body: action.body } });
           if (this.previews.get(action.preview) !== checked.digest || checked.title !== action.title || checked.body !== action.body)
             throw new HttpError("conflict", "候选内容或受众已变化，请重新预览");
         }
-        const audience = action.layer === "task" ? b.sessionId : action.layer === "resource" ? b.scopeId : dotId;
+        const audience = action.kind === "share" ? (action.target === "resource" ? resourceAudience(b) : dotId)
+          : action.layer === "task" ? b.sessionId : b.scopeId;
         this.db.run(`INSERT INTO managed_memories (id,dot_id,generation,layer,audience_id,source_id,title,body)
           VALUES (?,?,?,?,?,?,?,?)`, id, dotId, b.generation, action.layer, audience, source?.id ?? null,
           this.redact(action.title), this.redact(action.body));

@@ -208,11 +208,49 @@ describe("受管会话", () => {
     await runtime.stop();
   });
 
+  it("共享受众绑定预览和当前资源，只有同项目的另一单能读，删除来源同时撤销副本", async () => {
+    const { contexts, store, projector, runtime } = setup();
+    const next = { workOrderId: "wo_A_next", revision: 1 };
+    const order = store.get("workOrders", a.workOrderId)!;
+    projector.upsert("workOrders", { ...order, id: next.workOrderId });
+    const source = contexts.change(dotId, a, "task", { ...save, layer: "task" });
+    const metadata = { layer: "personal", target: "resource", sourceId: source.id, sourceVersion: 1 } as const;
+    const draft = { ...metadata, content: { title: "共享副本", body: "仅当前资源内使用" } };
+    const action = { kind: "share", ...metadata, ...contexts.preview(dotId, a, draft), confirmed: true } as const;
+    expect(() => contexts.change(dotId, a, "widen", { ...action, target: "dot" })).toThrow("受众");
+    expect(contexts.read(dotId, next).memories).toEqual([]);
+    const copy = contexts.change(dotId, a, "confirm", action);
+    expect(contexts.read(dotId, next, "共享副本").memories).toMatchObject([{ id: copy.id, shareTarget: "resource" }]);
+    expect(contexts.ownerPage(dotId, "共享副本", 0).items).toMatchObject([{ id: copy.id, shareTarget: "resource" }]);
+    expect(contexts.read(dotId, b, "共享副本").memories).toEqual([]);
+    expect(contexts.read(dotId, b, "资源").memories).toEqual([]);
+    expect(() => contexts.history(dotId, b, copy.id)).toThrow();
+    expect(() => contexts.change(dotId, b, "other", { kind: "delete", id: copy.id })).toThrow();
+    contexts.ownerDelete(source.id, 1, "clear-source");
+    expect(contexts.read(dotId, next).memories).toEqual([]);
+    expect(contexts.ownerPage(dotId, "", 0).items).toEqual([]);
+    expect(db.all("SELECT * FROM managed_memory_fts")).toEqual([]);
+    expect(db.all("SELECT * FROM managed_memory_origin")).toEqual([]);
+    await runtime.stop();
+  });
+
+  it("资料单无跨单资源受众，服务端拒绝伪造的范围", async () => {
+    const { contexts, store, projector, runtime } = setup();
+    const order = store.get("workOrders", a.workOrderId)!;
+    projector.upsert("workOrders", { ...order, managed: { ...order.managed!, scope: { kind: "materials" } } });
+    const source = contexts.change(dotId, a, "task", { ...save, layer: "task" });
+    const draft = { layer: "role", target: "resource", sourceId: source.id, sourceVersion: 1 } as const;
+    expect(() => contexts.preview(dotId, a, draft)).toThrow("资料任务");
+    expect(contexts.preview(dotId, a, { ...draft, target: "dot" })).toHaveProperty("preview");
+    expect(contexts.read(dotId, b).memories).toEqual([]);
+    await runtime.stop();
+  });
+
   it("共享须确认，已知 ID 和搜索不能越权，删除源记录撤销副本，清除覆盖独立存储", async () => {
     const { contexts, store, runtime } = setup();
     const source = contexts.change(dotId, a, "save", save);
     expect(contexts.change(dotId, a, "save", save)).toEqual(source);
-    const draft = { layer: "role", sourceId: source.id, sourceVersion: 1 } as const;
+    const draft = { layer: "role", target: "dot", sourceId: source.id, sourceVersion: 1 } as const;
     const share = { kind: "share", ...draft, ...contexts.preview(dotId, a, { ...draft, content: { title: "中文", body: "偏好中文" } }), confirmed: true } as const;
     expect(contexts.ownerPage(undefined, "", 0).items).toHaveLength(1);
     expect(() => contexts.change(dotId, a, "other-layer", { ...share, layer: "personal" })).toThrow("受众");
@@ -242,7 +280,7 @@ it("本人核对脱敏候选，旧版本、撤权和归档记忆只能查阅及�
   const archive = API + "/managed-memories";
   const { id } = contexts.change(dotId, a, "save", { ...save, title: "同名", body: "private-A /repo/A/file a@example.com" });
   const address = { ...a, sessionId: contexts.read(dotId, a).sessionId };
-  const draft = { layer: "role", sourceId: id, sourceVersion: 1 } as const;
+  const draft = { layer: "role", target: "dot", sourceId: id, sourceVersion: 1 } as const;
   const preview = await h.request("POST", API + "/dots/" + dotId + "/managed-context/preview", { body: { address, draft } });
   expect(preview.status).toBe(200);
   const candidate = await preview.json() as { title: string; body: string; preview: string };

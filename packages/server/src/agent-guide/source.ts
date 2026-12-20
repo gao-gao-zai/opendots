@@ -30,7 +30,7 @@ export function loadSource(root: string, build: string): Manual {
 export function fingerprint(manual: Manual): string {
   return digest(JSON.stringify([manual.schema, ...manual.entries.map(e => [e.id, e.digest])]));
 }
-export const expected = "1ddef52e4e8a51db78da68545c686a2656d796766b2f7a7672ed6528a743a009";
+export const expected = "7e284896727c6bf4dee889af7ee64d41324af60bfa5b5e9b309a4f8342e2f5b5";
 
 export function matches(manual: Manual, runningBuild = "source"): boolean {
   return manual.build === runningBuild && /^(?:source|[a-f0-9]{40})$/.test(manual.build) &&

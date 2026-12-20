@@ -12,7 +12,7 @@ export const layers = { task: "本版任务", resource: "项目或设备", perso
 type Context = Pick<ManagedContextView, "dotId" | "sessionId" | "workOrderId" | "revision">;
 type Editor = { change: (action: ManagedMemoryAction) => Promise<unknown>; pending: boolean };
 
-export function MemoryEditor({ change, pending }: Editor) {
+export function MemoryEditor({ change, pending, hasResource }: Editor & { hasResource: boolean }) {
   const [title, setTitle] = useState("");
   const [body, setBody] = useState("");
   const [layer, setLayer] = useState<"task" | "resource">("task");
@@ -21,8 +21,9 @@ export function MemoryEditor({ change, pending }: Editor) {
     <summary>记录一条记忆</summary>
     <div className="fold-body">
       <FormRows>
-        <SelectRow label="可见范围" value={layer} onChange={setLayer} hint="资料任务的资源范围只包含本单。"
-          options={[{ value: "task", label: layers.task }, { value: "resource", label: layers.resource }]} />
+        <SelectRow label="可见范围" value={layer} onChange={setLayer}
+          options={hasResource ? [{ value: "task", label: layers.task }, { value: "resource", label: layers.resource }]
+            : [{ value: "task", label: layers.task }]} />
         <TextRow label="记忆标题" maxLength={160} value={title} onChange={setTitle} />
         <TextAreaRow label="内容" hint="最多 8192 字" value={body} onChange={setBody} />
       </FormRows>
@@ -33,8 +34,8 @@ export function MemoryEditor({ change, pending }: Editor) {
   </details>;
 }
 
-export function ShareMemory({ source, context, dotName, change, pending }: Editor & {
-  source: ManagedMemory; context: Context; dotName: string;
+export function ShareMemory({ source, context, dotName, resource, change, pending }: Editor & {
+  source: ManagedMemory; context: Context; dotName: string; resource: string | null;
 }) {
   const { api } = useServices();
   const [title, setTitle] = useState("");
@@ -42,7 +43,9 @@ export function ShareMemory({ source, context, dotName, change, pending }: Edito
   const [layer, setLayer] = useState<"personal" | "role">("role");
   const [confirm, setConfirm] = useState<Extract<ManagedMemoryAction, { kind: "share" }> | null>(null);
   const { workOrderId, revision, sessionId, dotId } = context;
-  const sourceData = { sourceId: source.id, sourceVersion: source.version, layer };
+  const [target, setTarget] = useState<MemoryShareDraft["target"]>(resource ? "resource" : "dot");
+  const audiences = { dot: "全部已授权项目与任务", resource: "仅限" + resource + "内的任务" };
+  const sourceData = { sourceId: source.id, sourceVersion: source.version, layer, target };
   const parsed = MemoryShareDraft.safeParse({ ...sourceData, content: { title, body } });
   const preview = useMutation({
     gcTime: 0, retry: false,
@@ -63,8 +66,11 @@ export function ShareMemory({ source, context, dotName, change, pending }: Edito
       <Button disabled={busy} onClick={() => preview.mutate(sourceData)}>生成脱敏候选</Button>
       <ErrorBox error={preview.error} />
       {!preview.isPending && <FormRows>
-        <SelectRow label="共享给谁" value={layer} onChange={setLayer}
-          hint={"仅「" + dotName + "」在当前授权下的所有项目与任务，其他 Dot 不可见。"}
+        <SelectRow label={"共享给「" + dotName + "」的哪些任务"} value={target} onChange={setTarget}
+          hint={resource ? "仅限该 Dot，其他 Dot 不可见。" : "资料任务没有跨单资源范围。确认后该 Dot 的其他项目也能读取。"}
+          options={resource ? [{ value: "resource", label: audiences.resource }, { value: "dot", label: audiences.dot }]
+            : [{ value: "dot", label: audiences.dot }]} />
+        <SelectRow label="记忆类别" value={layer} onChange={setLayer}
           options={[{ value: "role", label: layers.role }, { value: "personal", label: layers.personal }]} />
         <TextRow label="副本标题" maxLength={160} value={title} onChange={setTitle} />
         <TextAreaRow label="副本内容" value={body} onChange={setBody} />
@@ -75,7 +81,7 @@ export function ShareMemory({ source, context, dotName, change, pending }: Edito
           if (confirm) void change(confirm).then(() => { setTitle(""); setBody(""); setConfirm(null); }, () => setConfirm(null));
         }}>
         {confirm && <>
-          <p>受众为「{dotName}」({dotId}) 的全部已授权项目与任务 · {layers[confirm.layer]}。删除来源也会撤销副本。</p>
+          <p>受众为「{dotName}」({dotId}) · {audiences[confirm.target]} · {layers[confirm.layer]}。删除来源也会撤销副本。</p>
           <strong>{confirm.title}</strong><p className="msg-text">{confirm.body}</p>
         </>}
       </ConfirmDialog>
@@ -119,7 +125,7 @@ export function EditMemory({ entry, context, change, pending }: {
       </details>)}
       <ConfirmDialog open={!!confirm} title={"更新" + layers[entry.layer] + "记忆"} confirmLabel="确认保存" pending={pending}
         onCancel={() => setConfirm(null)} onConfirm={() => { if (confirm) void change(confirm).then(() => setConfirm(null), () => setConfirm(null)); }}>
-        {entry.sourceId && <p>其他项目中的此 Dot 也能使用该副本。请去除私有资料。</p>}
+        {entry.sourceId && <p>{entry.shareTarget === "resource" ? "此 Dot 在本项目或设备内的其他任务也能使用此副本。" : "此 Dot 在所有已授权项目与任务中均能使用此副本。"}请去除私有资料。</p>}
         <strong>{previous?.title ?? title}</strong><p className="msg-text">{previous?.body ?? body}</p>
       </ConfirmDialog>
     </div>}

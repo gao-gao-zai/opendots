@@ -10,13 +10,13 @@ export const ManagedBinding = ManagedAddress.extend({
 export type ManagedBinding = z.infer<typeof ManagedBinding>;
 const text = { title: z.string().trim().min(1).max(160), body: z.string().trim().min(1).max(8192) };
 export const MemoryShareDraft = z.strictObject({
-  layer: z.enum(["personal", "role"]), sourceId: id, sourceVersion: z.number().int().positive(),
+  layer: z.enum(["personal", "role"]), target: z.enum(["resource", "dot"]), sourceId: id, sourceVersion: z.number().int().positive(),
   content: z.strictObject(text).optional(),
 });
 export type MemoryShareDraft = z.infer<typeof MemoryShareDraft>;
 export const ManagedMemoryAction = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("save"), layer: z.enum(["task", "resource"]), ...text }),
-  z.strictObject({ kind: z.literal("share"), layer: z.enum(["personal", "role"]), sourceId: id, sourceVersion: z.number().int().positive(), confirmed: z.literal(true), preview: id, ...text }),
+  MemoryShareDraft.omit({ content: true }).extend({ kind: z.literal("share"), confirmed: z.literal(true), preview: id, ...text }),
   z.strictObject({ kind: z.literal("edit"), id, version: z.number().int().positive(), ...text }),
   z.strictObject({ kind: z.literal("restore"), id, version: z.number().int().positive(), from: z.number().int().positive() }),
   z.strictObject({ kind: z.literal("delete"), id, version: z.number().int().positive().optional() }),
@@ -30,6 +30,7 @@ export interface ManagedMemory {
   sourceId: string | null;
   version: number;
   editable?: boolean;
+  shareTarget?: MemoryShareDraft["target"] | null;
 }
 export interface OwnerMemory extends ManagedMemory {
   dotId: string;

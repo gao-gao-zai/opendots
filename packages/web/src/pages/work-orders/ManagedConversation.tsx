@@ -137,13 +137,15 @@ export function ManagedConversation({ dot, workOrderId, m, ready, initialText, o
           <summary>{layers[entry.layer]} · {entry.title}</summary>
           <div className="fold-body">
             <p className="msg-text">{entry.body}</p>
-            {entry.sourceId && <p>已确认的共享副本 · 来源 {entry.sourceId}</p>}
+            {entry.sourceId && <p>已确认的共享副本 · {entry.shareTarget === "resource" ? "仅限本项目或设备" : "此 Dot 的全部已授权项目与任务"} · 来源 {entry.sourceId}</p>}
             {ready && entry.editable && <EditMemory key={"edit-" + entry.version} entry={entry} context={v} change={memory.mutateAsync} pending={memory.isPending} />}
-            {ready && entry.editable && !entry.sourceId && <ShareMemory context={v} dotName={dot.name} key={"share-" + entry.version} source={entry} change={memory.mutateAsync} pending={memory.isPending} />}
+            {ready && entry.editable && !entry.sourceId && <ShareMemory context={v} dotName={dot.name} key={"share-" + entry.version}
+              resource={m.scope.kind === "project" ? "项目 " + m.scope.projectId : m.scope.kind === "host" ? "设备 " + (m.scope.machineId ?? "本机") : null}
+              source={entry} change={memory.mutateAsync} pending={memory.isPending} />}
             <Button size="sm" disabled={memory.isPending} onClick={() => setRemoveId({ id: entry.id, version: entry.version })}>{entry.sourceId ? "撤销共享并删除副本" : "删除这条记忆"}</Button>
           </div>
         </details>)}
-        {ready && <MemoryEditor change={memory.mutateAsync} pending={memory.isPending} />}
+        {ready && <MemoryEditor hasResource={m.scope.kind !== "materials"} change={memory.mutateAsync} pending={memory.isPending} />}
         <ConfirmDialog open={!!remove} title="删除这条记忆？" confirmLabel="删除" pending={memory.isPending} error={memory.error}
           onCancel={() => setRemoveId(null)} onConfirm={() => { if (remove) memory.mutate({ kind: "delete", id: remove.id, version: remove.version }); }}>
           <p>{remove?.title}</p><p>删除来源也会撤销共享副本，历史对话仍会保留。</p>

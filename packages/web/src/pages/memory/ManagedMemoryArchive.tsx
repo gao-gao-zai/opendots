@@ -42,12 +42,14 @@ function RecordView({ entry, reload }: { entry: OwnerMemory; reload: () => void 
       {workOrderId && entry.scopeKind && <p>
         来源单 {workOrderId} · 第 {revision} 版 · {kind[entry.scopeKind]} {entry.resourceId ?? (entry.scopeKind === "host" ? "本机" : "")}
       </p>}
-      {shared && <p>已确认的共享副本 · 来源记忆 {entry.sourceId} {entry.sourceVersion && "第 " + entry.sourceVersion + " 版"}</p>}
+      {shared && <p>已确认的共享副本 · {entry.shareTarget === "resource" ? "仅限来源项目或设备" : "此 Dot 的全部已授权项目与任务"} · 来源记忆 {entry.sourceId} {entry.sourceVersion && "第 " + entry.sourceVersion + " 版"}</p>}
       <p className="msg-text">{entry.body}</p>
       <ErrorBox error={action.error ?? history.error} />
       {context ? <>
         <EditMemory context={context} entry={entry} change={change} pending={action.isPending} />
-        {!shared && <ShareMemory source={entry} context={context} dotName={entry.dotName} change={change} pending={action.isPending} />}
+        {!shared && <ShareMemory source={entry} context={context} dotName={entry.dotName}
+          resource={entry.scopeKind === "project" ? "项目 " + entry.resourceId : entry.scopeKind === "host" ? "设备 " + (entry.resourceId ?? "本机") : null}
+          change={change} pending={action.isPending} />}
       </> : <>
         <p>只可查阅和删除。</p>
         {history.isFetching && <Loading />}
