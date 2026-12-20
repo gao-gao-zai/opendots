@@ -60,6 +60,42 @@ function dotItem(woId: string, fromDot: string, kind = "work_order_text"): strin
 }
 
 describe("capabilities", () => {
+  test("T05 普通会话列举、搜索与按编号读工作区使用同一任务归属", async () => {
+    addWorkOrder(host, { id: "wo_own", dotId: s1 });
+    addWorkOrder(host, { id: "wo_other", dotId: s2 });
+    addWorkOrder(host, { id: "wo_rejected", dotId: s1, status: "rejected" });
+    addWorkOrder(host, { id: "wo_canceled", dotId: s1, status: "canceled" });
+    addWorkOrder(host, { id: "wo_managed", dotId: s1, managed: {
+      goalId: "g1", goalTitle: "受管", revision: 1, scope: { kind: "materials" },
+      dependsOn: [], paused: false, criteria: [], history: [],
+    } });
+    const hidden = ["other", "rejected", "canceled", "managed", "missing"];
+    for (const suffix of ["own", ...hidden]) {
+      addWorkspace(host, { id: "ws_" + suffix, projectId: "prj_1", kind: "worktree",
+        workOrderId: "wo_" + suffix, branch: "branch-" + suffix });
+    }
+    const reads: string[] = [];
+    const view = ctx(s1, { workspaceRead: async ws => { reads.push(ws.id); return "目录结构"; } });
+    const listing = capabilities(view, {});
+    for (const suffix of hidden) {
+      const workspaceId = "ws_" + suffix;
+      expect(listing).not.toContain(workspaceId);
+      expect(listing).not.toContain("wo_" + suffix);
+      expect(capabilities(view, { query: "branch-" + suffix })).not.toContain("工作区 " + workspaceId);
+      await expect(runReadTool(view, "workspace_read", { workspaceId, op: "tree" })).rejects.toThrow(/找不到工作区/);
+    }
+    for (const workspaceId of ["ws_1", "ws_own"]) {
+      expect(listing).toContain("工作区 " + workspaceId);
+      expect(await runReadTool(view, "workspace_read", { workspaceId, op: "tree" })).toContain("目录结构");
+    }
+    expect(reads).toEqual(["ws_1", "ws_own"]);
+    const during = ctx(s1, { workspaceRead: async () => {
+      updateWorkOrder(host, "wo_own", { status: "canceled" });
+      return "不可交付";
+    } });
+    await expect(runReadTool(during, "workspace_read", { workspaceId: "ws_own", op: "tree" })).rejects.toThrow(/归属已变化/);
+  });
+
   test("总 Dot：所有项目（没人绑定的也列）、专业 Dot 名册带旧会话标记、全局名额和在跑的 Agent 数、信息搜集", () => {
     addAgent(host, { id: "ag_a", dotId: s1, status: "running" });
     addAgent(host, { id: "ag_b", dotId: s2, status: "queued" });

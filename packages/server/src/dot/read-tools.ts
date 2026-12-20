@@ -225,8 +225,12 @@ function requireChief(ctx: ReadToolContext, tool: string): void {
   if (ctx.role !== "chief") throw new Error(`没有工具 ${tool}`);
 }
 
-function boundProjectIds(dot: Dot): Set<string> {
-  return new Set(dot.projectIds);
+/** 普通会话没有当前单号。仅允许同一负责人继续查阅自己的普通单。 */
+function visibleWorkspace(ctx: ReadToolContext, ws: Workspace): boolean {
+  if (!ctx.dot.projectIds.includes(ws.projectId)) return false;
+  if (!ws.workOrderId) return true;
+  const order = ctx.store.get("workOrders", ws.workOrderId);
+  return !!order && !order.managed && order.dotId === ctx.dot.id && order.status !== "rejected" && order.status !== "canceled";
 }
 
 function ownAgent(ctx: ReadToolContext, agentId: string): Agent {
@@ -522,7 +526,7 @@ function specialistCapabilities(ctx: ReadToolContext, p: { query?: string | unde
     if (!proj) continue;
     const wss = store
       .find("workspaces", { projectId: pid }, { orderBy: "createdAt" })
-      .filter((w) => w.kind !== "merge_temp" && w.status !== "removed" && w.status !== "removing");
+      .filter((w) => w.kind !== "merge_temp" && w.status !== "removed" && w.status !== "removing" && visibleWorkspace(ctx, w));
     const projHit = q === "" || proj.name.toLowerCase().includes(q) || proj.id.toLowerCase().includes(q);
     const wsHits = wss.filter(
       (w) => projHit || [w.id, w.branch ?? "", w.shortName ?? "", w.path].some((x) => x.toLowerCase().includes(q)),
@@ -1258,9 +1262,12 @@ export async function infoRead(ctx: ReadToolContext, p: DotToolParams<"specialis
 
 export async function workspaceRead(ctx: ReadToolContext, p: DotToolParams<"specialist", "workspace_read">): Promise<string> {
   const ws = ctx.store.get("workspaces", p.workspaceId);
-  if (!ws || !boundProjectIds(ctx.dot).has(ws.projectId)) throw new Error(`找不到工作区 ${p.workspaceId}（只能看你绑定的项目的工作区）`);
+  if (!ws || !visibleWorkspace(ctx, ws)) throw new Error(`找不到工作区 ${p.workspaceId}（只能看你绑定的项目中仍可见的工作区）`);
   if (ws.status === "removed" || ws.status === "removing") throw new Error(`工作区 ${ws.id} 已经删除`);
   const text = await ctx.workspaceRead(ws, p);
+  const current = ctx.store.get("workspaces", ws.id);
+  if (!current || current.workOrderId !== ws.workOrderId || !visibleWorkspace(ctx, current))
+    throw new Error("工作区归属已变化，请重新核对");
   return wrapToolContent(ctx.nonce, "external", `workspace_${p.op}`, { workspace: ws.id, ...(p.path ? { path: escapeEnvelope(p.path) } : {}) }, text);
 }
 
