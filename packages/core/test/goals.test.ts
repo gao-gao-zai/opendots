@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { expect, it } from "vitest";
 import { CommandBody, goalReport, goalSummary } from "@opendots/contracts";
-import { boot, endTurn, question, report, setup, spawn, worktree, MODEL } from "./regress/helpers.ts";
-import { setupA } from "./m2-a-helpers.ts";
+import { boot, endTurn, question, report, setup, spawn, worktree } from "./regress/helpers.ts";
+import { createDot, setupA } from "./m2-a-helpers.ts";
 import { legacyWork, managedAgentProblem } from "../src/index.ts";
 
 function fixture() {
@@ -224,9 +224,7 @@ it("T23 refuses a handover to a specialist with a live ordinary Agent, preservin
   const { s, projectId, rootWs, item, open } = fixture();
   const id = open(item)[0]!;
   s.run("user", control(id, 1, "pause"));
-  const { dotId } = s.run("user", { type: "dot.create", payload: {
-    name: "有旧会话", model: MODEL, projectIds: [projectId],
-  } }).result as { dotId: string };
+  const dotId = createDot(s, { name: "有旧会话", projectIds: [projectId] });
   const old = spawn(s, dotId, rootWs, { preset: "read_only" });
   boot(s, old.agentId);
   const change = CommandBody.parse({ type: "work_order.reassign",
@@ -251,7 +249,7 @@ it("T39 rejects queued registrations for a newly paused Dot even without a conve
 it("replaces only paused work with a fresh order and moves dependency edges without handing off private records", () => {
   const { s, item, open } = fixture();
   const [id, downstream] = open({ ...item, description: "旧单私密材料", budgetUsd: 2 }, { ...item, dependsOn: [0] }) as [string,string];
-  const { dotId } = s.run("user", { type: "dot.create", payload: { name: "新负责人", model: MODEL } }).result as { dotId: string };
+  const dotId = createDot(s, { name: "新负责人", workflowPolicy: "ask_before_design_build" });
   const replace = (revision: number) => CommandBody.parse({ type: "work_order.reassign",
     payload: { revision, workOrderId: id, item: { ...item, dotId } } });
   expect(s.try("user", replace(1))).toMatchObject({ ok: false });
@@ -429,8 +427,7 @@ it("revoking an exact shared version invalidates dependent verdicts, never unrel
 
 it("cross-owner revocation stops the consumer and rebinding cannot restore its old authorization", () => {
   const { s, item, project, projectId, dotId, open } = fixture();
-  const { dotId: sourceDot } = s.run("user", { type: "dot.create",
-    payload: { name: "材料来源", model: MODEL, projectIds: [projectId] } }).result as { dotId: string };
+  const sourceDot = createDot(s, { name: "材料来源", projectIds: [projectId], workflowPolicy: "ask_before_design_build" });
   const [a, b] = open({ ...item, dotId: sourceDot, description: "内部凭据路径" }, { ...project, dependsOn: [0] }) as [string, string];
   s.run("user", review(a));
   s.run("user", share(b, dotId, reference(a)));
@@ -489,8 +486,7 @@ it("keeps only version references on the superseded order without transferring i
   s.run("user", review(a));
   s.run("user", share(b, dotId, reference(a)));
   s.run("user", control(b, 2, "pause"));
-  const { dotId: replacement } = s.run("user", { type: "dot.create",
-    payload: { name: "接手者", model: MODEL } }).result as { dotId: string };
+  const replacement = createDot(s, { name: "接手者", workflowPolicy: "ask_before_design_build" });
   const { workOrderId } = s.run("user", CommandBody.parse({ type: "work_order.reassign",
     payload: { workOrderId: b, revision: 3, item: { ...item, dotId: replacement } } })).result as { workOrderId: string };
   const old = s.get("workOrders", b);

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { expect, it } from "vitest";
 import { boot, endTurn, report, setup, worktree } from "./regress/helpers.ts";
+import { createDot } from "./m2-a-helpers.ts";
 import type { OrderDispatch } from "@opendots/contracts";
 
 function fixture(named = true) {
@@ -140,8 +141,8 @@ it.each(["cancelled", "failed"])("T13 pausing while a native request is awaiting
     s.state.setEffectStatus(effect.effectId, "cancelled", s.now);
   }
   s.run("user", { type: "dot.update", payload: { dotId: a.dotId!, projectIds: [] } });
-  const { dotId } = s.run("user", { type: "dot.create", payload: { name: "接替", model: { provider: "faux", modelId: "m" },
-    projectIds: [s.get("workspaces", a.workspaceId!).projectId] } }).result as { dotId: string };
+  const dotId = createDot(s, { name: "接替", model: { provider: "faux", modelId: "m" }, workflowPolicy: "ask_before_design_build",
+    projectIds: [s.get("workspaces", a.workspaceId!).projectId] });
   const next = { type: "work_order.reassign" as const, payload: { ...bound, item: {
     dotId, title: "接替", description: "重新核对结果", scope: managed().scope, criteria: ["检查通过"],
   } } };
