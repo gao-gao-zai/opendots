@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { expect, it } from "vitest";
-import { GoalCreate, previewGoalRouting, type Dot } from "@opendots/contracts";
+import { GoalCreate, previewGoalRouting, TOOLSET_VERSION, type Dot } from "@opendots/contracts";
 import { builtinRuntime } from "../src/handlers/runtime-records.ts";
 import { setup } from "./regress/helpers.ts";
 
@@ -97,6 +97,10 @@ it.each(["bot", "console"])("T24 %s 派发电脑任务和不设分工的项目�
     s.state.applyEvent({ type: "dot.updated", payload: { ...owner, allowHostAgents: true } });
     const item = goal.items[0]!;
     const scope = host ? { kind: "host" as const, machineId: null } : item.scope;
+    if (host) s.run("runtime", { type: "dot.session.rotated", payload: {
+      dotId: owner.id, oldSessionId: owner.currentSessionId,
+      newSession: { nonce: "host-ops", systemPrompt: "sys", tools: [], toolsetVersion: TOOLSET_VERSION },
+    } });
     const created = s.run("user", { type: "goal.create", payload: { ...goal, items: [{ ...item, scope }] } });
     const id = (created.result as { workOrderIds: string[] }).workOrderIds[0]!;
     s.run("user", { type: "settings.update", payload: { patch: { codex: { defaultModel: "reader-1" } } } });
