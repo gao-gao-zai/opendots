@@ -2,6 +2,7 @@
 // 写接口（7.1、7.2）：按 COMMAND_ROUTES 把请求转成命令，交给命令队列。
 import {
   CLIENT_COMMAND_ID_MAX,
+  CODEX_RUNTIME_ID,
   COMMAND_ROUTES,
   Command,
   PLATFORM_COMMAND_ID_PREFIX,
@@ -23,6 +24,23 @@ import { HttpError } from "./errors.ts";
 export const API_PREFIX = "/api/v1";
 
 type Json = Record<string, unknown>;
+
+// A logical runtime ID can stay the same across CLI sign-ins. Recheck the local account
+// before approving work or accepting its proof. Rejections and ordinary work never probe.
+function approvalWorkflow(deps: HttpAppDeps, command: Command["body"]) {
+  const { store } = deps;
+  if (command.type === "request.respond" && command.payload.optionId === "approve") {
+    const request = store.get("requests", command.payload.requestId);
+    if (request?.kind === "workflow_approval" && request.status === "pending")
+      return (request.data as { workflowId?: string } | null)?.workflowId;
+  }
+  if (command.type === "workflow.advance") return command.payload.workflowId;
+  if ((command.type === "work_order.review" && ["passed", "na"].includes(command.payload.status)) ||
+      (command.type === "work_order.control" && command.payload.action === "revise" && command.payload.reuseWorkflowId)) {
+    const wo = store.get("workOrders", command.payload.workOrderId);
+    if (wo?.managed && wo.managed.revision === command.payload.revision) return wo.executionPolicy.workflowId;
+  }
+}
 
 /** 读 JSON 请求体；空请求体当作 {}。 */
 export async function readJsonObject(c: Context): Promise<Json> {
@@ -125,6 +143,23 @@ export async function submitCommandRoute(c: Context, route: CommandRoute, deps: 
     if (!parsed.success) {
       const issues = parsed.error.issues.map((i) => ({ ...i, path: trimPath(i.path) }));
       throw badRequest("请求参数不对", zodDetails(issues));
+    }
+    const command = parsed.data.body;
+    const workflowId = !client && approvalWorkflow(deps, command);
+    if (workflowId && !deps.store.receipt(commandId)) {
+      const workflow = deps.store.get("workflows", workflowId);
+      if (workflow?.managedRevision) {
+        const expected = workflow.runtimeSnapshot.find(s => s.runtimeId === CODEX_RUNTIME_ID)?.loginGeneration;
+        const cookie = readSessionToken(c.req.header("cookie"));
+        const ok = !!expected && !!cookie && !!await deps.probeForApproval?.().catch(() => false);
+        const current = deps.store.get("agentRuntimes", CODEX_RUNTIME_ID);
+        const session = cookie && deps.sessions.get(sessionHashOf(cookie));
+        if (!ok || current?.status.state !== "ready" || current.status.loginGeneration !== expected ||
+            !session || !(Date.parse(session.expiresAt) > deps.clock.nowMs()) || c.req.raw.signal.aborted ||
+            (deps.gate && deps.gate() !== "open")) {
+          throw new HttpError("conflict", "无法确认本次登录、审批会话或执行器状态，请刷新并重新核对分工");
+        }
+      }
     }
     const token = !client && route.command === "dot.message.send" && body.managed ? readSessionToken(c.req.header("cookie")) : null;
     const submit = () => deps.sink.submit(parsed.data);

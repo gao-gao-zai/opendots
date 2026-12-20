@@ -78,6 +78,7 @@ export function patrolDueAt(
   dot: Dot,
   nowMs: number,
   defaultIntervalMin: number,
+  observe?: (intervalMs: number) => void,
 ): { agents: Agent[] } | string {
   if (roleOf(dot) !== "specialist") return "总 Dot 不巡检";
   if (dot.status !== "idle" && dot.status !== "running") return `Dot 处于 ${dot.status}，不巡检`;
@@ -90,7 +91,9 @@ export function patrolDueAt(
   const earliest = Math.min(...starts);
   const lastAt = dot.patrol?.lastAt ? ms(dot.patrol.lastAt) : Number.NaN;
   const base = Number.isNaN(lastAt) ? earliest : Math.max(lastAt, earliest);
-  if (nowMs - base < patrolIntervalMs(dot, defaultIntervalMin)) return "还没到巡检时间";
+  const interval = patrolIntervalMs(dot, defaultIntervalMin);
+  observe?.(interval);
+  if (nowMs - base < interval) return "还没到巡检时间";
   return { agents };
 }
 

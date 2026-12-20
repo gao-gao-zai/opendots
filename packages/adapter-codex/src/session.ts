@@ -66,6 +66,8 @@ export class CodexSession implements AgentSession {
   readonly generation: number;
   readonly child: ManagedChild;
   readonly connection: JsonRpcConnection;
+  /** 受管双模型分工必须在当前连接上核对登录后才能发送。 */
+  verifyLogin?: () => Promise<void>;
   private readonly logger: AdapterLogger;
   private readonly trackSpend: boolean;
   private readonly nativeAutoReview: boolean;
@@ -113,7 +115,8 @@ export class CodexSession implements AgentSession {
     this.connection = new JsonRpcConnection(opts.child, {
       onNotification: (n) => this.guard("通知", () => this.onNotification(n)),
       onRequest: (r) => this.guard("服务端请求", () => this.onServerRequest(r)),
-      onProtocolError: (message, detail) => this.logger.warn(`codex app-server：${message}`, { agentId: this.agentId, detail }),
+      // 畸形回包可能包含 account/read 的账号资料，日志只记录类别。
+      onProtocolError: (message) => this.logger.warn(`codex app-server：${message}`, { agentId: this.agentId }),
     });
     opts.child.onStderr((chunk) => this.onStderr(chunk));
     void this.connection.closed.then((info) => this.onProcessExit(info));
@@ -197,6 +200,7 @@ export class CodexSession implements AgentSession {
     if (this.awaitingTurn !== null) throw new Error("上一次 turn/start 还没有响应");
     this.awaitingTurn = input.turnId;
     try {
+      if (this.verifyLogin) await this.verifyLogin();
       await this.connection.request(
         "turn/start",
         { threadId, input: textInput(input.text) },
@@ -211,6 +215,7 @@ export class CodexSession implements AgentSession {
     const threadId = this.nativeThreadId;
     const expected = this.nativeOfTurn.get(input.turnId) ?? this.activeNativeTurn;
     if (expected === null || this.completedNative.has(expected)) return "no_active_turn";
+    if (this.verifyLogin) await this.verifyLogin();
     try {
       await this.connection.request("turn/steer", { threadId, input: textInput(input.text), expectedTurnId: expected });
       return "steered";

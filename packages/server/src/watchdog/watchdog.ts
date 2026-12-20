@@ -15,6 +15,7 @@ export interface WatchdogDeps {
   clock: Clock;
   activity: ActivityTracker;
   settings: () => Settings;
+  onPatrolCheck?: (dotId: string, minutes: number, inherited: boolean) => void;
   scheduler?: Scheduler;
   logger?: Logger;
 }
@@ -72,10 +73,12 @@ export class Watchdog {
   private async runTick(): Promise<void> {
     let fires;
     try {
+      const settings = this.deps.settings();
       fires = evaluateWatchdog(this.deps.store, {
         nowMs: this.deps.clock.nowMs(),
-        settings: this.deps.settings(),
+        settings,
         activity: this.deps.activity,
+        onPatrolCheck: this.deps.onPatrolCheck,
       });
     } catch (e) {
       this.logger.error("watchdog: 检查失败", { error: errorMessage(e) });

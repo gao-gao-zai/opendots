@@ -40,9 +40,9 @@
 
 ## 上下文和数据去向
 
-受管对话由[会话绑定](../../packages/core/src/managed-context.ts)关联 Dot、授权代次、目标、单号、修订、资源和机器身份。私聊另加绑定受众标识，不能用另一个聊天账号或旧绑定读取回复。[受管运行时](../../packages/server/src/managed-context/runtime.ts)支持隔离 API 问答和受限配置提议，不能执行或批准配置写入。重启后不会自动重发结果未知的付费提问。
+受管对话由[会话绑定](../../packages/core/src/managed-context.ts)关联 Dot、授权代次、目标、单号、修订、资源和机器身份。私聊另加绑定受众标识，不能用另一个聊天账号或旧绑定读取回复。[受管运行时](../../packages/server/src/managed-context/runtime.ts)支持隔离 API 问答和受限配置提议，不能执行或批准配置写入。队列按会话轮转。重启只恢复主控尚未开始的本地提问，重新检查范围、任务状态和权限。不恢复远程身份或配置代改授权。遇到结果未知的付费提问时，先核对原轮次和账单，不要自动重发。
 
-[受管记忆](../../packages/server/src/managed-context/store.ts)按任务、资源及用户主动共享的范围读取。不能假设旧版 Markdown 记忆与受管记忆通用。私聊提问不会自动读取本机记忆或原始报告。已授权查看一张单，也不能顺着依赖读取另一张单的私密内容。[旧入口过滤](../../packages/core/src/visibility.ts)还会让部分旧工具看不到受管记录。
+[受管记忆](../../packages/server/src/managed-context/store.ts)按任务、资源及用户主动共享的范围读取。全文索引和最近 20 个历史版本保存在单独的数据库表中。编辑、恢复与跨范围共享需核对来源版本。脱敏后旧预览失效，需重新核对正文再确认。不能假设旧版 Markdown 记忆与受管记忆通用。私聊提问不会自动读取本机记忆或原始报告。已授权查看一张单，也不能顺着依赖读取另一张单的私密内容。[旧入口过滤](../../packages/core/src/visibility.ts)还会让部分旧工具看不到受管记录。
 
 [外部程序授权](../../packages/core/src/handlers/api-token.ts)和 [MCP 工具](../../packages/server/src/mcp/index.ts)各有用途。某条路由标着 `admin` 仅说明它的外部程序权限要求，仍有字段限制，不能把管理员凭据转交给任务 Agent。密钥库状态、密钥引用和密钥原文也是不同的数据，配置诊断只显示获准的必要状态。
 

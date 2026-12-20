@@ -17,7 +17,7 @@ type Deps = {
   store: ReadStore;
   clock: Clock;
   sessions: WebSessionStore;
-  bus: Pick<CommandBus, "submitGuarded">;
+  bus: Pick<CommandBus, "submitGuarded"> & Partial<Pick<CommandBus, "lastScheduling">>;
   vault: { verifyBotOwner(passphrase: string): Promise<void> };
   open: () => boolean;
   compatible?: () => boolean;
@@ -62,6 +62,26 @@ export class ConfigChanges {
   private readonly origins = new WeakMap<Delivery, string[]>();
 
   constructor(deps: Deps) { this.deps = deps; }
+
+  private readonly patrol = new Map<string, { sequence: number; minutes: number }>();
+
+  /** Only called at the interval comparison, after the patrol eligibility checks. */
+  observePatrol(dotId: string, minutes: number, inherited: boolean) {
+    const sample = { sequence: this.deps.store.lastSequence(), minutes };
+    this.patrol.set(dotId, sample);
+    if (inherited) this.patrol.set("", sample);
+  }
+
+  private runtimeStatus(p: Proposal, sequence: number): ConfigOperation["runtime"] {
+    const check = (actual?: number) => actual === undefined ? "waiting" : actual === p.effectiveAfter ? "matched" : "mismatch";
+    if (p.field === "patrolIntervalMin" || p.field === "patrol.intervalMin") {
+      const seen = this.patrol.get(p.field === "patrolIntervalMin" ? p.dotId : "");
+      if (!seen || seen.sequence < sequence) return "waiting";
+      return check(seen.minutes);
+    }
+    const limits = this.deps.bus.lastScheduling?.(p.field);
+    return limits && limits.sequence >= sequence ? check(limits.value) : "waiting";
+  }
 
   /** 仅本地已配对 HTTP 入口可以标记发起者。消息内容、模型参数和外部命令都不能指定。 */
   async fromWeb<T>(commandId: string, owner: string, submit: () => Promise<T>): Promise<T> {
@@ -158,7 +178,9 @@ export class ConfigChanges {
     const actual = this.snapshot(g);
     const label = (value: number | null, effective: number) => value === null ? "继承全局值 " + effective : String(value);
     const check = op.status !== "saved" ? "未应用这项提议" :
-      op.verified ? "当前配置与写后版本一致，实际效果需在后续运行中核对" : "当前配置或版本与写后记录不一致";
+      !op.verified ? "当前配置或版本与写后记录不一致" :
+      "当前配置与写后版本一致，" + (op.runtime === "matched" ? "调度检查已读到新值" :
+        op.runtime === "mismatch" ? "调度检查值不一致，请核对或另行批准恢复" : "等待调度检查");
     return "操作 " + id + " · " + field + " · " + state[op.status] + "。提议值 " + label(op.after, op.effectiveAfter) +
       "，当前读回 " + label(actual.value, actual.effective) + "。" + check + "。";
   }
@@ -223,6 +245,8 @@ export class ConfigChanges {
           const s = this.snapshot(p);
           const effective = dotOverride(field) ? patrolIntervalMs(dot, s.interval) / 60_000 : s.value;
           result.verified = s.value === after && effective === effectiveAfter && this.writtenVersion(p) === s.version;
+          if (result.verified) result.runtime = this.runtimeStatus(p, dotOverride(field) && after === null
+            ? Math.max(s.version, s.settingsVersion) : s.version);
         }
       }
     } else if (row.decision) result.status = row.decision;

@@ -24,7 +24,9 @@ const SYSTEM = "你是此受管任务的专业 Dot。只回答当前用户在本
 /** 独立的受限 API 轮次。一次用户提交至多发一次请求，进程重启不重发可能已计费的请求。 */
 export class ManagedRuntime {
   private readonly consoleCommands = new WeakMap<Delivery, string>();
-  private readonly waiting = new Map<string, Delivery[]>();
+  // Rotate non-empty sessions, preserving FIFO within a single task and authorization generation.
+  private readonly waiting = new Map<string, Map<string, Delivery[]>>();
+  private readonly lastSession = new Map<string, string>();
   private readonly active = new Map<string, { delivery: Delivery; abort: AbortController; done: Promise<void> }>();
   private off?: () => void;
 
@@ -42,14 +44,32 @@ export class ManagedRuntime {
           if (!commandId) return;
           this.consoleCommands.set(dl, commandId);
         } else this.deps.configChanges?.bind(dl, commandId);
-        const queue = this.waiting.get(dl.dotId) ?? [];
-        queue.push(dl);
-        this.waiting.set(dl.dotId, queue);
+        this.enqueue(dl);
       } else if (!["dot.updated", "dot.turn.updated", "work_order.updated", "platform.paused", "machine.updated", "machine.deleted",
         "workspace.updated", "project.updated"].includes(body.type)) return;
       for (const entry of this.active.values()) if (!this.current(entry.delivery)) entry.abort.abort();
       for (const dotId of this.waiting.keys()) this.pump(dotId);
     });
+    // Local pending IDs and the start receipt are committed by the bus. Never recover ephemeral
+    // console/bot authority, configuration grants or an already-started, possibly billed turn.
+    const { contexts, store } = this.deps;
+    for (const { id } of contexts.pending()) {
+      const dl = store.get("deliveries", id);
+      if (!dl?.managed || dl.managed.audience || dl.kind !== "user_message" || dl.userInputSource !== "user" ||
+          dl.status !== "delivered" || store.get("dotTurns", "managed:" + id) || store.receipt(ids.dotTurnStart("managed:" + id))) {
+        contexts.discard(id);
+      } else this.enqueue(dl);
+    }
+    for (const id of this.waiting.keys()) this.pump(id);
+  }
+
+  private enqueue(dl: Delivery) {
+    const sessions = this.waiting.get(dl.dotId) ?? new Map<string, Delivery[]>();
+    const key = dl.managed!.sessionId;
+    const queue = sessions.get(key) ?? [];
+    queue.push(dl);
+    sessions.set(key, queue);
+    this.waiting.set(dl.dotId, sessions);
   }
 
   private current(dl: Delivery) {
@@ -68,13 +88,29 @@ export class ManagedRuntime {
   }
 
   private pump(dotId: string): void {
-    const queue = this.waiting.get(dotId);
-    if (!queue) return;
-    for (let i = queue.length - 1; i >= 0; --i) if (!this.current(queue[i]!)) queue.splice(i, 1);
-    if (!queue.length) { this.waiting.delete(dotId); return; }
+    const sessions = this.waiting.get(dotId);
+    if (!sessions) return;
+    for (const [key, queue] of sessions) {
+      for (let i = queue.length - 1; i >= 0; --i) {
+        if (this.current(queue[i]!)) continue;
+        this.deps.contexts.discard(queue[i]!.id);
+        queue.splice(i, 1);
+      }
+      if (!queue.length) sessions.delete(key);
+    }
+    if (!sessions.size) { this.waiting.delete(dotId); return; }
     if (this.active.has(dotId) || this.deps.store.get("dots", dotId)?.status !== "idle") return;
+    const last = this.lastSession.get(dotId);
+    if (last && sessions.has(last)) {
+      const previous = sessions.get(last)!;
+      sessions.delete(last);
+      sessions.set(last, previous);
+    }
+    const [key, queue] = sessions.entries().next().value!;
     const delivery = queue.shift()!;
-    if (!queue.length) this.waiting.delete(dotId);
+    this.lastSession.set(dotId, key);
+    if (!queue.length) sessions.delete(key);
+    if (!sessions.size) this.waiting.delete(dotId);
     const abort = new AbortController();
     const done = this.run(delivery, abort).catch(this.deps.onError).finally(() => {
       this.active.delete(dotId);
@@ -88,6 +124,9 @@ export class ManagedRuntime {
   }
 
   async cancel(): Promise<void> {
+    for (const sessions of this.waiting.values()) {
+      for (const queue of sessions.values()) for (const dl of queue) this.deps.contexts.discard(dl.id);
+    }
     this.waiting.clear();
     for (const entry of this.active.values()) entry.abort.abort();
     await this.drain();
@@ -95,6 +134,10 @@ export class ManagedRuntime {
 
   async stop(): Promise<void> {
     this.off?.();
+    this.off = undefined;
+    // Normal shutdown keeps only unstarted local deliveries. Explicit cancel() drops them.
+    this.waiting.clear();
+    this.lastSession.clear();
     await this.cancel();
   }
 
@@ -124,7 +167,10 @@ export class ManagedRuntime {
       } },
     });
     const started = await sink.submit(record("start"));
-    if (started.status !== "accepted" || started.duplicate) return;
+    if (started.status !== "accepted" || started.duplicate) {
+      this.deps.contexts.discard(dl.id);
+      return;
+    }
     const timeout = setTimeout(() => controller.abort(), 120_000);
     try {
       const current = this.current(dl);
@@ -139,12 +185,18 @@ export class ManagedRuntime {
       if (!input) return;
       // 重新从投影读原文，避免清除泄露后使用队列里旧的字符串。只取本会话的有限后缀。
       // 工具回显只给本人看。依据持久化轮次判定，不依靠文本标记或当前授权，重启后也不回送旧配置。
-      const history = view.messages.slice(0, view.messages.indexOf(input)).slice(-16).filter(m => {
+      const eligible = view.messages.slice(0, view.messages.indexOf(input)).filter(m => {
         if (m.kind !== "reply") return true;
         const request = store.get("deliveries", m.id)?.attrs.reply_to;
         const turn = request ? store.get("dotTurns", "managed:" + request) : null;
         return turn?.sessionId === b.sessionId && turn.toolCalls === 0;
-      }).map(m => ({ role: m.kind, text: m.text.slice(0, 1500) }));
+      });
+      // Recompute a small extract on every turn after visibility and tool-result filtering.
+      // Revocation, purging and session changes therefore cannot revive an old summary.
+      const older = eligible.slice(0, -16);
+      const history = eligible.slice(-16).map(m => ({ role: m.kind, text: m.text.slice(0, 1500) }));
+      if (older.length) history.unshift({ role: "summary", text: JSON.stringify(
+        older.slice(-12).map(m => [m.kind, m.text.slice(0, 120)])) });
       const memories = view.memories.slice(0, 12).map(m => ({ title: m.title, body: m.body.slice(0, 1000) }));
       const text = JSON.stringify(b.audience ? {
         status: order.status, checks: order.managed!.criteria.map(c => c.status), history, input: input.text,

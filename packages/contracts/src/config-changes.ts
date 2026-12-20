@@ -64,6 +64,8 @@ export interface ConfigOperation extends ConfigGrant {
   status: "pending" | "expired" | "rejected" | "conflict" | "saved";
   /** 已提交且当前调度读取的配置仍等于写后版本。 */
   verified: boolean;
+  /** 与保存回执分离。只有当前进程调度检查观察到写后版本才能标为匹配。 */
+  runtime?: "waiting" | "matched" | "mismatch";
   restoreOf: string | null;
 }
 

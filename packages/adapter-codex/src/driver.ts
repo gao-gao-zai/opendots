@@ -3,6 +3,7 @@
 import { CODEX_CAPABILITIES, type AgentDriver, type AgentSession, type DriverProbe, type OpenSessionInput, type ProcessManager, type SpawnMachine } from "@opendots/contracts";
 import { appServerArgs, buildThreadResumeParams, buildThreadStartParams, checkSandbox, denyReadConflictProblem, expectedSandbox, hostConfigProblem, isOfflineHost, newPermissionProfileName, restrictsSlashTmp, supportsHostWorkspaceWrite, type ThreadConfigInput } from "./config.ts";
 import { detectCodexCostSource } from "./cost-source.ts";
+import { LoginGeneration } from "./login-generation.ts";
 import { RpcClosedError } from "./jsonrpc.ts";
 import { errorMessage, silentAdapterLogger, type AdapterLogger } from "./logger.ts";
 import { parseVersion, probeCodex, type ProbeOptions } from "./probe.ts";
@@ -22,6 +23,8 @@ function resolveDep<T>(v: DriverDep<T>): T {
 }
 
 export interface CodexDriverDeps {
+  /** 仅本机 Codex 开启，用于绑定受管双模型审批。 */
+  trackLoginGeneration?: boolean;
   processManager: ProcessManager;
   /**
    * app-server 在哪台机器上起（m7-spec 12.3、12.4 第 1 条）：必填，没有默认值。本机的驱动是 `{ kind: "local" }`；
@@ -81,6 +84,7 @@ export function createCodexDriver(deps: CodexDriverDeps): AgentDriver {
   const logger = deps.logger ?? silentAdapterLogger;
   const timers = deps.timers ?? { setTimeout, clearTimeout };
   const openTimeoutMs = deps.openTimeoutMs ?? 120_000;
+  const loginTracker = deps.probe?.loginTracker ?? (deps.trackLoginGeneration ? new LoginGeneration() : undefined);
 
   async function openSession(opened: OpenSessionInput): Promise<AgentSession> {
     // 每个会话一个猜不到的权限配置名（m7-spec 8.4）：仓库里的 .codex/config.toml 不能往我们的权限配置里加可写目录。
@@ -108,6 +112,11 @@ export function createCodexDriver(deps: CodexDriverDeps): AgentDriver {
     });
     const session = new CodexSession({ agentId: input.agentId, generation: input.generation, child, model: input.model, logger, trackSpend: deps.trackSpend ?? false, executionKind: input.executionKind, preset: input.preset, nativeAutoReview: input.nativeAutoReview });
     const conn = session.connection;
+    const verifyLogin = async () => {
+      const generation = await loginTracker?.observe(conn, { timers, timeoutMs: deps.accountReadTimeoutMs });
+      if (!generation || generation !== input.requiredLoginGeneration)
+        throw new CodexOpenError("无法核对已批准的 Codex 登录主体，请重新检测并申请分工", "");
+    };
     const expect = expectedSandbox(input);
     let timer: ReturnType<typeof setTimeout> | undefined;
     const timeout = new Promise<never>((_, reject) => {
@@ -122,6 +131,10 @@ export function createCodexDriver(deps: CodexDriverDeps): AgentDriver {
         throw new Error("此 Codex 版本尚未验证电脑任务的多目录写入沙箱，请使用已验证的版本");
       }
       conn.notify("initialized");
+      if (input.requiredLoginGeneration !== undefined) {
+        await verifyLogin();
+        session.verifyLogin = verifyLogin;
+      }
       let threadInput: ThreadConfigInput = input;
       if (isOfflineHost(input)) {
         const effective = await conn.request("config/read", { cwd: input.cwd });
@@ -132,6 +145,8 @@ export function createCodexDriver(deps: CodexDriverDeps): AgentDriver {
       let modelProvider: string | null = null;
       let sandboxMatches: boolean | null = null;
       const onResult = (r: ThreadOpenResponse) => {
+        if (input.requiredLoginGeneration !== undefined && (r.modelProvider !== "openai" || r.model !== input.model))
+          throw new CodexOpenError("当前线程的模型或提供方与受管分工不符", "");
         modelProvider = r.modelProvider;
         sandboxMatches = session.attachThread(r, expect);
         if ((input.executionKind === "host" || input.nativeAutoReview) && sandboxMatches === false) throw new Error(checkSandbox(r, expect).message);
@@ -194,6 +209,7 @@ export function createCodexDriver(deps: CodexDriverDeps): AgentDriver {
         platform: deps.platform,
         windowsSandbox: resolveDep(deps.windowsSandbox),
         logger,
+        loginTracker,
         ...deps.probe,
       });
     },

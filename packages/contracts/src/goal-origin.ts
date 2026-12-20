@@ -1,0 +1,21 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+import { z } from "zod";
+
+const id = z.string().trim().min(1).max(256);
+export const GoalConversation = z.strictObject({ dotId: id, sessionId: id.nullable() });
+export const ChiefConsent = z.strictObject({
+  chiefId: id, generation: z.int().positive(), confirmed: z.literal(true),
+});
+export const GoalOrigin = GoalConversation.extend({ transfer: ChiefConsent.optional() });
+export type GoalOrigin = z.infer<typeof GoalOrigin>;
+
+// The audit trail contains references only. Never copy another order's private
+// description, evidence, prompt or conversation into a sibling order.
+export const GoalCoordination = z.strictObject({
+  origin: GoalConversation,
+  coordinatorId: id,
+  consents: z.array(z.strictObject({
+    at: z.string(), chiefId: id, fromDotId: id, addedOrderId: id.optional(),
+  })).max(16),
+});
+export type GoalCoordination = z.infer<typeof GoalCoordination>;

@@ -203,17 +203,76 @@ class Bot {
     const current = () => !signal.aborted && open();
     let queue = Promise.resolve();
     const chat = this.conversation = new Conversation(this.deps, this.cfg, current, () => this.persist(), signal, this.conversation);
+    type Progress = NonNullable<ReturnType<Conversation["progress"]>>;
+    type Watch = { initial: Progress; event: BotEvent; message: string; key: string; sequence: number; expires: number };
+    const watches = new Map<string, Watch>();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const changed = (watch: Watch) => {
+      if (!current() || Date.now() >= watch.expires || watches.get(watch.initial.id) !== watch ||
+          watch.event.account !== this.cfg.account) return;
+      const snapshot = chat.progress(watch.initial.id);
+      return snapshot?.session === watch.initial.session ? snapshot : undefined;
+    };
+    const schedule = () => {
+      if (!watches.size || timer || !current()) return;
+      timer = setTimeout(() => {
+        // Serialize with all ordinary responses. Coalesce changes before reading,
+        // never replay a stale event or retry a notification with unknown delivery.
+        queue = queue.then(async () => {
+          for (const [id, watch] of watches) {
+            const next = changed(watch);
+            if (!next) {
+              if (watches.get(id) === watch) watches.delete(id);
+              continue;
+            }
+            if (next.stamp === watch.initial.stamp) continue;
+            const edit = transport.capabilities.edit;
+            // QQ has a bounded passive reply allowance. Reserve at most one
+            // additional reply, for a decision or a final state, per inbound message.
+            if (!edit && !next.waiting && !next.terminal) continue;
+            const visible = () => changed(watch)?.stamp === next.stamp;
+            const key = hash([watch.key, "progress", String(++watch.sequence)]);
+            db.run("INSERT INTO bot_receipts(key,epoch,thread,at,state,target,revision) VALUES(?,?,?,?,'unknown',?,?)",
+              key, this.cfg.epoch, watch.event.thread, Date.now(), id, next.revision);
+            const sent = await transport.send(watch.event, next.card, signal, edit ? watch.message : undefined, visible);
+            if (!current()) return;
+            this.delivery = sent.state;
+            db.run("UPDATE bot_receipts SET state=?,message=?,ref=? WHERE key=?", sent.state,
+              sent.state === "sent" ? sent.id : null, sent.state === "sent" ? sent.index ?? null : null, key);
+            if (watches.get(id) !== watch) continue;
+            if (sent.state !== "sent" || next.terminal || !edit) watches.delete(id);
+            else watch.initial = next;
+          }
+        }).catch(() => {
+          watches.clear();
+          if (current()) this.delivery = "unknown";
+        }).finally(() => { timer = undefined; schedule(); });
+      }, 10_000);
+      timer.unref();
+    };
+    signal.addEventListener("abort", () => { clearTimeout(timer); watches.clear(); }, { once: true });
     chat.onSend = (event, key, output) => {
       queue = queue.then(async () => {
         if (!current() || !output.visible()) return;
-        const result = await transport.send(event, output.card, signal, output.edit);
+        const result = await transport.send(event, output.card, signal, output.edit, output.visible);
         if (!current()) return;
         this.delivery = result.state;
         const mid = result.state === "sent" ? result.id : null;
         const idx = result.state === "sent" ? result.index : null;
         db.run("UPDATE bot_receipts SET state=?,message=?,ref=?,target=?,revision=? WHERE key=?",
           result.state, mid, idx ?? null, output.target ?? null, output.revision ?? null, key);
-        if (result.state === "sent") output.register([result.id, ...(result.index ? [result.index] : [])]);
+        if (result.state !== "sent") return;
+        if (output.visible()) output.register([result.id, ...(result.index ? [result.index] : [])]);
+        const initial = output.follow;
+        const cap = transport.capabilities;
+        if (!initial || initial.terminal || !cap || !(cap.edit || cap.replyMs && event.kind === "message")) return;
+        const expires = cap.replyMs ? event.at + cap.replyMs : Date.now() + 24 * 3600_000;
+        // Do not retain the command body or callback reference.
+        const anchor: BotEvent = { kind: "message", text: "", account: event.account, thread: event.thread,
+          at: event.at, eventId: event.eventId };
+        if (watches.size >= 32) watches.delete(watches.keys().next().value!);
+        watches.set(initial.id, { initial, event: anchor, key, message: result.id, sequence: 0, expires });
+        schedule();
       }).catch(() => { if (current()) this.delivery = "unknown"; });
     };
   }
@@ -250,7 +309,7 @@ class Bot {
       if (event.kind !== "message") void transport.ack(event, signal).catch(() => {});
       await this.conversation?.run(event, key);
     };
-    void transport.listen({ signal, accept,
+    void transport.listen({ signal, accept, menu: () => this.conversation?.menu() ?? {},
       ready: (connected, status) => { if (current()) { this.connected = connected; this.status = status; } },
     }).catch(() => {
       if (current()) { this.connected = false; this.status = "连接失败，检查网络和凭据后重试"; }

@@ -2,7 +2,7 @@
 import { ManagedBinding } from "./managed-context.ts";
 import { SkillPackage, WorkflowPolicy, DEFAULT_SKILL_IDS } from "./skills.ts";
 import { WorkOrderExecutionPolicy } from "./workflow.ts";
-import { ManagedOrder } from "./goals.ts";
+import { ManagedOrder, MergeCheckpoint, StepRecord } from "./goals.ts";
 // 实体快照（m1-spec 2.1、4.3、5.7）。事件里带的就是这些快照，投影按编号覆盖写入。
 import { z } from "zod";
 import * as E from "./enums.ts";
@@ -422,6 +422,7 @@ export const Delivery = z.object({
 export type Delivery = z.infer<typeof Delivery>;
 
 export const PlanStep = z.object({
+  managed: StepRecord.optional(),
   id: z.string(),
   title: z.string(),
   status: E.PlanStepStatus,
@@ -965,6 +966,7 @@ export const CheckRun = z.object({
   artifacts: z.array(z.string()),
   /** 检查时工作区的文件树（工作区干净时），合并时用来判断能不能跳过检查（6.6）。 */
   tree: z.string().nullable().default(null),
+  headCommit: z.string().optional(),
   startedAt: Iso.nullable(),
   completedAt: Iso.nullable(),
 });
@@ -976,6 +978,7 @@ export const Merge = z.object({
     mergeVersion: z.int().positive().optional(),
     revision: z.number().int().positive(), sourceCommit: z.string(), targetCommit: z.string(),
     workspaceId: z.string(), configHash: z.string(),
+    checkpoints: z.array(MergeCheckpoint).min(1).max(16).optional(),
   }).optional(),
   id: z.string(),
   projectId: z.string(),
@@ -1194,6 +1197,7 @@ export type ModelPrice = z.infer<typeof ModelPrice>;
 
 /** 最近一次检测的结果（m4-spec 2.2、第 7 节）。 */
 export const RuntimeStatus = z.object({
+  loginGeneration: z.uuid().optional(),
   state: E.RuntimeState,
   version: z.string().nullable().default(null),
   /** 只关于版本的那一句提示（低于或高于测试过的版本，m4-spec 7.2）。 */

@@ -4,6 +4,7 @@ import { BotChange, BotPlatform, type BotCard, type BotEvent } from "@opendots/c
 import { telegram, telegramEvent } from "./telegram.ts";
 import { qq, qqEvent } from "./qq.ts";
 import { cardText, deliver, plainSimulator, Refused } from "./transport.ts";
+import { pages, render } from "./render.ts";
 import { safeField } from "./conversation.ts";
 
 const features = { stream: true, markdown: true, buttons: true, template: "" };
@@ -100,4 +101,56 @@ it("replays only normalized text in isolation and cannot register as a private c
   expect(output).toEqual(["纯文本回放\n已接收"]);
   expect(BotPlatform.safeParse("plain").success).toBe(false);
   expect(BotChange.safeParse({ action: "check", trusted: true, canApprove: true }).success).toBe(false);
+});
+
+it("renders complete code blocks, keeps Chinese pages balanced, and treats unclosed syntax literally", () => {
+  const fence = "\x60\x60\x60";
+  const body = ["中文😀", fence + "ts", "const value = 1;", fence, "**[外部](url)**"].join("\n");
+  const result = render(body, "中文😀");
+  expect(result.entities[1]).toEqual({ type: "pre", offset: "中文😀\n".length, length: "const value = 1;".length });
+  expect(result.plain).not.toContain(fence);
+  expect(result.markdown).toContain(fence + "ts");
+  expect(result.markdown).not.toContain("[外部](url)");
+  expect(render("标题\n" + fence + "\n未闭合", "标题").entities).toHaveLength(1);
+  const long = pages("摘要\n" + fence + "ts\n" + "😀".repeat(2100) + "\n" + fence + "\n末段");
+  expect(long.length).toBeGreaterThan(4);
+  for (const page of long) {
+    expect(page.split(fence).length % 2).toBe(1);
+    expect(page.isWellFormed()).toBe(true);
+    expect(page.length).toBeLessThan(940);
+  }
+  expect(long.at(-1)).toContain("末段");
+});
+
+it("uses one Telegram draft for cumulative sanitized body, no hidden fragments, then a formal message", async () => {
+  const calls = responses({ ok: true }, { ok: true }, { ok: true, result: { message_id: 42 } });
+  const safe = safeField(["第一段".repeat(40) + "标记开", "头结尾"], v => v.replace("标记开头结尾", "已脱敏"));
+  expect(await telegramBot().send(event, { ...card, lines: [safe] }, signal)).toMatchObject({ state: "sent" });
+  expect(calls.map(c => c.url.split("/").pop())).toEqual(["sendMessageDraft", "sendMessageDraft", "sendMessage"]);
+  expect(calls[0]!.body.draft_id).toEqual(calls[1]!.body.draft_id);
+  expect(calls[0]!.body.text).toContain("第一段");
+  expect(String(calls[1]!.body.text).startsWith(String(calls[0]!.body.text))).toBe(true);
+  expect(JSON.stringify(calls)).not.toContain("标记");
+});
+
+it("QQ updates cumulative body in order, checks revocation before DONE and never replays uncertain sends", async () => {
+  const calls = responses({ access_token: "token" }, { id: "s" }, { id: "s" }, { id: "s" });
+  const bot = qqBot();
+  const long = { ...card, lines: ["正文".repeat(90)] };
+  expect(await bot.send(event, long, signal)).toMatchObject({ state: "sent" });
+  const frames = calls.slice(1).map(c => c.body);
+  expect(frames.map(f => [f.index, f.input_state])).toEqual([[0, 1], [1, 1], [2, 10]]);
+  expect(frames[0]!.content_raw).toContain("正文");
+  expect(String(frames[2]!.content_raw).startsWith(String(frames[0]!.content_raw))).toBe(true);
+  const stopped = responses({ id: "s" });
+  expect(await bot.send(event, long, signal, undefined, () => stopped.length === 0)).toMatchObject({ state: "expired" });
+  expect(stopped).toHaveLength(1);
+});
+
+it("an edit rejected twice stays on its original Telegram message and cannot create a new notification", async () => {
+  const refused = () => Response.json({}, { status: 400 });
+  const calls = responses(refused(), refused());
+  expect(await telegramBot().send(event, card, signal, "21")).toMatchObject({ state: "rejected" });
+  expect(calls.map(c => c.url.split("/").pop())).toEqual(["editMessageText", "editMessageText"]);
+  expect(calls.every(c => c.body.message_id === 21)).toBe(true);
 });

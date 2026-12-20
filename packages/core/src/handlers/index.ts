@@ -30,10 +30,12 @@ import { vaultHandlers } from "./vault.ts";
 import { watchdogHandlers } from "./watchdog.ts";
 import { workOrderHandlers } from "./workorder.ts";
 import { goalHandlers } from "./goals.ts";
+import { coordinationHandlers } from "./goal-coordination.ts";
 import { workspaceHandlers } from "./workspace.ts";
 
 export const HANDLERS: HandlerMap = {
   ...goalHandlers,
+  ...coordinationHandlers,
   ...approvalReviewHandlers,
   ...skillsModelHandlers,
   ...workflowHandlers,

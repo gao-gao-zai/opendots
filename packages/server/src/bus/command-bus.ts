@@ -77,7 +77,7 @@ class InternalError extends Error {
 type TxResult =
   | { kind: "duplicate"; outcome: CommandOutcome }
   | { kind: "rejected"; outcome: CommandOutcome }
-  | { kind: "accepted"; outcome: CommandOutcome; info: CommittedInfo };
+  | { kind: "accepted"; outcome: CommandOutcome; info: CommittedInfo; scheduling?: DecideOutput["scheduling"] };
 
 export class CommandBus implements CommandSink, EventFeed {
   private readonly deps: CommandBusDeps;
@@ -166,6 +166,10 @@ export class CommandBus implements CommandSink, EventFeed {
   }
 
   /** 处理一条命令。同步完成：提交、发布、通知都在这里。不抛错。 */
+  private readonly observed = new Map<string, { sequence: number; value: number }>();
+
+  lastScheduling(field: string) { return this.observed.get(field); }
+
   private process(input: unknown, guard?: () => boolean): CommandOutcome {
     const parsed = Command.safeParse(input);
     if (!parsed.success) {
@@ -199,6 +203,9 @@ export class CommandBus implements CommandSink, EventFeed {
       };
     }
     if (res.kind === "accepted") {
+      for (const [field, value] of Object.entries(res.scheduling ?? {})) {
+        this.observed.set(field, { sequence: res.info.events.at(-1)!.sequence, value });
+      }
       this.publish(res.info.events);
       if (this.deps.onCommitted) {
         try {
@@ -214,15 +221,23 @@ export class CommandBus implements CommandSink, EventFeed {
   private decideAndWrite(cmd: Command): TxResult {
     const { db, store, clock, ids } = this.deps;
     const dup = store.receipt(cmd.commandId);
-    const protectedKinds = ["goal.create", "goal.control", "work_order.review", "work_order.control", "work_order.dispatch", "work_order.reassign", "work_order.merge", "work_order.reconcile_cost"];
-    const managed = protectedKinds.includes(cmd.body.type) || (cmd.body.type === "dot.message.send" && cmd.body.payload.managed);
+    const protectedKinds = ["goal.create", "goal.extend", "goal.control", "work_order.review", "work_order.control", "work_order.dispatch", "work_order.reassign", "work_order.merge", "work_order.reconcile_cost"];
+    const request = cmd.body.type === "request.respond" ? store.get("requests", cmd.body.payload.requestId) : null;
+    const workflowId = cmd.body.type === "workflow.advance" || cmd.body.type === "workflow.cancel"
+      ? cmd.body.payload.workflowId : request?.kind === "workflow_approval"
+        ? (request.data as { workflowId?: string } | null)?.workflowId : undefined;
+    const agent = request?.agentId && store.get("agents", request.agentId);
+    const managed = protectedKinds.includes(cmd.body.type) || (cmd.body.type === "dot.message.send" && cmd.body.payload.managed) ||
+      (workflowId && store.get("workflows", workflowId)?.managedRevision) ||
+      (agent && agent.workOrderId && store.get("workOrders", agent.workOrderId)?.managed);
     // Parsed schema fields have deterministic order. Issue time changes on reconnect.
     const fingerprint = managed ? createHash("sha256").update(JSON.stringify([cmd.actor, cmd.body])).digest("hex") : null;
     const bindRequest = () => {
       if (fingerprint) db.run("UPDATE command_receipts SET managed_request_hash = ? WHERE command_id = ?", fingerprint, cmd.commandId);
     };
     if (dup) {
-      if (managed || protectedKinds.includes(dup.commandType) || dup.commandType === "dot.message.send") {
+      if (managed || protectedKinds.includes(dup.commandType) ||
+          ["dot.message.send", "request.respond", "workflow.advance", "workflow.cancel"].includes(dup.commandType)) {
         const prior = db.get<{ managed_request_hash: string | null }>("SELECT managed_request_hash FROM command_receipts WHERE command_id = ?", cmd.commandId);
         if (prior?.managed_request_hash !== fingerprint) return {
           kind: "duplicate", outcome: { status: "rejected", commandId: cmd.commandId, code: "conflict",
@@ -273,6 +288,15 @@ export class CommandBus implements CommandSink, EventFeed {
       if (this.deps.redact) body = this.deps.redact(body);
       const e = appendEvent(db, { eventId: ids.newId("event"), body, commandId: cmd.commandId, occurredAt: now });
       this.projector.apply(e);
+      // Only a fresh local user command can enqueue a paid round. Never enqueue on projection rebuild.
+      if (cmd.actor === "user" && cmd.body.type === "dot.message.send" && body.type === "delivery.updated" &&
+          body.payload.managed && !body.payload.managed.audience && body.payload.kind === "user_message" &&
+          body.payload.userInputSource === "user" && body.payload.status === "delivered") {
+        db.run("INSERT INTO managed_pending (delivery_id) VALUES (?)", body.payload.id);
+      }
+      if (cmd.body.type === "dot.turn.record" && cmd.body.payload.phase === "start" && cmd.body.payload.managedDeliveryId) {
+        db.run("DELETE FROM managed_pending WHERE delivery_id=?", cmd.body.payload.managedDeliveryId);
+      }
       stored.push(e);
     }
 
@@ -315,6 +339,7 @@ export class CommandBus implements CommandSink, EventFeed {
     bindRequest();
     return {
       kind: "accepted",
+      scheduling: out.scheduling,
       outcome: { status: "accepted", commandId: cmd.commandId, sequence: last, result, duplicate: false },
       info: {
         commandId: cmd.commandId,

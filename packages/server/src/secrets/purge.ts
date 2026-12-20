@@ -109,11 +109,27 @@ function rewriteAll(db: Db, redactor: Redactor, needles: string, report: PurgeLe
     });
     rewriteReadModels(db, redactor, needles, clearedAt, touched);
     // 这里存的是裸文本，不能用 JSON 转义后的 needles 粗筛，否则引号、换行会漏掉。
+    const invalidated = new Set<string>();
     for (const row of db.all<{ id: string; title: string; body: string }>("SELECT id,title,body FROM managed_memories")) {
       const title = redactor.text(row.title);
       const body = redactor.text(row.body);
-      if (title !== row.title || body !== row.body) db.run("UPDATE managed_memories SET title=?, body=? WHERE id=?", title, body, row.id);
+      if (title !== row.title || body !== row.body) {
+        invalidated.add(row.id);
+        db.run("UPDATE managed_memories SET title=?, body=? WHERE id=?", title, body, row.id);
+      }
     }
+    for (const row of db.all<{ rowid: number; id: string; title: string; body: string }>("SELECT rowid,memory_id AS id,title,body FROM managed_memory_history")) {
+      const title = redactor.text(row.title);
+      const body = redactor.text(row.body);
+      if (title !== row.title || body !== row.body) {
+        invalidated.add(row.id);
+        db.run("UPDATE managed_memory_history SET title=?, body=? WHERE rowid=?", title, body, row.rowid);
+      }
+    }
+    // Do not archive the unredacted value. Invalidate stale edit and restore previews in other windows.
+    for (const id of invalidated) db.run("UPDATE managed_memories SET version=version+1 WHERE id=?", id);
+    // FTS delete records alone can retain old trigrams in shadow segments.
+    db.exec("INSERT INTO managed_memory_fts(managed_memory_fts) VALUES('rebuild')");
     rewriteJsonColumn(db, redactor, needles, { table: "settings", key: "key", column: "value_json" });
     rewriteJsonColumn(db, redactor, needles, { table: "effects", key: "effect_id", column: "payload_json" });
     rewriteJsonColumn(db, redactor, needles, { table: "command_receipts", key: "command_id", column: "result_json" });

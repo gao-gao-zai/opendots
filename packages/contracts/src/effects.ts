@@ -305,6 +305,8 @@ export const EffectResults = {
     artifacts: z.array(S),
     /** 检查开始时工作区干净的话，HEAD 的文件树（6.6 跳过检查用）。 */
     tree: S.nullable().optional(),
+    /** 检查结束时观察到的提交。仅前后提交和树一致时同时返回 tree。 */
+    headCommit: S.optional(),
     /**
      * 本机没有沙箱（没装 Codex，m4-spec 第 10 节）：命令没跑，也不在沙箱外跑。给了 true，status、results 只当参考。
      * 汇报后的检查记为"跳过：没有沙箱"，交给 Dot 的检查结果里写明。

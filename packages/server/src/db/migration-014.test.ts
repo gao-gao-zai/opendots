@@ -19,7 +19,7 @@ describe("014_skills_workflows.sql", () => {
       }
       const previous = fx.request();
       db.run("INSERT INTO requests (request_id,agent_id,dot_id,kind,status,response_capability,created_at,resolved_at,payload_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", previous.id, previous.agentId, previous.dotId, previous.kind, previous.status, previous.responseCapability, previous.createdAt, previous.resolvedAt, JSON.stringify(previous));
-      expect(runMigrations(db)).toEqual(["014_skills_workflows.sql", "015_machines.sql", "016_builtin_runtime.sql", "017_approval_review_cost.sql", "018_antigravity_runtime.sql", "019_pending_reported_cost.sql", "020_managed_context.sql", "021_config_changes.sql"]);
+      expect(runMigrations(db)).toEqual(["014_skills_workflows.sql", "015_machines.sql", "016_builtin_runtime.sql", "017_approval_review_cost.sql", "018_antigravity_runtime.sql", "019_pending_reported_cost.sql", "020_managed_context.sql", "021_config_changes.sql", "022_managed_recovery.sql"]);
       expect(new SqliteStore(db).get("requests", previous.id)).toEqual(previous);
       const workflowRequest = fx.request({ id: "req_workflow", kind: "workflow_approval", responseCapability: "platform" });
       db.run("INSERT INTO requests (request_id,agent_id,dot_id,kind,status,response_capability,created_at,resolved_at,payload_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", workflowRequest.id, workflowRequest.agentId, workflowRequest.dotId, workflowRequest.kind, workflowRequest.status, workflowRequest.responseCapability, workflowRequest.createdAt, workflowRequest.resolvedAt, JSON.stringify(workflowRequest));

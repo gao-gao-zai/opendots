@@ -70,6 +70,8 @@ export interface HttpAppDeps {
   privateConsole?: import("../console/gateway.ts").PrivateConsole;
   messaging?: import("../messaging/service.ts").Messaging;
   goalPlanner?: import("./goal-preview.ts").GoalPlanner;
+  /** A fresh local Codex probe must be committed before accepting managed workflow approval. */
+  probeForApproval?: () => Promise<boolean>;
   sink: CommandSink;
   feed: EventFeed;
   output: OutputFeed;

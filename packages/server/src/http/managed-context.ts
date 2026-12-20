@@ -18,6 +18,8 @@ export function registerManagedContext(app: Hono, deps: HttpAppDeps): void {
     const contexts = owner(c);
     const address = ManagedAddress.safeParse({ workOrderId: c.req.query("workOrderId"), revision: Number(c.req.query("revision")) });
     if (!address.success) throw badRequest("需要受管单编号和修订号");
+    const memory = c.req.query("history");
+    if (memory) return c.json(contexts.history(c.req.param("id")!, { ...address.data, sessionId: c.req.query("sessionId") }, memory));
     return c.json(contexts.read(c.req.param("id")!, address.data, c.req.query("q")));
   });
   app.post(path, async c => {

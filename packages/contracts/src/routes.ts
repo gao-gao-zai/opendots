@@ -32,6 +32,7 @@ export const COMMAND_ROUTES: readonly CommandRoute[] = [
   { method: "POST", path: "/goals", command: "goal.create", params: {}, tokenScope: "web" },
   { method: "POST", path: "/work-orders/:id/reassign", command: "work_order.reassign", params: { id: "workOrderId" }, tokenScope: "web" },
   { method: "POST", path: "/goals/:id/control", command: "goal.control", params: { id: "goalId" }, tokenScope: "web" },
+  { method: "POST", path: "/goals/:id/extend", command: "goal.extend", params: { id: "goalId" }, tokenScope: "web" },
   { method: "POST", path: "/work-orders/:id/review", command: "work_order.review", params: { id: "workOrderId" }, tokenScope: "web" },
   { method: "POST", path: "/work-orders/:id/control", command: "work_order.control", params: { id: "workOrderId" }, tokenScope: "web" },
   { method: "POST", path: "/work-orders/:id/merge", command: "work_order.merge", params: { id: "workOrderId" }, tokenScope: "web" },

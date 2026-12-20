@@ -399,13 +399,21 @@ describe("检查和初始化的编排（真实 Git，模拟沙箱进程）", () 
     const tree = rawGit(env, w.path, ["rev-parse", "HEAD^{tree}"]).trim();
     const base = { ...sandbox(), git: env.git, workspacePath: w.path, configs: [cfg("check", "test", "test")], agentId: "ag_1" };
     const ro = await runChecks({ ...base, processes: scripted([{}]).processes, preset: "read_only", checkRunId: "chk_clean" });
-    expect(ro).toMatchObject({ status: "passed", artifacts: [], tree });
+    expect(ro).toMatchObject({ status: "passed", artifacts: [], tree, headCommit: rawGit(env, w.path, ["rev-parse", "HEAD"]).trim() });
     const rw = await runChecks({ ...base, processes: scripted([{ run: () => write(w.path, "out/report.txt", "report\n") }]).processes,
       preset: "workspace_write", checkRunId: "chk_artifact" });
     expect(rw).toMatchObject({ status: "passed", artifacts: ["out/report.txt"], tree });
     const changed = await runChecks({ ...base, processes: scripted([{}]).processes, preset: "read_only", checkRunId: "chk_changed",
       knownArtifacts: ["out/report.txt"], onSpawn: () => write(w.path, "README.md", "changed\n") });
     expect(changed).toMatchObject({ status: "passed", tree: null });
+  });
+
+  it("只读检查期间同树换提交也会使通过的树失效", async () => {
+    const w = await worktree();
+    const r = await runChecks({ ...sandbox(), processes: scripted([{}]).processes, git: env.git, workspacePath: w.path,
+      configs: [cfg("check", "test", "test")], preset: "read_only", checkRunId: "chk_shift", agentId: "ag_ro",
+      onSpawn: () => { rawGit(env, w.path, ["commit", "--allow-empty", "-m", "move HEAD"]); } });
+    expect(r).toMatchObject({ status: "passed", tree: null, headCommit: rawGit(env, w.path, ["rev-parse", "HEAD"]).trim() });
   });
 
   it("初始化先复制被忽略的文件，失败后不再启动后续命令", async () => {

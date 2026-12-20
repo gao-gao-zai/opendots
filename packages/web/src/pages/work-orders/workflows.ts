@@ -25,6 +25,11 @@ export function workflowActionBlock(w: Workflow): string | null {
 
 export function workflowActions(w: Workflow): WorkflowAction[] {
   if (workflowActionBlock(w)) return [];
+  if (w.managedRevision) {
+    if (w.operations.some(op => op.status !== "completed")) return [];
+    const action = (["start_design", "start_implementation", "verify", "complete"] as const)[w.operations.length];
+    return action ? [action] : [];
+  }
   const left = workflowRemaining(w);
   switch (w.state) {
     case "proposed": return left.design > 0 ? ["start_design"] : [];

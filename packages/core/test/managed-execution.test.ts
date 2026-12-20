@@ -167,6 +167,77 @@ it.each(["failure", "moved", "missing", "excluded", "skipped"])("retains protect
   expect(merge("opendots/unrelated")).toMatchObject({ ok: false, code: "forbidden" });
 });
 
+it("approves only the reviewed writer turns in this revision and still runs the merge check with a conditional N/A", () => {
+  const { s, projectId, dotId } = setup();
+  const sourceBranch = "opendots/two-writers";
+  const workspaceId = worktree(s, dotId, projectId, sourceBranch);
+  const { requestId } = s.run("user", { type: "command_config.propose", payload: {
+    projectId, kind: "check", name: "test", commandLine: "pnpm test", runOn: { afterReport: false, beforeMerge: true },
+  } }).result as { requestId: string };
+  s.run("user", { type: "request.respond", payload: { requestId, optionId: "approve", by: "user" } });
+  const { workOrderIds: [workOrderId] } = s.run("user", { type: "goal.create", payload: {
+    title: "开发", items: [{ dotId, title: "提交", description: "修复", criteria: ["核对提交", "更新迁移脚本"],
+      criterionRules: [{}, { applicableWhen: "数据库表发生变化" }], allowMerge: true,
+      steps: [{ title: "实现", kind: "execute", dependsOn: [] }, { title: "补测试", kind: "execute", dependsOn: [0] }],
+      scope: { kind: "project", projectId, workspaceId } }],
+  } }).result as { workOrderIds: [string] };
+  const address = { workOrderId, revision: 1 };
+  const write = (stepId: string, base: string, checkpointCommit: string) => {
+    s.run("user", { type: "work_order.dispatch", payload: { ...address, stepId, runtimeId: "rt:codex", preset: "workspace_write" } });
+    const agentId = s.get("workOrders", workOrderId).managed!.agentId!;
+    const approval = s.get("agents", agentId).spawnApprovalRequestId;
+    if (approval) s.run("user", { type: "request.respond", payload: { requestId: approval, by: "user", optionId: "approve" } });
+    const turnId = boot(s, agentId, base).currentTurnId!;
+    report(s, agentId);
+    endTurn(s, agentId);
+    s.succeed(s.one("checkpoint.commit"), { commit: checkpointCommit, skipped: null, head: checkpointCommit,
+      excludedLarge: [], excludedArtifacts: [] });
+    s.run("user", { type: "work_order.control", payload: { ...address, action: "confirm_step", stepId, turnId } });
+    return { agentId, turnId, checkpointCommit };
+  };
+  const first = write("s1", "c0ffee", "a".repeat(40));
+  const last = write("s2", first.checkpointCommit, "b".repeat(40));
+  const checkpoints = [first, last];
+  s.run("user", { type: "work_order.review", payload: { ...address, criterionId: "r1-c2", status: "na", evidence: "未更改数据库表结构" } });
+  s.run("user", { type: "work_order.review", payload: { ...address, criterionId: "r1-c1", status: "passed", evidence: "核对两次提交" } });
+  const payload = { ...address, mergeVersion: 0, sourceBranch, sourceCommit: last.checkpointCommit,
+    targetBranch: "main", targetCommit: "c".repeat(40) };
+  expect(s.try("user", { type: "work_order.merge", payload })).toMatchObject({ ok: false });
+  for (const proposed of [[last], [{ ...first, turnId: last.turnId }, last], [first, first]]) {
+    expect(s.try("user", { type: "work_order.merge", payload: { ...payload, checkpoints: proposed } })).toMatchObject({ ok: false });
+  }
+  const { mergeId } = s.run("user", { type: "work_order.merge", payload: { ...payload, checkpoints } }).result as { mergeId: string };
+  const merge = s.get("merges", mergeId);
+  expect(merge.approval?.checkpoints).toEqual(checkpoints);
+  expect(mergeProblem(s.state, merge)).toBeNull();
+  expect(managedSources(s.state, projectId, merge).checkpoints).toEqual([]);
+  const partial = { ...merge, approval: { ...merge.approval!, checkpoints: [last] } };
+  expect(managedSources(s.state, projectId, partial).checkpoints.sort()).toEqual(checkpoints.map(c => c.checkpointCommit));
+  const snapshot = new MemoryState();
+  for (const event of s.state.log) snapshot.applyEvent(JSON.parse(JSON.stringify(event.body)), event.commandId);
+  const order = s.get("workOrders", workOrderId);
+  const previous = order.plan[0]!;
+  snapshot.applyEvent({ type: "work_order.updated", payload: { ...order, plan: [
+    { ...previous, managed: { ...previous.managed!, proof: { ...previous.managed!.proof!, revision: 2 } } }, order.plan[1]!,
+  ] } });
+  expect(mergeProblem(snapshot, merge)).toContain("步骤");
+  expect(managedSources(snapshot, projectId, merge).checkpoints.sort()).toEqual(checkpoints.map(c => c.checkpointCommit));
+  snapshot.applyEvent({ type: "work_order.updated", payload: order });
+  snapshot.applyEvent({ type: "work_order.updated", payload: { ...order, id: "other" } });
+  snapshot.applyEvent({ type: "agent.updated", payload: { ...s.get("agents", first.agentId), id: "other-agent", workOrderId: "other" } });
+  snapshot.applyEvent({ type: "agent_turn.updated", payload: { ...s.get("agentTurns", first.turnId), id: "other-turn",
+    agentId: "other-agent", workOrderId: "other" } });
+  expect(managedSources(snapshot, projectId, merge).checkpoints).toEqual([first.checkpointCommit]);
+  snapshot.applyEvent({ type: "work_order.updated", payload: { ...order, managed: { ...order.managed!,
+    criteria: order.managed!.criteria.map(c => c.status === "na" ? { ...c, evidence: undefined } : c) } } });
+  expect(mergeProblem(snapshot, merge)).toContain("验收证据");
+  s.succeed(s.one("merge.prepare"), { conflicted: false, conflictFiles: [], mergeCommit: "m1", tree: "t1",
+    oldTarget: payload.targetCommit, skipCheck: true, checkedOutAt: null });
+  expect(s.pending("merge.apply")).toHaveLength(0);
+  s.succeed(s.one("merge.check"), { status: "passed", results: [], phase: "check", noSandbox: true });
+  expect(s.pending("merge.apply")).toHaveLength(0);
+});
+
 it("keeps acceptance separate from a one-shot, commit-bound merge and refuses a sandbox waiver", () => {
   const { s, projectId, dotId } = setup();
   const sourceBranch = "opendots/feature";

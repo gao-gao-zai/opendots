@@ -45,7 +45,7 @@ describe("016_builtin_runtime.sql", () => {
       T,
     );
 
-    expect(runMigrations(db)).toEqual(["016_builtin_runtime.sql", "017_approval_review_cost.sql", "018_antigravity_runtime.sql", "019_pending_reported_cost.sql", "020_managed_context.sql", "021_config_changes.sql"]);
+    expect(runMigrations(db)).toEqual(["016_builtin_runtime.sql", "017_approval_review_cost.sql", "018_antigravity_runtime.sql", "019_pending_reported_cost.sql", "020_managed_context.sql", "021_config_changes.sql", "022_managed_recovery.sql"]);
     expect(cols(db, "agent_runtimes")).toContain("builtin_json");
     expect(indexes(db, "agent_runtimes")).toEqual(expect.arrayContaining(["agent_runtimes_by_name", "agent_runtimes_by_machine"]));
 

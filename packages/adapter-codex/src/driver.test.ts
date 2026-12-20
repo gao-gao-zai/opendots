@@ -5,6 +5,8 @@ import { describe, expect, it } from "vitest";
 import type { AgentEvent, AgentSession, OpenSessionInput } from "@opendots/contracts";
 import { CodexOpenError, createCodexDriver, sessionEnv, type CodexDriverDeps } from "./driver.ts";
 import { createReplay } from "./replay/player.ts";
+import { LoginGeneration } from "./login-generation.ts";
+import type { JsonRpcConnection } from "./jsonrpc.ts";
 import type { TranscriptEntry } from "./replay/transcript.ts";
 
 const INPUT: OpenSessionInput = {
@@ -161,6 +163,25 @@ function startResult(modelProvider: string): Record<string, unknown> {
 }
 const NATIVE_TURN = "00dc6acf-ac03-7000-8000-000000000003";
 const THREAD_ID = "00dc6acf-ac02-7000-8000-000000000002";
+
+it.each(["open", "turn"])("受管分工在 %s 前核对同一 CLI 的主体，换号不发送原请求", async (when) => {
+  const account = (userId: string) => ({ userId, account: { type: "chatgpt", email: "fixture@example.invalid" } });
+  const loginTracker = new LoginGeneration();
+  const source = { request: async () => account("userA") } as unknown as Pick<JsonRpcConnection, "request">;
+  const requiredLoginGeneration = await loginTracker.observe(source, { timers: manualTimers().timers });
+  const read = (id: string, user: string): TranscriptEntry[] => [
+    { type: "expect_outbound", frame: { id, method: "account/read", params: {} } },
+    { type: "emit_inbound", frame: { id, result: account(user) } },
+  ];
+  const entries = [...init, ...read("$id:open", when === "open" ? "userB" : "userA")];
+  if (when === "turn") entries.push(...startEntries("openai").slice(init.length), ...read("$id:turn", "userB"));
+  const { driver, player } = driverFor(entries, { probe: { loginTracker } });
+  const opened = driver.openSession({ ...INPUT, model: String(startResult("openai").model), requiredLoginGeneration });
+  const result = when === "open" ? opened : (await opened).startTurn({ turnId: "turn", text: "must not send" });
+  await expect(result).rejects.toThrow("无法核对已批准的 Codex 登录主体");
+  await player.done;
+  player.assertComplete();
+});
 
 function startEntries(modelProvider: string): TranscriptEntry[] {
   return [

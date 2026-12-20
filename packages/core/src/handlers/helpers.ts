@@ -134,7 +134,9 @@ export function slotsInUse(d: Draft): number {
 }
 
 export function freeSlots(d: Draft): number {
-  return d.settings().maxConcurrentAgents - slotsInUse(d);
+  const limit = d.settings().maxConcurrentAgents;
+  d.scheduling.maxConcurrentAgents = limit;
+  return limit - slotsInUse(d);
 }
 
 /** 这个 Agent 能不能拿到工作区的写锁（6.1）。只读预设不受限；allowSharedWrite 的放开单写者规则。 */

@@ -158,6 +158,34 @@ describe("版本号", () => {
 });
 
 describe("probeCodex", () => {
+  it("只返回随机登录代次，探测不换号时稳定，换回旧号、失去主体也不得沿用", async () => {
+    let userId: string | null = "fixture-user-A";
+    const fake = fakeSpawn({ appServer(c, line) {
+      if (line.method !== "account/read") return appServerOk(c, line);
+      c.reply(line, { account: { type: "chatgpt", email: "fixture@example.invalid" }, userId });
+    } });
+    const driver = createCodexDriver({
+      machine: { kind: "local" }, processManager: { spawn: async () => { throw new Error("不启动"); }, terminate: async () => {} },
+      codexBinary: "fake", codexHome: null, platform: "linux", windowsSandbox: null, baseEnv: {},
+      probe: { spawn: fake.spawn, timers: manualTimers().timers }, trackLoginGeneration: true,
+    });
+    const first = await driver.probe();
+    expect(first.loginGeneration).toMatch(/^[a-f0-9-]{36}$/);
+    expect(JSON.stringify(first)).not.toMatch(/fixture|example\.invalid/);
+    expect((await driver.probe()).loginGeneration).toBe(first.loginGeneration);
+    userId = "fixture-user-B";
+    expect((await driver.probe()).loginGeneration).not.toBe(first.loginGeneration);
+    userId = "fixture-user-A";
+    const back = await driver.probe();
+    expect(back.loginGeneration).not.toBe(first.loginGeneration);
+    userId = null;
+    const missing = await driver.probe();
+    expect(missing.loginGeneration).toBeUndefined();
+    expect(missing.models).toEqual(first.models);
+    userId = "fixture-user-A";
+    expect((await driver.probe()).loginGeneration).not.toBe(back.loginGeneration);
+  });
+
   it("Linux：版本、登录、分页的模型列表（去掉隐藏的），收尾时关掉 app-server", async () => {
     const f = fakeSpawn({});
     const r = await probeCodex(opts(f.spawn));

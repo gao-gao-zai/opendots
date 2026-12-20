@@ -3,7 +3,9 @@
 import { describe, expect, it } from "vitest";
 import { CODEX_CAPABILITIES, ids, type Workflow } from "@opendots/contracts";
 import { fx } from "./workflow-fixtures.ts";
+import { record } from "./m5-c-helpers.ts";
 import { CoreSim } from "../src/testing.ts";
+import { legacyView } from "../src/visibility.ts";
 import { Draft } from "../src/draft.ts";
 import { builtinRuntime } from "../src/handlers/runtime-records.ts";
 import { workflowPlanHash, workflowRuntimeSnapshots, newExecutionPolicy, workflowEffectBlockers } from "../src/handlers/workflow-state.ts";
@@ -63,6 +65,157 @@ function capture(s: CoreSim, id: string, reportStatus: "done" | "partial" | "blo
 function proposal(s: CoreSim, w: Workflow, dedupeKey = "proposal") {
   return s.run("user", { type: "workflow.propose", payload: { dotId: w.dotId, workOrderId: w.workOrderId, workspaceId: w.workspaceId, plan: w.plan, dedupeKey } }).result as { workflowId: string; requestId: string };
 }
+
+describe("T27 managed orders use the dedicated approval and artifact state machine", () => {
+  function managed() {
+    const { s, w } = world(false);
+    const rt = s.get("agentRuntimes", "rt:codex");
+    const runtime = { ...rt, status: { ...rt.status, loginGeneration: "11111111-1111-4111-8111-111111111111", models: ["designer", "builder"] } };
+    s.state.applyEvent({ type: "runtime.updated", payload: runtime });
+    const { workOrderIds } = s.run("user", { type: "goal.create", payload: { title: "交付", items: [{
+      dotId: w.dotId, title: "修复", description: "检查样例", criteria: ["结果", "覆盖率"],
+      scope: { kind: "project", projectId: "prj_1", workspaceId: w.workspaceId },
+    }] } }).result as { workOrderIds: string[] };
+    const address = { workOrderId: workOrderIds[0]!, revision: 1 };
+    const propose = { type: "work_order.control", payload: { ...address, action: "workflow", runtimeId: rt.id,
+      designModel: "designer", implementationModel: "builder" } } as const;
+    const { workflowId, requestId } = s.run("user", propose).result as { workflowId: string; requestId: string };
+    const approve = { type: "request.respond", payload: { requestId, optionId: "approve", by: "user" } } as const;
+    const run = (action: "start_design" | "start_implementation" | "verify" | "complete" | "resume_implementation") =>
+      ({ type: "workflow.advance", payload: { workflowId, dotId: w.dotId, action, operationKey: action } } as const);
+    const review = (n = 1) => ({ type: "work_order.review", payload: { ...address, criterionId: "r1-c" + n,
+      status: "passed", evidence: "核对原始产物" } } as const);
+    return { s, address, runtime, propose, approve, run, review, workflowId };
+  }
+  it.each([undefined, "22222222-2222-4222-8222-222222222222"])("rejects missing or changed login %s at approval and launch under the same account ID", (loginGeneration) => {
+    for (const approved of [false, true]) {
+      const { s, runtime, approve, run } = managed();
+      if (approved) s.run("user", approve);
+      s.state.applyEvent({ type: "runtime.updated", payload: { ...runtime, status: { ...runtime.status, loginGeneration } } });
+      expect(s.try("user", approved ? run("start_design") : approve).ok).toBe(false);
+      expect(s.pending("agent.start")).toHaveLength(0);
+    }
+  });
+  it("rejects bypass, account drift and paid retries, then requires all owner verdicts", () => {
+    const { s, address, runtime, propose, approve, run, review, workflowId } = managed();
+    expect(s.try("user", run("start_design")).ok).toBe(false);
+    expect(s.try("user", review()).ok).toBe(false);
+    expect(s.try("user", propose).ok).toBe(false);
+    expect(s.try("user", { type: "work_order.dispatch", payload: { ...address, runtimeId: runtime.id, preset: "read_only" } }).ok).toBe(false);
+    s.run("user", approve);
+    const drift = () => s.state.applyEvent({ type: "runtime.updated", payload: { ...runtime, accountId: "different" } });
+    drift();
+    expect(s.try("user", run("start_design")).ok).toBe(false);
+    expect(s.pending("agent.start")).toHaveLength(0);
+    s.state.applyEvent({ type: "runtime.updated", payload: runtime });
+    s.run("user", run("start_design"));
+    const design = capture(s, boot(s));
+    const old = legacyView(s.state);
+    expect(old.get("workflows", workflowId)).toBeNull();
+    expect(old.get("workflowArtifacts", design.id)).toBeNull();
+    expect(old.find("workflowArtifacts", { workflowId })).toHaveLength(0);
+    expect(s.try("user", run("verify")).ok).toBe(false);
+    s.run("user", run("start_implementation"));
+    capture(s, boot(s));
+    expect(s.try("user", run("resume_implementation")).ok).toBe(false);
+    expect(s.try("user", run("complete")).ok).toBe(false);
+    s.run("user", run("verify"));
+    const verifier = boot(s);
+    expect(s.get("agents", verifier)).toMatchObject({ preset: "read_only", model: "builder" });
+    capture(s, verifier);
+    s.run("user", run("complete"));
+    expect(s.get("workflows", workflowId)).toMatchObject({ state: "completed", implementationTurnsUsed: 2, designTurnsUsed: 1 });
+    expect(s.try("user", { type: "work_order.control", payload: { ...address, action: "revise", description: "重跑", criteria: ["完成"] } }).ok).toBe(false);
+    drift();
+    expect(s.try("user", run("complete")).ok).toBe(false);
+    expect(s.try("user", review()).ok).toBe(false);
+    s.state.applyEvent({ type: "runtime.updated", payload: runtime });
+    s.run("user", review());
+    expect(s.get("workOrders", address.workOrderId).status).toBe("working");
+    s.run("user", review(2));
+    expect(s.get("workOrders", address.workOrderId).status).toBe("completed");
+  });
+  it("keeps an exact-budget verification, independent verdicts and same-artifact rechecks without paying again", () => {
+    const { s, address, runtime, approve, run, review, workflowId } = managed();
+    s.run("user", approve);
+    for (const action of ["start_design", "start_implementation"] as const) {
+      s.run("user", run(action));
+      capture(s, boot(s));
+    }
+    s.run("user", run("verify"));
+    const verifier = boot(s);
+    s.run("user", { type: "work_order.set_budget", payload: { workOrderId: address.workOrderId, costUsd: 1 } });
+    expect(record(s, verifier, 1, 1, { complete: true }).ok).toBe(true);
+    expect(s.get("workOrders", address.workOrderId).budget.reached).toBe(true);
+    capture(s, verifier);
+    s.run("user", run("complete"));
+    expect(record(s, verifier, 2, 1, { complete: true }).ok).toBe(true);
+    expect(s.get("workflows", workflowId).state).toBe("completed");
+    s.run("user", { type: "work_order.review", payload: { ...review(2).payload, status: "failed", evidence: "本次暂缓" } });
+    s.run("user", review());
+    const recheck = { type: "work_order.control" as const, payload: { ...address, action: "revise" as const,
+      reuseWorkflowId: workflowId, description: "检查样例", criteria: ["结果"] } };
+    expect(s.try("user", { ...recheck, payload: { ...recheck.payload, description: "改写目标" } }).ok).toBe(false);
+    s.state.applyEvent({ type: "runtime.updated", payload: { ...runtime, status: { ...runtime.status, loginGeneration: undefined } } });
+    expect(s.try("user", recheck).ok).toBe(false);
+    s.state.applyEvent({ type: "runtime.updated", payload: runtime });
+    s.run("user", recheck);
+    const order = s.get("workOrders", address.workOrderId);
+    expect(order.managed).toMatchObject({ revision: 2, workflowTurnsUsed: 3, criteria: [{ status: "pending" }],
+      history: [{ criteria: [{ status: "passed" }, { status: "failed" }] }] });
+    expect(s.try("user", review()).ok).toBe(false);
+    s.run("user", { type: "work_order.review", payload: { ...review().payload, revision: 2, criterionId: "r2-c1" } });
+    expect(s.get("workOrders", order.id).status).toBe("completed");
+    expect(s.pending("agent.start")).toHaveLength(0);
+  });
+  it("retains spent workflow turns on failure, permits explicit retirement and requires fresh dedicated approval", () => {
+    const { s, address, runtime, propose, approve, run, workflowId } = managed();
+    s.run("user", approve);
+    s.run("user", run("start_design"));
+    capture(s, boot(s), "blocked");
+    expect(s.get("workflows", workflowId).state).toBe("blocked");
+    s.run("user", { type: "work_order.control", payload: { ...address, action: "revise",
+      description: "重做设计", criteria: ["改进"], retireWorkflowId: workflowId } });
+    const next = { ...address, revision: 2 };
+    expect(s.get("workOrders", address.workOrderId).managed?.workflowTurnsUsed).toBe(1);
+    expect(s.try("user", run("start_implementation")).ok).toBe(false);
+    expect(s.try("user", { type: "work_order.dispatch", payload: { ...next, runtimeId: runtime.id, preset: "read_only" } }).ok).toBe(false);
+    expect(s.try("user", { ...propose, payload: { ...propose.payload, ...next } }).ok).toBe(false);
+    const fresh = s.run("user", { ...propose, payload: { ...propose.payload, ...next, priorWorkflowTurns: 1 } }).result as { workflowId: string; requestId: string };
+    expect(fresh.workflowId).not.toBe(workflowId);
+    expect(s.get("workflows", workflowId).operations).toHaveLength(1);
+    expect(s.try("user", { ...approve, payload: { ...approve.payload, requestId: fresh.requestId, optionId: "single" } }).ok).toBe(false);
+    expect(s.pending("agent.start")).toHaveLength(0);
+    s.run("user", { ...approve, payload: { ...approve.payload, requestId: fresh.requestId } });
+    s.run("user", { type: "workflow.advance", payload: { ...run("start_design").payload, workflowId: fresh.workflowId } });
+    expect(s.get("workOrders", address.workOrderId).managed?.workflowTurnsUsed).toBe(2);
+  });
+  it("carries consumed dedicated operations across a paused handoff without passing private evidence", () => {
+    const { s, address, runtime, approve, run, workflowId } = managed();
+    s.run("user", approve);
+    s.run("user", run("start_design"));
+    capture(s, boot(s));
+    s.run("user", { type: "work_order.control", payload: { ...address, action: "pause" } });
+    const dot = fx.dot({ id: "dot_2", name: "接替", currentSessionId: null, skillIds: [] });
+    s.state.applyEvent({ type: "dot.created", payload: dot });
+    const { workOrderId } = s.run("user", { type: "work_order.reassign", payload: {
+      ...address, revision: 2, item: { dotId: dot.id, title: "接替工作", description: "重新核对",
+        scope: { kind: "project", projectId: "prj_1", workspaceId: "ws_1" }, criteria: ["验收"] } } }).result as { workOrderId: string };
+    expect(s.get("workflows", workflowId)).toMatchObject({ state: "cancelled", designTurnsUsed: 1 });
+    const next = s.get("workOrders", workOrderId);
+    expect(next.managed).toMatchObject({ workflowTurnsUsed: 1, history: [] });
+    expect(next.managed?.artifactAgentId).toBeUndefined();
+    expect(s.try("user", { type: "work_order.dispatch", payload: { workOrderId, revision: 1, runtimeId: runtime.id, preset: "read_only" } }).ok).toBe(false);
+    expect(s.pending("agent.start")).toHaveLength(0);
+  });
+  it("invalidates a pending approval when paused", () => {
+    const { s, address, approve, run } = managed();
+    s.run("user", { type: "work_order.control", payload: { ...address, action: "pause" } });
+    expect(s.try("user", approve).ok).toBe(false);
+    expect(s.try("user", run("start_design")).ok).toBe(false);
+    expect(s.pending("agent.start")).toHaveLength(0);
+  });
+});
 
 describe("workflow authorization and immutable bindings", () => {
   it("deduplicates a proposal after approval, and refuses another parallel authorization", () => {

@@ -6,6 +6,7 @@ export function managedRecord(view: Pick<StateView, "get">, row: unknown): boole
   if (!row || typeof row !== "object") return false;
   const r = row as Record<string, unknown>;
   if (r.managed !== undefined) return true;
+  if (typeof r.workflowId === "string" && view.get("workflows", r.workflowId)?.managedRevision) return true;
   if (typeof r.sessionId === "string" && r.sessionId.startsWith("managed:")) return true;
   const agent = typeof r.agentId === "string" ? view.get("agents", r.agentId) : null;
   if (typeof r.mergeId === "string" && view.get("merges", r.mergeId)?.approval) return true;

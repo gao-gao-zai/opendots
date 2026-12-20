@@ -24,6 +24,7 @@ export type HandlerMap = { [T in CommandType]: Handler<T> };
  */
 export const USER_ONLY_COMMANDS: ReadonlySet<CommandType> = new Set<CommandType>([
   "goal.create",
+  "goal.extend",
   "goal.control",
   "work_order.review",
   "work_order.control",
@@ -161,7 +162,7 @@ export function decide(view: StateView, cmd: Command, ctx: DecideContext): Decid
   // 结果可以是函数：等 schedule 跑完再取，返回的是排队判断之后的状态。
   if (typeof d.result === "function") d.result = (d.result as () => unknown)();
   if (d.eventCount === 0) throw new Error(`命令 ${cmd.body.type} 被接受但没有产生事件`);
-  return d.output();
+  return { ...d.output(), scheduling: d.scheduling };
 }
 
 export function reject(code: CommandRejected["code"], message: string, details?: unknown): never {

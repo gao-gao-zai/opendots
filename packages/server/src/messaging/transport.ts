@@ -6,6 +6,7 @@ export type Endpoint = { platform: BotPlatform; botId: string; features: BotFeat
 export type Receipt = { state: "sent"; id: string; index?: string } | { state: "expired" | "rejected" | "unknown" };
 export interface Hooks {
   signal: AbortSignal;
+  menu?(): Record<string, string>;
   ready(connected: boolean, status: string): void;
   accept(event: BotEvent): Promise<void>;
 }
@@ -13,7 +14,7 @@ export interface Transport {
   capabilities: BotCapabilities;
   listen(hooks: Hooks): Promise<void>;
   ack(event: BotEvent, signal: AbortSignal): Promise<void>;
-  send(event: BotEvent, card: BotCard, signal: AbortSignal, edit?: string): Promise<Receipt>;
+  send(event: BotEvent, card: BotCard, signal: AbortSignal, edit?: string, visible?: () => boolean): Promise<Receipt>;
 }
 
 /** 只记录类别。平台错误、URL、认证头、响应体都不进入日志。 */

@@ -30,6 +30,11 @@ export function questionsOf(r: Pick<Request, "kind" | "nativeMethod" | "nativePa
 /** 一行的开头是不是编号：q0: …、q0：…、q0. …、q0 …（大小写都认）。 */
 const MARKER = /^\s*[qQ](\d+)(?:\s*[:：.．、)）]\s*|\s+|$)(.*)$/;
 
+/** 远程入口检查敏感内容时，与分题解析使用完全相同的编号规则。 */
+export function answerLine(line: string): string {
+  return MARKER.exec(line)?.[2] ?? line;
+}
+
 export interface ParsedAnswers {
   /** 按 q0、q1… 编号的回答，去掉首尾空白。 */
   answers: Record<string, string>;

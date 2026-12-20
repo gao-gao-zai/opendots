@@ -4,15 +4,18 @@ import { listRuntimes, remoteRuntimeVersion } from "../http/runtimes.ts";
 import { BOT_MENU, type CommandBody, goalReport, WORK_ORDER_TERMINAL, type BotCard, type BotEvent, type BotView,
   type Dot, type GoalScope, type Request, type WorkOrder } from "@opendots/contracts";
 import { createHash, randomBytes } from "node:crypto";
+import { noSecrets, remoteQuestion, sensitiveAnswer, pages as splitPages } from "./render.ts";
 import { HttpError } from "../http/errors.ts";
+import { remoteCancellation } from "../managed-context/cancel.ts";
 import type { Binding, BotDeps } from "./service.ts";
 import type { Proposal } from "../http/goal-preview.ts";
 
-type Context = { e: BotEvent; key: string };
+type Context = { e: BotEvent; key: string; follow?: boolean };
 interface Output {
   card: BotCard;
   visible(): boolean;
   register(ids: string[]): void;
+  follow?: ReturnType<Conversation["progress"]>;
   target?: string;
   revision?: number;
   edit?: string;
@@ -31,11 +34,11 @@ const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(valu
 const code = (id: string) => hash(id).slice(0, 8).toUpperCase();
 const expired = "操作已失效，请重新查询";
 const clip = (s: string, n = 64) => s.length > n ? Array.from(s).slice(0, n).join("") + "…" : s;
-const noSecrets = /(?:\b(?:sk-|ghp_|odt_|ods_|AKIA)[\w-]{8,}|\d{5,}:[\w-]{16,}|bearer\s+\S+|(?:password|api[_-]?key|secret|token|口令|密码|验证码)\s*[:=：]\s*\S+|-----BEGIN .*KEY-----|^\d{4,8}$)/i;
 
 // 只渲染已完成的字段。分片先合并再做密钥匹配，拒绝从模型或日志直接转发流。
 export function safeField(parts: string[], redact: (text: string) => string) {
-  const text = redact(parts.join("")).replace(/[\p{Cc}\u202a-\u202e\u2066-\u2069]/gu, " ");
+  const text = redact(parts.join("")).replace(/\r\n?/g, "\n")
+    .replace(/(?!\n)[\p{Cc}\u202a-\u202e\u2066-\u2069]/gu, " ");
   return noSecrets.test(text) ? "（敏感内容已隐藏）" : text.replace(/\/(?:do|bind)\s+(?=[\w-]+)/gi, "／操作 ");
 }
 
@@ -85,17 +88,7 @@ export class Conversation {
     const body = lines.map(s => this.safe(s));
     const text = [heading, ...body].join("\n");
     if (text.length > 1020) {
-      const pages: string[] = [];
-      for (let start = 0; start < text.length;) {
-        let end = Math.min(start + 900, text.length);
-        if (end < text.length) {
-          const boundary = text.lastIndexOf("\n", end - 1);
-          if (boundary >= start + 500) end = boundary + 1;
-          else if (/[\uD800-\uDBFF]/.test(text[end - 1]!)) end--;
-        }
-        pages.push(text.slice(start, end));
-        start = end;
-      }
+      const pages = splitPages(text);
       const page = (c: Context, n: number): void => {
         const last = n + 1 === pages.length;
         const label = "第 " + (n + 1) + "/" + pages.length + " 页 · " + clip(heading, 36);
@@ -112,6 +105,7 @@ export class Conversation {
     const card: BotCard = { title, lines,
       buttons: pending.map(a => ({ label: clip(this.safe(a.label), 46), ref: a.ref })) };
     this.onSend(ctx.e, ctx.key, {
+      follow: ctx.follow && order && !title.startsWith("第 ") ? this.progress(order.id) : undefined,
       card, visible: valid, target: order?.id, revision: order?.managed?.revision, edit,
       register: ids => {
         const now = Date.now();
@@ -144,7 +138,8 @@ export class Conversation {
     const id = (result.result as { workOrderIds?: string[] } | null)?.workOrderIds?.[0] ??
       ("workOrderId" in body.payload ? body.payload.workOrderId : undefined);
     const order = typeof id === "string" ? this.deps.store.get("workOrders", id) : null;
-    if (order && this.dot(order.dotId)) return this.status(ctx, order, "已生效");
+    if (order && this.dot(order.dotId)) return this.status({ ...ctx,
+      follow: body.type === "goal.create" || body.type === "work_order.dispatch" }, order, "已生效");
     this.say(ctx, "本次决定已提交", ["发送 /inbox 查看其余待办。"]);
   }
   pending(): BotView["verification"] {
@@ -395,23 +390,26 @@ export class Conversation {
     else actions.push({ label: "查看验收证据", run: c => this.status(c, w, prefix, true) });
     if ((m.members?.length ?? 0) > 1) actions.push({ label: "交付汇总", run: c => this.goal(c, w) });
     if (!WORK_ORDER_TERMINAL.includes(w.status)) {
+      const onController = w.plan.length > 0 || w.executionPolicy.strategy === "workflow";
+      if (onController) lines.push("请在主控逐步核对计划、修订和派发。");
       const op = m.paused ? "resume" : "pause";
       if (!m.paused || !m.blockedBy) actions.push({ label: m.paused ? "恢复" : "暂停", run: c => this.control(c, w, op, "") });
       if (!m.accepted && ready && !m.paused && !m.agentId && m.criteria.every(c => c.status === "pending")) {
         lines.push("接单 /accept " + key);
         actions.push({ label: "核对接单", run: c => this.control(c, w, "accept", "") });
       }
-      if (ready && !m.agentId && !m.paused && !w.budget.reached && m.criteria.every(c => c.status === "pending") && m.scope.kind !== "materials") {
+      if (!onController && ready && !m.agentId && !m.paused && !w.budget.reached && m.criteria.every(c => c.status === "pending") && m.scope.kind !== "materials") {
         if (m.strictBudget) lines.push("严格限额下，当前执行器不可派发。");
         else if (m.goalBudgetUsd !== undefined) lines.push("需预留美元金额 · /dispatch " + key + " 金额");
         else actions.push({ label: "选择执行器", run: c => this.dispatch(c, w) });
       }
-      lines.push("修改 /revise " + key + " 新需求 | 验收条件", "取消 /cancel " + key);
+      if (!onController) lines.push("修改 /revise " + key + " 新需求 | 验收条件");
+      lines.push("取消 /cancel " + key);
       if (!m.paused && dot.brain.kind === "api" && dot.model) {
         lines.push("提问 /ask " + key + " 问题", "查看私聊回复 /reply " + key);
         actions.push({ label: "私聊回复", run: c => this.ask(c, w, "") });
       }
-      if (evidence) lines.push("核对 /review " + key + " 验收项编号 通过或失败 核对依据");
+      if (evidence && !onController) lines.push("核对 /review " + key + " 验收项编号 通过或失败 核对依据");
     }
     this.say(ctx, prefix + " " + key, lines, actions, this.guard(w), w, edit);
   }
@@ -424,6 +422,28 @@ export class Conversation {
     const guards = orders.map(o => this.guard(o));
     const lines = report.rows.map(row => [code(row.id), clip(row.title, 40), row.status, "验收 " + row.passed + "/" + row.total].join(" · "));
     this.say(ctx, "已验收 " + report.state.completed + "/" + report.state.total, lines, [], () => guards.every(g => g()), w);
+  }
+  // Reconstruct from the current projection, never from a delayed event payload.
+  // The status projection deliberately contains no user, agent or tool text.
+  progress(id: string) {
+    const { store } = this.deps;
+    const w = store.get("workOrders", id);
+    const m = w?.managed;
+    if (!w || !m || m.supersededBy) return;
+    const dot = this.dot(w.dotId);
+    const binding = dot && managedBinding(store, dot, { workOrderId: id, revision: m.revision });
+    if (!binding) return;
+    const a = m.agentId ? store.get("agents", m.agentId) : null;
+    if (m.agentId && (!a || a.dotId !== w.dotId || a.workOrderId !== id)) return;
+    const terminal = WORK_ORDER_TERMINAL.includes(w.status);
+    const waiting = !terminal && (w.status === "input_required" || !!a && store.find("requests", {
+      agentId: a.id, status: "pending" }).some(r => r.dotId === w.dotId));
+    const state = terminal ? w.status : waiting ? "等待本人处理" : m.paused ? "暂停" :
+      m.blockedBy ? "前置项已失效" : a ? "执行器 · " + a.status : w.status;
+    const summary = "验收通过 " + m.criteria.filter(c => c.status === "passed").length + "/" + m.criteria.length;
+    const card: BotCard = { title: "任务 " + code(id) + " · 版本 " + m.revision,
+      lines: [state, summary, waiting ? "/inbox" : "/status " + code(id)], buttons: [] };
+    return { id, revision: m.revision, session: binding.sessionId, card, terminal, waiting, stamp: hash(card) };
   }
   private readable(w: WorkOrder) {
     const d = this.dot(w.dotId);
@@ -455,6 +475,9 @@ export class Conversation {
       const latest = readBotReply(this.deps.store, dot.id, address);
       const note = !latest ? "当前版本在此私聊中尚未提问。" : !latest.reply ? "暂未收到回复，不会自动重发。" :
         "模型回复，仅作参考，不代表通过验收。";
+      if (latest?.reply && this.binding.features.stream) {
+        return this.say(ctx, dot.name + " · " + code(w.id), [note, latest.reply], [], valid, w);
+      }
       return this.say(ctx, dot.name + " · " + code(w.id), [note, latest?.reply ?? ""],
         [{ label: "刷新私聊回复", run: c => this.ask(c, w, "") }], valid, w);
     }
@@ -467,6 +490,8 @@ export class Conversation {
       } }, valid) }], valid, w);
   }
   private review(ctx: Context, w: WorkOrder, args: string[]) {
+    if (w.plan.length || w.executionPolicy.strategy === "workflow")
+      return this.say(ctx, "请在主控逐步核对计划与验收");
     const [criterionId, verdict, ...rest] = args;
     const evidence = rest.join(" ").trim();
     const m = w.managed!;
@@ -481,6 +506,8 @@ export class Conversation {
       [{ label: "发起验证", run: c => this.challenge(c, summary, body, valid) }], valid, w);
   }
   private dispatch(ctx: Context, w: WorkOrder, amounts: string[] = []) {
+    if (w.plan.length || w.executionPolicy.strategy === "workflow")
+      return this.say(ctx, "请在主控逐步核对计划与派发");
     const m = w.managed!;
     const scope = m.scope;
     const machine = scope.kind === "host" ? scope.machineId : scope.kind === "project" ?
@@ -532,6 +559,8 @@ export class Conversation {
     const valid = this.guard(w);
     const m = w.managed!;
     const address = { workOrderId: w.id, revision: m.revision };
+    if (op === "revise" && (w.plan.length || w.executionPolicy.strategy === "workflow"))
+      return this.say(ctx, "请在主控逐步核对计划与修订");
     if (op === "accept") {
       const dot = this.dot(w.dotId);
       if (!dot || m.paused || m.blockedBy || m.accepted || m.agentId || !dependenciesReady(this.deps.store, m))
@@ -545,10 +574,15 @@ export class Conversation {
     }
     if (op === "pause" || op === "resume")
       return this.execute(ctx, { type: "work_order.control", payload: { ...address, action: op } }, valid);
-    if (op === "cancel") return this.say(ctx, "确认取消 " + code(w.id), [w.title, "将停止相关执行，已发生的费用和改动不会撤回。"], [{
-      label: "取消任务 " + code(w.id), run: c => this.execute(c, { type: "work_order.cancel",
-        payload: { workOrderId: w.id, reason: "本人私聊取消", by: "user", dotId: null } }, valid),
-    }], valid, w);
+    if (op === "cancel") {
+      const preview = () => remoteCancellation(this.deps.store, w, o => this.readable(o));
+      const cancel = preview();
+      if (!cancel) return this.say(ctx, "任务涉及其他权限或依赖，请回主控核对取消范围");
+      const current = () => valid() && hash(preview()) === hash(cancel);
+      return this.say(ctx, "确认取消 " + code(w.id), [w.title, "第 " + m.revision + " 版 · 将停止相关执行，已发生的费用和改动不会撤回。"], [{
+        label: "取消任务 " + code(w.id), run: c => this.execute(c, cancel, current),
+      }], current, w);
+    }
     const [description, ...rest] = text.split("|").map(x => x.trim());
     if (!description) return this.say(ctx, "请填写新的任务要求");
     if (!m.paused) {
@@ -570,6 +604,7 @@ export class Conversation {
     if (!r.dotId || !this.dot(r.dotId) || r.status !== "pending" || r.responseCapability === "not_resumable") return false;
     const agent = r.agentId && this.deps.store.get("agents", r.agentId);
     if (r.agentId && (!agent || agent.dotId !== r.dotId)) return false;
+    if (r.kind === "agent_question" && (!agent || !remoteQuestion(this.deps.store, agent, r))) return false;
     const data = r.data as { workOrderId?: unknown } | null;
     const ids = [agent && agent.workOrderId, data?.workOrderId];
     return ids.every(id => {
@@ -609,7 +644,7 @@ export class Conversation {
         agent.preset === "read_only" && !agent.machineId && !!agent.workspaceId && !agent.network && !agent.effectiveNetwork &&
         w?.managed?.agentId === agent.id && w.dotId === r.dotId && !!w.budget.costUsd && w.budget.costUsd <= 1;
       // 仅有受管目标时能把派活绑定到当前任务版本、设备及授权，原始执行器简报不出主控。
-      if (w?.managed?.agentId === agent.id && w.status === "working" && !w.managed.paused && !risk &&
+      if (w?.managed?.agentId === agent.id && !w.plan.length && w.status === "working" && !w.managed.paused && !risk &&
           !agent.effectiveNetwork && !agent.network && agent.preset !== "full_access" && !agent.allowSharedWrite) {
         lines.push(w.description, "验收 · " + w.managed.criteria.map(c => c.title).join("；"));
         if (lines.every(s => !noSecrets.test(s) && this.deps.redact(s) === s)) {
@@ -635,6 +670,42 @@ export class Conversation {
     } else lines.push("此类型需在主控查看原始动作并处理。");
     this.say(ctx, "待办 " + code(r.id), lines, actions, valid);
   }
+  // The Telegram command scope covers the entire private chat. Topic-specific
+  // help can narrow it further. Inbound actions always perform their own checks.
+  menu(thread?: string) {
+    if (!this.current() || !this.binding.account) return {};
+    const dots = this.binding.allow.map(id => this.dot(id)).filter((d): d is Dot => !!d);
+    const available = dots.filter(d => d.status !== "paused" && d.status !== "error");
+    const selected = thread === undefined ? undefined : this.chosen.get(thread) ?? this.binding.defaultDot;
+    const chief = available.some(d => d.role === "chief" && (!selected || selected === d.id) && d.brain.kind === "api" && d.model);
+    const specialist = available.some(d => d.role === "specialist");
+    const orders = this.deps.store.find("workOrders", {}).filter(w => this.readable(w) && !w.managed?.supersededBy);
+    const active = orders.filter(w => !WORK_ORDER_TERMINAL.includes(w.status));
+    const ready = active.filter(w => {
+      const m = w.managed!;
+      return !m.paused && !m.blockedBy && dependenciesReady(this.deps.store, m) &&
+        available.some(d => d.id === w.dotId);
+    });
+    const askable = (w: WorkOrder) => {
+      const d = this.dot(w.dotId);
+      return d?.brain.kind === "api" && !!d.model;
+    };
+    const simple = (w: WorkOrder) => !w.plan.length && w.executionPolicy.strategy !== "workflow";
+    const allowed: Record<keyof typeof BOT_MENU, boolean> = {
+      help: true, settings: true, verification: !!this.pending() && (!this.verification || thread === undefined || this.verification.ctx.e.thread === thread),
+      dots: !!dots.length, use: !!dots.length, default: !!dots.length,
+      new: specialist, plan: !!this.deps.plan && chief && specialist, tasks: !!dots.length, status: !!dots.length,
+      evidence: !!orders.length, open: !!orders.length, goal: orders.some(w => w.managed!.members?.every(id => orders.some(o => o.id === id))),
+      ask: ready.some(askable), reply: orders.some(askable),
+      pause: active.some(w => !w.managed!.paused), resume: active.some(w => w.managed!.paused && !w.managed!.blockedBy),
+      cancel: !!active.length, revise: active.some(simple), inbox: this.deps.store.find("requests", { status: "pending" }).some(r => this.mayReadRequest(r)),
+      review: this.deps.vault.mode() === "passphrase" && ready.some(w => simple(w) && w.managed!.criteria.some(c => c.status === "pending")),
+      accept: ready.some(w => !w.managed!.accepted && !w.managed!.agentId && w.managed!.criteria.every(c => c.status === "pending")),
+      dispatch: ready.some(w => simple(w) && !w.managed!.agentId && !w.managed!.strictBudget && !w.budget.reached &&
+        w.managed!.scope.kind !== "materials" && w.managed!.criteria.every(c => c.status === "pending")),
+    };
+    return Object.fromEntries(Object.entries(BOT_MENU).filter(([k]) => allowed[k as keyof typeof BOT_MENU]));
+  }
   async run(e: BotEvent, key: string) {
     if (!this.current() || !this.binding.account || e.account !== this.binding.account) return;
     this.audiences.add(this.audience(e.thread));
@@ -653,12 +724,12 @@ export class Conversation {
           (args.length && (!a.answer || e.kind !== "message"))) return this.say(ctx, expired);
       if (a.answer && !args.length) return this.say(ctx, "请在原卡的 /do 引用后填写答案，原引用仍有效");
       const answer = arg.slice(id.length).trim();
-      if (a.answer && noSecrets.test(answer)) return this.say(ctx, "请勿在聊天中发送密钥、口令或验证码");
+      if (a.answer && sensitiveAnswer(answer)) return this.say(ctx, "请勿在聊天中发送密钥、口令或验证码");
       this.choices.delete(id);
       return a.run(ctx, answer);
     }
     if (cmd === "start" || cmd === "help") return this.say(ctx, "本人私聊", [
-      ...Object.entries(BOT_MENU).map(([k, v]) => "/" + k + " · " + v), "请勿发送密钥或口令。"]);
+      ...Object.entries(this.menu(e.thread)).map(([k, v]) => "/" + k + " · " + v), "请勿发送密钥或口令。"]);
     if (cmd === "settings") return arg ? this.say(ctx, "请单独发送 /settings，不能在聊天中写入配置") : this.settings(ctx);
     if (cmd === "verification") return this.verificationStatus(ctx);
     if (["use", "default", "dots"].includes(cmd)) return this.choose(ctx, cmd, arg);
@@ -677,7 +748,7 @@ export class Conversation {
       return this.begin(ctx, arg);
     }
     if (text.startsWith("/") && !["tasks", "status", "evidence", "open", "pause", "resume", "cancel", "revise", "dispatch", "ask", "reply", "review", "goal", "accept"].includes(cmd)) {
-      const options = Object.keys(BOT_MENU).filter(k => k.startsWith(cmd));
+      const options = Object.keys(this.menu(e.thread)).filter(k => k.startsWith(cmd));
       return this.say(ctx, "未执行，请选择完整命令", options.length ? options.map(k => "/" + k) : ["/help"]);
     }
     const pause = /^(暂停|停一下|暂停一下)[。！! ]*$/.test(text);

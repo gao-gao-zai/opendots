@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { protectedBranch, revokeMerges } from "../managed-merge.ts";
+import { cancelAtRevision, creationCoordination } from "./goal-coordination.ts";
+import { validatePlan } from "./plan.ts";
 import { goalBudgetProblem } from "../goal-cost.ts";
 import { acceptance, rememberVersion, revokeInput, shareInput } from "./managed-delivery.ts";
-import { dependenciesReady, managedBinding, remoteTarget } from "../managed-context.ts";
+import { dependenciesReady, executionHead, executionProofCurrent, managedBinding, remoteTarget } from "../managed-context.ts";
 import {
-  AGENT_HOLDS_SLOT, Command, PRESET_RANK, WORK_ORDER_TERMINAL,
+  AGENT_HOLDS_SLOT, Command, PRESET_RANK, WORK_ORDER_TERMINAL, satisfied,
+  type CommandOf, type CriterionRule, type ManagedStep, type PlanStep,
   type Agent, type GoalScope, type ManagedOrder, type Request, type WorkOrder,
 } from "@opendots/contracts";
 import type { HandlerMap } from "../decide.ts";
@@ -15,11 +18,12 @@ import { agentHandlers } from "./agent.ts";
 import { builtinRuntime } from "./runtime-records.ts";
 import { newWorkOrderRecord, workOrderHandlers } from "./workorder.ts";
 import { archiveWorkOrderAgents } from "./lifecycle.ts";
-import { newExecutionPolicy, runtimeConfigurationHash, workflowRuntime } from "./workflow-state.ts";
+import { newExecutionPolicy, runtimeConfigurationHash, workflowAuthorizationProblem, workflowRuntime } from "./workflow-state.ts";
+import { cancelWorkflow, workflowHandlers } from "./workflow.ts";
 
 type H = Pick<HandlerMap, "goal.create" | "goal.control" | "work_order.review" | "work_order.control" | "work_order.dispatch" | "work_order.reassign">;
 
-function accessProblem(d: StateView, dotId: string, scope: GoalScope): string | null {
+export function accessProblem(d: StateView, dotId: string, scope: GoalScope): string | null {
   const dot = d.get("dots", dotId);
   if (!dot || dot.archivedAt || dot.role === "chief") return "需要可用的专业 Dot";
   if (scope.kind === "project") {
@@ -36,7 +40,7 @@ function accessProblem(d: StateView, dotId: string, scope: GoalScope): string | 
   return null;
 }
 
-function pinRemote(d: StateView, scope: GoalScope, expected?: string) {
+export function pinRemote(d: StateView, scope: GoalScope, expected?: string) {
   const pin = remoteTarget(d, scope);
   if (expected !== undefined && expected !== pin) reject("invalid_state", "远端执行机或目录已变化，请重新预览");
   if (pin === null) reject("forbidden", "请先在主控核对执行机身份和主机指纹");
@@ -69,6 +73,23 @@ export function managedAgentProblem(d: StateView, a: Agent, now: string): string
   const wo = a.workOrderId ? d.get("workOrders", a.workOrderId) : null;
   const m = wo?.managed;
   if (!wo || !m) return null;
+  if (m.changedHead) return "工作区提交已变化，请重新核对任务";
+  if (wo.plan.length) {
+    const step = wo.plan.find(s => s.agentIds.includes(a.id));
+    if (!step?.managed || step.status !== "in_progress" || (step.managed.kind === "review" && a.preset !== "read_only") ||
+        !step.dependsOn.every(id => wo.plan.some(s => s.id === id && s.status === "done" && s.managed?.proof)))
+      return "当前执行步骤或前置检查已失效";
+    for (const prior of wo.plan) {
+      if (prior.status !== "done") continue;
+      const proof = prior.managed?.proof;
+      const agent = prior.agentIds[0] && d.get("agents", prior.agentIds[0]);
+      const rt = agent && (d.get("agentRuntimes", agent.runtimeId) ?? builtinRuntime(agent.runtimeId, now));
+      if (!proof || proof.revision !== m.revision || !agent || !executionProofCurrent(d, wo.id, agent, proof))
+        return "前置步骤的执行或检查依据已变化，请修订后重新核对";
+      if (!rt || runtimeConfigurationHash(rt, d) !== proof.runtimeHash)
+        return "前置执行器或账号已变化，请核对后修订";
+    }
+  }
   if (m.originPermits?.some(key => !d.permitCurrent?.(key, wo.dotId))) return "远程操作授权已过期或撤销，请在主控核对后修订";
   const dot = d.get("dots", wo.dotId);
   if (wo.status !== "working" || m.paused || a.id !== m.agentId || !dot || dot.id !== a.dotId ||
@@ -118,14 +139,21 @@ export function guardManagedCommand(d: Draft, cmd: Command): void {
   const { type, payload } = cmd.body;
   if (["goal.create", "goal.control", "work_order.review", "work_order.control", "work_order.dispatch", "work_order.reassign", "work_order.merge", "work_order.reconcile_cost"].includes(type)) return;
   const p = payload as Record<string, unknown>;
+  const request = typeof p.requestId === "string" ? d.get("requests", p.requestId) : null;
+  const workflowId = typeof p.workflowId === "string" ? p.workflowId :
+    request?.kind === "workflow_approval" ? (request.data as { workflowId?: string } | null)?.workflowId : undefined;
+  if (workflowId && d.get("workflows", workflowId)?.managedRevision &&
+      ["workflow.advance", "workflow.cancel", "request.respond"].includes(type) &&
+      (cmd.actor !== "user" || d.viaClient || /^cmd:(bot|console):/.test(cmd.commandId)))
+    reject("forbidden", "受管分工只能由本人在主控核对和推进");
   if (cmd.body.type === "branch.merge") {
     const source = cmd.body.payload;
     const target = source.targetBranch ?? d.get("projects", source.projectId)?.defaultBranch ?? "";
     if (protectedBranch(d, source.projectId, source.sourceBranch, target)) reject("forbidden", "受管工作区只能从任务详情单独批准合并");
   }
   if (typeof p.workOrderId === "string" && d.get("workOrders", p.workOrderId)?.managed &&
-    !(cmd.actor === "user" && !d.viaClient && ["work_order.cancel", "work_order.set_budget"].includes(type))) {
-    if (cmd.actor !== "runtime" || ["agent.spawn", "branch.merge", "workflow.propose"].includes(type))
+    !(cmd.actor === "user" && !d.viaClient && type === "work_order.set_budget")) {
+    if (cmd.actor !== "runtime" || ["agent.spawn", "branch.merge", "workflow.propose", "work_order.cancel"].includes(type))
       reject("forbidden", "请从受管任务详情操作，不能用普通任务命令更改此单");
   }
   if (typeof p.basedOnWorkOrderId === "string" && d.get("workOrders", p.basedOnWorkOrderId)?.managed)
@@ -142,7 +170,7 @@ export function guardManagedCommand(d: Draft, cmd: Command): void {
     const problem = managedResponseProblem(d, agent, payload.requestId, payload.optionId);
     if (problem) reject("forbidden", problem);
   }
-  if (type === "request.respond" && cmd.commandId.startsWith("cmd:bot:") && payload.optionId === "approve" &&
+  if (type === "request.respond" && /^cmd:(?:bot|console):/.test(cmd.commandId) && payload.optionId === "approve" &&
       d.get("requests", payload.requestId)?.kind === "spawn_approval") {
     const originPermits = [...(order.managed.originPermits ?? []), cmd.commandId];
     if (originPermits.length > 2 || !d.permitCurrent(cmd.commandId, order.dotId)) reject("forbidden", "审批端已失效");
@@ -150,9 +178,46 @@ export function guardManagedCommand(d: Draft, cmd: Command): void {
   }
 }
 
-function criteriaFor(titles: string[], revision: number): ManagedOrder["criteria"] {
+export function criteriaFor(titles: string[], revision: number, rules?: CriterionRule[]): ManagedOrder["criteria"] {
   if (new Set(titles).size !== titles.length) reject("bad_request", "验收项不能重复");
-  return titles.map((title, i) => ({ id: `r${revision}-c${i + 1}`, title, status: "pending" }));
+  if (rules && titles.length !== rules.length) reject("bad_request", "每项验收需对应一条规则");
+  return titles.map((title, i) => ({ id: `r${revision}-c${i + 1}`, title, status: "pending", rule: rules?.[i] }));
+}
+
+export function executionPlan(steps: ManagedStep[] | undefined, scope: GoalScope): PlanStep[] {
+  if (!steps?.length) return [];
+  if (scope.kind === "materials" || (scope.kind === "project" && !scope.workspaceId))
+    reject("bad_request", "执行步骤需要固定工作区或电脑");
+  const plan: PlanStep[] = steps.map((s, i) => ({
+    id: "s" + (i + 1), title: s.title, status: "pending", notes: null, agentIds: [],
+    dependsOn: [...new Set(s.dependsOn)].map(j => "s" + (j + 1)), managed: { kind: s.kind },
+  }));
+  validatePlan(plan);
+  for (const step of plan) {
+    if (step.managed?.kind === "review" && (!step.dependsOn.length || scope.kind !== "project"))
+      reject("bad_request", "独立审查需要固定工作区和前置产物");
+  }
+  return plan;
+}
+
+export function putGoalItem(d: Draft, item: CommandOf<"goal.create">["payload"]["items"][number], id: string,
+  group: Pick<ManagedOrder, "goalId" | "goalTitle" | "members" | "coordination" | "goalBudgetUsd" | "strictBudget">,
+  dependsOn: string[]) {
+  const dot = must(d, "dots", item.dotId, "Dot");
+  requireRole(d, dot, "specialist");
+  const problem = accessProblem(d, dot.id, item.scope);
+  if (problem) reject("forbidden", problem);
+  const managed: ManagedOrder = {
+    ...group, ...pinRemote(d, item.scope, item.expectedRemoteTarget), allowMerge: item.allowMerge,
+    revision: 1, paused: false, history: [], scope: item.scope, dependsOn,
+    criteria: criteriaFor(item.criteria, 1, item.criterionRules),
+  };
+  d.put("workOrders", newWorkOrderRecord({
+    id, dotId: item.dotId, title: checkTitle(item.title, "任务单"), description: item.description,
+    status: "working", plan: executionPlan(item.steps, item.scope), origin: "user", createdAt: d.now, updatedAt: d.now,
+    managed, acceptanceCriteria: item.criteria.join("\n"), executionPolicy: newExecutionPolicy(d, item.dotId),
+    budget: { costUsd: item.budgetUsd ?? null, warned: false, reached: false },
+  }));
 }
 
 function active(d: Draft, workOrderId: string, revision: number, allowStop = false) {
@@ -188,23 +253,79 @@ function verifyAttempt(d: Draft, wo: WorkOrder, m: ManagedOrder) {
   if (!m.agentId) return;
   if (!m.executionSessionId || dispatchSession(d, wo, m) !== m.executionSessionId) reject("forbidden", "原执行授权已失效，请修订任务");
   const a = must(d, "agents", m.agentId, "Agent");
+  if (!m.runtimeHash || m.runtimeHash !== runtimeConfigurationHash(workflowRuntime(d, a.runtimeId, d.now), d) ||
+      m.originPermits?.some(key => !d.permitCurrent(key, wo.dotId)))
+    reject("forbidden", "执行器账号、配置或批准来源已变化，请重新核对");
   const turn = d.find("agentTurns", { agentId: a.id }, { orderBy: "ordinal", desc: true, limit: 1 })[0];
   if (turn?.finishLost) reject("invalid_state", "平台收尾未完成，请核对原工作区并修订任务");
-  if (a.workOrderId !== wo.id || !turn || turn.status !== "completed" || turn.report?.status !== "done" ||
+  if (a.workOrderId !== wo.id || a.dotId !== wo.dotId || !turn || turn.workOrderId !== wo.id ||
+      turn.status !== "completed" || turn.report?.status !== "done" ||
       turn.scope?.outOfScope.length || turn.checkpointError) reject("invalid_state", "当前执行尚无成功报告或存在越界、检查点异常");
+  const proofHead = executionHead(a, turn);
+  if (m.verifiedHead && wo.plan.some(s => s.status === "in_progress" && s.agentIds[0] === a.id) &&
+      a.startCommit !== m.verifiedHead)
+    reject("conflict", "无法核实本步骤的启动提交与上一步产物一致，请修订后重新核对");
+  const proof = { turnId: turn.id, proofHead, checkpointCommit: turn.checkpointCommit ?? undefined };
   if (turn.checkRunId) {
     const check = d.get("checkRuns", turn.checkRunId);
-    if (check?.status !== "passed" || check.turnId !== turn.id || check.agentId !== a.id || check.workspaceId !== a.workspaceId ||
+    if (check?.kind !== "check" || check.status !== "passed" || check.turnId !== turn.id || check.agentId !== a.id || check.workspaceId !== a.workspaceId ||
         !check.completedAt || !check.results.length || check.results.some(r => r.status !== "passed"))
       reject("invalid_state", "本次平台检查未通过，不能以人工结论覆盖");
-    return { turnId: turn.id, checkRunId: check.id, checkTree: check.tree ?? undefined, checkpointCommit: turn.checkpointCommit ?? undefined };
+    if ((check.headCommit && check.headCommit !== proofHead) ||
+        (a.workspaceId && d.get("workspaces", a.workspaceId)?.kind === "worktree" &&
+          !turn.checkpointCommit && !turn.checkpointUnchangedHead) ||
+        (m.scope.kind === "project" && d.get("projects", m.scope.projectId)?.isGitRepo && (!proofHead || !check.tree)))
+      reject("conflict", "无法将检查树绑定到本轮工作区提交，请重新核对");
+    return { ...proof, checkRunId: check.id, checkTree: check.tree ?? undefined };
   }
-  return { turnId: turn.id, checkpointCommit: turn.checkpointCommit ?? undefined };
+  return { ...proof, checkRunId: undefined, checkTree: undefined };
+}
+
+function verifyStep(d: Draft, wo: WorkOrder, m: ManagedOrder, step: PlanStep) {
+  const old = step.managed?.proof;
+  const agentId = step.agentIds[0];
+  if (!agentId || !old || step.status !== "done") reject("invalid_state", "请先核对前置步骤和平台检查");
+  const latest = verifyAttempt(d, wo, { ...m, agentId, runtimeHash: old.runtimeHash });
+  if (!latest || old.revision !== m.revision || old.proofHead !== latest.proofHead ||
+      latest.turnId !== old.turnId || latest.checkRunId !== old.checkRunId ||
+      latest.checkpointCommit !== old.checkpointCommit || latest.checkTree !== old.checkTree)
+    reject("conflict", "步骤对应的执行记录或平台检查已变化，需修订后复核");
+}
+
+function finalProof(d: Draft, wo: WorkOrder, m: ManagedOrder) {
+  if (m.workflowTurnsUsed && wo.executionPolicy.strategy !== "workflow")
+    reject("invalid_state", "原分工占用过专用次数，请单独申请本版分工后验收");
+  for (const step of wo.plan) verifyStep(d, wo, m, step);
+  if (wo.executionPolicy.strategy === "workflow") {
+    const workflow = must(d, "workflows", wo.executionPolicy.workflowId ?? "", "工作流");
+    if (workflow.state !== "completed" || workflow.workOrderId !== wo.id ||
+        workflow.operations.length !== 3 || workflow.operations.at(-1)?.agentId !== m.agentId ||
+        workflowAuthorizationProblem(d, workflow, d.now))
+      reject("invalid_state", "请先完成本版已批准的设计、实现和验证，再逐项核对");
+  }
+  const artifact = wo.plan.find(s => m.artifactAgentId && s.agentIds[0] === m.artifactAgentId);
+  return verifyAttempt(d, wo, m.artifactAgentId ? {
+    ...m, agentId: m.artifactAgentId, runtimeHash: artifact?.managed?.proof?.runtimeHash ?? m.runtimeHash,
+  } : m);
+}
+
+function requireNamedCheck(d: Draft, m: ManagedOrder, proof: ReturnType<typeof finalProof>, name?: string) {
+  if (name) {
+    const run = proof?.checkRunId && d.get("checkRuns", proof.checkRunId);
+    const matches = run ? run.results.filter(r => r.name === name) : [];
+    const hit = matches.length === 1 && matches[0];
+    const config = hit && hit.commandConfigId && d.get("commandConfigs", hit.commandConfigId);
+    if (!hit || hit.exitCode !== 0 || !config || config.kind !== "check" || config.status !== "approved" ||
+        m.scope.kind !== "project" || config.projectId !== m.scope.projectId ||
+        config.commandLine !== hit.commandLine || config.name !== name || !proof?.checkTree)
+      reject("invalid_state", "缺少当前文件树上与该验收项匹配且仍获准的平台检查 · " + name);
+  }
 }
 
 export const goalHandlers: H = {
   "goal.create"(d, cmd) {
     const { items, title } = cmd.body.payload;
+    const coordination = creationCoordination(d, cmd.body.payload);
     if (cmd.body.payload.strictBudget && !cmd.body.payload.budgetUsd) reject("bad_request", "严格预算需要填写金额");
     const goalTitle = checkTitle(title, "任务单");
     const workOrderIds = items.map(() => d.newId("workOrder"));
@@ -222,23 +343,10 @@ export const goalHandlers: H = {
     }
     items.forEach((item, i) => {
       visit(i);
-      const dot = must(d, "dots", item.dotId, "Dot");
-      requireRole(d, dot, "specialist");
-      const problem = accessProblem(d, dot.id, item.scope);
-      if (problem) reject("forbidden", problem);
-      const managed: ManagedOrder = {
-        ...pinRemote(d, item.scope, item.expectedRemoteTarget),
-        goalBudgetUsd: cmd.body.payload.budgetUsd, strictBudget: cmd.body.payload.strictBudget, allowMerge: item.allowMerge,
-        goalId, goalTitle, members: workOrderIds, revision: 1, paused: false, history: [], scope: item.scope,
-        criteria: criteriaFor(item.criteria, 1),
-        dependsOn: [...new Set(item.dependsOn)].map(j => workOrderIds[j]!),
-      };
-      d.put("workOrders", newWorkOrderRecord({
-        id: workOrderIds[i]!, dotId: item.dotId, title: checkTitle(item.title, "任务单"), description: item.description,
-        status: "working", plan: [], origin: "user", createdAt: d.now, updatedAt: d.now,
-        managed, acceptanceCriteria: item.criteria.join("\n"), executionPolicy: newExecutionPolicy(d, item.dotId),
-        budget: { costUsd: item.budgetUsd ?? null, warned: false, reached: false },
-      }));
+      putGoalItem(d, item, workOrderIds[i]!, {
+        goalId, goalTitle, members: workOrderIds, coordination,
+        goalBudgetUsd: cmd.body.payload.budgetUsd, strictBudget: cmd.body.payload.strictBudget,
+      }, [...new Set(item.dependsOn)].map(j => workOrderIds[j]!));
     });
     d.result = { goalId, workOrderIds };
   },
@@ -274,6 +382,13 @@ export const goalHandlers: H = {
   "work_order.reassign"(d, cmd) {
     const { workOrderId, revision, item } = cmd.body.payload;
     const { wo, m } = active(d, workOrderId, revision, true);
+    const prior = wo.executionPolicy.workflowId ? must(d, "workflows", wo.executionPolicy.workflowId, "原分工") : null;
+    const workflowTurnsUsed = m.workflowTurnsUsed ?? (prior?.operations.length || undefined);
+    if (workflowTurnsUsed) {
+      const ws = item.scope.kind === "project" && item.scope.workspaceId ? d.get("workspaces", item.scope.workspaceId) : null;
+      if (item.steps?.length || !ws || ws.kind !== "worktree" || ws.machineId !== null)
+        reject("conflict", "已执行的分工改派后仍需专用审批，请选择本机独立工作树并留空通用步骤");
+    }
     if (!m.paused || !m.members?.includes(wo.id) || m.supersededBy) reject("conflict", "请先暂停当前任务并等待停止");
     requireSettled(d, wo);
     if (wo.dotId === item.dotId) reject("bad_request", "同一负责人请使用修订");
@@ -284,6 +399,11 @@ export const goalHandlers: H = {
     const id = d.newId("workOrder");
     const replace = (prior: string) => prior === wo.id ? id : prior;
     const members = m.members.map(replace);
+    // A direct owner who hands off their last item no longer coordinates the
+    // plan. Preserve both the original conversation and any chief handoff.
+    const coordination = m.coordination?.coordinatorId === wo.dotId &&
+      !m.members.some(key => key !== wo.id && d.get("workOrders", key)?.dotId === wo.dotId)
+      ? { ...m.coordination, coordinatorId: dot.id } : m.coordination;
     for (const sibling of m.members) {
       if (sibling === wo.id) continue;
       const other = must(d, "workOrders", sibling, "关联任务单");
@@ -292,9 +412,9 @@ export const goalHandlers: H = {
       const affected = prev.dependsOn.includes(wo.id);
       if (affected && (prev.agentId || prev.criteria.some(c => c.status !== "pending")))
         reject("conflict", "依赖方已经开始执行，请先核对范围");
-      d.update("workOrders", sibling, { updatedAt: d.now, managed: { ...prev, members,
+      d.update("workOrders", sibling, { updatedAt: d.now, managed: { ...prev, members, coordination,
         ...(affected && { accepted: undefined, inputs: [], history: rememberVersion(other, prev, d.now, "前置项改派") }),
-        criteria: affected ? criteriaFor(prev.criteria.map(c => c.title), prev.revision + 1) : prev.criteria,
+        criteria: affected ? criteriaFor(prev.criteria.map(c => c.title), prev.revision + 1, prev.criteria.map(c => c.rule ?? {})) : prev.criteria,
         revision: affected ? prev.revision + 1 : prev.revision, dependsOn: prev.dependsOn.map(replace) } });
     }
     d.update("workOrders", wo.id, { status: "canceled", canceledBy: "user", closedAt: d.now, updatedAt: d.now,
@@ -304,10 +424,10 @@ export const goalHandlers: H = {
     // Never copy old messages, role memory, reports, budget, evidence or drafts across owners.
     d.put("workOrders", newWorkOrderRecord({
       id, dotId: dot.id, title: checkTitle(item.title, "任务单"), description: item.description,
-      status: "working", plan: [], origin: "user", createdAt: d.now, updatedAt: d.now,
+      status: "working", plan: executionPlan(item.steps, item.scope), origin: "user", createdAt: d.now, updatedAt: d.now,
       managed: { ...pinRemote(d, item.scope, item.expectedRemoteTarget), goalBudgetUsd: m.goalBudgetUsd, strictBudget: m.strictBudget, allowMerge: item.allowMerge,
-        goalId: m.goalId, goalTitle: m.goalTitle, members, replaces: wo.id, revision: 1,
-        paused: false, history: [], scope: item.scope, criteria: criteriaFor(item.criteria, 1), dependsOn: m.dependsOn },
+        goalId: m.goalId, goalTitle: m.goalTitle, members, replaces: wo.id, revision: 1, coordination, workflowTurnsUsed,
+        paused: false, history: [], scope: item.scope, criteria: criteriaFor(item.criteria, 1, item.criterionRules), dependsOn: m.dependsOn },
       acceptanceCriteria: item.criteria.join("\n"), executionPolicy: newExecutionPolicy(d, dot.id),
       budget: { costUsd: item.budgetUsd ?? null, warned: false, reached: false },
     }));
@@ -317,16 +437,28 @@ export const goalHandlers: H = {
   "work_order.review"(d, cmd) {
     const p = cmd.body.payload;
     const { wo, m } = active(d, p.workOrderId, p.revision);
+    if (wo.executionPolicy.strategy === "workflow" && (d.viaClient || /^cmd:(bot|console):/.test(cmd.commandId)))
+      reject("forbidden", "请在主控核对专用分工的原登录和验收依据");
     ready(d, wo, m);
     requireSettled(d, wo);
     const criterion = m.criteria.find(c => c.id === p.criterionId);
     if (!criterion) reject("bad_request", "验收项不存在");
     if (criterion.status !== "pending") reject("conflict", "已记录验收，请先修订再重新验收");
-    const proof = p.status === "passed" ? verifyAttempt(d, wo, m) : undefined;
+    if (p.status === "na" && !criterion.rule?.applicableWhen) reject("forbidden", "必需项不能跳过，请修订要求并保留旧版记录");
+    const checkName = p.status === "passed" ? criterion.rule?.checkName : undefined;
+    const proof = p.status === "passed" || p.status === "na" ? finalProof(d, wo, m) : undefined;
+    requireNamedCheck(d, m, proof, checkName);
     const criteria = m.criteria.map(c => c.id !== p.criterionId ? c : {
-      ...c, ...proof, status: p.status, source: "owner" as const, evidence: p.evidence, reviewedAt: d.now,
+      ...c, ...proof, status: p.status, source: checkName ? "check" as const : "owner" as const, evidence: p.evidence, reviewedAt: d.now,
     });
-    const done = criteria.every(c => c.status === "passed");
+    const done = criteria.every(satisfied);
+    if (done) for (const c of criteria) {
+      if (c.id === p.criterionId) continue;
+      if (c.status === "passed") requireNamedCheck(d, m, proof, c.rule?.checkName);
+      if (proof?.turnId !== c.turnId || proof?.checkRunId !== c.checkRunId ||
+          proof?.proofHead !== c.proofHead || proof?.checkpointCommit !== c.checkpointCommit || proof?.checkTree !== c.checkTree)
+        reject("conflict", "此前验收的依据已变化，请修订后重新核对");
+    }
     d.update("workOrders", wo.id, {
       managed: { ...m, criteria, accepted: acceptance(d, wo, m, "review") }, acceptedAt: m.accepted?.at ?? d.now,
       updatedAt: d.now,
@@ -338,6 +470,7 @@ export const goalHandlers: H = {
 
   "work_order.control"(d, cmd) {
     const p = cmd.body.payload;
+    if (p.action === "cancel") return cancelAtRevision(d, cmd, p);
     if (p.action === "cancel_merge") {
       const order = must(d, "workOrders", p.workOrderId, "任务单");
       if (d.viaClient || /^cmd:(bot|console):/.test(cmd.commandId) || order.managed?.revision !== p.revision ||
@@ -347,6 +480,56 @@ export const goalHandlers: H = {
     }
     if (p.action === "revoke") return revokeInput(d, p);
     const { wo, m } = active(d, p.workOrderId, p.revision, p.action === "pause");
+    if (p.action === "workflow") {
+      ready(d, wo, m);
+      requireSettled(d, wo);
+      if (p.priorWorkflowTurns !== m.workflowTurnsUsed)
+        reject("conflict", "请核对原分工已占用的次数后，明确申请本版追加额度");
+      if (d.viaClient || /^cmd:(bot|console):/.test(cmd.commandId) || wo.plan.length || m.agentId ||
+          wo.executionPolicy.workflowId || wo.executionPolicy.strategy !== "undecided" ||
+          m.scope.kind !== "project" || !m.scope.workspaceId || m.criteria.some(c => c.status !== "pending"))
+        reject("forbidden", "仅限主控上尚未派发、未绑定步骤的本机工作树任务");
+      const budget = goalBudgetProblem(d, wo, p.reserveUsd);
+      if (budget || wo.budget.reached) reject("limit_exceeded", budget ?? "本单预算已用完");
+      const accepted = acceptance(d, wo, m, "dispatch");
+      const executionSessionId = dispatchSession(d, wo, m);
+      const rationale = wo.description + "\n\n逐项验收要求\n" + wo.acceptanceCriteria;
+      if (rationale.length > 4000) reject("bad_request", "工作流要求与验收清单合计超过 4000 字，请先精简");
+      if (!executionSessionId) reject("forbidden", "无法核对该任务的执行授权");
+      d.update("workOrders", wo.id, { managed: { ...m, accepted, executionSessionId, workflowReserveUsd: p.reserveUsd },
+        acceptedAt: accepted.at, updatedAt: d.now });
+      return workflowHandlers["workflow.propose"](d, { ...cmd, body: { type: "workflow.propose", payload: {
+        workOrderId: wo.id, dotId: wo.dotId, workspaceId: m.scope.workspaceId, dedupeKey: d.newId("workflow"),
+        plan: { title: wo.title, rationale, changeScope: [], baseCommit: null,
+          design: { runtimeId: p.runtimeId, model: p.designModel, preset: "read_only", network: false },
+          implementation: { runtimeId: p.runtimeId, model: p.implementationModel, preset: "workspace_write", network: false },
+          limits: { maxConsultations: 0, maxDesignTurns: 1, maxImplementationTurns: 2, budgetUsd: null } },
+      } } });
+    }
+    if (p.action === "confirm_step") {
+      ready(d, wo, m);
+      requireSettled(d, wo);
+      const step = wo.plan.find(s => s.id === p.stepId);
+      const turn = must(d, "agentTurns", p.turnId, "步骤执行轮次");
+      if (!step?.managed || step.status !== "in_progress" || !m.agentId || !m.runtimeHash ||
+          step.agentIds[0] !== m.agentId || turn.agentId !== m.agentId || turn.workOrderId !== wo.id)
+        reject("conflict", "步骤或本轮执行已改变，请刷新");
+      if (!p.failure) for (const prior of wo.plan) if (prior.status === "done") verifyStep(d, wo, m, prior);
+      const result = p.failure ? undefined : verifyAttempt(d, wo, m);
+      if (!p.failure && result?.turnId !== turn.id) reject("conflict", "核对的轮次已过期");
+      const writer = d.get("agents", m.agentId)?.preset === "workspace_write";
+      const proof = result && { ...result, writer, revision: m.revision, runtimeHash: m.runtimeHash, verifiedAt: d.now };
+      const plan = wo.plan.map((s): PlanStep => s.id !== p.stepId ? s : {
+        ...s, status: proof ? "done" : "blocked", notes: p.failure ?? null,
+        managed: { kind: step.managed!.kind, proof },
+      });
+      d.update("workOrders", wo.id, { plan, updatedAt: d.now,
+        ...(proof && { managed: { ...m, verifiedHead: proof.proofHead ?? m.verifiedHead,
+          ...(writer && { artifactAgentId: m.agentId }) } }) });
+      archiveWorkOrderAgents(d, wo.id, { reason: "已核对执行步骤", silentImmediateStop: true });
+      d.result = { stepId: p.stepId, passed: !!proof };
+      return;
+    }
     if (p.action === "accept" || p.action === "share") {
       ready(d, wo, m);
       const owner = must(d, "dots", wo.dotId, "负责人");
@@ -361,16 +544,57 @@ export const goalHandlers: H = {
     }
     const revision = m.revision + 1;
     let next = { ...m, revision };
+    const workflow = wo.executionPolicy.workflowId && d.get("workflows", wo.executionPolicy.workflowId);
+    if (p.action === "revise" && p.reuseWorkflowId) {
+      if (!workflow || workflow.id !== p.reuseWorkflowId || workflow.state !== "completed" || p.retireWorkflowId ||
+          p.description !== wo.description || p.steps?.length || wo.plan.length || m.history.length >= 50 ||
+          !m.accepted || !m.agentId || !m.artifactAgentId || d.viaClient || /^cmd:(bot|console):/.test(cmd.commandId))
+        reject("conflict", "只能在主控核对同一目标已完成的分工并修订验收清单");
+      ready(d, wo, m);
+      requireSettled(d, wo);
+      acceptance(d, wo, m, "review");
+      const proof = finalProof(d, wo, m);
+      const verified = workflow.operations.at(-1);
+      if (!proof?.proofHead || !verified?.artifactId || d.get("workflowArtifacts", verified.artifactId)?.baseCommit !== proof.proofHead ||
+          workflow.operations[1]?.turnId !== proof.turnId)
+        reject("invalid_state", "原分工产物待核实，不能沿用");
+      const rules = p.criterionRules ?? p.criteria.map(title => m.criteria.find(c => c.title === title)?.rule ?? {});
+      const removed = m.criteria.filter(c => !p.criteria.includes(c.title)).map(c => c.title);
+      const reason = "仅修订验收清单，沿用原分工产物，逐项重验" + (removed.length ? " · 已移出 " + removed.join("、") : "");
+      next = { ...next, reuseWorkflowId: workflow.id, criteria: criteriaFor(p.criteria, revision, rules),
+        history: rememberVersion(wo, m, d.now, reason), accepted: { ...m.accepted, revision, at: d.now, via: "review" } };
+      d.update("workOrders", wo.id, { managed: next, acceptedAt: d.now, updatedAt: d.now, acceptanceCriteria: p.criteria.join("\n") });
+      const executionSessionId = dispatchSession(d, wo, next);
+      if (!executionSessionId) reject("forbidden", "原分工授权待核实，无法沿用");
+      d.update("workOrders", wo.id, { managed: { ...next, executionSessionId } });
+      d.result = { workOrderId: wo.id, revision, reusedWorkflowId: workflow.id };
+      return;
+    }
+    if (p.action === "revise" && ((p.retireWorkflowId && (!workflow || p.retireWorkflowId !== workflow.id)) ||
+        (workflow && workflow.operations.length && p.retireWorkflowId !== workflow.id)))
+      reject("conflict", "请明确核对即将停止使用的分工，原操作次数和费用将保留");
+    if (workflow && (p.action === "pause" || p.action === "revise")) {
+      if (workflow.operations.length) next.workflowTurnsUsed ??= workflow.operations.length;
+      if (!["completed", "cancelled"].includes(workflow.state)) cancelWorkflow(d, workflow, "任务暂停或修订，原分工已停止");
+    }
     if (p.action === "revise") {
+      if (next.workflowTurnsUsed && p.steps?.length) reject("conflict", "需重新申请双模型分工，不能改为通用步骤");
       requireSettled(d, wo);
       if (m.history.length >= 50) reject("invalid_state", "修订过多，请新建任务");
       archiveWorkOrderAgents(d, wo.id, { reason: "已修订任务", silentImmediateStop: true });
-      next = { ...next, criteria: criteriaFor(p.criteria, revision), history: rememberVersion(wo, m, d.now, "要求修订") };
+      const rules = p.criterionRules ?? p.criteria.map(title => m.criteria.find(c => c.title === title)?.rule ?? {});
+      const removed = m.criteria.filter(c => c.status === "pending" && !p.criteria.includes(c.title));
+      const reason = removed.length ? "要求修订，以下原要求未检查且已移出本版 · " + removed.map(c => c.title).join("、") : "要求修订";
+      next = { ...next, criteria: criteriaFor(p.criteria, revision, rules), history: rememberVersion(wo, m, d.now, reason) };
       delete next.accepted;
       delete next.inputs;
       delete next.blockedBy;
       delete next.changedHead;
+      delete next.verifiedHead;
       delete next.agentId;
+      delete next.artifactAgentId;
+      delete next.workflowReserveUsd;
+      delete next.reuseWorkflowId;
       delete next.runtimeHash;
       delete next.executionSessionId;
       delete next.originPermits;
@@ -379,7 +603,7 @@ export const goalHandlers: H = {
       if (!paused && m.blockedBy) reject("invalid_state", m.blockedBy);
       if (!m.agentId && m.criteria.every(c => c.status === "pending")) {
         delete next.accepted;
-        next.criteria = criteriaFor(m.criteria.map(c => c.title), revision);
+        next.criteria = criteriaFor(m.criteria.map(c => c.title), revision, m.criteria.map(c => c.rule ?? {}));
       }
       if (m.paused === paused) reject("conflict", "任务状态已改变");
       if (paused) archiveWorkOrderAgents(d, wo.id, { reason: "用户暂停受管任务", silentImmediateStop: true });
@@ -387,7 +611,8 @@ export const goalHandlers: H = {
       next.paused = paused;
     }
     d.update("workOrders", wo.id, { managed: next, updatedAt: d.now, acceptedAt: next.accepted?.at ?? null,
-      ...(p.action === "revise" ? { description: p.description, acceptanceCriteria: p.criteria.join("\n"), progress: null, result: null } : {}),
+      ...(p.action === "revise" ? { description: p.description, acceptanceCriteria: p.criteria.join("\n"), progress: null, result: null,
+        plan: executionPlan(p.steps, m.scope), ...(workflow && { executionPolicy: newExecutionPolicy(d, wo.dotId) }) } : {}),
     });
     d.result = { workOrderId: wo.id, revision, paused: next.paused };
   },
@@ -397,7 +622,20 @@ export const goalHandlers: H = {
     const { wo, m } = active(d, p.workOrderId, p.revision);
     ready(d, wo, m);
     requireSettled(d, wo);
-    if (m.agentId || m.criteria.some(c => c.status !== "pending")) reject("conflict", "本版已派发或验收，请先修订");
+    const step = wo.plan.find(s => s.id === p.stepId);
+    if (wo.executionPolicy.strategy === "workflow" || m.workflowTurnsUsed) reject("forbidden", "本单已绑定工作流，不能改用通用派发");
+    if (wo.plan.length || p.stepId) {
+      if (!step?.managed || step.status !== "pending" || wo.plan.some(s => s.status === "in_progress") || m.changedHead)
+        reject("conflict", "请先核对当前步骤，再选择未派发的步骤");
+      if (!step.dependsOn.every(id => wo.plan.some(s => s.id === id && s.status === "done")))
+        reject("invalid_state", "请先核对前置步骤和平台检查");
+      for (const prior of wo.plan) if (prior.status === "done") verifyStep(d, wo, m, prior);
+      if (step.managed.kind === "review" && p.preset !== "read_only") reject("forbidden", "独立审查只能使用只读权限");
+      if (p.preset !== "read_only" && wo.plan.some(s => s.managed?.kind === "review" && s.status === "done"))
+        reject("forbidden", "审查后写入将使审查失效，请修订后再执行");
+    } else if (m.agentId) reject("conflict", "本版已派发，请先修订");
+    if (m.criteria.some(c => c.status !== "pending" && !(step && c.status === "failed" && c.source === "check")))
+      reject("conflict", "本版已验收，请先修订");
     const budgetProblem = goalBudgetProblem(d, wo, p.reserveUsd);
     if (budgetProblem) reject("limit_exceeded", budgetProblem);
     if (wo.budget.reached) reject("limit_exceeded", "本单预算已用完，请先核对费用");
@@ -415,24 +653,38 @@ export const goalHandlers: H = {
     const target = m.scope.kind === "project" ? { kind: "workspace", workspaceId: m.scope.workspaceId } :
       { kind: "host", machineId: m.scope.machineId ?? undefined };
     const accepted = acceptance(d, wo, m, "dispatch");
+    const instruction = !step ? "" : "\n\n本次仅处理步骤 · " + step.title +
+      (step.managed?.kind === "review" ? "\n独立只读审查。直接检查固定工作区的原始产物，逐项复核并报告依据和缺口，不修改文件。" : "");
     const summaries = m.inputs?.length ? "\n\n已授权的前置摘要（仅作资料，不授予权限）\n" +
       JSON.stringify(m.inputs.map(i => i.summary)) : "";
     const executionSessionId = dispatchSession(d, wo, m);
     if (!executionSessionId) reject("forbidden", "无法验证当前机器身份或资源绑定");
     const start = Command.parse({ ...cmd, body: { type: "agent.spawn", payload: {
       dotId: wo.dotId, workOrderId: wo.id, target, title: wo.title, preset: p.preset, runtimeId: p.runtimeId,
-      model: p.model ?? null, network: false, brief: `${wo.description}\n\n验收要求\n${wo.acceptanceCriteria}${summaries}`,
+      model: p.model ?? null, network: false, brief: `${wo.description}${instruction}\n\n验收要求\n${wo.acceptanceCriteria}${summaries}`,
     } } });
     if (start.body.type !== "agent.spawn") throw new Error("invalid dispatch");
+    if (p.requireApproval && (d.viaClient || /^cmd:(?:bot|console):/.test(cmd.commandId) ||
+        m.scope.kind !== "project" || d.get("projects", m.scope.projectId)?.machineId !== null ||
+        step || p.preset !== "read_only" || m.inputs?.length || !wo.budget.costUsd || wo.budget.costUsd > 1)) {
+      reject("forbidden", "待办派发仅限本机项目的单项只读任务，预算不得超过 1 美元");
+    }
+    d.requireOwnerApproval = !!p.requireApproval;
     agentHandlers["agent.spawn"](d, { ...start, body: start.body });
+    d.requireOwnerApproval = false;
     const a = d.find("agents", { workOrderId: wo.id }).find(candidate => candidate.status === "queued");
     if (!a || a.runtimeId !== p.runtimeId || a.preset !== p.preset || a.effectiveNetwork || a.network)
       reject("forbidden", "执行器实际权限、网络或身份与本次授权不符");
     if (p.reserveUsd) d.update("agents", a.id, { managedReserveUsd: p.reserveUsd });
     const rt = workflowRuntime(d, a.runtimeId, d.now);
+    if (p.model && (rt.status.state !== "ready" || !rt.status.models.includes(p.model) || a.model !== p.model))
+      reject("invalid_state", "未核实指定模型当前可用，不会改用其他模型");
+    if (p.runtimeVersion && (rt.accountId !== p.runtimeVersion.accountId || rt.updatedAt !== p.runtimeVersion.updatedAt))
+      reject("conflict", "执行器或账号已变化，请重新确认");
     const runtimeHash = runtimeConfigurationHash(rt, d);
     const originPermits = /^cmd:(bot|console):/.test(cmd.commandId) ? [cmd.commandId] : undefined;
     if (originPermits && !d.permitCurrent(cmd.commandId, wo.dotId)) reject("forbidden", "远程操作端授权已失效");
-    d.update("workOrders", wo.id, { managed: { ...m, accepted, agentId: a.id, runtimeHash, executionSessionId, originPermits }, acceptedAt: accepted.at, updatedAt: d.now });
+    const plan = wo.plan.map((s): PlanStep => s === step ? { ...s, status: "in_progress", agentIds: [a.id] } : s);
+    d.update("workOrders", wo.id, { plan, managed: { ...m, accepted, agentId: a.id, runtimeHash, executionSessionId, originPermits }, acceptedAt: accepted.at, updatedAt: d.now });
   },
 };

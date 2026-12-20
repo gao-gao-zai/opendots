@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { GoalCreate, OrderMerge, remoteTargetVersion, type ManagedOrder, type AgentRuntime, type Dot, type GoalScope, type MachineView, type Project, type Workspace } from "@opendots/contracts";
+import { effectiveNetwork, GoalCreate, mergeCheckpoints, OrderMerge, remoteTargetVersion, type ManagedOrder, type AgentRuntime, type Dot, type GoalScope, type MachineView, type Project, type Workspace, type WorkOrder } from "@opendots/contracts";
 import { brainRuntimeReason } from "../dots/brainForm.ts";
+import type { PlanDraft } from "./ManagedPlan.tsx";
 
 export interface Directory {
   dots: readonly Dot[];
@@ -10,8 +11,11 @@ export interface Directory {
   workspaces: readonly Workspace[];
 }
 
-export function mergePreview(workOrderId: string, m: ManagedOrder, sourceBranch: string, targetBranch: string, targetCommit: string) {
+export function mergePreview(workOrderId: string, m: ManagedOrder, sourceBranch: string, targetBranch: string, targetCommit: string,
+  plan: WorkOrder["plan"] = []) {
+  const checkpoints = mergeCheckpoints(plan, m);
   const merge = OrderMerge.safeParse({ workOrderId, revision: m.revision, mergeVersion: m.mergeVersion ?? 0,
+    ...(checkpoints.length && { checkpoints }),
     sourceBranch, targetBranch, sourceCommit: m.criteria[0]?.checkpointCommit, targetCommit }).data;
   return { merge, fingerprint: merge ? JSON.stringify(merge) : "" };
 }
@@ -76,7 +80,7 @@ export function executors(d: Directory, scope: GoalScope, level: "read_only" | "
   const id = scope.kind === "host" ? scope.machineId : d.projects.find((p) => p.id === scope.projectId)?.machineId;
   if (id === undefined || executionTarget(d, scope).blocked) return [];
   return d.runtimes.filter((rt) => rt.machineId === id && rt.enabled && rt.status.state === "ready"
-    && rt.status.supportedLevels.includes(level)
+    && rt.status.supportedLevels.includes(level) && !effectiveNetwork(rt, level, false)
     && (scope.kind !== "host" || rt.status.capabilities?.execution.hostReadOnly));
 }
 
@@ -107,7 +111,7 @@ export function recommend(d: Directory, scope: GoalScope, choice: {
   return { dot: undefined, reason: "暂无合格候选，请检查职责和权限" };
 }
 
-export interface ItemDraft {
+export interface ItemDraft extends PlanDraft {
   scope: GoalScope | null;
   dotId: string;
   title: string;
@@ -150,6 +154,7 @@ export function replacementPreview(d: Directory, currentId: string, draft: ItemD
   if (amount !== undefined && (!Number.isFinite(amount) || amount <= 0)) return null;
   const { dotId, title, description, scope, criteria } = item;
   return { dotId, title, description, scope, criteria, expectedRemoteTarget: item.expectedRemoteTarget,
+    ...(item.steps && { steps: item.steps }), ...(item.criterionRules && { criterionRules: item.criterionRules }),
     ...(amount !== undefined && { budgetUsd: amount }) };
 }
 
@@ -169,7 +174,12 @@ export function goalPreview(d: Directory, title: string, items: readonly ItemDra
     const { dot } = recommend(d, s, selectionFor(item));
     if (new Set(lines(item.criteria)).size !== lines(item.criteria).length) return null;
     if (!dot) return null;
+    if (item.steps?.length && (s.kind === "materials" || (s.kind === "project" && !s.workspaceId) ||
+        item.steps.some((step, j) => (step.kind === "review" && (!step.dependsOn.length || s.kind !== "project")) ||
+          step.dependsOn.some(n => n < 0 || n >= j)))) return null;
+    if (item.criterionRules && item.criterionRules.length !== lines(item.criteria).length) return null;
     body.push({ ...(item.allowMerge && s.kind === "project" && s.workspaceId && { allowMerge: true }), dotId: dot.id,
+      ...(item.steps?.length && { steps: item.steps }), ...(item.criterionRules && { criterionRules: item.criterionRules }),
       title: item.title || title, description: item.description, scope: s, expectedRemoteTarget, criteria: lines(item.criteria), dependsOn: item.dependsOn });
   }
   return GoalCreate.safeParse({ title, items: body }).data ?? null;

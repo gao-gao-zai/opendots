@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { BOT_MENU, type BotEvent } from "@opendots/contracts";
+import { previews, qqEscape as escape, render } from "./render.ts";
 import { randomInt } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
@@ -159,38 +160,49 @@ export function qq(config: Endpoint, clientSecret: string): Transport {
     async ack(e, signal) {
       await json(api + "/interactions/" + encodeURIComponent(e.eventId), { code: 0 }, signal, await auth(signal), "PUT");
     },
-    async send(e, card, signal) {
+    async send(e, card, signal, _edit, visible = () => true) {
       const expires = e.at + 300_000;
       const path = api + "/v2/users/" + openid.parse(e.account);
       const post = async (stream: boolean, body: object) => {
         const key = await auth(signal);
-        if (Date.now() >= expires) throw new Refused(410);
+        if (Date.now() >= expires || !visible()) throw new Refused(410);
         return json(path + (stream ? "/stream_messages" : "/messages"), body, signal, key);
       };
       const seq = randomInt(1, 65536);
       const anchor = { msg_seq: seq, ...(e.kind === "message" ? { msg_id: e.eventId } : { event_id: e.eventId }) };
       const text = cardText(card, 1600);
-      const escape = (s: string) => s.replace(/[\\`*_{}[\]()<>#+.!|~-]/g, "\\$&");
-      let stream = f.markdown && f.stream && e.kind === "message" && !card.buttons.length;
+      const formatted = render(text, card.title);
+      const frames = previews(card);
+      let stream = f.markdown && f.stream && e.kind === "message" && !card.buttons.length &&
+        formatted.markdown.length <= 1600 && Date.now() + frames.length * 500 + 1000 < expires;
       return deliver(async () => {
         if (stream) {
           const frame = { ...anchor, event_id: e.eventId, input_mode: "replace", content_type: "markdown" };
           let first;
           try {
-            first = sent.parse(await post(true, { ...frame, content_raw: escape(card.title), input_state: 1, index: 0 }));
+            first = sent.parse(await post(true, { ...frame, content_raw: escape(frames[0]!), input_state: 1, index: 0 }));
           } catch (error) {
             if (!(error instanceof Refused) || error.retry || error.status >= 500) throw error;
           }
           stream = false;
           if (first) {
-            await delay(500, undefined, { signal });
-            const final = { ...frame, content_raw: escape(text), stream_msg_id: first.id, input_state: 10, index: 1 };
-            return deliver(async () => receipt(await post(true, final)), signal, expires);
+            for (let index = 1; index <= frames.length; index++) {
+              await delay(500, undefined, { signal });
+              if (!visible() || Date.now() >= expires) return { state: "expired" };
+              const done = index === frames.length;
+              const next = { ...frame, content_raw: done ? formatted.markdown : escape(frames[index]!),
+                stream_msg_id: first.id, input_state: done ? 10 : 1, index };
+              const result = await deliver(async () => receipt(await post(true, next)), signal, expires);
+              if (done || result.state !== "sent") return result;
+            }
+            return { state: "unknown" };
           }
         }
-        if (rich) {
-          const markdown = f.template ? { custom_template_id: f.template, params: [{ key: "body", values: [escape(text)] }] } :
-            { content: "**" + escape(card.title) + "**" + escape(text.slice(card.title.length)) };
+        const richText = f.template ? escape(text) : "**" + escape(card.title) + "**" +
+          formatted.markdown.slice(escape(card.title).length);
+        if (rich && richText.length <= 1600) {
+          const markdown = f.template ? { custom_template_id: f.template, params: [{ key: "body", values: [richText] }] } :
+            { content: richText };
           const keyboard = f.buttons && card.buttons.length ? { content: { rows: card.buttons.map(b => ({
             buttons: [{ id: b.ref, render_data: { label: b.label, visited_label: "已点击", style: 1 },
               action: { type: 1, data: b.ref, permission: { type: 2 }, unsupport_tips: "请用 /do 操作" } }],

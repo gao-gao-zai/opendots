@@ -1,0 +1,123 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+import {
+  dependentOrderIds, WORK_ORDER_TERMINAL, type Command, type CommandOf,
+  type GoalCoordination, type GoalExtend, type GoalOrigin,
+} from "@opendots/contracts";
+import type { HandlerMap } from "../decide.ts";
+import type { Draft } from "../draft.ts";
+import { revokeMerges } from "../managed-merge.ts";
+import { must, reject, requireRole } from "./helpers.ts";
+import { putGoalItem } from "./goals.ts";
+import { workOrderHandlers } from "./workorder.ts";
+
+function conversation(d: Draft, origin: GoalOrigin) {
+  const dot = must(d, "dots", origin.dotId, "发起者");
+  if (dot.archivedAt || dot.rotating || origin.sessionId !== dot.currentSessionId ||
+      (origin.sessionId && d.get("dotSessions", origin.sessionId)?.dotId !== dot.id))
+    reject("conflict", "发起会话已变化，请回到当前会话重新核对");
+  return dot;
+}
+
+function available(d: Draft, id: string, generation: number) {
+  const dot = must(d, "dots", id, "负责人");
+  if (dot.archivedAt || dot.rotating || !["idle", "running"].includes(dot.status) ||
+      (dot.contextGeneration ?? 1) !== generation) reject("conflict", "负责人已不可用或授权已变化，请重新选择");
+  return dot;
+}
+
+function chiefFor(d: Draft, consent: GoalExtend["consent"]) {
+  const chief = available(d, consent.chiefId, consent.generation);
+  requireRole(d, chief, "chief");
+  return chief;
+}
+
+export function creationCoordination(d: Draft, p: CommandOf<"goal.create">["payload"]): GoalCoordination | undefined {
+  if (!p.origin) return;
+  const { transfer, ...origin } = p.origin;
+  const source = conversation(d, origin);
+  const crossRole = source.role === "specialist" && p.items.some(item => item.dotId !== source.id);
+  if (!crossRole) {
+    if (transfer) reject("bad_request", "当前计划无需转交，请重新核对");
+    return { origin, coordinatorId: source.id, consents: [] };
+  }
+  if (!transfer) reject("forbidden", "跨职责任务需要本人明确同意由总 Dot 协调");
+  const chief = chiefFor(d, transfer);
+  return { origin, coordinatorId: chief.id, consents: [{ at: d.now, chiefId: chief.id, fromDotId: source.id }] };
+}
+
+function requireLocal(d: Draft, cmd: Command) {
+  if (d.viaClient || cmd.actor !== "user" || /^cmd:(bot|console):/.test(cmd.commandId))
+    reject("forbidden", "请在主控核对并确认");
+}
+
+function currentGroup(d: Draft, id: string, revisions: GoalExtend["revisions"]) {
+  const members = d.get("workOrders", id)?.managed?.members;
+  const versions = new Map(revisions.map(x => [x.workOrderId, x.revision]));
+  if (!members?.includes(id) || members.length !== revisions.length || members.length !== versions.size ||
+      new Set(members).size !== members.length) reject("conflict", "请核对目标的全部交付项");
+  const group = members.map(key => must(d, "workOrders", key, "交付项"));
+  const first = group[0]!.managed;
+  if (!first || group.some(order => {
+    const m = order.managed;
+    return !m || m.goalId !== first.goalId || m.supersededBy || m.revision !== versions.get(order.id) ||
+      m.members?.length !== members.length || m.members.some((v, i) => v !== members[i]);
+  })) reject("conflict", "目标成员或版本已变化，请重新核对");
+  return { group, first, members };
+}
+
+export function cancelAtRevision(d: Draft, cmd: Command, p: Extract<CommandOf<"work_order.control">["payload"], { action: "cancel" }>) {
+  if (d.viaClient || cmd.actor !== "user") reject("forbidden", "只有本人可以取消受管任务");
+  const { group } = currentGroup(d, p.workOrderId, p.revisions);
+  const target = group.find(o => o.id === p.workOrderId)!;
+  if (target.managed!.revision !== p.revision || WORK_ORDER_TERMINAL.includes(target.status))
+    reject("conflict", "任务已结束或版本已改变");
+  const affected = dependentOrderIds(group, target.id);
+  // Device and private-chat confirmations authorize exactly the displayed item.
+  if (/^cmd:(bot|console):/.test(cmd.commandId) && affected.size !== 1)
+    reject("forbidden", "此操作还会影响其他任务，请回主控核对");
+  const changed = [];
+  for (const order of group) {
+    if (!affected.has(order.id)) continue;
+    revokeMerges(d, order.id);
+    if (WORK_ORDER_TERMINAL.includes(order.status)) continue;
+    workOrderHandlers["work_order.cancel"](d, { ...cmd, body: { type: "work_order.cancel", payload: {
+      workOrderId: order.id, by: "user", dotId: null, reason: order.id === target.id ? (p.reason ?? "用户取消任务") : "用户取消前置任务及后续依赖",
+    } } });
+    changed.push(order.id);
+  }
+  d.result = { workOrderId: target.id, changed };
+}
+
+export const coordinationHandlers: Pick<HandlerMap, "goal.extend"> = {
+  "goal.extend"(d, cmd) {
+    requireLocal(d, cmd);
+    const p = cmd.body.payload;
+    const { group, first, members } = currentGroup(d, p.revisions[0]!.workOrderId, p.revisions);
+    if (first.goalId !== p.goalId || members.length >= 16) reject("conflict", "目标已变化或达到 16 项上限");
+    const prior = first.coordination;
+    if (!prior || group.some(o => JSON.stringify(o.managed!.coordination) !== JSON.stringify(prior)))
+      reject("conflict", "目标缺少一致的发起会话记录，无法转交");
+    const source = conversation(d, p.conversation);
+    const chief = chiefFor(d, p.consent);
+    if (source.id !== prior.coordinatorId && !group.some(o => o.dotId === source.id))
+      reject("forbidden", "当前会话未参与此目标");
+    if (!group.some(o => !WORK_ORDER_TERMINAL.includes(o.status) && !o.managed!.paused && !o.managed!.blockedBy))
+      reject("invalid_state", "原目标已结束、受阻或暂停，不能追加");
+    if (new Set(p.dependsOn).size !== p.dependsOn.length ||
+        p.dependsOn.some(key => !group.some(o => o.id === key && !["failed", "rejected", "canceled"].includes(o.status))))
+      reject("bad_request", "前置项无效或重复");
+    available(d, p.item.dotId, p.ownerGeneration);
+    const id = d.newId("workOrder");
+    const coordination: GoalCoordination = { ...prior, coordinatorId: chief.id,
+      consents: [...prior.consents, { at: d.now, chiefId: chief.id, fromDotId: source.id, addedOrderId: id }] };
+    const next = [...members, id];
+    putGoalItem(d, p.item, id, {
+      goalId: first.goalId, goalTitle: first.goalTitle, goalBudgetUsd: first.goalBudgetUsd,
+      strictBudget: first.strictBudget, members: next, coordination,
+    }, p.dependsOn);
+    // Do not revise, interrupt or duplicate a sibling's existing execution.
+    for (const o of group) d.update("workOrders", o.id, { updatedAt: d.now,
+      managed: { ...o.managed!, members: next, coordination } });
+    d.result = { goalId: first.goalId, workOrderId: id, coordinatorId: chief.id };
+  },
+};

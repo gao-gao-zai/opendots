@@ -720,13 +720,14 @@ export const agentHandlers: H = {
     let approvalId: string | null = null;
     // 派出的 Agent 不经批准就能联网、或者能读到你所有的文件，就要你批准（m4-spec 3.5，第 15 节第 6 条）。
     // 服务器上没有沙箱的 Codex 每次都要你批准，工作流的批准也不算（m7-spec 8.3）。
-    if ((plan.needsApproval && !managed.approvalCovered) || noSandboxRisk !== null) {
+    if (d.requireOwnerApproval || (plan.needsApproval && !managed.approvalCovered) || noSandboxRisk !== null) {
       approvalId = newRequest(d, {
         kind: "spawn_approval",
         responseCapability: "platform",
         dotId: dot.id,
         agentId: id,
-        title: `批准派出 Agent：${title}（${spawnApprovalText(plan, p.network)}${hostMachineText(d, target, machineId)}）`,
+        title: d.requireOwnerApproval ? `本人确认后派出只读 Agent：${title}` :
+          `批准派出 Agent：${title}（${spawnApprovalText(plan, p.network)}${hostMachineText(d, target, machineId)}）`,
         body: noSandboxRisk !== null ? `【风险】${noSandboxRisk}\n\n${p.brief}` : p.brief,
         options: [
           { id: "approve", label: "批准" },
@@ -740,6 +741,7 @@ export const agentHandlers: H = {
           workspacePath: ws?.path ?? null,
           title,
           ...spawnApprovalData(plan, p.network),
+          ...(d.requireOwnerApproval && { ownerOnly: true }),
           ...hostMachineData(d, target, machineId),
           ...(noSandboxRisk !== null ? { machineId, noSandboxRisk } : {}),
         },

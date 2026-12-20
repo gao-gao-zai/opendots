@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { accountIdFor, CLAUDE_RUNTIME_ID, CODEX_RUNTIME_ID, effectiveNetwork, enforcement, supportedLevels, WORK_ORDER_TERMINAL,
+import { accountIdFor, CLAUDE_RUNTIME_ID, CODEX_RUNTIME_ID, effectiveNetwork, enforcement, stageBinding, supportedLevels, WORK_ORDER_TERMINAL,
   type Agent, type AgentPreset, type AgentRuntime, type AgentTurn, type EffectBody, type Workflow, type WorkflowArtifact,
   type WorkflowBinding, type WorkflowOperation, type WorkflowPlan, type WorkflowRuntimeSnapshot, type WorkOrderExecutionPolicy } from "@opendots/contracts";
 import type { Draft } from "../draft.ts";
+import { dependenciesReady, managedBinding } from "../managed-context.ts";
+import { goalBudgetProblem } from "../goal-cost.ts";
 import type { StateView } from "../state.ts";
 import { sha256Hex } from "../sha256.ts";
 import { skillPackageContentHash } from "../skill-catalog.ts";
@@ -39,15 +41,68 @@ export function validateWorkflowBinding(d: Draft, binding: WorkflowBinding): Age
   if (rt.status.models.length ? !rt.status.models.includes(binding.model) : explicit !== binding.model) reject("invalid_state", `未核对模型 ${binding.model} 在「${rt.name}」可用`);
   return rt;
 }
-export function workflowRuntimeSnapshots(d: Draft, plan: WorkflowPlan): WorkflowRuntimeSnapshot[] {
+export function workflowRuntimeSnapshots(d: Draft, plan: WorkflowPlan, managed = false): WorkflowRuntimeSnapshot[] {
   return [...new Set([plan.design.runtimeId, plan.implementation.runtimeId])].map((id) => {
     const rt = workflowRuntime(d, id, d.now);
-    return { runtimeId: id, accountId: rt.accountId, kind: rt.kind, configHash: runtimeConfigurationHash(rt, d) };
+    return { runtimeId: id, accountId: rt.accountId, kind: rt.kind, configHash: runtimeConfigurationHash(rt, d),
+      ...(managed && rt.status.loginGeneration && { loginGeneration: rt.status.loginGeneration }) };
   }).sort((a, b) => a.runtimeId.localeCompare(b.runtimeId));
 }
-export function workflowPlanHash(w: Pick<Workflow, "plan" | "runtimeSnapshot" | "skillSnapshot" | "modelSnapshot" | "revision" | "workspaceId" | "workOrderId" | "dotId">): string {
+export function workflowPlanHash(w: Pick<Workflow, "plan" | "runtimeSnapshot" | "skillSnapshot" | "modelSnapshot" | "revision" | "workspaceId" | "workOrderId" | "dotId" | "managedRevision" | "managedReserveUsd">): string {
   return sha256Hex(canonical({ plan: w.plan, runtimeSnapshot: w.runtimeSnapshot, skillSnapshot: w.skillSnapshot, modelSnapshot: w.modelSnapshot,
+    managedRevision: w.managedRevision, managedReserveUsd: w.managedReserveUsd,
     revision: w.revision, workspaceId: w.workspaceId, workOrderId: w.workOrderId, dotId: w.dotId }));
+}
+export function managedWorkflowProblem(view: StateView, w: Workflow): string | null {
+  const wo = view.get("workOrders", w.workOrderId);
+  if (!wo?.managed && !w.managedRevision) return null;
+  const m = wo?.managed;
+  const dot = view.get("dots", w.dotId);
+  // 仅改验收清单时可重新核对已完成的同一产物，原审批绝不能授权新付费阶段。
+  const recheck = w.state === "completed" && m?.reuseWorkflowId === w.id && !!w.managedRevision &&
+    w.managedRevision < m.revision && m.history.some(h => h.revision === w.managedRevision &&
+      h.description === wo?.description && h.agentId === m.agentId);
+  if (!wo || !m || !dot || wo.dotId !== dot.id || dot.status === "paused" || wo.status !== "working" ||
+      wo.plan.length ||
+      m.paused || m.changedHead || m.blockedBy || m.supersededBy || (m.revision !== w.managedRevision && !recheck) ||
+      (w.state !== "completed" && m.criteria.some(c => c.status === "failed")) ||
+      m.accepted?.revision !== m.revision || m.scope.kind !== "project" || m.scope.workspaceId !== w.workspaceId ||
+      !m.executionSessionId || managedBinding(view, dot, { workOrderId: wo.id, revision: m.revision })?.sessionId !== m.executionSessionId ||
+      !dependenciesReady(view, m)) return "受管任务、授权或前置证据已变化，不能使用原分工";
+  for (const binding of [w.plan.design, w.plan.implementation]) {
+    const rt = view.get("agentRuntimes", binding.runtimeId);
+    if (rt?.status.state !== "ready" || !rt.status.models.includes(binding.model) || rt.machineId !== null ||
+        rt.kind !== "codex" || binding.network || effectiveNetwork(rt, binding.preset, false))
+      return "指定模型或离线执行权限已不可用";
+    const generation = w.runtimeSnapshot.find(s => s.runtimeId === binding.runtimeId)?.loginGeneration;
+    if (!generation || generation !== rt.status.loginGeneration)
+      return "无法核对原 Codex 登录主体，请重新检测执行器并申请专用审批";
+  }
+  for (const [i, op] of w.operations.entries()) {
+    if (op.kind !== ["design", "implementation", "verification"][i] || op.revision !== w.revision)
+      return "阶段顺序或修订不匹配";
+    if (op.id === w.activeOperationId && op.status !== "completed") continue;
+    const turn = op.turnId ? view.get("agentTurns", op.turnId) : null;
+    const artifact = op.artifactId ? view.get("workflowArtifacts", op.artifactId) : null;
+    const agent = op.agentId ? view.get("agents", op.agentId) : null;
+    const expected = stageBinding(w, op);
+    if (op.status !== "completed" || !turn || !agent || !artifact || !artifact.baseCommit ||
+        workflowArtifactProblem(view, artifact.id, w.id) || artifact.sourceTurnId !== turn.id ||
+        artifact.operationId !== op.id || artifact.sourceAgentId !== agent.id || agent.workflowId !== w.id ||
+        agent.workflowOperationId !== op.id || agent.workOrderId !== wo.id || agent.workspaceId !== w.workspaceId ||
+        agent.preset !== expected.preset || agent.model !== expected.model || agent.runtimeId !== expected.runtimeId ||
+        turn.workOrderId !== wo.id || turn.agentId !== agent.id || turn.status !== "completed" ||
+        turn.report?.status !== "done" || turn.finishLost || turn.scope?.outOfScope.length || turn.checkpointError ||
+        (op.kind === "verification" && artifact.baseCommit !== op.baseCommit))
+      return "本版工作流阶段未通过或原始依据不一致，不能跳过或追加重试";
+    if (turn.checkRunId) {
+      const run = view.get("checkRuns", turn.checkRunId);
+      if (run?.status !== "passed" || run.kind !== "check" || run.agentId !== agent.id || run.turnId !== turn.id ||
+          run.workspaceId !== w.workspaceId || !run.completedAt || !run.results.length || run.results.some(r => r.status !== "passed"))
+        return "工作流阶段检查未通过或与当前产物不匹配";
+    }
+  }
+  return null;
 }
 export function workflowAuthorizationProblem(view: StateView, w: Workflow, now: string): string | null {
   if (w.authorizedBy !== "user" || !w.authorizedAt || w.approvedPlanHash !== workflowPlanHash(w)) return "当前工作流修订尚未获用户批准，或批准内容已改变";
@@ -60,7 +115,7 @@ export function workflowAuthorizationProblem(view: StateView, w: Workflow, now: 
   const wo = view.get("workOrders", w.workOrderId);
   if (!wo || WORK_ORDER_TERMINAL.includes(wo.status)) return "任务单已经结束，不能再新增付费操作";
   if (wo.executionPolicy.strategy !== "workflow" || wo.executionPolicy.workflowId !== w.id) return "任务单已绑定其他方案，旧工作流授权不再生效";
-  return null;
+  return managedWorkflowProblem(view, w);
 }
 export function updateWorkflow(d: Draft, id: string, patch: Partial<Workflow>): Workflow {
   return d.put("workflows", { ...must(d, "workflows", id, "工作流"), ...patch, updatedAt: d.now });
@@ -76,6 +131,15 @@ export function newExecutionPolicy(d: Draft, dotId: string, basedOnWorkOrderId?:
   return { mode: dot.workflowPolicy, strategy: "undecided", singleRuntimeId: null, singleModel: null, workflowId: null, singleConfigHash: null };
 }
 export function workflowBudgetProblem(view: StateView, w: Workflow): string | null {
+  if (w.managedRevision) {
+    const order = view.get("workOrders", w.workOrderId);
+    const active = w.operations.find(op => op.id === w.activeOperationId);
+    if (!order?.managed || order.budget.reached) return "受管任务的预算已用完或授权已失效";
+    if (!active || active.status === "reserved") {
+      const problem = goalBudgetProblem(view, order, w.managedReserveUsd);
+      if (problem) return problem;
+    }
+  }
   if (w.plan.limits.budgetUsd === null) return null;
   let sum = 0;
   for (const id of new Set(w.operations.map((o) => o.agentId).filter((id): id is string => !!id))) {
@@ -89,7 +153,7 @@ export function workflowBudgetProblem(view: StateView, w: Workflow): string | nu
   return sum >= w.plan.limits.budgetUsd ? "已报告 Agent 费用达到工作流软上限" : null;
 }
 export function workflowOperationBinding(w: Workflow, op: WorkflowOperation): WorkflowBinding {
-  return op.kind === "design" || op.kind === "consultation" ? w.plan.design : w.plan.implementation;
+  return stageBinding(w, op);
 }
 export function workflowArtifactProblem(view: StateView, id: string, workflowId: string): string | null {
   const workflow = view.get("workflows", workflowId);
@@ -213,6 +277,14 @@ export function managedSpawn(d: Draft, p: { dotId: string; workOrderId: string |
 export function bindWorkflowAgent(d: Draft, a: Agent): void {
   if (!a.workflowId || !a.workflowOperationId) return;
   const w = must(d, "workflows", a.workflowId, "工作流");
+  if (w.managedRevision) {
+    const wo = must(d, "workOrders", w.workOrderId, "受管任务");
+    if (!wo.managed || wo.managed.revision !== w.managedRevision) reject("conflict", "工单版本已变化");
+    const runtimeHash = runtimeConfigurationHash(workflowRuntime(d, a.runtimeId, d.now), d);
+    if (w.managedReserveUsd) d.update("agents", a.id, { managedReserveUsd: w.managedReserveUsd });
+    d.update("workOrders", wo.id, { updatedAt: d.now, managed: { ...wo.managed, agentId: a.id, runtimeHash,
+      ...(a.workflowRole === "implementation" && { artifactAgentId: a.id }) } });
+  }
   updateWorkflowOperation(d, w.id, a.workflowOperationId, { agentId: a.id, status: "queued" }, a.workflowRole === "design" ? { designerAgentId: a.id } : a.workflowRole === "implementation" ? { implementationAgentId: a.id } : {});
 }
 export function allowWorkflowMessage(d: Draft, a: Agent, p: { workflowId?: string; workflowOperationId?: string; mode: string }): void {
@@ -252,7 +324,11 @@ export function recordWorkflowArtifact(d: Draft, payload: { workflowId: string; 
   if (!existing) d.put("workflowArtifacts", artifact);
   const turn = d.get("agentTurns", artifact.sourceTurnId);
   const good = turn?.report?.status === "done" && turn.status === "completed" && (!turn.checkRunId || d.get("checkRuns", turn.checkRunId)?.status === "passed");
-  const restriction = workflowAuthorizationProblem(d, w, d.now) ?? workflowBudgetProblem(d, w) ?? (!artifact.baseCommit ? "阶段缺少可核对的代码检查点" : null);
+  // 受管阶段的付费配额在启动前核对。已执行完的产物仍需落库，允许末次验证刚好耗完预算。
+  const restriction = workflowAuthorizationProblem(d, w, d.now) ?? (w.managedRevision ? null : workflowBudgetProblem(d, w)) ??
+    (!artifact.baseCommit ? "阶段缺少可核对的代码检查点" : null) ??
+    (w.managedRevision && (!good || turn?.finishLost || turn?.checkpointError || turn?.scope?.outOfScope.length)
+      ? "此阶段未通过，已停止后续分工，不会追加付费轮次" : null);
   const nextState = op.kind === "design" ? (good ? "design_ready" : "proposed") : op.kind === "verification" && good ? "verifying" : "implementing";
   updateWorkflowOperation(d, w.id, op.id, { status: good ? "completed" : "failed", artifactId: artifact.id }, {
     state: restriction ? "blocked" : nextState, activeOperationId: null, error: restriction ?? (good ? null : "已保存未完成/失败报告；可在剩余已批准额度内显式继续，不能当作成功"),

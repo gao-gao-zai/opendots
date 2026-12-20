@@ -691,6 +691,7 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
       // 检测（codex --version、login status、短命的 app-server）经进程管理器起，和 Claude、ACP 的检测一样（m6-checks F11）：
       // 登记成 owner_kind=runtime、放进容器，平台崩溃后重启时按记录清理，Windows 上进 odjob 的 Job。
       probe: { spawn: managedProbeSpawn(codexProbes.processes, CODEX_RUNTIME_ID, paths.tmpDir) },
+      trackLoginGeneration: true,
     });
 
   // Agent 打开前等这次的沙箱选择跑完（D-165：就绪检查在派 Agent 之前），不用读模型里上一次的结果。
@@ -1105,17 +1106,20 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
         body: { type: "runtime.probe_result", payload: { runtimeId: CODEX_RUNTIME_ID, status: { ...outcome, probedAt: clock.now() }, reason: "probe" } },
       });
       if (r.status === "rejected") logger.warn("Codex 条目的检测结果被拒绝", { message: r.message });
+      return r.status === "accepted" && !r.duplicate && !!p && outcome.state === "ready";
     }
+    return false;
   };
   // 启动、设置改了、初始化完成都会探测，一次跑完再跑下一次。
   let probing: Promise<void> = Promise.resolve();
-  const probe = (): Promise<void> => {
+  const probeForApproval = (): Promise<boolean> => {
     // 马上回到"待定"：在这次选完之前，Agent 打开和项目检查都等着，不用旧的结果（D-165）。
     winSandbox.invalidate();
     const next = probing.then(probeOnce, probeOnce);
-    probing = next.catch(() => {});
+    probing = next.then(() => {}, () => {});
     return next;
   };
+  const probe = async (): Promise<void> => { await probeForApproval(); };
 
   const sandboxOptions = async (): Promise<SandboxOptions> => ({
     denyRead: denyRead(),
@@ -1337,7 +1341,8 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
 
   const wdScheduler = opts.watchdog ? opts.watchdog.scheduler : undefined;
   const timers = new Timers({ store, sink: bus, clock, feed: bus, ...(wdScheduler ? { scheduler: wdScheduler } : {}), logger });
-  const watchdog = opts.watchdog === false ? null : new Watchdog({ store, sink: bus, clock, activity, settings, ...(wdScheduler ? { scheduler: wdScheduler } : {}), logger });
+  const watchdog = opts.watchdog === false ? null : new Watchdog({ store, sink: bus, clock, activity, settings,
+    onPatrolCheck: (dotId, minutes, inherited) => configChanges.observePatrol(dotId, minutes, inherited), ...(wdScheduler ? { scheduler: wdScheduler } : {}), logger });
   const offs: (() => void)[] = [];
 
   const nodeVersion = opts.selfCheck?.nodeVersion ?? process.versions.node;
@@ -1560,6 +1565,7 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
         }),
       purgeSettled: (commandId) => dots.purgeSettled(commandId),
       // 服务器上的项目经助手的 ws.probeProject（m7-spec 2.4、7.1）；git 低于 2.38 不让登记（第 20 节第 5 题）
+      probeForApproval,
       probeProject: (root, machineId) => {
         if (machineId === null) return probeProjectDir(git, root);
         const m = store.get("machines", machineId);

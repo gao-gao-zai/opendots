@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+import { GoalExtend } from "./goal-coordination.ts";
 import { ManagedAddress } from "./managed-context.ts";
 import { SkillPackage, ModelProfile, WorkflowPolicy, REPLY_STYLE_VERSION } from "./skills.ts";
 import { WorkflowProposeInput, WorkflowAdvanceInput, WorkflowCancelInput } from "./workflow.ts";
@@ -141,6 +142,7 @@ export const MEMORY_USAGE_MAX_PER_TURN = 50;
 
 export const CommandBody = z.discriminatedUnion("type", [
   cmd("goal.create", GoalCreate),
+  cmd("goal.extend", GoalExtend),
   cmd("goal.control", GoalControl),
   cmd("work_order.review", OrderReview),
   cmd("work_order.control", OrderControl),

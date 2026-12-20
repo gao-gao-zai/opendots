@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 工作区（2.3、6.1）和合并（6.6）的命令，以及动作结果里要用的工作区、合并步骤。
 import type { CheckRun, Merge, Project, Workspace } from "@opendots/contracts";
-import { posixAbsPathProblem, selectChecks } from "@opendots/contracts";
+import { mergeCheckpoints, posixAbsPathProblem, selectChecks } from "@opendots/contracts";
 import { mergeConfigHash, mergeProblem } from "../managed-merge.ts";
 import { projectMachineId } from "./machine.ts";
 import { workflowWorkspaceBlocker } from "./workflow-state.ts";
@@ -303,6 +303,8 @@ export const workspaceHandlers: H = {
     if (!managed || scope?.kind !== "project" || !scope.workspaceId) reject("forbidden", "需要固定的项目工作区");
     if ((managed.mergeVersion ?? 0) !== p.mergeVersion) reject("conflict", "合并批准已变化，请刷新并重新核对");
     const mergeVersion = p.mergeVersion + 1;
+    const checkpoints = mergeCheckpoints(order.plan, managed);
+    if (!p.checkpoints && checkpoints.length !== 1) reject("conflict", "请刷新并逐项核对本版的写入提交");
     if (d.find("merges", { workOrderId: order.id }).some(row => row.approval?.revision === p.revision &&
         (row.status === "queued" || MERGE_ACTIVE.includes(row.status) || row.status === "merged")))
       reject("conflict", "本版已有在途或已完成的合并");
@@ -311,6 +313,7 @@ export const workspaceHandlers: H = {
       id, projectId: scope.projectId, dotId: order.dotId, workOrderId: order.id,
       sourceBranch: p.sourceBranch, targetBranch: p.targetBranch, status: "queued",
       approval: { revision: p.revision, mergeVersion, workspaceId: scope.workspaceId, sourceCommit: p.sourceCommit,
+        checkpoints: p.checkpoints ?? checkpoints,
         targetCommit: p.targetCommit, configHash: mergeConfigHash(d, scope.projectId) },
       oldTarget: null, mergeCommit: null, tree: null, conflictFiles: [], checkRunId: null, tempWorkspaceId: null,
       checkedOutAt: null, attempt: 0, message: null, createdAt: d.now, updatedAt: d.now, checkSkip: null,

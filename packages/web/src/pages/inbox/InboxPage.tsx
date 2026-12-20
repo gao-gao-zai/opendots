@@ -2,8 +2,10 @@
 // 收件箱（m1-spec 8、D-161）：上面"等你处理"是要你回复的请求，下面"通知"是只需要你看的。
 // 一栏 960 宽（ListLayout），和任务单、记忆、设置的标题在同一个位置（设计样稿 v2 的 inbox.html）。
 import { useState } from "react";
-import type { RequestKind } from "@opendots/contracts";
-import { useNotifications, useRequests } from "../../api/queries.ts";
+import { WORK_ORDER_TERMINAL, type NotificationKind, type RequestKind, type WorkOrder } from "@opendots/contracts";
+import { links } from "../../lib/router.ts";
+import { useReadOnly } from "../../lib/readOnly.ts";
+import { useNotifications, useRequests, useWorkOrders } from "../../api/queries.ts";
 import { useMutation } from "@tanstack/react-query";
 import { commands } from "../../api/commands.ts";
 import { useServices } from "../../api/services.ts";
@@ -56,6 +58,18 @@ function RequestsSection() {
   );
 }
 
+const blocked = new Set<NotificationKind>([
+  "dot_auto_paused", "dot_error", "context_full", "stop_timed_out", "merge_needs_clean_worktree", "init_failed",
+  "agent_limited_no_reset", "codex_login_required", "checkpoint_failed", "work_order_stalled", "work_order_overdue",
+  "work_order_unaccepted", "dot_wake_limited", "compaction_failed", "budget_reached", "work_order_budget_reached",
+  "schedule_missed", "workspace_repair_failed", "runtime_reinstall_needed", "cost_untracked",
+]);
+
+export function noticeGroup(kind: NotificationKind) {
+  if (blocked.has(kind)) return "需要排查";
+  return kind === "work_order_closed" ? "任务结果" : "其他通知";
+}
+
 function NotificationsSection() {
   const notifications = useNotifications("unread");
   const items = [...(notifications.data?.items ?? [])].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
@@ -98,19 +112,51 @@ function NotificationsSection() {
         <Empty>没有未读通知</Empty>
       ) : (
         <div className="inbox-notes">
-          {items.map((n) => (
-            <NotificationCard key={n.id} notification={n} />
-          ))}
+          {["需要排查", "任务结果", "其他通知"].map(title => {
+            const group = items.filter(n => noticeGroup(n.kind) === title);
+            return group.length > 0 && <section key={title} aria-label={title}>
+              <h3>{title} · {group.length}</h3>
+              {group.map(n => <NotificationCard key={n.id} notification={n} />)}
+            </section>;
+          })}
         </div>
       )}
     </Section>
   );
 }
 
+export function managedGroup(order: WorkOrder) {
+  const m = order.managed;
+  if (!m || m.supersededBy) return null;
+  if (order.status !== "canceled" && (m.blockedBy || m.changedHead || m.criteria.some(c => c.status === "failed" || c.evidenceClearedAt)))
+    return "受阻任务";
+  if (WORK_ORDER_TERMINAL.includes(order.status)) return "最近交付结果";
+  return null;
+}
+
+// Managed orders deliberately do not publish their titles in the legacy notification feed.
+function ManagedInbox() {
+  const locked = useReadOnly();
+  const orders = useWorkOrders({}, !locked);
+  if (locked || orders.error || !orders.data) return null;
+  return <>{(["受阻任务", "最近交付结果"] as const).map(title => {
+    const group = orders.data.items.filter(w => managedGroup(w) === title)
+      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).slice(0, 10);
+    return group.length > 0 && <Section key={title} title={title} count={group.length}
+      actions={<a className="link" href={links.workOrders()}>查看任务单</a>}>
+      <div className="stack">{group.map(w => <a key={w.id} className="link" href={links.workOrder(w.id)}>
+        {w.title} · 第 {w.managed!.revision} 版 · {title === "受阻任务" ? "需要核对" :
+          w.status === "completed" ? "已验收" : w.status === "canceled" ? "已取消" : w.status === "rejected" ? "已拒绝" : "失败"}
+      </a>)}</div>
+    </Section>;
+  })}</>;
+}
+
 export function InboxPage() {
   return (
     <ListLayout title="收件箱">
       <RequestsSection />
+      <ManagedInbox />
       <NotificationsSection />
     </ListLayout>
   );

@@ -1,15 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { dependenciesReady, managedBinding, unresolvedCost, workOrderCost } from "@opendots/core";
+import { dependenciesReady, managedBinding, remoteTarget, unresolvedCost, workOrderCost } from "@opendots/core";
 import { randomBytes, randomUUID } from "node:crypto";
 import { z } from "zod";
 import { WORK_ORDER_TERMINAL, type CommandBody, type ConsoleAdmin, type ConsoleAudit, type ConsoleInfo,
-  type ConsolePermission, type Delivery, type GoalScope, type WorkOrder } from "@opendots/contracts";
+  type ConsolePermission, type Delivery, type GoalScope, type Request, type WorkOrder } from "@opendots/contracts";
 import type { Proposal } from "../http/goal-preview.ts";
 import { remoteRuntimeVersion } from "../http/runtimes.ts";
 import type { Clock, ReadStore } from "../types.ts";
 import type { Db } from "../db/database.ts";
 import type { VaultManager } from "../secrets/manager.ts";
 import type { CommandBus } from "../bus/command-bus.ts";
+import { noSecrets, remoteQuestion, sensitiveAnswer } from "../messaging/render.ts";
+import { remoteCancellation } from "../managed-context/cancel.ts";
 import { HttpError } from "../http/errors.ts";
 import { unconfirmedOnMachine } from "../remote/workspace-machine.ts";
 import { fingerprint, inScope, resources, type Target } from "./resources.ts";
@@ -30,6 +32,10 @@ export const Thread = z.strictObject({ ...address, target: uid });
 export const Intent = z.discriminatedUnion("op", [
   Thread.extend({ op: z.literal("ask"), text: body.max(1500) }),
   z.strictObject({ op: z.literal("plan"), target: uid, prompt: body }),
+  z.strictObject({ op: z.literal("register"), proposal: z.uuid(), target: uid,
+    assignments: z.array(z.strictObject({ target: uid, budget: z.number().min(.01) })).min(2).max(16) }),
+  z.strictObject({ op: z.literal("respond"), ...address, request: uid, ticket: uid,
+    choice: z.enum(["approve", "reject", "answer"]), text: body.max(1500).optional() }),
   z.strictObject({ op: z.literal("create"), target: uid, title: body.max(140), description: body, criteria, budget: z.number().min(.01) }),
   z.strictObject({ op: z.enum(["pause", "resume", "cancel"]), ...address }),
   z.strictObject({ op: z.literal("accept"), target: uid, ...address }),
@@ -65,9 +71,10 @@ export class Access {
   private waiting = new Map<string, Pending>();
   private devices = new Map<string, Device>();
   private approvals = new Map<string, Approval>();
+  private ticketKey = random();
   private content = new AbortController();
-  private receipts = new Map<string, { digest: string; result: Result; dispatch?: string; question?: string }>();
-  private drafts = new Map<string, { command: string; expires: number; draft: Draft }>();
+  private receipts = new Map<string, { digest: string; result: Result; dispatch?: string; inbox?: boolean; question?: string }>();
+  private drafts = new Map<string, { command: string; expires: number; draft: Draft; used?: boolean }>();
   constructor(deps: ConsoleDeps, label: string) {
     this.deps = deps;
     this.label = label;
@@ -104,8 +111,9 @@ export class Access {
     const match = /^cmd:console:([a-f0-9-]{36}):([a-f0-9-]{36})$/.exec(commandId);
     if (!match || !this.live()) return false;
     const device = [...this.devices.values()].find(d => d.id === match[1]);
-    const target = this.receipts.get(commandId)?.dispatch;
-    return !!device && !!target && this.live(device) && device.permissions.includes("request") &&
+    const permit = this.receipts.get(commandId);
+    const target = permit?.dispatch;
+    return !!device && !!target && this.live(device) && device.permissions.includes(permit?.inbox ? "inbox" : "request") &&
       this.targets(device).some(t => t.id === target && t.dotId === dotId && t.scope.kind !== "materials");
   }
   private targets(d?: Device) {
@@ -126,6 +134,7 @@ export class Access {
   }
   // 设备授权与幂等回执继续有效，含原文的草案、审批及尚在生成的提案全部作废。
   invalidateContent() {
+    this.ticketKey = random();
     this.content.abort();
     this.content = new AbortController();
     this.drafts.clear();
@@ -269,6 +278,44 @@ export class Access {
         (p.status === "running" && !!p.machineId && unconfirmedOnMachine(store.get("machines", p.machineId), p))));
     return { agent: current?.status ?? null, needsCheck, costPending: turns.some(unresolvedCost) };
   }
+  // Never project request.data, runtime parameters or the raw executor brief.
+  private pending(d: Device, targets: Target[], r: Request, expires = (Math.floor(Date.now() / 60_000) + 3) * 60_000) {
+    const { store, redact } = this.deps;
+    if (!Number.isSafeInteger(expires) || expires <= Date.now() || !d.permissions.includes("inbox") || r.status !== "pending" || !r.dotId ||
+        r.responseCapability === "not_resumable") return;
+    const a = r.agentId ? store.get("agents", r.agentId) : null;
+    const data = r.data as { workOrderId?: unknown; noSandboxRisk?: unknown } | null;
+    if (!a?.workOrderId || a.dotId !== r.dotId || data?.workOrderId != null && data.workOrderId !== a.workOrderId) return;
+    const id = a.workOrderId;
+    const w = store.get("workOrders", id);
+    const m = w?.managed;
+    if (!w || !m || w.dotId !== r.dotId || w.status !== "working" || m.paused || m.blockedBy ||
+        !dependenciesReady(store, m) || !w.budget.costUsd || w.budget.costUsd > d.maxUsd ||
+        w.budget.reached || workOrderCost(store, id) >= w.budget.costUsd || m.agentId !== a.id) return;
+    const t = inScope(store, targets, w);
+    if (!t?.ready) return;
+    let summary: string;
+    if (r.kind === "spawn_approval") {
+      if (w.plan.length || r.responseCapability !== "platform" || a.spawnApprovalRequestId !== r.id ||
+          a.status !== "queued" || a.executionKind !== "workspace" || a.preset !== "read_only" ||
+          (a.levelRequested ?? a.preset) !== "read_only" || a.network || a.effectiveNetwork ||
+          a.brief !== w.description + "\n\n验收要求\n" + w.acceptanceCriteria ||
+          a.allowSharedWrite || a.machineId || t.scope.kind !== "project" || !a.workspaceId ||
+          a.workspaceId !== t.scope.workspaceId || data?.noSandboxRisk || w.budget.costUsd > 1 ||
+          m.strictBudget || m.inputs?.length || !t.runtimes.some(rt => rt.id === a.runtimeId)) return;
+      const status = this.execution(w, t);
+      if (status.needsCheck || status.costPending) return;
+      summary = ["本机项目 · 只读 · 执行器断网", a.id, a.runtimeId, w.description,
+        "验收 · " + m.criteria.map(c => c.title).join("；")].join("\n");
+    } else if (remoteQuestion(store, a, r)) {
+      summary = r.body;
+    } else return;
+    if (!summary || summary.length > 4000 || [summary, w.title, t.label].some(v => noSecrets.test(v) || redact(v) !== v)) return;
+    const stamp = fingerprint([this.ticketKey, expires, d.id, t.id, t.label, w, r, a, store.get("dots", w.dotId)?.status,
+      remoteRuntimeVersion(this.deps, a.runtimeId)]);
+    return { id, revision: m.revision, request: r.id, ticket: expires + "." + stamp, target: t.id,
+      title: w.title, budget: w.budget.costUsd, summary, approval: r.kind === "spawn_approval" };
+  }
   snapshot(d: Device) {
     if (!this.live(d)) deny();
     this.clean();
@@ -284,6 +331,7 @@ export class Access {
       const dot = store.get("dots", w.dotId);
       return [{
         id: w.id, title: redact(w.title), target: t.id, revision: m.revision, status: w.status, paused: m.paused,
+        onController: w.plan.length > 0 || w.executionPolicy.strategy === "workflow",
         closed: WORK_ORDER_TERMINAL.includes(w.status), spent: workOrderCost(store, w.id), budget: w.budget.costUsd,
         source: source ? redact(source.label) + " · " + source.device.slice(0, 8) : "主控或其他入口",
         canAsk: d.permissions.includes("ask") && dot?.brain.kind === "api" && !!dot.model,
@@ -297,6 +345,10 @@ export class Access {
     });
     return {
       label: this.label, instance: this.instance, device: d.label, deviceId: d.id, at: Date.now(), expires: d.expires, maxUsd: d.maxUsd,
+      inbox: d.permissions.includes("inbox") ? store.find("requests", { status: "pending" }).flatMap(r => {
+        const item = this.pending(d, targets, r);
+        return item ? [item] : [];
+      }) : [],
       canPlan: !!d.chief && d.chief === this.chief()?.key,
       permissions: d.permissions, orders, targets: targets.map(t => ({ id: t.id, label: redact(t.label), ready: t.ready,
         runtimes: d.permissions.includes("request") ? t.runtimes.map(r => ({ id: r.id, name: redact(r.name) })) : [] })),
@@ -308,7 +360,25 @@ export class Access {
     let body: CommandBody;
     let target: Target;
     let order: WorkOrder | null = null;
-    if (action.op === "create") {
+    if (action.op === "register") {
+      const plan = this.drafts.get(d.id);
+      if (!plan || plan.command !== "cmd:console:" + d.id + ":" + action.proposal || plan.expires <= Date.now() ||
+          !d.permissions.includes("create") || !d.permissions.includes("plan") || !d.chief || d.chief !== this.chief()?.key ||
+          plan.draft.questions.length || plan.draft.items.length !== action.assignments.length ||
+          plan.draft.target !== action.target) deny("提案已失效或仍有待确认问题");
+      const original = targets.find(t => t.id === action.target);
+      if (!original?.ready) deny();
+      target = original;
+      const items = plan.draft.items.map((item, i) => {
+        const assignment = action.assignments[i]!;
+        const t = targets.find(t => t.id === assignment.target);
+        if (!t?.ready || assignment.budget > d.maxUsd) deny();
+        const expectedRemoteTarget = remoteTarget(this.deps.store, t.scope);
+        if (expectedRemoteTarget === null) deny();
+        return { ...item, scope: t.scope, dotId: t.dotId, expectedRemoteTarget, budgetUsd: assignment.budget };
+      });
+      body = { type: "goal.create", payload: { title: plan.draft.title, items } };
+    } else if (action.op === "create") {
       const t = targets.find(t => t.id === action.target);
       if (!t?.ready || !d.permissions.includes("create") || action.budget > d.maxUsd) deny();
       target = t;
@@ -323,10 +393,23 @@ export class Access {
       if (!t) deny();
       target = t;
       const address = { workOrderId: order.id, revision: action.revision };
+      if (action.op === "respond") {
+        const r = this.deps.store.get("requests", action.request);
+        const card = r && this.pending(d, targets, r, Number(action.ticket.split(".")[0]));
+        if (!card || card.id !== order.id || card.ticket !== action.ticket ||
+            (card.approval ? action.choice === "answer" || action.text !== undefined :
+              action.choice !== "answer" || !action.text || this.deps.redact(action.text) !== action.text ||
+              sensitiveAnswer(action.text))) deny();
+        body = { type: "request.respond", payload: { requestId: action.request, by: "user",
+          optionId: action.choice === "answer" ? null : action.choice, text: action.text ?? null } };
+        return { body, order, target, stamp: card.ticket };
+      }
       const permission = action.op === "request" || action.op === "revise" || action.op === "accept" || action.op === "ask" ? action.op : "control";
       if (!d.permissions.includes(permission)) deny();
       if (action.op !== "pause" && action.op !== "cancel" &&
         (!target.ready || !order.budget.costUsd || order.budget.reached || workOrderCost(this.deps.store, order.id) >= order.budget.costUsd || order.budget.costUsd > d.maxUsd)) deny("机器未就绪或预算不符");
+      if ((action.op === "request" || action.op === "revise") && (order.plan.length || order.executionPolicy.strategy === "workflow"))
+        deny("请在主控逐步核对计划、修订和派发");
       if (action.op === "resume" || action.op === "request") {
         const status = this.execution(order, t);
         if (status.needsCheck || status.costPending) deny("请先在主控核对执行机、收尾和费用");
@@ -349,7 +432,9 @@ export class Access {
         if (!dot || action.target !== t.id || order.managed.accepted || order.managed.paused || order.managed.blockedBy) deny();
         body = { type: "work_order.control", payload: { ...address, action: "accept", dotId: t.dotId, generation: dot.contextGeneration ?? 1 } };
       } else if (action.op === "cancel") {
-        body = { type: "work_order.cancel", payload: { workOrderId: order.id, by: "user", dotId: null, reason: "已配对的设备取消" } };
+        const cancel = remoteCancellation(this.deps.store, order, o => !!inScope(this.deps.store, targets, o));
+        if (!cancel) deny("任务涉及其他权限或依赖，请回主控核对取消范围");
+        body = cancel;
       } else if (action.op === "revise") {
         if (!order.managed.paused) deny("请先暂停任务");
         body = { type: "work_order.control", payload: { ...address, action: "revise", description: action.description, criteria: action.criteria } };
@@ -357,7 +442,7 @@ export class Access {
     }
     // 内置执行器可能没有独立记录。仍绑定模型设置和密钥变化，不沿用旧批准。
     const execution = body.type === "work_order.dispatch" && remoteRuntimeVersion(this.deps, body.payload.runtimeId);
-    const stamp = fingerprint([target.id, order, execution, this.deps.store.get("dots", target.dotId)?.contextGeneration]);
+    const stamp = fingerprint([target.id, order, body, execution, this.deps.store.get("dots", target.dotId)?.contextGeneration]);
     return { target, body, stamp, order };
   }
   private finish(command: string, result: Result) {
@@ -370,7 +455,7 @@ export class Access {
     this.clean();
     const command = "cmd:console:" + d.id + ":" + id;
     const plan = this.drafts.get(d.id);
-    if (plan?.command === command && d.chief && d.chief === this.chief()?.key && this.targets(d).some(t => t.id === plan.draft.target))
+    if (plan?.command === command && !plan.used && d.chief && d.chief === this.chief()?.key && this.targets(d).some(t => t.id === plan.draft.target))
       return { state: "accepted", draft: plan.draft } as const;
     return this.receipts.get(command)?.result ?? { state: "unknown" } as const;
   }
@@ -430,6 +515,17 @@ export class Access {
         this.audit(d, action.op, "待主控验证", command, order.id, target.machine, action.revision);
         return this.finish(command, { state: "pending" });
       }
+      if (action.op === "register") {
+        // Reserve synchronously, before enqueue. Different command IDs cannot consume one proposal twice.
+        const plan = this.drafts.get(d.id)!;
+        if (plan.used) deny("提案已使用");
+        plan.used = true;
+      }
+      if (action.op === "respond" && action.choice === "approve") {
+        const permit = this.receipts.get(command)!;
+        permit.inbox = true;
+        permit.dispatch = target.id;
+      }
       if (action.op === "ask") this.receipts.get(command)!.question = target.id;
       return await this.commit(d, command, body, action, target, valid);
     } catch (e) {
@@ -462,9 +558,15 @@ export class Access {
   private async commit(d: Device, command: string, body: CommandBody, action: Exclude<Intent, { op: "plan" }>, target: Target, valid: () => boolean) {
     const result = await this.deps.bus.submitGuarded({ actor: "user", commandId: command, issuedAt: this.deps.clock.now(), body }, valid);
     const state = result.status === "accepted" ? "accepted" : "rejected";
-    const order = action.op === "create" ?
-      (result.status === "accepted" ? (result.result as { workOrderIds?: string[] })?.workOrderIds?.[0] : undefined) : action.id;
-    this.audit(d, action.op, state, command, order, target.machine, action.op === "create" ? 1 : action.revision);
+    const ids = result.status === "accepted" ? (result.result as { workOrderIds?: string[] })?.workOrderIds : undefined;
+    const creating = action.op === "create" || action.op === "register";
+    const order = creating ? ids?.[0] : action.id;
+    if (action.op === "register" && ids?.length) {
+      const targets = this.targets(d);
+      ids.forEach((id, i) => this.audit(d, "create", state, command, id,
+        targets.find(t => t.id === action.assignments[i]?.target)?.machine, 1));
+    } else this.audit(d, action.op, state, command, order, target.machine, creating ? 1 : action.revision);
+    if (state !== "accepted") delete this.receipts.get(command)?.dispatch;
     if (!this.live(d)) deny();
     return this.finish(command, { state, order });
   }

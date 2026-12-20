@@ -53,7 +53,8 @@ export function GoalControls({ m, items, compact }: { m: ManagedOrder; items: Wo
       <summary>交付汇总与未完成项</summary>
       <ol className="fold-body">{report.rows.map(row => <li key={row.id}>
         <a className="link" href={links.workOrder(row.id)}>{row.title}</a> · 第 {row.revision} 版 · {row.status}
-        <p>人工核对通过 {row.passed}/{row.total} · {row.checks ? "关联平台检查 " + row.checks + " 次" : "无关联的通过检查"}</p>
+        <p>通过 {row.passed}/{row.total} · {row.checks ? "关联平台检查 " + row.checks + " 次" : "无关联的通过检查"}</p>
+        {!!row.notApplicable.length && <p>不适用　{row.notApplicable.join("、")}</p>}
         {!!row.failed.length && <p>未通过　{row.failed.join("、")}</p>}
         {!!row.unchecked.length && <p>未验收　{row.unchecked.join("、")}</p>}
       </li>)}</ol>

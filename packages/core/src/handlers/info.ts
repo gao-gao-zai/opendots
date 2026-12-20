@@ -470,6 +470,7 @@ export const infoHandlers: H = {
       if (WORK_ORDER_TERMINAL.includes(wo.status)) reject("invalid_state", "任务单已经结束");
     }
     const active = d.find("infoTasks", { dotId: dot.id, status: [...INFO_ACTIVE] }).length;
+    d.scheduling["info.maxQueuedPerDot"] = s.maxQueuedPerDot;
     if (active >= s.maxQueuedPerDot) {
       reject("limit_exceeded", `你排着和在跑的信息搜集已经有 ${active} 个（上限 ${s.maxQueuedPerDot} 个），等前面的结束`);
     }

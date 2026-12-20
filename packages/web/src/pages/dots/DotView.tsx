@@ -8,7 +8,7 @@ import { qk } from "../../api/keys.ts";
 import { useDotCosts } from "../../api/costs.ts";
 import { useDot, useDotCompactions, useDotSessions, useMemories, useNotifications, useSettings } from "../../api/queries.ts";
 import { Button, ButtonLink } from "../../components/Button.tsx";
-import { Composer } from "../../components/Composer.tsx";
+import { GoalComposer } from "./GoalComposer.tsx";
 import { DotStateBadge } from "../../components/DotState.tsx";
 import { Drawer, DrawerPanel, DrawerSection, useDrawerStack } from "../../components/Drawer.tsx";
 import { ConversationLayout, TopbarTitle } from "../../components/Layout.tsx";
@@ -228,7 +228,7 @@ function DotScreen({ dot: d, sessions, sessionId }: { dot: Dot; sessions: DotSes
       }
       actions={
         <>
-          {(!viewingId || isCurrent) && <GoalButton owner={chief ? "" : d.id} />}
+          {(!viewingId || isCurrent) && <GoalButton key={JSON.stringify([d.id, viewingId, d.contextGeneration])} owner={chief ? "" : d.id} origin={{ dotId: d.id, sessionId: viewingId }} />}
           <Button
             viewOnly
             icon="panelRight"
@@ -245,10 +245,9 @@ function DotScreen({ dot: d, sessions, sessionId }: { dot: Dot; sessions: DotSes
       banner={banner}
       scrollRef={scrollRef}
       composer={
-        <Composer
-          placeholder={`给 ${d.name} 发消息`}
+        <GoalComposer key={JSON.stringify([d.id, viewingId, isCurrent, d.contextGeneration])} dot={d}
           disabledReason={composerBlock(d, viewingId)}
-          onSend={(text) => send.mutateAsync(text)}
+          send={(text) => send.mutateAsync(text)}
           pending={send.isPending}
           error={send.error}
         />

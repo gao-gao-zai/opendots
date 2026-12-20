@@ -12,16 +12,17 @@ import { TEST_KDF, TEST_KDF_LIMITS } from "../secrets/testing.ts";
 import { plainSimulator, type Hooks } from "./transport.ts";
 
 const mock = vi.hoisted(() => {
-  const sent: { e: BotEvent; card: BotCard; id: string }[] = [];
+  const sent: { e: BotEvent; card: BotCard; id: string; edit?: string }[] = [];
   const received: Hooks[] = [];
   const ack = vi.fn(async () => {});
   const beforeSend = vi.fn(async (_signal: AbortSignal) => {});
-  const make = () => ({
+  const make = ({ platform }: { platform: string }) => ({
+    capabilities: { edit: platform === "telegram", replyMs: platform === "qq" ? 300_000 : null },
     listen: async (h: Hooks) => { received.push(h); h.ready(true, "mock"); },
-    send: async (e: BotEvent, card: BotCard, signal: AbortSignal) => {
+    send: async (e: BotEvent, card: BotCard, signal: AbortSignal, edit?: string) => {
       await beforeSend(signal);
       const id = String(sent.length + 1);
-      sent.push({ e, card, id });
+      sent.push({ e, card, id, edit });
       return { state: "sent", id };
     }, ack,
   });
@@ -133,6 +134,8 @@ it.each(["telegram", "qq"])("private %s through real authenticated HTTP, vault, 
     await send(event("/help", "other"));
     expect(mock.sent).toHaveLength(1);
     expect((await send("/sta")).card.lines).toContain("/status");
+    expect((await send("/help")).card.lines.join(" ")).not.toMatch(/\/plan|\/dispatch|\/ask|\/cancel/);
+    expect((await send("/dis")).card.lines).toEqual(["/help"]);
     expect((await send("/sett")).card.lines).toContain("/settings");
     expect((await send("/settings patrol 5")).card.title).toContain("不能在聊天中写入配置");
     await send("/default " + second);
@@ -251,6 +254,20 @@ it.each(["telegram", "qq"])("private %s through real authenticated HTTP, vault, 
     expect(app.store.get("workOrders", id)?.managed?.paused).toBe(true);
     await send(button("保存修订"));
     expect(app.store.get("workOrders", id)?.description).toBe("只读核对");
+    const withSteps = await app.run("user", { type: "goal.create", payload: { title: "分步核对", items: [{
+      title: "分步核对", description: "依次确认", dotId: original, budgetUsd: 1, criteria: ["列出依据"],
+      scope: { kind: "project", projectId, workspaceId: app.store.find("workspaces", { projectId })[0]!.id },
+      steps: [{ title: "核对", kind: "execute", dependsOn: [] }, { title: "审查", kind: "review", dependsOn: [0] }],
+    }] } });
+    expect(withSteps.status, JSON.stringify(withSteps)).toBe("accepted");
+    const plannedId = app.store.find("workOrders", { title: "分步核对" })[0]!.id;
+    const stepsCard = (await send("/status " + plannedId)).card;
+    expect(stepsCard.lines.join(" ")).toContain("主控逐步核对");
+    expect(stepsCard.buttons.some(b => b.label.includes("执行器"))).toBe(false);
+    expect((await send("/dis")).card.lines).toEqual(["/help"]);
+    expect((await send("/dispatch " + plannedId)).card.title).toContain("主控逐步核对");
+    expect((await send("/revise " + plannedId + " 调整")).card.title).toContain("主控逐步核对");
+    expect(app.store.get("workOrders", plannedId)?.managed?.paused).toBe(false);
     const extra = await app.run("user", { type: "goal.create", payload: { title: "分页",
       items: Array.from({ length: 5 }, (_, i) => ({ title: "旧记录" + i, description: "测试", dotId: original,
         scope: { kind: "materials" as const }, criteria: ["检查"] })) } });
@@ -260,6 +277,11 @@ it.each(["telegram", "qq"])("private %s through real authenticated HTTP, vault, 
     const stale = app.store.find("workOrders", { title: "旧记录0" })[0]!;
     await app.run("user", { type: "work_order.control", payload: { workOrderId: stale.id, revision: 1, action: "pause" } });
     expect((await send(page)).card.title).toContain("失效");
+    const independent = app.store.find("workOrders", { title: "旧记录1" })[0]!;
+    await send("/cancel " + independent.id);
+    await send(button("取消任务"));
+    expect(app.store.get("workOrders", independent.id)?.status).toBe("canceled");
+    expect(app.store.get("workOrders", stale.id)?.status).toBe("working");
     await send("/use " + chiefId);
     await vi.waitFor(() => expect(app.store.get("dots", chiefId)?.rotating).toBe(false));
     const item = { title: "列清单", description: "列出事实", criteria: ["有来源"], candidate: 0, dependsOn: [] };
@@ -267,6 +289,7 @@ it.each(["telegram", "qq"])("private %s through real authenticated HTTP, vault, 
       items: [item, { ...item, title: "写报告", dependsOn: [0] }] }))]);
     const beforePlanning = inputs.length;
     const beforeOrders = app.store.find("workOrders", {}).length;
+    expect((await send("/pla")).card.lines).toContain("/plan");
     await send("/plan 列出清单并撰写报告");
     expect(inputs).toHaveLength(beforePlanning);
     await send(button("生成提案"));
@@ -292,6 +315,10 @@ it.each(["telegram", "qq"])("private %s through real authenticated HTTP, vault, 
     expect(planned).toHaveLength(2);
     expect(planned.find(o => o.title === "写报告")!.managed!.dependsOn).toEqual([planned.find(o => o.title === "列清单")!.id]);
     const pendingId = planned.find(o => o.title === "写报告")!.id;
+    const upstreamId = planned.find(o => o.title === "列清单")!.id;
+    expect((await send("/cancel " + upstreamId)).card.title).toContain("回主控");
+    expect(app.store.get("workOrders", upstreamId)?.status).toBe("working");
+    expect(app.store.get("workOrders", pendingId)?.status).toBe("working");
     expect((await send("/status " + pendingId)).card.buttons.some(b => b.label.includes("接单"))).toBe(false);
     expect((await send("/accept " + pendingId)).card.buttons.some(b => b.label.includes("确认接单"))).toBe(false);
     expect(app.store.find("agents", {})).toHaveLength(0);
@@ -408,6 +435,8 @@ it.each(["telegram", "qq"])("private %s through real authenticated HTTP, vault, 
       const answer = await plain("回答 ");
       expect((await send(button("回答 "))).card.title).toContain("原引用仍有效");
       await send(answer + " 123456");
+      await send(answer + " q0: 离线\nq1: 123456");
+      await send(answer + " q0: 离线\nQ1．123456");
       expect(app.store.get("requests", free)?.status).toBe("pending");
       await send(answer + " 摘要即可");
       expect(app.store.get("requests", free)?.response).toMatchObject({ text: "摘要即可" });
@@ -420,6 +449,31 @@ it.each(["telegram", "qq"])("private %s through real authenticated HTTP, vault, 
       expect(app.store.get("requests", choice)?.response).toMatchObject({ optionId: "2" });
       expect((await send(submitAnswer)).card.title).toContain("失效");
     }
+    // The clock is isolated to the last command so background owner/model
+    // activity cannot cause a real wait or create a new outbound transaction.
+    await api({ action: "check" });
+    await send("/use " + original);
+    await send("末次进度 | 检查已完成");
+    await send(await plain("资料任务"));
+    const register = await plain("确认建单");
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const registered = await send(register);
+      const task = app.store.find("workOrders", { title: "末次进度" })[0]!;
+      const reviewed = await app.run("user", { type: "work_order.review", payload: {
+        workOrderId: task.id, revision: 1, criterionId: task.managed!.criteria[0]!.id, status: "passed", evidence: "核验依据不在通知中",
+      } });
+      expect(reviewed.status).toBe("accepted");
+      const count = mock.sent.length;
+      await vi.advanceTimersByTimeAsync(10_001);
+      const notice = mock.sent.at(-1)!;
+      expect(notice.e.account).toBe("owner");
+      expect(notice.edit).toBe(platform === "telegram" ? registered.id : undefined);
+      expect(notice.card.lines).toContain("completed");
+      expect(JSON.stringify(notice)).not.toContain("核验依据不在通知中");
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(mock.sent).toHaveLength(count + 1);
+    } finally { vi.useRealTimers(); }
     await send("/cancel " + id);
     const cancel = button("取消任务");
     const old = hooks();

@@ -5,6 +5,7 @@ import { spawn as nodeSpawn } from "node:child_process";
 import { CODEX_CAPABILITIES, type DriverProbe } from "@opendots/contracts";
 import { appServerArgs, supportsHostWorkspaceWrite } from "./config.ts";
 import { JsonRpcConnection, type RpcTransport } from "./jsonrpc.ts";
+import type { LoginGeneration } from "./login-generation.ts";
 import { errorMessage, type AdapterLogger } from "./logger.ts";
 import { TESTED_CODEX_VERSION, type ModelListResponse } from "./protocol.ts";
 
@@ -25,6 +26,7 @@ export interface ProbeChild {
 export type ProbeSpawn = (command: string, args: string[], opts: { env: Record<string, string> }) => ProbeChild;
 
 export interface ProbeOptions {
+  loginTracker?: LoginGeneration;
   codexBinary: string;
   env: Record<string, string>;
   platform: string;
@@ -115,7 +117,7 @@ export function versionMessage(version: string | null): string | null {
 }
 
 /** 起一个短命的 app-server：model/list，Windows 上加 windowsSandbox/readiness。 */
-export async function queryAppServer(o: ProbeOptions): Promise<{ models: string[]; readiness: string | null }> {
+export async function queryAppServer(o: ProbeOptions): Promise<{ models: string[]; readiness: string | null; loginGeneration?: string }> {
   const child = o.spawn(o.codexBinary, appServerArgs(o.platform, o.windowsSandbox), { env: o.env });
   const stdoutListeners: ((c: string) => void)[] = [];
   child.stdout.on("data", (c) => {
@@ -156,7 +158,10 @@ export async function queryAppServer(o: ProbeOptions): Promise<{ models: string[
     return { models, readiness };
   };
   try {
-    return await withTimeout(o, "codex app-server model/list", work(), () => child.kill());
+    const result = await withTimeout(o, "codex app-server model/list", work(), () => child.kill());
+    // 独立超时。旧 CLI 不支持读取主体时，保留普通模型检测结果。
+    const loginGeneration = await o.loginTracker?.observe(conn, { timers: o.timers, timeoutMs: Math.min(5000, o.timeoutMs) });
+    return { ...result, ...(loginGeneration && { loginGeneration }) };
   } finally {
     try {
       child.stdin.end();
@@ -186,6 +191,7 @@ export async function probeCodex(o: ProbeOptions | (Partial<ProbeOptions> & Pick
   if (vm) messages.push(vm);
 
   let loggedIn: boolean | null = null;
+  let loginGeneration: string | undefined;
   let models: string[] = [];
   let readiness: string | null = null;
   if (version !== null) {
@@ -198,14 +204,16 @@ export async function probeCodex(o: ProbeOptions | (Partial<ProbeOptions> & Pick
       messages.push(`读不到 Codex 的登录状态：${errorMessage(e)}`);
     }
     try {
-      ({ models, readiness } = await queryAppServer(opts));
+      ({ models, readiness, loginGeneration } = await queryAppServer(opts));
     } catch (e) {
       messages.push(`读取 Codex 模型列表失败：${errorMessage(e)}`);
     }
   }
+  if (!loggedIn || !loginGeneration) opts.loginTracker?.clear();
   return {
     version,
     loggedIn,
+    ...(loggedIn && loginGeneration && { loginGeneration }),
     models,
     windowsSandbox:
       opts.platform === "win32" ? { readiness, effective: opts.windowsSandbox, probeOk: null, probeMessage: null } : null,

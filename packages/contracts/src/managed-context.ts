@@ -11,7 +11,9 @@ export type ManagedBinding = z.infer<typeof ManagedBinding>;
 const text = { title: z.string().trim().min(1).max(160), body: z.string().trim().min(1).max(8192) };
 export const ManagedMemoryAction = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("save"), layer: z.enum(["task", "resource"]), ...text }),
-  z.strictObject({ kind: z.literal("share"), layer: z.enum(["personal", "role"]), sourceId: id, confirmed: z.literal(true), ...text }),
+  z.strictObject({ kind: z.literal("share"), layer: z.enum(["personal", "role"]), sourceId: id, sourceVersion: z.number().int().positive(), confirmed: z.literal(true), ...text }),
+  z.strictObject({ kind: z.literal("edit"), id, version: z.number().int().positive(), ...text }),
+  z.strictObject({ kind: z.literal("restore"), id, version: z.number().int().positive(), from: z.number().int().positive() }),
   z.strictObject({ kind: z.literal("delete"), id }),
 ]);
 export type ManagedMemoryAction = z.infer<typeof ManagedMemoryAction>;
@@ -21,9 +23,10 @@ export interface ManagedMemory {
   title: string;
   body: string;
   sourceId: string | null;
+  version: number;
 }
 export interface ManagedContextView extends ManagedBinding {
   itemId: string;
-  messages: { id: string; kind: "user" | "report" | "summary" | "reply" | "wake"; text: string }[];
+  messages: { id: string; kind: "user" | "report" | "summary" | "reply" | "wake"; text: string; requestState?: "queued" | "started" | "unknown" | "skipped" }[];
   memories: ManagedMemory[];
 }

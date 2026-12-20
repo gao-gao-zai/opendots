@@ -61,13 +61,13 @@ function Merge({ wo, m, d }: Props) {
   if (!sourceCommit || !sourceBranch || !project || project.machineId !== null || sourceBranch === project.defaultBranch)
     return <p>没有符合合并条件的本机来源分支和验收提交。</p>;
   const targetBranch = project.defaultBranch;
-  const { merge, fingerprint } = mergePreview(wo.id, m, sourceBranch, targetBranch, targetCommit);
+  const { merge, fingerprint } = mergePreview(wo.id, m, sourceBranch, targetBranch, targetCommit, wo.plan);
   return <details className="fold">
     <summary>单独批准合并 · {sourceBranch} → {targetBranch}</summary>
     <div className="fold-body">
       <p className="msg-text">验收提交 {sourceCommit}。请核对目标分支当前的完整提交号。目标须未被签出，且项目已配置合并前检查。</p>
       <FormRows><TextRow label="目标分支预期提交号" value={targetCommit} onChange={setTargetCommit} /></FormRows>
-      <Button disabled={!merge} onClick={() => setConfirm(fingerprint)}>核对两个提交</Button>
+      <Button disabled={!merge} onClick={() => setConfirm(fingerprint)}>核对合并提交</Button>
       <ConfirmDialog open={!!confirm} title="批准这一次合并" confirmVariant="primary" confirmLabel="检查通过后合并"
         confirmDisabled={!merge || fingerprint !== confirm} pending={action.isPending} error={action.error} onCancel={() => setConfirm("")}
         onConfirm={() => {
@@ -79,6 +79,12 @@ function Merge({ wo, m, d }: Props) {
         <p>{project.name} · 本机 · 第 {m.revision} 版</p>
         <p className="msg-text">来源 {sourceBranch} · {sourceCommit}</p>
         <p className="msg-text">目标 {targetBranch} · {targetCommit}</p>
+        {!!merge?.checkpoints?.length && <>
+          <p>本次批准的写入提交</p>
+          <ul>{merge.checkpoints.map(p => <li className="msg-text" key={p.turnId}>
+            {wo.plan.find(s => s.agentIds[0] === p.agentId)?.title ?? wo.title} · {p.checkpointCommit} · 轮次 {p.turnId}
+          </li>)}</ul>
+        </>}
         <p>运行项目检查并移动本地目标分支。任一提交发生变化需重新批准。不会推送或发布。</p>
       </ConfirmDialog>
     </div>

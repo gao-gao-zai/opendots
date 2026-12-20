@@ -11,6 +11,7 @@ const names: Record<ConsolePermission, string> = {
   request: "申请只读派发（需在主控核验口令）",
   accept: "确认本版负责人接单（不会启动执行器）",
   ask: "查看和参与任务问答（与本次入口内获准同一目标问答的设备共享）",
+  inbox: "回答受管待办，批准或拒绝本机项目断网只读派活（单项预算不超过 1 美元）",
   plan: "向总 Dot 请求规划提案（不会自动建单）",
 };
 type Submit = { send: (input: ConsoleAdmin) => Promise<void>; busy: boolean };

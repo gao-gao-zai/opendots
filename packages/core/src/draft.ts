@@ -45,6 +45,8 @@ export interface NewEffect {
 }
 
 export interface DecideOutput {
+  /** Internal observation only, never persisted in a command result. */
+  scheduling?: Partial<Record<"maxConcurrentAgents" | "maxConcurrentHostAgents" | "info.maxConcurrent" | "info.maxQueuedPerDot", number>>;
   events: EventBody[];
   effects: NewEffect[];
   cancelEffectIds: string[];
@@ -123,6 +125,9 @@ export class Draft implements StateView {
    * 处理函数里新建的 source=user 投递由 put 自动加 `via_client=<名字>`、正文照外部内容转义，各处理函数不用改。
    */
   viaClient: { tokenId: string; name: string } | null = null;
+  /** Set only by the local managed dispatch handler for a single nested spawn. */
+  requireOwnerApproval = false;
+  readonly scheduling: NonNullable<DecideOutput["scheduling"]> = {};
 
   constructor(base: StateView, ctx: DecideContext) {
     this.base = base;

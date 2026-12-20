@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+import { GoalCoordination, GoalOrigin } from "./goal-origin.ts";
 import { z } from "zod";
 import type { Project, WorkOrder, Workspace } from "./entities.ts";
 import type { Machine } from "./machine.ts";
@@ -22,11 +23,31 @@ export function remoteTargetVersion(machine: Machine, project?: Project | null, 
     [...machine.hostKeys].sort(), project?.id, project?.rootPath, ws?.id, ws?.path, ws?.branch]));
 }
 
+export const ManagedStep = z.strictObject({
+  title, kind: z.enum(["execute", "review"]),
+  dependsOn: z.array(z.int().nonnegative()).max(15),
+});
+export type ManagedStep = z.infer<typeof ManagedStep>;
+const steps = z.array(ManagedStep).max(16).optional();
+export const StepRecord = z.object({
+  kind: ManagedStep.shape.kind,
+  proof: z.object({
+    turnId: id, checkRunId: id.optional(), checkpointCommit: id.optional(), checkTree: id.optional(),
+    proofHead: id.optional(), revision: revision.optional(), writer: z.boolean().optional(),
+    runtimeHash: id, verifiedAt: z.string(),
+  }).optional(),
+});
+const CriterionRule = z.strictObject({
+  checkName: id.optional(), applicableWhen: z.string().trim().min(1).max(500).optional(),
+});
+export type CriterionRule = z.infer<typeof CriterionRule>;
+const criterionRules = z.array(CriterionRule).max(20).optional();
 export const GoalCreate = z.strictObject({
+  origin: GoalOrigin.optional(),
   budgetUsd: z.number().positive().optional(), strictBudget: z.boolean().optional(),
   title,
   items: z.array(z.strictObject({
-    dotId: id, title, description, scope: GoalScope, criteria,
+    dotId: id, title, description, scope: GoalScope, criteria, steps, criterionRules,
     expectedRemoteTarget: z.string().regex(/^[a-f0-9]{64}$/).optional(),
     dependsOn: z.array(z.number().int().nonnegative()).max(15).optional(),
     allowMerge: z.boolean().optional(), budgetUsd: z.number().positive().optional(),
@@ -40,12 +61,18 @@ export const OrderReassign = z.strictObject({
   ...address, item: GoalCreate.shape.items.element.omit({ dependsOn: true }),
 });
 export const OrderReview = z.strictObject({
-  ...address, criterionId: id, status: z.enum(["passed", "failed"]),
+  ...address, criterionId: id, status: z.enum(["passed", "failed", "pending", "na"]),
   evidence: z.string().trim().min(1).max(4000),
 });
 const reference = z.strictObject({ ...address, criterionId: id });
 const summary = z.string().trim().min(1).max(1500);
 export const OrderControl = z.discriminatedUnion("action", [
+  z.strictObject({ ...address, action: z.literal("workflow"), runtimeId: id, designModel: id, implementationModel: id,
+    priorWorkflowTurns: z.int().positive().optional(),
+    reserveUsd: z.number().positive().optional() }),
+  z.strictObject({ ...address, action: z.literal("cancel"), revisions: GoalControl.shape.revisions, reason: z.string().trim().min(1).max(500).optional() }),
+  z.strictObject({ ...address, action: z.literal("confirm_step"), stepId: id, turnId: id,
+    failure: z.string().trim().min(1).max(1000).optional() }),
   z.strictObject({ ...address, action: z.literal("cancel_merge"), mergeId: id }),
   z.strictObject({ ...address, action: z.literal("accept"), dotId: id, generation: revision }),
   z.strictObject({ ...address, action: z.literal("share"), source: reference, summary, confirmed: z.literal(true),
@@ -53,21 +80,29 @@ export const OrderControl = z.discriminatedUnion("action", [
   z.strictObject({ ...address, action: z.literal("revoke"), source: reference }),
   z.strictObject({ ...address, action: z.literal("pause") }),
   z.strictObject({ ...address, action: z.literal("resume") }),
-  z.strictObject({ ...address, action: z.literal("revise"), description, criteria }),
+  z.strictObject({ ...address, action: z.literal("revise"), description, criteria, steps, criterionRules,
+    reuseWorkflowId: id.optional(), retireWorkflowId: id.optional() }),
 ]);
 const sha = z.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/);
+export const MergeCheckpoint = z.strictObject({ agentId: id, turnId: id, checkpointCommit: sha });
 export const OrderMerge = z.strictObject({
   ...address, mergeVersion: z.int().nonnegative(), sourceBranch: id, targetBranch: id, sourceCommit: sha, targetCommit: sha,
+  checkpoints: z.array(MergeCheckpoint).min(1).max(16).optional(),
 });
 export const OrderReconcileCost = z.strictObject({
   ...address, turnId: id, expectedSeq: z.number().int().nonnegative().nullable(),
   costUsd: z.number().nonnegative(), evidence: z.string().trim().min(1).max(500),
 });
 export const OrderDispatch = z.strictObject({
+  requireApproval: z.literal(true).optional(),
+  stepId: id.optional(),
+  runtimeVersion: z.strictObject({ accountId: id, updatedAt: id }).optional(),
   reserveUsd: z.number().positive().optional(),
   ...address, runtimeId: id, preset: z.enum(["read_only", "workspace_write"]), model: id.optional(),
 });
 const Criterion = z.object({
+  rule: CriterionRule.optional(),
+  proofHead: id.optional(),
   turnId: id.optional(), checkRunId: id.optional(), checkpointCommit: id.optional(), checkTree: id.optional(),
   id, title: z.string(), status: z.enum(["pending", "passed", "failed", "na"]),
   evidence: z.string().optional(), reviewedAt: z.string().optional(), source: z.enum(["owner", "check"]).optional(),
@@ -79,6 +114,7 @@ const Accepted = z.object({
   dependencies: z.array(z.object({ ...address, criterionIds: z.array(id) })),
 });
 const Receipt = reference.extend({
+  proofHead: id.optional(),
   turnId: id.optional(), checkRunId: id.optional(), checkpointCommit: id.optional(), checkTree: id.optional(),
   sharedAt: z.string(), summaryClearedAt: z.string().optional(),
 });
@@ -86,6 +122,7 @@ const SharedInput = Receipt.extend({ summary, scopeId: id, generation: revision,
 export type SharedInput = z.infer<typeof SharedInput>;
 
 export const ManagedOrder = z.object({
+  coordination: GoalCoordination.optional(),
   /** 建单时的 SSH 身份、项目与目录指纹。旧单缺失时仍核对接单凭据。 */
   remoteTarget: z.string().length(64).optional(),
   mergeVersion: z.int().nonnegative().optional(),
@@ -95,16 +132,42 @@ export const ManagedOrder = z.object({
   accepted: Accepted.optional(), inputs: z.array(SharedInput).optional(), blockedBy: z.string().optional(), changedHead: id.optional(),
   originPermits: z.array(z.string().max(512)).max(2).optional(),
   dependsOn: z.array(id), paused: z.boolean(), criteria: z.array(Criterion),
+  /** Last verified writer. A later independent reader must not replace its artifact. */
+  artifactAgentId: id.optional(),
+  /** 上一步核对过的 HEAD，在下一步启动前保留。 */
+  verifiedHead: id.optional(),
+  workflowReserveUsd: z.number().positive().optional(),
+  /** 累计已占用的专用操作次数，随改派继承。重验仅可引用已完成的那份工作流。 */
+  workflowTurnsUsed: z.int().positive().optional(),
+  reuseWorkflowId: id.optional(),
   agentId: id.optional(),
   runtimeHash: z.string().optional(),
   executionSessionId: id.optional(),
   history: z.array(z.object({
     // Historical snapshots may predate managed input validation or have redacted text.
+    steps: z.array(z.object({ title: z.string(), agentIds: z.array(id), managed: StepRecord.optional() })).optional(),
     revision, description: z.string(), criteria: z.array(Criterion), agentId: id.optional(), changedAt: z.string(),
     accepted: Accepted.optional(), inputs: z.array(Receipt).optional(), reason: z.string().optional(),
   })),
 });
 export type ManagedOrder = z.infer<typeof ManagedOrder>;
+
+/** 审批预览和服务端使用相同的稳定顺序。服务端还须逐一复核原轮次。 */
+export function mergeCheckpoints(plan: WorkOrder["plan"], m: ManagedOrder): z.infer<typeof MergeCheckpoint>[] {
+  if (plan.length) return plan.flatMap(step => {
+    const proof = step.managed?.proof;
+    const agentId = step.agentIds[0];
+    return step.status === "done" && agentId && proof?.writer && proof.revision === m.revision && proof.checkpointCommit
+      ? [{ agentId, turnId: proof.turnId, checkpointCommit: proof.checkpointCommit }] : [];
+  });
+  const agentId = m.artifactAgentId ?? m.agentId;
+  const c = m.criteria[0];
+  return agentId && c?.turnId && c.checkpointCommit ? [{ agentId, turnId: c.turnId, checkpointCommit: c.checkpointCommit }] : [];
+}
+
+export function satisfied(c: ManagedOrder["criteria"][number]) {
+  return c.status === "passed" || (c.status === "na" && !!c.rule?.applicableWhen && !!c.reviewedAt);
+}
 
 /** 原验收结论留档。复用时同时核对前置链，不能经由已完成的中间任务绕过清除。 */
 export function evidenceCleared(m: ManagedOrder, lookup: (id: string) => ManagedOrder | undefined): boolean {
@@ -132,15 +195,16 @@ export function goalSummary(orders: readonly WorkOrder[]) {
   for (const key of ids) {
     const o = byId.get(key);
     if (!o?.managed) missing++;
-    else if (o.managed.blockedBy && o.status !== "canceled") missing++;
-    else if (o.status === "completed" && o.managed.criteria.length && o.managed.criteria.every(c => c.status === "passed")) completed++;
+    else if ((o.managed.blockedBy || o.managed.changedHead) && o.status !== "canceled") missing++;
+    else if (o.status === "completed" && o.managed.criteria.length && o.managed.criteria.every(satisfied)) completed++;
     else if (o.status === "canceled") canceled++;
-    else if (o.status === "failed" || o.status === "rejected" || o.managed.criteria.some(c => c.status === "failed")) failed++;
+    else if (o.status === "failed" || o.status === "rejected" || o.managed.criteria.some(c => c.status === "failed") ||
+        o.plan.some(s => s.managed && s.status === "blocked")) failed++;
     else if (o.managed.paused) paused++;
   }
   const pending = total - completed - canceled - failed;
   const status = !total || missing ? "blocked" : completed === total ? "completed" : canceled === total ? "canceled" :
-    completed && (failed || canceled) ? "partial" : failed || canceled ? "blocked" : paused === pending ? "paused" : "working";
+    completed && (failed || canceled || pending) ? "partial" : failed || canceled ? "blocked" : paused === pending ? "paused" : "working";
   return { status, total, completed, failed, pending, canceled } as const;
 }
 
@@ -163,13 +227,15 @@ export function goalReport(orders: readonly WorkOrder[]) {
     const failed = m.criteria.filter(c => c.status === "failed");
     const unchecked = m.criteria.filter(c => c.status === "pending");
     const checks = new Set(passed.map(c => c.checkRunId).filter(Boolean)).size;
-    const waiting = m.dependsOn.some(key => indexed.get(key)?.status !== "completed");
+    const waiting = m.dependsOn.some(key => indexed.get(key)?.status !== "completed" || indexed.get(key)?.managed?.changedHead);
     const status = order.status === "canceled" ? "已取消" : evidenceCleared(m, key => indexed.get(key)?.managed)
       ? (order.status === "completed" ? "已验收，证据已清除，当前无法复核" : "证据已清除，当前无法复核")
-      : m.blockedBy ? "前置材料失效，待修订" : order.status === "completed" && passed.length === m.criteria.length
-      ? "已验收" : failed.length ? "验收未通过" : m.paused ? "暂停中" : waiting ? "等待前置项" :
+      : m.changedHead ? "提交变化，原证据失效" : m.blockedBy ? "前置材料失效，待修订" : order.status === "completed" && m.criteria.every(satisfied)
+      ? "已验收" : failed.length ? "验收未通过" : order.plan.some(s => s.managed && s.status === "blocked") ? "步骤受阻" : m.paused ? "暂停中" : waiting ? "等待前置项" :
+      unchecked.some(c => c.reviewedAt) ? "部分未检查，待补验" :
       m.agentId ? "已派发，待核对结果" : m.accepted ? "已接单" : "待接单";
     return { id, title: order.title, revision: m.revision, status, passed: passed.length,
+      notApplicable: m.criteria.filter(c => c.status === "na").map(c => c.title),
       total: m.criteria.length, checks, failed: failed.map(c => c.title), unchecked: unchecked.map(c => c.title) };
   });
   return { state, rows };

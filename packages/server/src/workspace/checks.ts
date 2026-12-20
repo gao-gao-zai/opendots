@@ -247,11 +247,13 @@ export interface RunChecksInput extends SandboxContext {
 }
 
 /** 工作区和 HEAD 一致（已知的检查产物除外）时，HEAD 的文件树；否则 null（6.6 第 2 步跳过检查用）。 */
-async function cleanTree(repo: ReturnType<Git["repo"]>, known: readonly string[]): Promise<string | null> {
+async function cleanTree(repo: ReturnType<Git["repo"]>, known: readonly string[]) {
+  const [head, tree] = (await repo.out(["rev-parse", "HEAD", "HEAD^{tree}"])).trim().split(/\r?\n/);
+  if (!head || !tree) return null;
   const isKnown = (f: string) => known.some((a) => f === a.replace(/\/+$/, "") || f.startsWith(a.endsWith("/") ? a : `${a}/`));
   const dirty = (await gitStatus(repo)).filter((e) => !(e.x === "?" && isKnown(e.path)));
   if (dirty.length > 0) return null;
-  return (await repo.out(["rev-parse", "--verify", "HEAD^{tree}"])).trim() || null;
+  return (await repo.out(["rev-parse", "--verify", "HEAD"])).trim() === head ? { head, tree } : null;
 }
 
 /**
@@ -282,7 +284,9 @@ export async function runChecks(input: RunChecksInput): Promise<CheckRunResult> 
   const artifacts = before ? (await untrackedFiles(repo)).filter((f) => !before.has(f)) : [];
   // 检查自己留下的产物不算改了工作区。
   const treeAfter = tree === null ? null : await cleanTree(repo, [...known, ...artifacts]).catch(() => null);
-  return { status: overallStatus(results, input.signal?.aborted ?? false), results, artifacts, tree: treeAfter === tree ? tree : null };
+  const stable = tree && treeAfter && tree.head === treeAfter.head && tree.tree === treeAfter.tree;
+  return { status: overallStatus(results, input.signal?.aborted ?? false), results, artifacts,
+    tree: stable ? tree.tree : null, ...(treeAfter && { headCommit: treeAfter.head }) };
 }
 
 /** 检查产物清单的维护（6.4）：文件被删掉、被加进 .gitignore 或者已经被跟踪的，从清单里移除。 */
@@ -390,7 +394,7 @@ export async function runMergeCheck(input: RunMergeCheckInput): Promise<MergeChe
     if (init.status !== "passed") return { status: init.status, results: init.results, phase: "init" };
     if (input.expectedTree !== undefined) {
       const actual = await cleanTree(input.git.repo(input.tempPath), []).catch(() => null);
-      if (!actual || actual !== input.expectedTree)
+      if (!actual || actual.tree !== input.expectedTree)
         return { status: "failed", results: init.results, phase: "init", tree: null };
     }
     const checks = await runChecks({

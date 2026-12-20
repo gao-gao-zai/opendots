@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { WorkflowArtifact, type Agent, type EffectBody, type Workflow, type WorkflowOperation } from "@opendots/contracts";
+import { stageBinding, WorkflowArtifact, type Agent, type EffectBody, type Workflow, type WorkflowOperation } from "@opendots/contracts";
 import { renderReportText } from "../mcp/report-text.ts";
 import { EffectFatalError, type Paths, type ReadStore } from "../types.ts";
 import { materializeWorkflowInput, readWorkflowReport, workflowContentHash, WorkflowInputError } from "./artifact-files.ts";
@@ -16,7 +16,7 @@ export function workflowOperationForAgent(store: ReadStore, agent: Agent): { wor
   const workflow = agent.workflowId ? store.get("workflows", agent.workflowId) : null;
   const operation = workflow?.operations.find((op) => op.id === agent.workflowOperationId);
   if (!workflow || !operation || workflow.activeOperationId !== operation.id || operation.revision !== workflow.revision || operation.agentId !== agent.id || operation.kind !== agent.workflowRole || workflow.dotId !== agent.dotId || workflow.workOrderId !== agent.workOrderId || workflow.workspaceId !== agent.workspaceId || workflow.authorizedBy !== "user" || !workflow.authorizedAt || !workflow.approvedPlanHash || ["proposed", "awaiting_approval", "blocked", "cancelled", "failed", "completed"].includes(workflow.state)) throw new EffectFatalError("config_mismatch", "工作流阶段、用户授权或角色绑定已变化，未发送旧阶段消息");
-  const binding = ["design", "consultation"].includes(operation.kind) ? workflow.plan.design : workflow.plan.implementation;
+  const binding = stageBinding(workflow, operation);
   if (agent.runtimeId !== binding.runtimeId || agent.model !== binding.model || agent.preset !== binding.preset || agent.network !== binding.network) throw new EffectFatalError("config_mismatch", "工作流 Agent 的模型或权限与已批准角色不符");
   return { workflow, operation };
 }

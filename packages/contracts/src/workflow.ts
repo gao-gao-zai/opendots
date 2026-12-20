@@ -33,9 +33,10 @@ export const WorkflowOperation = z.object({
   createdAt: z.string(), updatedAt: z.string(),
 });
 export type WorkflowOperation = z.infer<typeof WorkflowOperation>;
-export const WorkflowRuntimeSnapshot = z.object({ runtimeId:z.string(), accountId:z.string(), kind:RuntimeKind, configHash:z.string().regex(/^[a-f0-9]{64}$/) });
+export const WorkflowRuntimeSnapshot = z.object({ runtimeId:z.string(), accountId:z.string(), kind:RuntimeKind, configHash:z.string().regex(/^[a-f0-9]{64}$/), loginGeneration:z.uuid().optional() });
 export type WorkflowRuntimeSnapshot = z.infer<typeof WorkflowRuntimeSnapshot>;
 export const Workflow = z.object({
+  managedRevision: z.int().positive().optional(), managedReserveUsd: z.number().positive().optional(),
   id: z.string(), dedupeKey:z.string().max(200).nullable().default(null), dotId: z.string(), workOrderId: z.string(), workspaceId: z.string(), revision: z.number().int().positive(),
   state: WorkflowState, plan: WorkflowPlan,
   approvalRequestId: z.string().nullable(), authorizedAt: z.string().nullable(), authorizedBy: z.literal("user").nullable(),
@@ -47,6 +48,11 @@ export const Workflow = z.object({
   createdAt: z.string(), updatedAt: z.string(),
 });
 export type Workflow = z.infer<typeof Workflow>;
+export function stageBinding(w: Workflow, op: WorkflowOperation): WorkflowBinding {
+  if (op.kind === "design" || op.kind === "consultation") return w.plan.design;
+  if (w.managedRevision && op.kind === "verification") return { ...w.plan.implementation, preset: "read_only" };
+  return w.plan.implementation;
+}
 export const WorkflowArtifactKind = z.enum(["design", "consultation", "implementation_report", "verification_report"]);
 export type WorkflowArtifactKind = z.infer<typeof WorkflowArtifactKind>;
 export const WorkflowArtifact = z.object({

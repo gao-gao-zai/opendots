@@ -136,6 +136,8 @@ export interface McpServerSpec {
 }
 
 export interface DriverProbe {
+  /** 仅本机 Codex。随机生成的登录代次，不含账号标识。 */
+  loginGeneration?: string;
   version: string | null;
   loggedIn: boolean | null;
   models: string[];
@@ -164,6 +166,8 @@ export interface DriverProbe {
 }
 
 export interface OpenSessionInput {
+  /** 受管双模型分工须在本会话发起模型调用前再次核对。 */
+  requiredLoginGeneration?: string;
   agentId: string;
   generation: number;
   cwd: string;

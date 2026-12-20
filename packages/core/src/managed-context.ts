@@ -1,7 +1,29 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { evidenceCleared, remoteTargetVersion, type Dot, type ManagedAddress, type ManagedBinding, type ManagedOrder } from "@opendots/contracts";
+import { evidenceCleared, remoteTargetVersion, satisfied, type Agent, type AgentTurn, type Dot, type ManagedAddress, type ManagedBinding, type ManagedOrder } from "@opendots/contracts";
 import { sha256Hex } from "./sha256.ts";
 import type { StateView } from "./state.ts";
+
+/** A startup observation is a HEAD binding, never a new checkpoint. */
+export function executionHead(agent: Agent, turn?: AgentTurn) {
+  return turn?.checkpointCommit ?? turn?.checkpointUnchangedHead ?? agent.startCommit ?? undefined;
+}
+
+type ExecutionProof = Pick<ManagedOrder["criteria"][number], "turnId" | "checkpointCommit" | "proofHead" | "checkRunId" | "checkTree">;
+
+export function executionProofCurrent(view: Pick<StateView, "get">, orderId: string, agent: Agent, proof: ExecutionProof) {
+  const turn = proof.turnId ? view.get("agentTurns", proof.turnId) : null;
+  if (!turn || turn.workOrderId !== orderId || agent.workOrderId !== orderId || turn.agentId !== agent.id ||
+      turn.status !== "completed" || turn.finishLost || turn.report?.status !== "done" || turn.checkpointError ||
+      turn.scope?.outOfScope.length || (turn.checkpointCommit ?? undefined) !== proof.checkpointCommit ||
+      executionHead(agent, turn) !== (proof.proofHead ?? proof.checkpointCommit) ||
+      (turn.checkRunId ?? undefined) !== proof.checkRunId) return false;
+  if (!proof.checkRunId) return !proof.checkTree;
+  const check = view.get("checkRuns", proof.checkRunId);
+  return !!check && check.kind === "check" && check.status === "passed" && !!check.completedAt &&
+    check.turnId === turn.id && check.agentId === agent.id && check.workspaceId === agent.workspaceId &&
+    (!check.headCommit || check.headCommit === proof.proofHead) && (check.tree ?? undefined) === proof.checkTree &&
+    !!check.results.length && check.results.every(r => r.status === "passed");
+}
 
 export function hasManagedTurn(store: Pick<StateView, "find">, dotId: string): boolean {
   return store.find("dotTurns", { dotId, endedAt: null }).some(t => t.sessionId.startsWith("managed:"));
@@ -13,7 +35,7 @@ export function dependenciesReady(d: StateView, m: ManagedOrder): boolean {
     const upstream = d.get("workOrders", id);
     return upstream?.managed?.goalId === m.goalId && upstream.status === "completed" &&
       !upstream.managed.supersededBy && !upstream.managed.blockedBy && upstream.managed.criteria.length > 0 &&
-      upstream.managed.criteria.every(c => c.status === "passed");
+      !upstream.managed.changedHead && upstream.managed.criteria.every(satisfied);
   });
 }
 
@@ -86,20 +108,14 @@ export function managedBinding(view: Pick<StateView, "get">, dot: Dot, address: 
       const m = source?.managed;
       if (!source || !m || source.status !== "completed" || m.goalId !== binding.goalId ||
           evidenceCleared(m, id => view.get("workOrders", id)?.managed) ||
-          m.blockedBy || m.changedHead || m.supersededBy || m.paused || !m.criteria.every(c => c.status === "passed")) return null;
+          m.blockedBy || m.changedHead || m.supersededBy || m.paused || !m.criteria.every(satisfied)) return null;
       const proof = m.criteria.find(c => c.id === input.criterionId);
       if (!proof || proof.turnId !== input.turnId || proof.checkRunId !== input.checkRunId ||
-          proof.checkpointCommit !== input.checkpointCommit || proof.checkTree !== input.checkTree) return null;
+          proof.checkpointCommit !== input.checkpointCommit || proof.proofHead !== input.proofHead || proof.checkTree !== input.checkTree) return null;
       if (proof.turnId) {
-        const turn = view.get("agentTurns", proof.turnId);
-        if (!turn || turn.workOrderId !== source.id || turn.agentId !== m.agentId || turn.status !== "completed" ||
-            turn.report?.status !== "done" || turn.checkpointError || (turn.checkpointCommit ?? undefined) !== proof.checkpointCommit ||
-            (turn.checkRunId ?? undefined) !== proof.checkRunId) return null;
-        if (proof.checkRunId) {
-          const check = view.get("checkRuns", proof.checkRunId);
-          if (!check || check.status !== "passed" || check.turnId !== turn.id || check.agentId !== turn.agentId ||
-              (check.tree ?? undefined) !== proof.checkTree || !check.results.length || check.results.some(r => r.status !== "passed")) return null;
-        }
+        const agentId = m.artifactAgentId ?? m.agentId;
+        const agent = agentId && view.get("agents", agentId);
+        if (!agent || !executionProofCurrent(view, source.id, agent, proof)) return null;
       }
       const owner = view.get("dots", source.dotId);
       const upstream = owner && localBinding(view, owner, { workOrderId: source.id, revision: input.revision,

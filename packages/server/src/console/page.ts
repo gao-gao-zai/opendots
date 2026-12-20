@@ -24,7 +24,7 @@ export const HTML = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-
 <div id="composer"><label>向专业 Dot 追问<textarea id="question" maxlength="1500" rows="3" autocomplete="off"></textarea></label>
 <button id="ask">确认提问</button></div>
 <button id="dismiss">关闭问答</button></section>
-<h2 id="count">可见任务</h2><div id="orders"></div></fieldset></main></body></html>`;
+<div id="inbox"></div><h2 id="count">可见任务</h2><div id="orders"></div></fieldset></main></body></html>`;
 
 export const CSS = `
 *{box-sizing:border-box}body{margin:0;background:#f3f6f5;color:#17282a;font:16px/1.6 system-ui,sans-serif}
@@ -32,7 +32,7 @@ main{max-width:760px;margin:auto;padding:20px 16px 80px;overflow-wrap:anywhere}
 header{display:flex;align-items:center;justify-content:space-between;gap:14px}h1,h2,p{margin:0 0 8px}
 h1{font-size:26px}h2{font-size:18px}small,#connection{color:#436264;font-size:14px}
 section{background:white;border:1px solid #d3e2df;padding:16px;margin:16px 0;border-radius:16px}
-#messages{max-height:40vh;overflow:auto;margin:12px 0}#messages p,#proposal p{white-space:pre-wrap}
+#messages{max-height:40vh;overflow:auto;margin:12px 0}#messages p,#proposal p,#inbox p{white-space:pre-wrap}
 #messages p{background:#eff5f3;padding:10px;border-radius:10px}#messages p.user{margin-left:10%;background:#d7eee8}
 fieldset{border:0;margin:0;padding:0;min-width:0}button,input,select,textarea{font:inherit;border-radius:10px;border:1px solid #acbfbb;max-width:100%;min-width:0}
 :focus-visible{outline:3px solid #1b7191;outline-offset:3px}button{overflow-wrap:anywhere}
@@ -48,6 +48,7 @@ const ui=(tag,t,parent)=>{const n=document.createElement(tag);n.textContent=t;pa
 const setNotice=t=>text("notice",t);
 let online=false,busy=false,seq=0,last=null,instance=null,deviceId=null,topic=null,threadSeq=0,expiry;
 let orderView="",targetView="",threadView="";
+const pendingViews=new Map();
 function lock(){el("console").disabled=busy||!online}
 function offline(){
   ++seq;++threadSeq;
@@ -71,7 +72,7 @@ function clearDraft(){
   for(const id of ["name","description","criteria","budget","prompt"])el(id).value="";
 }
 function pairing(){
-  orderView=targetView="";
+  orderView=targetView="";pendingViews.clear();el("inbox").replaceChildren();
   ++seq;clearTimeout(expiry);deviceId=null;closeThread();clearDraft();el("target").replaceChildren();
   online=false;lock();el("console").hidden=true;el("orders").replaceChildren();el("join").hidden=false;
   el("check").hidden=true;
@@ -140,6 +141,7 @@ function card(w,d){
   if(w.accepted)ui("p","本版已接单",p);
   if(w.blocked)ui("p","前置材料已失效，请在主控核对。",p);
   else if(!w.ready)ui("p","等待前置交付通过验收。",p);
+  if(w.onController&&!w.closed)ui("p","请在主控逐步核对计划、修订和派发。",p);
   if(w.strict)ui("p","严格限额下，当前执行器不可派发。",p);
   const list=ui("ul","",p);
   for(const c of w.criteria){
@@ -166,12 +168,12 @@ function card(w,d){
     else if(!w.blocked&&target.ready&&!w.needsCheck&&!w.costPending)button(p,"恢复",()=>{if(confirm("重新检查授权后恢复此版本？"))return act("resume")});
     button(p,"取消任务",()=>{if(confirm("将停止此任务，已发生的费用和改动无法撤回。继续？"))return act("cancel")});
   }
-  if(w.paused&&target.ready&&d.permissions.includes("revise"))button(p,"修改计划",()=>{
+  if(!w.onController&&w.paused&&target.ready&&d.permissions.includes("revise"))button(p,"修改计划",()=>{
     const description=prompt("新的任务要求");if(!description)return;
     const criteria=prompt("新的验收条件，用 | 分隔",w.criteria.map(c=>c.title).join("|"));
     if(criteria&&confirm("保存新版本并清空原有验收结论？"))return act("revise",{description,criteria:criteria.split("|")});
   });
-  if(!w.paused&&!w.agent&&w.ready&&!w.strict&&target.ready&&!w.needsCheck&&!w.costPending&&w.budget&&w.budget<=d.maxUsd&&d.permissions.includes("request"))
+  if(!w.onController&&!w.paused&&!w.agent&&w.ready&&!w.strict&&target.ready&&!w.needsCheck&&!w.costPending&&w.budget&&w.budget<=d.maxUsd&&d.permissions.includes("request"))
     for(const r of target.runtimes)button(p,"申请只读派发 · "+r.name,()=>{
       const amount=w.reserve?prompt("本次预留金额（美元），实际费用可能更高。"):null;
       if(w.reserve&&amount===null)return;
@@ -179,6 +181,42 @@ function card(w,d){
       if(w.reserve&&!(reserveUsd>0&&reserveUsd<=w.budget))return alert("请填写不超过本单预算的正数。");
       if(confirm("由 "+d.label+" 调度，在 "+target.label+" 仅以只读、执行器断网方式执行。预算 USD "+w.budget+(w.reserve?"，预留 USD "+reserveUsd:"")+"，需主控本人独立核验。"))return act("request",{runtime:r.id,reserveUsd});
     });
+}
+function pending(r,d){
+  const p=ui("section","",el("inbox"));
+  const label=d.targets.find(t=>t.id===r.target).label;
+  ui("small","待本人处理 · "+label+" · "+r.id+" · 版本 "+r.revision+" · 预算 USD "+r.budget,p);
+  ui("h2",r.title,p);ui("p",r.summary,p);
+  const respond=(choice,text)=>send({op:"respond",id:r.id,revision:r.revision,request:r.request,ticket:r.ticket,choice,text});
+  if(r.approval){
+    button(p,"允许本次只读派发",()=>{if(confirm(label+" · "+r.title+" · 允许本次断网只读派发？可能产生费用。"))return respond("approve")});
+    button(p,"拒绝本次派发",()=>{if(confirm("拒绝派发 "+r.title+"？"))return respond("reject")});
+  }else{
+    const answer=ui("textarea","",ui("label","回答当前执行器的问题",p));
+    answer.rows=4;answer.maxLength=1500;answer.autocomplete="off";
+    ui("small","多题请按顺序分行作答，每行以 q0、q1 等编号开头。请勿填写密钥、口令或验证码。",p);
+    button(p,"回答本次问题",()=>{
+      const value=answer.value.trim();
+      if(!value)return setNotice("请填写本次回答。");
+      if(confirm("向 "+label+" 的当前执行器提交此回答？"))return respond("answer",value);
+    });
+  }
+  return p;
+}
+function syncInbox(d){
+  const remaining=new Set(pendingViews.keys());
+  for(const r of d.inbox||[]){
+    const {ticket,...card}=r;
+    const key=JSON.stringify([d.instance,d.deviceId,d.targets.find(t=>t.id===r.target)?.label,card]);
+    const existing=pendingViews.get(key);
+    if(existing)existing.request.ticket=ticket;
+    else pendingViews.set(key,{request:r,element:pending(r,d)});
+    remaining.delete(key);
+  }
+  for(const key of remaining){
+    pendingViews.get(key).element.remove();
+    pendingViews.delete(key);
+  }
 }
 async function sync(){
   const ticket=++seq;
@@ -194,7 +232,7 @@ async function sync(){
     const previous=el("target").value;
     const options=JSON.stringify(d.targets.map(t=>[t.ready,t.id,t.label]));
     if(options!==targetView){
-      el("target").replaceChildren();
+      el("target").replaceChildren();if(targetView)el("proposal").replaceChildren();
       ui("option","请选择执行目标",el("target")).value="";
       for(const t of d.targets)if(t.ready)ui("option",t.label,el("target")).value=t.id;
       el("target").value=previous;
@@ -205,6 +243,7 @@ async function sync(){
     el("registration").hidden=!d.permissions.includes("create");el("planner").hidden=!d.canPlan;
     if(!d.canPlan)el("proposal").replaceChildren();
     el("new").hidden=el("registration").hidden&&!d.canPlan;
+    syncInbox(d);
     const view=JSON.stringify([d.deviceId,d.label,d.permissions,d.maxUsd,d.targets,d.orders]);
     if(view!==orderView){
       // Keep keyboard focus and open evidence across identical background polls.
@@ -232,25 +271,39 @@ function record(list){
   el("check").hidden=!list.length;
 }
 function discard(id){record(ids().filter(v=>v!==id))}
-function showProposal(draft){
+function showProposal(draft,proposal){
   if(!el("target").value&&Array.from(el("target").options).some(t=>t.value===draft.target))el("target").value=draft.target;
   if(draft.target!==el("target").value||el("planner").hidden)return setNotice("提案对应的目标已变化，未填入草稿。");
   el("new").querySelector("details").open=true;
   const p=el("proposal");p.replaceChildren();
   ui("h2",draft.title,p);ui("small","仅供规划，尚未建单。可补充需求后重新请求。",p);
   for(const q of draft.questions)ui("p","待确认 · "+q,p);
+  const fields=[];
   draft.items.forEach((item,i)=>{
     ui("h3",(i+1)+" · "+item.title,p);ui("p",item.description,p);
     if(item.dependsOn.length)ui("p","依赖交付项 "+item.dependsOn.map(n=>n+1).join("、"),p);
     const list=ui("ul","",p);for(const c of item.criteria)ui("li",c,list);
+    if(!el("registration").hidden&&draft.items.length>1&&!draft.questions.length){
+      const target=ui("select","",ui("label","负责人、范围和执行机",p));
+      for(const t of el("target").options)ui("option",t.textContent,target).value=t.value;
+      const budget=ui("input","",ui("label","本项预算（美元）",p));
+      budget.type="number";budget.step="0.01";budget.min="0.01";budget.max=el("budget").max;
+      fields.push({target,budget});
+    }
     if(!el("registration").hidden&&draft.items.length===1&&!draft.questions.length&&item.title.length<=140&&item.description.length<=4000&&item.criteria.length<=12&&item.criteria.every(c=>c.length<=600&&!c.includes("\\n"))&&item.criteria.join("\\n").length<=4000)
       button(p,"填入单项草稿",()=>{el("name").value=item.title;el("description").value=item.description;el("criteria").value=item.criteria.join("\\n");el("budget").value="";el("name").focus()});
   });
-  if(draft.items.length>1)ui("p","多项交付请在主控核对依赖后建单。",p);
+  if(fields.length)button(p,"核对并登记全部交付项",()=>{
+    if(fields.some(f=>!f.target.value||!f.budget.value||!f.budget.validity.valid))return setNotice("请逐项选择目标并填写预算。");
+    const assignments=fields.map(f=>({target:f.target.value,budget:Number(f.budget.value)}));
+    const review=fields.map((f,i)=>(i+1)+" · "+draft.items[i].title+" · "+f.target.selectedOptions[0].textContent+" · USD "+f.budget.value);
+    if(confirm(review.join("\\n")+"\\n确认按上述依赖登记全部交付项？不会派发执行器。"))
+      return send({op:"register",proposal,target:draft.target,assignments});
+  });
 }
 function outcome(r,id){
   setNotice(({accepted:"主控已受理，请核对最新任务状态。",pending:"待主控独立验证，请稍后核对回执。",planning:"总 Dot 正在规划，请稍后核对原回执。",rejected:"主控已拒绝，请重新核对权限和版本。",unknown:"尚未确认送达，请查询原回执，不要重复提交。"})[r.state]);
-  if(r.draft)showProposal(r.draft);
+  if(r.draft)showProposal(r.draft,id);
   if(["accepted","rejected"].includes(r.state))discard(id)
 }
 async function send(action){
@@ -261,7 +314,8 @@ async function send(action){
   const source=deviceId;
   try{const r=await api("/act",{id,action});if(source!==deviceId)return;outcome(r,id);
   if(action.op==="ask"&&r.state==="accepted")el("question").value="";
-  if(action.op==="create"&&r.state==="accepted"){
+  if(action.op==="register"&&r.state==="accepted")clearDraft();
+  if((action.op==="create"||action.op==="register")&&r.state==="accepted"){
     for(const field of ["name","description","criteria","budget"])el(field).value="";
     el("new").querySelector("details").open=false;
   }}

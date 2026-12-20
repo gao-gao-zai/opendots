@@ -188,20 +188,33 @@ describe("配置差异与本人授权", () => {
     expect(op).toMatchObject({ before: null, after: 30, effectiveBefore: 15, status: "pending" });
     expect(restart().view().operations[0]?.status).toBe("conflict");
     expect((await Promise.all([post(approve(op)), post(approve(op))])).sort()).toEqual([200, 409]);
-    expect(restart().view().operations[0]).toMatchObject({ status: "saved", verified: true });
+    expect(restart().view().operations[0]).toMatchObject({ status: "saved", verified: true, runtime: "waiting" });
+    const due = (min: number) => {
+      const dot = store.get("dots", "dot_1")!;
+      return patrolDueAt(store, dot, clock.nowMs() + min * 60_000, 15,
+        ms => service.observePatrol(dot.id, ms / 60_000, dot.patrolIntervalMin == null));
+    };
+    expect(due(29)).toBe("没有运行中的 Agent");
+    expect(latest().runtime).toBe("waiting");
     expect(store.get("dots", "other")?.patrolIntervalMin).toBeNull();
     expect(store.settings().patrol.intervalMin).toBe(15);
     await run({ field: patrol, value: 30 });
     expect(service.view().operations).toHaveLength(1);
     projector.upsert("agents", fx.agent({ status: "running", runningSince: clock.now() }));
-    const due = (min: number) => patrolDueAt(store, store.get("dots", "dot_1")!, clock.nowMs() + min * 60_000, 15);
+
     expect(due(29)).toBe("还没到巡检时间");
     expect(due(30)).toHaveProperty("agents");
+    expect(latest().runtime).toBe("matched");
     expect(await post({ action: "restore", id: op.id })).toBe(200);
     expect(store.get("dots", "dot_1")?.patrolIntervalMin).toBe(30);
     expect(latest()).toMatchObject({ after: null, restoreOf: op.id });
     expect(await post(approve(latest()))).toBe(200);
     expect(store.get("dots", "dot_1")?.patrolIntervalMin).toBeNull();
+    expect(latest().runtime).toBe("waiting");
+    service.observePatrol("dot_1", 90, true);
+    expect(latest()).toMatchObject({ status: "saved", verified: true, runtime: "mismatch" });
+    due(15);
+    expect(latest().runtime).toBe("matched");
     await change({ type: "settings.update", payload: { patch: { patrol: { intervalMin: 20 } } } });
     expect(store.settings().patrol.intervalMin).toBe(20);
     expect(await post({ action: "restore", id: op.id })).toBe(409);
@@ -227,8 +240,15 @@ describe("配置差异与本人授权", () => {
     expect(await post(next)).toBe(200);
     expect(await post(next)).toBe(409);
     expect(latest()).toMatchObject({ status: "saved", verified: true });
+    expect(latest().runtime).toBe("waiting");
     expect(store.settings().maxConcurrentAgents).toBe(1);
     expect(store.count("agents", { status: "running" })).toBe(2);
+    projector.upsert("projects", fx.project());
+    projector.upsert("workspaces", fx.workspace());
+    projector.upsert("agents", fx.agent({ id: "waiting-3", pendingIntent: "start" }));
+    await run({ field: global }, "config_read");
+    expect(store.get("agents", "waiting-3")?.queuedReason).toBe("concurrency");
+    expect(latest().runtime).toBe("matched");
     expect(JSON.stringify([inputs, db.all("SELECT * FROM config_changes")])).not.toContain(passphrase);
   });
 

@@ -9,7 +9,7 @@ import { callerDot, deliver, hasLiveProcesses, must, newRequest, reject, require
 import { stopAgent } from "./lifecycle.ts";
 import { workspaceMachineId } from "./machine.ts";
 import { skillSnapshotForDot } from "./skills-models.ts";
-import { canonical, updateWorkflow, updateWorkflowOperation, validateWorkflowBinding, workflowArtifactProblem, workflowAuthorizationProblem,
+import { canonical, managedWorkflowProblem, updateWorkflow, updateWorkflowOperation, validateWorkflowBinding, workflowArtifactProblem, workflowAuthorizationProblem,
   workflowBudgetProblem, runtimeConfigurationHash, workflowOperationBinding, workflowPlanHash, workflowRuntime, workflowRuntimeSnapshots, workflowWorkspaceBlocker, recordWorkflowArtifact } from "./workflow-state.ts";
 
 /** 里程碑 7（m7-spec 1.2）：工作流每一步的 git 和文件操作都按本机做（监工的 verifyWorkflowWorkspace、动作的 workspaceState），这一版拒绝。 */
@@ -23,7 +23,12 @@ function validatePlan(d: Draft, w: Workflow): void {
   const dot = must(d, "dots", w.dotId, "Dot");
   const design = validateWorkflowBinding(d, w.plan.design);
   const implementation = validateWorkflowBinding(d, w.plan.implementation);
-  if (design.kind !== "claude" || implementation.kind !== "codex") reject("bad_request", "此预设要求已核对的 Claude 设计和 Codex 实现执行者");
+  if (w.managedRevision) {
+    const issue = managedWorkflowProblem(d, w);
+    if (issue) reject("forbidden", issue);
+    if (design.id !== implementation.id || w.plan.design.model === w.plan.implementation.model ||
+        w.plan.implementation.preset !== "workspace_write") reject("bad_request", "受管分工需要两个不同的已核对模型");
+  } else if (design.kind !== "claude" || implementation.kind !== "codex") reject("bad_request", "此预设要求已核对的 Claude 设计和 Codex 实现执行者");
   if (w.plan.design.preset !== "read_only") reject("bad_request", "设计与咨询阶段只能申请只读权限");
   for (const b of [w.plan.design, w.plan.implementation]) if (PRESET_RANK[b.preset] > PRESET_RANK[dot.permissionCeiling]) reject("forbidden", "角色权限超过专业 Dot 当前上限");
   if (w.plan.limits.budgetUsd !== null) {
@@ -66,13 +71,22 @@ export function respondWorkflowApproval(d: Draft, r: Request, option: string | n
     if (!snap || runtimeConfigurationHash(rt, d) !== snap.configHash) reject("conflict", "单模型执行器配置已变化，请先调整方案");
   }
   const wo = must(d, "workOrders", w.workOrderId, "任务单");
+  if (option === "single" && wo.managed?.workflowTurnsUsed)
+    reject("forbidden", "已占用专用分工次数，不能转为通用派发");
+  if (wo.managed && (wo.executionPolicy.workflowId !== w.id || (option !== "adjust" && managedWorkflowProblem(d, w))))
+    reject("conflict", "受管任务或审批范围已改变");
   const note = text?.trim() || null;
   d.put("requests", { ...r, status: "resolved", answeredBy: "user", response: { decision: option, note }, answeredAt: d.now, resolvedAt: d.now });
   if (option === "approve") updateWorkflow(d, w.id, { state: "proposed", approvalRequestId: null, authorizedAt: d.now, authorizedBy: "user", approvedPlanHash: workflowPlanHash(w), error: null });
   else if (option === "single") {
-    d.put("workOrders", { ...wo, executionPolicy: { mode: "ask_before_design_build", strategy: "single", singleRuntimeId: w.plan.implementation.runtimeId, singleModel: w.plan.implementation.model, singleConfigHash: runtimeConfigurationHash(workflowRuntime(d, w.plan.implementation.runtimeId, d.now), d), workflowId: w.id }, updatedAt: d.now });
+    // 受管分工改选单模型时不转交原专用授权，须走普通受管派发的审批。
+    d.put("workOrders", { ...wo, executionPolicy: { mode: "ask_before_design_build", strategy: "single", singleRuntimeId: w.plan.implementation.runtimeId, singleModel: w.plan.implementation.model, singleConfigHash: runtimeConfigurationHash(workflowRuntime(d, w.plan.implementation.runtimeId, d.now), d), workflowId: wo.managed ? null : w.id }, updatedAt: d.now });
     updateWorkflow(d, w.id, { state: "cancelled", approvalRequestId: null, error: "用户本任务选择单模型，不再自动建议协作" });
-  } else updateWorkflow(d, w.id, { state: "blocked", approvalRequestId: null, error: "用户要求先调整，当前方案未获批准" });
+  } else {
+    updateWorkflow(d, w.id, { state: "blocked", approvalRequestId: null, error: "用户要求先调整，当前方案未获批准" });
+    if (wo.managed) d.update("workOrders", wo.id, { executionPolicy: { ...wo.executionPolicy, strategy: "undecided", workflowId: null } });
+  }
+  if (wo.managed) return; // A managed approval note must not enter the ordinary Dot session.
   const said = option === "approve" ? `用户批准工作流 ${w.id} 第 ${w.revision} 版，请按已绑定角色与次数执行。` : option === "single" ? "用户本任务选择单模型，不能继续派第二家执行者或重复建议原方案。" : "用户要求先调整方案，暂不新增付费操作。";
   const extra = note ? `\n${option === "adjust" ? "调整要求" : "说明"}：${note}` : "";
   // 说明是你写的，但不能借它伪造信封标记：整段转义（3.3、D-135）。
@@ -117,14 +131,18 @@ export const workflowHandlers: Pick<HandlerMap, "workflow.propose" | "workflow.a
     if (pending?.state === "awaiting_approval" && canonical(pending.plan) === canonical(p.plan)) { d.put("workflows", pending); d.result = { workflowId: pending.id, revision: pending.revision, requestId: pending.approvalRequestId, deduplicated: true }; return; }
     const session = dot.currentSessionId ? d.get("dotSessions", dot.currentSessionId) : null;
     const w: Workflow = { id: old?.id ?? d.newId("workflow"), dedupeKey, dotId: p.dotId, workOrderId: wo.id, workspaceId: ws.id, revision: (old?.revision ?? 0) + 1,
+      ...(wo.managed && { managedRevision: wo.managed.revision, managedReserveUsd: wo.managed.workflowReserveUsd }),
       plan: p.plan, state: "awaiting_approval", approvalRequestId: null, authorizedAt: null, authorizedBy: null, approvedPlanHash: null,
       designArtifactId: null, designerAgentId: null, implementationAgentId: null, consultationsUsed: 0, designTurnsUsed: 0, implementationTurnsUsed: 0,
       operations: old?.operations ?? [], activeOperationId: null, error: null, skillSnapshot: session?.toolsetVersion && session.toolsetVersion >= 7 ? JSON.parse(JSON.stringify(session.skillSnapshot)) : skillSnapshotForDot(d, dot), modelSnapshot: d.find("modelProfiles", { enabled: true }).filter((profile) => [p.plan.design, p.plan.implementation].some((binding) => profile.modelIds.includes(binding.model) && profile.runtimeKinds.includes(workflowRuntime(d, binding.runtimeId, d.now).kind))),
-      runtimeSnapshot: workflowRuntimeSnapshots(d, p.plan), createdAt: old?.createdAt ?? d.now, updatedAt: d.now };
+      runtimeSnapshot: workflowRuntimeSnapshots(d, p.plan, !!wo.managed), createdAt: old?.createdAt ?? d.now, updatedAt: d.now };
     validatePlan(d, w);
     if (old?.approvalRequestId) { const r = d.get("requests", old.approvalRequestId); if (r?.status === "pending") d.put("requests", { ...r, status: "cancelled", resolvedAt: d.now }); }
-    const request = newRequest(d, { kind: "workflow_approval", dotId: w.dotId, responseCapability: "platform", title: `本任务是否使用 Claude 设计、Codex 实现：${w.plan.title}`, body: `${w.plan.rationale}\n设计咨询最多 ${w.plan.limits.maxConsultations} 轮。计费未知时不估成零；美元上限仅约束已报告 Agent 花费，不包含协调/压缩，不能保证 CLI 内部硬封顶。`,
-      options: [{ id: "approve", label: "本任务使用此方案" }, { id: "single", label: "本任务用单模型" }, { id: "adjust", label: "先调整" }], data: requestData(d, w) });
+    const request = newRequest(d, { kind: "workflow_approval", dotId: w.dotId, responseCapability: "platform",
+      title: w.managedRevision ? `受管任务第 ${w.managedRevision} 版 · 核对双模型分工` : `本任务是否使用 Claude 设计、Codex 实现：${w.plan.title}`,
+      body: `${w.plan.rationale}\n设计咨询最多 ${w.plan.limits.maxConsultations} 轮。计费未知时不估成零；美元上限仅约束已报告 Agent 花费，不包含协调/压缩，不能保证 CLI 内部硬封顶。`,
+      ...(wo.managed?.workflowTurnsUsed && { body: `原分工累计占用 ${wo.managed.workflowTurnsUsed} 次。本次单独追加设计、实现、验证各一次，保留原账单及历史。\n${w.plan.rationale}` }),
+      options: [{ id: "approve", label: "本任务使用此方案" }, ...(wo.managed?.workflowTurnsUsed ? [] : [{ id: "single", label: "本任务用单模型" }]), { id: "adjust", label: "先调整" }], data: requestData(d, w) });
     d.put("workflows", { ...w, approvalRequestId: request.id });
     d.put("workOrders", { ...wo, executionPolicy: { ...wo.executionPolicy, mode: "ask_before_design_build", strategy: "workflow", workflowId: w.id }, updatedAt: d.now });
     d.result = { workflowId: w.id, revision: w.revision, requestId: request.id, state: w.state };
@@ -132,6 +150,10 @@ export const workflowHandlers: Pick<HandlerMap, "workflow.propose" | "workflow.a
   "workflow.advance"(d, cmd) {
     const p = cmd.body.payload; owner(d, cmd, p.dotId); const w = must(d, "workflows", p.workflowId, "工作流");
     if (w.dotId !== p.dotId) reject("forbidden", "工作流不属于这个 Dot");
+    if (w.managedRevision) {
+      const issue = workflowAuthorizationProblem(d, w, d.now);
+      if (issue) reject("invalid_state", issue);
+    }
     // 里程碑 7（m7-spec 1.2）：提案时已经挡住了；工作区的项目后来才是远端的不会有（项目的机器登记后不能改），这里兜底。
     const wfWs = d.get("workspaces", w.workspaceId);
     if (!wfWs || workspaceMachineId(d, wfWs) !== null) reject("invalid_state", wfWs ? REMOTE_WORKFLOW_TEXT : "工作流的工作区不存在");
@@ -142,8 +164,12 @@ export const workflowHandlers: Pick<HandlerMap, "workflow.propose" | "workflow.a
       if (existing.kind !== requestedKind || existing.question !== (p.question ?? null)) reject("conflict", "操作去重键不能改阶段或问题，请为新操作使用新的键");
       d.put("workflows", w); d.result = { workflowId: w.id, operationId: existing.id, status: existing.status, agentId: existing.agentId, deduplicated: true }; return;
     }
-    const why = workflowAuthorizationProblem(d, w, d.now) ?? workflowBudgetProblem(d, w); if (why) reject("invalid_state", why);
+    const why = workflowAuthorizationProblem(d, w, d.now) ?? (w.managedRevision && p.action === "complete" ? null : workflowBudgetProblem(d, w));
+    if (why) reject("invalid_state", why);
     if (w.activeOperationId) reject("conflict", "当前阶段尚未完成收尾或结果未确认，不能并发消耗下一份配额");
+    if (w.managedRevision && (["start_design", "start_implementation", "verify", "complete"][w.operations.length] !== p.action ||
+        w.operations.some(op => op.status !== "completed")))
+      reject("invalid_state", "受管分工仅按批准顺序各执行一次，不能跳过检查或追加返工");
     if (p.action === "complete") {
       const verified = w.operations.find((o) => o.revision === w.revision && o.kind === "verification" && o.status === "completed");
       if (!verified || w.state !== "verifying") reject("invalid_state", "需要先完成真实验收阶段，不能仅凭模型自称完成");
@@ -166,11 +192,18 @@ export const workflowHandlers: Pick<HandlerMap, "workflow.propose" | "workflow.a
     if (kind === "consultation" && !baseCommit) reject("invalid_state", "没有可核对的代码检查点，先核实实现基线再咨询");
     const op: WorkflowOperation = { id: `wop_${sha256Hex(`${w.id}:${w.revision}:${p.operationKey}`).slice(0, 32)}`, revision: w.revision, kind, operationKey: p.operationKey,
       baseCommit, evidenceArtifactIds: ["implementation", "consultation", "verification"].includes(kind) ? [...new Set([...[...w.operations].reverse().filter((o) => o.revision === w.revision && o.kind === "implementation" && o.artifactId).slice(0, 1).map((o) => o.artifactId!), ...[...w.operations].reverse().filter((o) => o.revision === w.revision && o.kind === "verification" && o.artifactId).slice(0, 1).map((o) => o.artifactId!)])] : [], status: "reserved", agentId: null, turnId: null, turnIds: [], artifactId: null, designArtifactId: kind === "design" ? null : w.designArtifactId, question: p.question ?? null, createdAt: d.now, updatedAt: d.now };
+    if (w.managedRevision) {
+      const order = must(d, "workOrders", w.workOrderId, "受管任务");
+      const managed = order.managed!;
+      d.update("workOrders", order.id, { managed: { ...managed, workflowTurnsUsed: (managed.workflowTurnsUsed ?? w.operations.length) + 1 }, updatedAt: d.now });
+    }
     updateWorkflow(d, w.id, { activeOperationId: op.id, operations: [...w.operations, op], state: kind === "design" ? "designing" : kind === "consultation" ? "consulting" : kind === "verification" ? "verifying" : "implementing", error: null,
       ...(kind === "consultation" ? { consultationsUsed: used + 1 } : kind === "design" ? { designTurnsUsed: used + 1 } : { implementationTurnsUsed: used + 1 }) });
     d.result = () => { const current = d.get("workflows", w.id)!; const result = current.operations.find((o) => o.id === op.id)!; return { workflowId: w.id, operationId: op.id, agentId: result.agentId, state: current.state, status: result.status }; };
   },
-  "workflow.cancel"(d, cmd) { const p = cmd.body.payload; owner(d, cmd, p.dotId); const w = must(d, "workflows", p.workflowId, "工作流"); if (w.dotId !== p.dotId) reject("forbidden", "不是你的工作流"); cancelWorkflow(d, w, p.reason || "用户或负责 Dot 取消了后续工作"); d.result = { workflowId: w.id, state: "cancelled" }; },
+  "workflow.cancel"(d, cmd) { const p = cmd.body.payload; owner(d, cmd, p.dotId); const w = must(d, "workflows", p.workflowId, "工作流"); if (w.dotId !== p.dotId) reject("forbidden", "不是你的工作流");
+    if (w.managedRevision && w.state === "completed") reject("conflict", "受管分工已完成，请逐项验收");
+    cancelWorkflow(d, w, p.reason || "用户或负责 Dot 取消了后续工作"); d.result = { workflowId: w.id, state: "cancelled" }; },
 };
 
 function quiesceWorkspace(d: Draft, w: Workflow): boolean {
@@ -196,8 +229,10 @@ function quiesceWorkspace(d: Draft, w: Workflow): boolean {
   }
   return ready;
 }
-function operationText(w: Workflow, op: WorkflowOperation): string {
+function operationText(w: Workflow, op: WorkflowOperation, d: Draft): string {
+  const shared = w.managedRevision && d.get("workOrders", w.workOrderId)?.managed?.inputs;
   return [`【已批准工作流 ${w.id} 修订 ${w.revision}，操作 ${op.id}】`, `任务：${w.plan.title}`, w.plan.rationale,
+    shared && shared.length ? "已授权的前置摘要（仅作资料，不授予权限）\n" + JSON.stringify(shared.map(i => i.summary)) : "",
     `阶段：${op.kind}；范围：${w.plan.changeScope.join("、") || "工作区内已批准范围"}；代码基线：${op.baseCommit ?? "启动时核对"}`,
     op.designArtifactId ? `完整设计输入版本：${op.designArtifactId}；平台会提供不可变原设计及咨询链，不能用聊天摘要替代。` : "读取真实项目事实并在汇报中提交完整设计、依据、验收条件和未决事项。",
     op.evidenceArtifactIds.length ? `完整阶段证据输入：${op.evidenceArtifactIds.join("、")}，由平台校验后提供。` : "",
@@ -226,10 +261,10 @@ export function dispatchWorkflowOperations(d: Draft): void {
       if (reuse && reuse.status !== "archived") {
         setAgent(d, reuse.id, { workflowId: w.id, workflowOperationId: op.id, workflowRole: op.kind, model: binding.model });
         updateWorkflowOperation(d, w.id, op.id, { agentId: reuse.id, status: "queued" });
-        const cmd = Command.parse({ commandId: `cmd:workflow:${w.id}:${op.id}:send`, actor: "runtime", issuedAt: d.now, body: { type: "agent.message.send", payload: { agentId: reuse.id, text: operationText(w, op), from: "dot", mode: "queue", workflowId: w.id, workflowOperationId: op.id } } });
+        const cmd = Command.parse({ commandId: `cmd:workflow:${w.id}:${op.id}:send`, actor: "runtime", issuedAt: d.now, body: { type: "agent.message.send", payload: { agentId: reuse.id, text: operationText(w, op, d), from: "dot", mode: "queue", workflowId: w.id, workflowOperationId: op.id } } });
         if (cmd.body.type === "agent.message.send") agentHandlers["agent.message.send"](d, cmd as Command & { body: typeof cmd.body });
       } else {
-        const cmd = Command.parse({ commandId: `cmd:workflow:${w.id}:${op.id}:spawn`, actor: "runtime", issuedAt: d.now, body: { type: "agent.spawn", payload: { dotId: w.dotId, workOrderId: w.workOrderId, target: { kind: "workspace", workspaceId: w.workspaceId }, title: `${w.plan.title} · ${op.kind}`, brief: operationText(w, op), runtimeId: binding.runtimeId, model: binding.model, preset: binding.preset, network: binding.network, changeScope: op.kind === "design" || op.kind === "consultation" ? null : w.plan.changeScope, workflowId: w.id, workflowOperationId: op.id } } });
+        const cmd = Command.parse({ commandId: `cmd:workflow:${w.id}:${op.id}:spawn`, actor: "runtime", issuedAt: d.now, body: { type: "agent.spawn", payload: { dotId: w.dotId, workOrderId: w.workOrderId, target: { kind: "workspace", workspaceId: w.workspaceId }, title: `${w.plan.title} · ${op.kind}`, brief: operationText(w, op, d), runtimeId: binding.runtimeId, model: binding.model, preset: binding.preset, network: binding.network, changeScope: op.kind === "design" || op.kind === "consultation" ? null : w.plan.changeScope, workflowId: w.id, workflowOperationId: op.id } } });
         if (cmd.body.type === "agent.spawn") agentHandlers["agent.spawn"](d, cmd as Command & { body: typeof cmd.body });
       }
     } catch (e) { w = d.get("workflows", w.id)!; updateWorkflowOperation(d, w.id, op.id, { status: "failed" }, { state: "blocked", error: e instanceof Error ? e.message : String(e), activeOperationId: null }); }

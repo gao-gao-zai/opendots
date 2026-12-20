@@ -26,6 +26,10 @@ describe("离线 Agent 手册", () => {
   });
   it("同版本号也不能混入过期配置、改写过的章节或缺页", () => {
     expect(matches({ ...manual, schema: digest("changed") })).toBe(false);
+    const packaged = { ...manual, build: "a".repeat(40) };
+    expect(matches(packaged, packaged.build)).toBe(true);
+    expect(matches(packaged, "b".repeat(40))).toBe(false);
+    expect(matches(manual, packaged.build)).toBe(false);
     const changed = structuredClone(manual);
     changed.entries[1]!.body = "unknown";
     expect(matches(changed)).toBe(false);

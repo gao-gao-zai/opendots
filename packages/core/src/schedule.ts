@@ -126,6 +126,7 @@ function blocker(d: Draft, a: Agent, memo: CostMemo): Blocker | null {
     const activeHosts = d.find("agents", { executionKind: "host" }).filter((x) => x.id !== a.id && (x.machineId ?? null) === machineId && AGENT_HOLDS_SLOT.includes(x.status) &&
       !(x.status === "stopping" && x.stopping?.timedOut && d.find("processes", { agentId: x.id, status: "running" }).length === 0));
     const limit = machineId ? (d.get("machines", machineId)?.settings.maxConcurrentHostAgents ?? 1) : d.settings().maxConcurrentHostAgents;
+    if (!machineId) d.scheduling.maxConcurrentHostAgents = limit;
     if (activeHosts.length >= limit) return "host_concurrency";
   }
   // 服务器上的 Codex 等这台机器的沙箱探测完（m7-spec 8.3）：没探测完不知道能不能用沙箱，也就不知道是不是只能完全访问、要不要写明风险的批准。
@@ -273,6 +274,7 @@ function startMerges(d: Draft): void {
 function startInfoTasks(d: Draft): void {
   if (platformPaused(d)) return;
   const max = d.settings().info.maxConcurrent;
+  d.scheduling["info.maxConcurrent"] = max;
   let running = d.find("infoTasks", { status: "running" }).length;
   if (running >= max) return;
   const memo = costMemo(d);

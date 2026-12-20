@@ -12,8 +12,23 @@ import { useReadOnly } from "../lib/readOnly.ts";
 import { Icon } from "./icons.tsx";
 import { ErrorBox } from "./ui.tsx";
 
+/** Opening a preview has no delivery receipt. Its owner calls the supplied
+ * completion callback only after the corresponding command is accepted. */
+export const PREVIEW_ONLY = Symbol("composer-preview");
+type Submit = (text: string, complete: () => void) => Promise<unknown>;
+export async function submitComposerText(text: string, submit: Submit, clear: () => void) {
+  let finished = false;
+  const complete = () => {
+    if (!finished) clear();
+    finished = true;
+  };
+  if (await submit(text, complete) !== PREVIEW_ONLY) complete();
+}
+
 export function Composer({
   placeholder,
+  initialText = "",
+  onDraftChange,
   disabledReason,
   onSend,
   pending,
@@ -22,9 +37,12 @@ export function Composer({
   hint,
 }: {
   placeholder: string;
+  initialText?: string;
+  /** Preserve only this composer's private draft when the caller switches context. */
+  onDraftChange?: (text: string, submitted?: string) => void;
   /** 不能发送时说明原因（写在输入框里，输入框禁用）。 */
   disabledReason?: string | null;
-  onSend: (text: string) => Promise<unknown>;
+  onSend: Submit;
   pending: boolean;
   error: unknown;
   /** 输入框下面左边的控件（比如发送方式的 Segmented）。 */
@@ -32,7 +50,8 @@ export function Composer({
   /** 输入区下面一行小字，默认按发送键写（“Enter 发送 · Shift + Enter 换行”，见 lib/keybindings.ts 的 sendHint）。 */
   hint?: ReactNode;
 }) {
-  const [text, setText] = useState("");
+  const [text, setText] = useState(initialText);
+  const edits = useRef(0);
   const ref = useRef<HTMLTextAreaElement>(null);
   const sendKeys = useKeybindings().bindings["composer.send"];
   const platform = currentPlatform();
@@ -53,8 +72,12 @@ export function Composer({
   const send = async () => {
     if (!canSend) return;
     try {
-      await onSend(text);
-      setText("");
+      const version = edits.current;
+      await submitComposerText(text, onSend, () => {
+        if (edits.current !== version) return;
+        setText("");
+        onDraftChange?.("", text);
+      });
     } catch {
       // 错误由 error 显示，保留输入内容。
     }
@@ -77,7 +100,7 @@ export function Composer({
             aria-label={placeholder}
             disabled={disabled}
             data-composer=""
-            onChange={(e) => setText(e.target.value)}
+            onChange={(e) => { edits.current++; setText(e.target.value); onDraftChange?.(e.target.value); }}
             onKeyDown={(e) => {
               if (!isSendKey(keyInputOf(e), sendKeys, platform)) return;
               e.preventDefault();

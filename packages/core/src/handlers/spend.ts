@@ -100,7 +100,8 @@ function applySpendLimits(d: Draft, turn: AgentTurn, spend: AgentSpend): void {
   if (a) noteUntracked(d, a.runtimeId, turn.dotId, spend);
   if (a?.workflowId) {
     const workflow = d.get("workflows", a.workflowId);
-    const budget = workflow ? workflowBudgetProblem(d, workflow) : null;
+    // 受管单的单项预算只拦新的付费阶段。补账不能中断已批准轮次或改写已完成的验证。
+    const budget = workflow && !workflow.managedRevision ? workflowBudgetProblem(d, workflow) : null;
     if (workflow && budget) {
       updateWorkflow(d, workflow.id, { state: "blocked", error: budget });
       if (["running", "waiting"].includes(a.status) && a.currentTurnId && !a.interruptRequested) {

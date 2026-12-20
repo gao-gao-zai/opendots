@@ -9,6 +9,7 @@ import { describe, expect, it, vi } from "vitest";
 import { fauxAssistantMessage } from "@earendil-works/pi-ai";
 import { CommandBody, type ConsolePermission } from "@opendots/contracts";
 import { decide } from "@opendots/core";
+import { SqliteEffectStore } from "../executor/store.ts";
 import { openDatabase } from "../db/database.ts";
 import { SqliteStore } from "../store/sqlite-store.ts";
 import { CommandBus } from "../bus/command-bus.ts";
@@ -91,6 +92,36 @@ async function setup(reportedUsd?: number) {
     onError: () => { throw new Error("问答轮次意外失败"); },
   });
   return { db, store, bus, access, post, action, pair, projector, runtime, inputs, faux, close: () => { access.close(); db.close(); } };
+}
+
+// The project and available owner are offline fixtures. Orders, queued spawns,
+// adapter events and owner decisions all pass through the production command bus.
+async function localTask(env: Awaited<ReturnType<typeof setup>>, steps = false) {
+  const { store, bus, access, pair, projector } = env;
+  store.permitCurrent = (command, dotId) => access.permitCurrent(command, dotId);
+  const original = store.find("dots", { name: "项目助手" })[0]!;
+  const dot = { ...original, projectIds: ["prj_1"], rotating: false, workflowPolicy: "off" as const };
+  projector.upsert("dots", dot);
+  projector.upsert("projects", fx.project({ id: "prj_1" }));
+  projector.upsert("workspaces", fx.workspace());
+  const target = access.info(origin).targets.find(t => t.label.includes("ws_1"))!.id;
+  const device = await pair(["request", "inbox", "revise", "control"], target);
+  const run = async (actor: "user" | "executor" | "adapter", body: unknown) => {
+    const out = await bus.submit({ actor, commandId: randomUUID(), issuedAt: new Date().toISOString(), body: CommandBody.parse(body) });
+    expect(out.status, JSON.stringify(out)).toBe("accepted");
+  };
+  await run("user", { type: "goal.create", payload: { title: "核对", items: [{
+    dotId: dot.id, title: "本机检查", description: "列出结果", criteria: ["说明依据"], budgetUsd: 1,
+    scope: { kind: "project", projectId: "prj_1", workspaceId: "ws_1" },
+    steps: steps ? [{ title: "核对", kind: "execute", dependsOn: [] }, { title: "复核", kind: "review", dependsOn: [0] }] : undefined,
+  }] } });
+  const w = store.find("workOrders", {})[0]!;
+  const dispatch = async (requireApproval?: true) => {
+    await run("user", { type: "work_order.dispatch", payload: { workOrderId: w.id, revision: 1,
+      runtimeId: "rt:codex", preset: "read_only", requireApproval } });
+    return store.get("agents", store.get("workOrders", w.id)!.managed!.agentId!)!;
+  };
+  return { device, target, dot, w, dispatch, run };
 }
 
 describe("独立的私网控制台", () => {
@@ -198,8 +229,13 @@ describe("独立的私网控制台", () => {
       expect((await sendDirect("forged", "console:" + "1".repeat(64))).status).toBe("rejected");
       expect((await sendDirect("cmd:console:invalid")).status).toBe("rejected");
       expect((await sendDirect("cmd:bot:invalid", "console:" + "1".repeat(64))).status).toBe("rejected");
-      faux.setResponses([fauxAssistantMessage("解释 SECRET"), fauxAssistantMessage("继续回答"), gated(gate, fauxAssistantMessage("撤权后不能出现"))]);
+      faux.setResponses([fauxAssistantMessage("本地回复"), fauxAssistantMessage("解释 SECRET"),
+        fauxAssistantMessage("继续回答"), gated(gate, fauxAssistantMessage("撤权后不能出现"))]);
       runtime.start();
+      await runtime.drain();
+      expect(inputs).toHaveLength(1);
+      expect(inputs[0]).toContain("本机私有内容");
+      inputs.length = 0;
       const id = randomUUID();
       await Promise.all([send(question, phone.cookie, id), send(question, phone.cookie, id)]);
       await runtime.drain();
@@ -261,6 +297,151 @@ describe("独立的私网控制台", () => {
       expect((await post("/receipt", { id }, phone.cookie)).status).toBe(401);
     } finally { close(); }
   });
+  it("多项登记只消费原端提案一次，保留依赖，逐项核验目标与预算", async () => {
+    const { store, pair, action, projector, post, faux, close } = await setup();
+    try {
+      projector.upsert("dots", fx.dot({ role: "chief", projectIds: [], name: "规划助手" }));
+      const phone = await pair(["plan", "create"]);
+      const other = await pair(["plan", "create"]);
+      const proposal = randomUUID();
+      const target = action.target;
+      const item = { title: "第一项", description: "核对资料", criteria: ["依据"], dependsOn: [], candidate: null };
+      faux.setResponses([fauxAssistantMessage(JSON.stringify({ title: "提案", questions: [],
+        items: [item, { ...item, title: "第二项", dependsOn: [0] }] }))]);
+      const result = await post("/act", { id: proposal, action: { op: "plan", prompt: "两项", target } }, phone.cookie);
+      expect(await result.json()).toMatchObject({ state: "accepted", draft: { title: "提案" } });
+      const assignment = { target, budget: 1 };
+      const register = { op: "register", proposal, target, assignments: [assignment, assignment] };
+      const send = (action: object, cookie = phone.cookie) => post("/act", { id: randomUUID(), action }, cookie);
+      expect((await send(register, other.cookie)).status).toBe(403);
+      expect((await send({ ...register, items: [] })).status).toBe(400);
+      for (const invalid of [{ target: "foreign", budget: 1 }, { target, budget: 3 }])
+        expect((await send({ ...register, assignments: [assignment, invalid] })).status).toBe(403);
+      expect(store.find("workOrders", {})).toHaveLength(0);
+      const results = await Promise.all([send(register), send(register)]);
+      expect(results.map(r => r.status).sort()).toEqual([200, 403]);
+      const orders = store.find("workOrders", {});
+      expect(orders).toHaveLength(2);
+      expect(orders.find(w => w.title === "第二项")?.managed?.dependsOn).toEqual([orders.find(w => w.title === "第一项")!.id]);
+      expect(store.find("agents", {})).toHaveLength(0);
+      expect(await (await post("/receipt", { id: proposal }, phone.cookie)).json()).toEqual({ state: "accepted" });
+    } finally { close(); }
+  });
+
+  it("真实 Agent 多题事件只到获准设备，回答只投递一次并接收执行器回执", async () => {
+    const env = await setup();
+    const { db, store, bus, access, post, pair, close } = env;
+    try {
+      const { device: owner, target, w, dispatch, run } = await localTask(env);
+      const reader = await pair(["ask", "request"], target);
+      const other = await pair(["inbox"], target);
+      const agent = await dispatch();
+      const effects = new SqliteEffectStore(db.raw);
+      const complete = async (effectType: "agent.start" | "agent.respond", result: object) => {
+        const rows = store.effects({ type: [effectType] });
+        expect(rows).toHaveLength(1);
+        const { effectId } = rows[0]!;
+        expect(effects.claim(effectId, new Date().toISOString())).not.toBeNull();
+        await run("executor", { type: "effect.result", payload: { effectId, effectType, outcome: "succeeded", result } });
+        effects.finish(effectId, "succeeded", null, new Date().toISOString());
+      };
+      await complete("agent.start", { nativeThreadId: "thread", processId: "simulated", headCommit: "c0ffee" });
+      const { generation, currentTurnId: turnId } = store.get("agents", agent.id)!;
+      expect(turnId).toBeTruthy();
+      const ingest = (seq: number, event: object) => run("adapter", { type: "agent.event.ingest", payload: {
+        agentId: agent.id, generation, seq, at: new Date().toISOString(), event,
+      } });
+      await ingest(1, { type: "turn.updated", turnId, status: "running", nativeTurnId: "t1" });
+      const request = { id: "req:codex:" + agent.id + ":" + generation + ":1", status: "pending", title: "核对",
+        body: "选择范围和格式", hasFullText: true, isBlocking: true, kind: "agent_question", options: [], itemNativeId: null,
+        nativeMethod: "item/tool/requestUserInput", nativeParams: { private: "内部参数",
+          questions: [{ question: "范围" }, { question: "格式" }] } };
+      await ingest(2, { type: "request.updated", turnId, request });
+      await ingest(3, { type: "request.updated", turnId, request: { ...request, id: "rq-sensitive", body: "SECRET" } });
+      await run("user", { type: "dot.ask_user", payload: { dotId: w.dotId, question: "普通会话内容" } });
+      for (const [i, details] of [{ isSecret: true }, { id: "mcp_tool_call_approval" }, { id: "mcp_tool_call_approval_1" }].entries()) {
+        await ingest(4 + i, { type: "request.updated", turnId, request: { ...request, id: "private-" + i,
+          nativeParams: { questions: [{ question: "范围" }, { question: "格式", ...details }] } } });
+      }
+      const snapshot = async (cookie: string) => (await post("/snapshot", {}, cookie)).json() as Promise<{ inbox: { ticket: string }[] }>;
+      expect((await snapshot(reader.cookie)).inbox).toEqual([]);
+      const { inbox } = await snapshot(owner.cookie);
+      expect(inbox).toMatchObject([{ request: request.id, summary: request.body }]);
+      expect(JSON.stringify(inbox)).not.toMatch(/内部参数|普通会话内容|SECRET/);
+      const answer = { op: "respond", request: request.id, id: w.id, revision: 1, text: "q0: 离线\nq1: 简报", choice: "answer", ticket: inbox[0]!.ticket };
+      const send = (action: object, cookie = owner.cookie) => post("/act", { id: randomUUID(), action }, cookie);
+      expect((await send(answer, other.cookie)).status).toBe(403);
+      expect((await send({ ...answer, choice: "approve", text: undefined })).status).toBe(403);
+      for (const text of ["SECRET", "q0: 离线\nq1: 123456", "q0: 离线\nq1、123456", "q0: 离线\nQ1）123456"])
+        expect((await send({ ...answer, text })).status).toBe(403);
+      const time = vi.spyOn(Date, "now").mockReturnValue(Date.now() + 181_000);
+      try { expect((await send(answer)).status).toBe(403); } finally { time.mockRestore(); }
+      access.invalidateContent();
+      expect((await send(answer)).status).toBe(403);
+      const current = { ...answer, ticket: (await snapshot(owner.cookie)).inbox[0]!.ticket };
+      const command = randomUUID();
+      const submit = () => post("/act", { id: command, action: current }, owner.cookie);
+      expect(await (await submit()).json()).toMatchObject({ state: "accepted" });
+      expect(await (await submit()).json()).toMatchObject({ state: "accepted" });
+      expect((await send(current)).status).toBe(403);
+      const duplicate = await bus.submit({ actor: "user", commandId: "cmd:bot:other:" + randomUUID(), issuedAt: new Date().toISOString(),
+        body: { type: "request.respond", payload: { requestId: request.id, by: "user", optionId: null, text: "第二次" } } });
+      expect(duplicate.status).toBe("rejected");
+      expect(store.effects({ type: ["agent.respond"] })).toMatchObject([{ body: { payload: { requestId: request.id,
+        response: { kind: "answer", answers: { q0: "离线", q1: "简报" } } } } }]);
+      await complete("agent.respond", {});
+      expect(store.get("requests", request.id)?.status).toBe("resolved");
+      expect((await snapshot(owner.cookie)).inbox).toEqual([]);
+    } finally { close(); }
+  });
+
+  it("只允许核对受管本机断网只读派活，设备授权一直检查到出队", async () => {
+    const env = await setup();
+    const { store, access, projector, post, close } = env;
+    try {
+      const { device, w, dot, dispatch } = await localTask(env);
+      const agent = await dispatch(true);
+      expect(agent.status).toBe("queued");
+      const request = agent.spawnApprovalRequestId!;
+      expect(store.get("requests", request)).toMatchObject({ kind: "spawn_approval", status: "pending" });
+      expect(store.effects({ type: ["agent.start"] })).toHaveLength(0);
+      const send = (action: object) => post("/act", { id: randomUUID(), action }, device.cookie);
+      const read = async () => (await post("/snapshot", {}, device.cookie)).json() as Promise<{ inbox: { ticket: string }[] }>;
+      for (const patch of [{ network: true }, { preset: "workspace_write" as const }, { brief: "目标被替换" }]) {
+        projector.upsert("agents", { ...agent, ...patch });
+        expect((await read()).inbox).toEqual([]);
+      }
+      projector.upsert("agents", agent);
+      const view = await read();
+      expect(view.inbox).toHaveLength(1);
+      expect(JSON.stringify(view)).not.toContain("/repo/demo");
+      const approve = { op: "respond", request, id: w.id, revision: 1, choice: "approve", ticket: view.inbox[0]!.ticket };
+      expect(await (await send(approve)).json()).toMatchObject({ state: "accepted" });
+      expect(store.get("requests", request)).toMatchObject({ status: "resolved", response: { decision: "approve" } });
+      expect(store.effects({ type: ["agent.start"] })).toHaveLength(1);
+      const permit = store.get("workOrders", w.id)!.managed!.originPermits![0]!;
+      expect(access.permitCurrent(permit, dot.id)).toBe(true);
+      expect((await send(approve)).status).toBe(403);
+      access.revoke(device.id);
+      expect(access.permitCurrent(permit, dot.id)).toBe(false);
+    } finally { close(); }
+  });
+
+  it("多步骤任务不提供通用派发申请，修订不能清空步骤", async () => {
+    const env = await setup();
+    const { store, post, access, close } = env;
+    try {
+      const { device, w } = await localTask(env, true);
+      expect(await (await post("/snapshot", {}, device.cookie)).json()).toMatchObject({ orders: [{ onController: true }] });
+      const send = (action: object) => post("/act", { id: randomUUID(), action: { id: w.id, ...action } }, device.cookie);
+      expect((await send({ op: "request", revision: 1, runtime: "rt:codex" })).status).toBe(403);
+      expect(access.info(origin).approvals).toHaveLength(0);
+      expect(await (await send({ op: "pause", revision: 1 })).json()).toMatchObject({ state: "accepted" });
+      expect((await send({ op: "revise", revision: 2, description: "改要求", criteria: ["新条件"] })).status).toBe(403);
+      expect(store.get("workOrders", w.id)?.plan).toHaveLength(2);
+    } finally { close(); }
+  });
+
   it("已核验依据按版本脱敏展示，设备无权自行写入验收结论", async () => {
     const { store, bus, post, action, pair, close } = await setup();
     try {
@@ -301,6 +482,26 @@ describe("独立的私网控制台", () => {
       expect((await post("/snapshot", {}, cookie)).status).toBe(401);
     } finally { close(); }
   });
+  it("取消不能越过设备的可见名单，也不能连带停止其他任务", async () => {
+    const { store, bus, post, pair, close } = await setup();
+    try {
+      const { cookie } = await pair(["control"]);
+      const visible = store.find("dots", { name: "项目助手" })[0]!.id;
+      const hidden = store.find("dots", { name: "不在许可中" })[0]!.id;
+      const item = { title: "可见", dotId: visible, description: "整理", scope: { kind: "materials" as const }, criteria: ["来源"] };
+      for (const sibling of [{ ...item, title: "其他项目", dotId: hidden }, { ...item, title: "下游", dependsOn: [0] }]) {
+        const result = await bus.submit({ commandId: randomUUID(), actor: "user", issuedAt: new Date().toISOString(),
+          body: { type: "goal.create", payload: { title: "设备取消", items: [item, sibling] } } });
+        if (result.status !== "accepted") throw new Error("目标未创建");
+        const { workOrderIds } = result.result as { workOrderIds: string[] };
+        const response = await post("/act", { id: randomUUID(),
+          action: { op: "cancel", id: workOrderIds[0], revision: 1 } }, cookie);
+        expect(response.status).toBe(403);
+        expect(await response.text()).not.toContain(sibling.title);
+        expect(workOrderIds.map(id => store.get("workOrders", id)?.status)).toEqual(["working", "working"]);
+      }
+    } finally { close(); }
+  });
   it("并发重试只建一单，跨端操作拒绝过期版本，撤销后其他设备独立", async () => {
     const { access, store, post, action, pair, close } = await setup();
     try {
@@ -327,6 +528,9 @@ describe("独立的私网控制台", () => {
       expect(store.get("workOrders", work)?.managed?.agentId).toBeFalsy();
       expect(await (await submit({ id: randomUUID(), action: pause })).json()).toMatchObject({ state: "accepted" });
       expect((await submit({ id: randomUUID(), action: { ...pause, op: "cancel" } }, other.cookie)).status).toBe(403);
+      expect(await (await submit({ id: randomUUID(), action: { ...pause, op: "cancel", revision: 2 } }, other.cookie)).json())
+        .toMatchObject({ state: "accepted" });
+      expect(store.get("workOrders", work)?.status).toBe("canceled");
       access.revoke(d.id);
       expect((await post("/snapshot", {}, d.cookie)).status).toBe(401);
       expect((await post("/snapshot", {}, other.cookie)).status).toBe(200);

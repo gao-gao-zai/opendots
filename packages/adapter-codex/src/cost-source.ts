@@ -5,6 +5,7 @@
 // null、超时、报错、别的种类都当 unknown_auth。读不出来的不说成订阅。
 import type { CostSource } from "@opendots/contracts";
 import type { JsonRpcConnection } from "./jsonrpc.ts";
+import type { GetAccountResponse } from "./protocol.ts";
 
 export type CodexCostSource = Extract<CostSource, "unmetered" | "token_estimate" | "unknown_auth">;
 
@@ -26,6 +27,17 @@ export async function detectCodexCostSource(
   opts: { timeoutMs?: number; timers?: CostSourceTimers } = {},
 ): Promise<CodexCostSource> {
   if (!isBuiltinOpenAiProvider(modelProvider)) return "unknown_auth";
+  const type = (await readCodexAccount(conn, opts))?.account?.type;
+  if (type === "chatgpt") return "unmetered";
+  if (type === "apiKey") return "token_estimate";
+  return "unknown_auth";
+}
+
+/** 账号响应只供适配器内部使用。错误可能包含账号信息，不能转给日志或 UI。 */
+export async function readCodexAccount(
+  conn: Pick<JsonRpcConnection, "request">,
+  opts: { timeoutMs?: number; timers?: CostSourceTimers },
+): Promise<GetAccountResponse | null> {
   const timers = opts.timers ?? { setTimeout, clearTimeout };
   const ms = opts.timeoutMs ?? ACCOUNT_READ_TIMEOUT_MS;
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -37,11 +49,9 @@ export async function detectCodexCostSource(
       (r) => r,
       () => null,
     );
-    const r = await Promise.race([read, timeout]);
-    const type = r?.account?.type;
-    if (type === "chatgpt") return "unmetered";
-    if (type === "apiKey") return "token_estimate";
-    return "unknown_auth";
+    return await Promise.race([read, timeout]);
+  } catch {
+    return null;
   } finally {
     if (timer !== undefined) timers.clearTimeout(timer);
   }

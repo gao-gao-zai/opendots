@@ -360,6 +360,11 @@ export class AgentSupervisor {
     if (resume && environmentGeneration !== undefined && a.nativeThreadEnvironmentGeneration !== environmentGeneration) throw new EffectFatalError("no_session", "原生线程属于其他工作环境，请新开会话");
     if (environmentGeneration !== undefined) this.verifyHostCurrent(agentId, generation, environmentGeneration);
     const workflowInput = await workflowInputForAgent(this.deps.store, this.deps.paths, a, this.deps.clock.now());
+    const workflow = workflowOperationForAgent(this.deps.store, a)?.workflow;
+    const requiredLoginGeneration = workflow?.managedRevision
+      ? workflow.runtimeSnapshot.find(s => s.runtimeId === a.runtimeId)?.loginGeneration : undefined;
+    if (workflow?.managedRevision && !requiredLoginGeneration)
+      throw new EffectFatalError("config_mismatch", "受管分工缺少登录代次，请重新审批");
     await this.verifyWorkflowWorkspace(a, cwd);
     const old = this.live.get(agentId);
     if (old && old.generation !== generation) {
@@ -396,6 +401,7 @@ export class AgentSupervisor {
     let openedSession: AgentSession | null = null;
     try {
       session = await driver.openSession({
+        ...(requiredLoginGeneration && { requiredLoginGeneration }),
         agentId,
         generation,
         cwd,

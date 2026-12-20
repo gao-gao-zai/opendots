@@ -2,7 +2,7 @@
 import type { CommandOf, ManagedOrder, WorkOrder } from "@opendots/contracts";
 import type { Draft } from "../draft.ts";
 import { revokeMerges } from "../managed-merge.ts";
-import { managedBinding } from "../managed-context.ts";
+import { executionHead, managedBinding } from "../managed-context.ts";
 import { must, reject } from "./helpers.ts";
 import { archiveWorkOrderAgents, stopRevokedExecutions } from "./lifecycle.ts";
 
@@ -36,7 +36,29 @@ export function rememberVersion(wo: WorkOrder, m: ManagedOrder, changedAt: strin
   // Historical receipts deliberately omit shared text and session credentials.
   const inputs = m.inputs?.map(({ summary: _text, sourceSessionId: _session, scopeId: _scope, generation: _gen, ...ref }) => ref);
   return [...m.history, { revision: m.revision, description: wo.description, criteria: m.criteria, accepted: m.accepted,
-    inputs, agentId: m.agentId, changedAt, reason }];
+    inputs, agentId: m.agentId, changedAt, reason,
+    ...(wo.plan.length && { steps: wo.plan.map(({ title, agentIds, managed }) => ({ title, agentIds, managed })) }) }];
+}
+
+/** A failed named platform check is authoritative even before the owner opens the order. */
+export function recordFailedChecks(d: Draft, checkRunId: string) {
+  const run = d.get("checkRuns", checkRunId);
+  const turn = run?.turnId ? d.get("agentTurns", run.turnId) : null;
+  const order = turn?.workOrderId ? d.get("workOrders", turn.workOrderId) : null;
+  const m = order?.managed;
+  if (!run || !turn || !order || !m || run.kind !== "check" || run.agentId !== m.agentId ||
+      turn.agentId !== m.agentId || turn.checkRunId !== run.id || m.accepted?.revision !== m.revision ||
+      m.scope.kind !== "project" || m.scope.workspaceId !== run.workspaceId || order.status !== "working") return;
+  const criteria = m.criteria.map((c): typeof c => {
+    const name = c.rule?.checkName;
+    if (!name || c.status !== "pending") return c;
+    const failure = run.results.find(r => r.name === name && (r.status === "failed" || r.status === "timed_out"));
+    return failure ? { ...c, status: "failed", source: "check", turnId: turn.id, checkRunId: run.id,
+      reviewedAt: d.now, evidence: name + (failure.status === "timed_out" ? " 超时" : " 未通过") +
+        (failure.exitCode !== null ? " · 退出码 " + failure.exitCode : "") } : c;
+  });
+  if (criteria.some((c, i) => c !== m.criteria[i]))
+    d.update("workOrders", order.id, { managed: { ...m, criteria }, updatedAt: d.now });
 }
 
 export function shareInput(d: Draft, wo: WorkOrder, m: ManagedOrder, p: Extract<Control, { action: "share" }>) {
@@ -56,7 +78,7 @@ export function shareInput(d: Draft, wo: WorkOrder, m: ManagedOrder, p: Extract<
   const revision = m.revision + 1;
   const input = { ...p.source, summary: p.summary, sharedAt: d.now, sourceSessionId: sourceSession.sessionId,
     scopeId, generation, turnId: proof.turnId, checkRunId: proof.checkRunId, checkTree: proof.checkTree,
-    checkpointCommit: proof.checkpointCommit };
+    checkpointCommit: proof.checkpointCommit, proofHead: proof.proofHead };
   d.update("workOrders", wo.id, { managed: { ...m, revision, inputs: [...inputs, input],
     history: rememberVersion(wo, m, d.now, "确认共享材料"), criteria: resetCriteria(m, revision) } });
   binding(d, wo, revision); // Recheck the newly attached proof against the actual turn and check run.
@@ -64,7 +86,7 @@ export function shareInput(d: Draft, wo: WorkOrder, m: ManagedOrder, p: Extract<
 }
 
 function resetCriteria(m: ManagedOrder, revision: number) {
-  return m.criteria.map((c, i) => ({ title: c.title, id: `r${revision}-c${i + 1}`, status: "pending" as const }));
+  return m.criteria.map((c, i) => ({ title: c.title, rule: c.rule, id: `r${revision}-c${i + 1}`, status: "pending" as const }));
 }
 
 /** Revocation cannot wait for a running executor. Stop it, rotate the session, retain the old proof for audit. */
@@ -105,8 +127,17 @@ export function observeDeliveryHead(d: Draft, workspaceId: string, head: string)
     // A different session can observe a newer HEAD between the checkpoint and
     // owner's first review. At that point no criterion contains the proof yet.
     const last = d.find("agentTurns", { agentId: agent.id }, { orderBy: "ordinal", desc: true, limit: 1 })[0];
-    if (!(last?.checkpointCommit && last.checkpointCommit !== head) &&
-        !m.criteria.some(c => c.checkpointCommit && c.checkpointCommit !== head)) continue;
+    const artifact = agent.preset === "read_only" && m.artifactAgentId && d.get("agents", m.artifactAgentId);
+    const writerHead = artifact && executionHead(artifact,
+      d.find("agentTurns", { agentId: artifact.id }, { orderBy: "ordinal", desc: true, limit: 1 })[0]);
+    // Keep the preceding step pinned while the next agent is queued or starting.
+    // Only the current writer's own checkpoint can advance that binding.
+    const advancing = agent.preset === "workspace_write" && last?.checkpointCommit &&
+      (!m.verifiedHead || agent.startCommit === m.verifiedHead) &&
+      source.plan.some(s => s.status === "in_progress" && s.agentIds[0] === agent.id);
+    const expected = [executionHead(agent, last), writerHead, !advancing && m.verifiedHead,
+      agent.preset === "read_only" && agent.startCommit, ...m.criteria.map(c => c.proofHead ?? c.checkpointCommit)];
+    if (!expected.some(value => value && value !== head)) continue;
     d.update("workOrders", source.id, { managed: { ...m, changedHead: head } });
     if (source.status !== "completed") continue;
     revokeMerges(d, source.id);
@@ -114,7 +145,8 @@ export function observeDeliveryHead(d: Draft, workspaceId: string, head: string)
       const order = d.get("workOrders", id);
       const current = order?.managed;
       if (!order || !current || current.supersededBy || current.goalId !== m.goalId ||
-          !current.inputs?.some(i => i.workOrderId === source.id && i.revision === m.revision)) continue;
+          !current.dependsOn.includes(source.id) || current.blockedBy ||
+          !(current.accepted || current.agentId || current.inputs?.length)) continue;
       invalidate(d, order, current, `前置项 ${source.id} 第 ${m.revision} 版的工作区提交已变化，请重新核对交付材料`);
     }
   }

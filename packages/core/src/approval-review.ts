@@ -158,7 +158,8 @@ export function queuePendingApprovalReviews(d: Draft): void {
   const config = d.settings().approvalReview;
   if (!config.enabled) return;
   for (const request of d.find("requests", { status: "pending", kind: ["agent_approval", "spawn_approval"] })) {
-    if (request.kind === "spawn_approval" && !config.reviewSpawns) continue;
+    if (request.kind === "spawn_approval" && (!config.reviewSpawns ||
+        (request.data as { ownerOnly?: boolean } | null)?.ownerOnly)) continue;
     if (request.autoReview) {
       if (request.autoReview.status === "manual") settleApprovalReview(d, request, "deny", `旧审核未明确批准，拒绝本次请求：${request.autoReview.reason}`, request.autoReview.usage);
       continue;

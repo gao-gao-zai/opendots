@@ -81,6 +81,9 @@ it("部分验收后取消，清除依据和重放均不覆盖取消原因", asyn
   expect((await review(4, needle)).status).toBe("accepted");
   expect((await run({ type: "work_order.cancel", payload: {
     workOrderId: address(4).workOrderId, reason: "委托已结束", by: "user", dotId: null,
+  } })).status).toBe("rejected");
+  expect((await run({ type: "work_order.control", payload: {
+    ...address(4), action: "cancel", reason: "委托已结束", revisions: [0, 1, 2, 3, 4].map(i => address(i)),
   } })).status).toBe("accepted");
   purge();
   const canceled = order(4);

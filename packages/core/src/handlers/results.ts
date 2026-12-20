@@ -14,7 +14,7 @@ import {
   type EffectResultOf,
   type EffectType,
 } from "@opendots/contracts";
-import { observeDeliveryHead } from "./managed-delivery.ts";
+import { observeDeliveryHead, recordFailedChecks } from "./managed-delivery.ts";
 import { managedCheckpointProblem } from "./goals.ts";
 import { workflowCaptureResult } from "./workflow.ts";
 import { applyApprovalReview } from "./approval-review.ts";
@@ -413,7 +413,11 @@ function checkRunResult(d: Draft, x: Ctx<"check_run.execute">): void {
   // 只读 Agent 的检查写不了工作区：跑之前和跑之后差出来的未跟踪文件只能是同一工作区里别的写入者写的，不算产物，
   // 也不进工作区的产物清单（不然它们会被检查点提交排除掉）。没跑的检查没有产物。
   const artifacts = a?.preset === "read_only" || noSandbox ? [] : (r?.artifacts ?? []);
-  d.put("checkRuns", { ...cr, status, results: kept, artifacts, tree: status === "passed" ? (r?.tree ?? null) : null, completedAt: d.now });
+  d.put("checkRuns", { ...cr, status, results: kept, artifacts, tree: status === "passed" ? (r?.tree ?? null) : null,
+    headCommit: r?.headCommit, completedAt: d.now });
+  if (r?.headCommit && cr.kind === "check" && a?.status === "finishing" && a.finishing?.checkRunId === cr.id)
+    observeDeliveryHead(d, cr.workspaceId, r.headCommit);
+  recordFailedChecks(d, cr.id);
   if (artifacts.length > 0) {
     const ws = d.get("workspaces", cr.workspaceId);
     if (ws) d.update("workspaces", ws.id, { artifacts: [...new Set([...ws.artifacts, ...artifacts])] });

@@ -29,9 +29,9 @@ export function spawn(s: CoreSim, dotId: string, workspaceId: string, extra: Rec
   return r.result as { agentId: string; status: Agent["status"]; queuedReason: string | null; approvalRequestId: string | null };
 }
 
-export function boot(s: CoreSim, agentId: string) {
+export function boot(s: CoreSim, agentId: string, headCommit = "c0ffee") {
   const eff = s.one("agent.start", (e) => (e.body.payload as { agentId?: string }).agentId === agentId);
-  s.succeed(eff, { nativeThreadId: `thr-${agentId.slice(-4)}`, processId: `prc_${agentId.slice(-4)}`, headCommit: "c0ffee" });
+  s.succeed(eff, { nativeThreadId: `thr-${agentId.slice(-4)}`, processId: `prc_${agentId.slice(-4)}`, headCommit });
   const a = s.get("agents", agentId);
   s.ingest(agentId, { type: "turn.updated", turnId: a.currentTurnId!, status: "running", nativeTurnId: "t1" });
   return s.get("agents", agentId);

@@ -35,6 +35,8 @@ export function WorkflowRole({ label, binding, snapshot, frozen }: { label: stri
 
 export function WorkflowPlanView({ workflow: w, approvalRoles = [] }: { workflow: Workflow; approvalRoles?: readonly WorkflowApprovalRole[] }) {
   return <div className="set-stack">
+    {w.managedRevision && <p>受管任务第 {w.managedRevision} 版 · 实现后新开只读验证会话，完成后仍需逐项核对。
+      {w.managedReserveUsd && <>每阶段预留 {w.managedReserveUsd} 美元，按目标共享预算逐次核对。</>}</p>}
     <p className="msg-text">{w.plan.rationale}</p>
     <p className="small">项目工作区：<WorkspaceName workspaceId={w.workspaceId} />{w.plan.changeScope.length > 0 && <> · 范围：{w.plan.changeScope.join("、")}</>}</p>
     <WorkflowRole label="调查设计" binding={w.plan.design} snapshot={w.runtimeSnapshot.find((r) => r.runtimeId === w.plan.design.runtimeId)} frozen={approvalRoles.find((r) => r.runtimeId === w.plan.design.runtimeId && r.model === w.plan.design.model)} />
@@ -114,7 +116,7 @@ export function WorkOrderWorkflows({ workOrder, compact = false }: { workOrder: 
   const policy = workOrder.executionPolicy;
   if (!q.data?.items.length && !q.error && (!policy || policy.mode === "off")) return null;
   return <Section title="执行分工">
-    {policy?.mode === "ask_before_design_build" && <p className="muted small">{policy.strategy === "workflow" ? "按已批准分工执行" : policy.strategy === "single" ? "已绑定单模型；更换执行者或跨模型分工需先申请" : "执行方式待确定；跨模型分工先申请"}</p>}
+    {!workOrder.managed && policy?.mode === "ask_before_design_build" && <p className="muted small">{policy.strategy === "workflow" ? "按已批准分工执行" : policy.strategy === "single" ? "已绑定单模型；更换执行者或跨模型分工需先申请" : "执行方式待确定；跨模型分工先申请"}</p>}
     {q.data?.items.map((w) => <WorkflowCard key={w.id} workflow={w} compact={compact} />)}
     <ErrorBox error={q.error} />
   </Section>;

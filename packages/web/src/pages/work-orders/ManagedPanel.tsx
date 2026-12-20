@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { useState } from "react";
 import type { ManagedOrder, WorkOrderDetail } from "@opendots/contracts";
-import { evidenceCleared, OrderControl, OrderDispatch, OrderReview } from "@opendots/contracts";
+import { evidenceCleared, OrderControl, OrderDispatch, OrderReview, satisfied } from "@opendots/contracts";
+import { PlanFields, PlanSummary, type PlanDraft } from "./ManagedPlan.tsx";
 import { useCommand } from "../../api/commands.ts";
 import { qk } from "../../api/keys.ts";
 import { useWorkOrders } from "../../api/queries.ts";
@@ -9,7 +10,7 @@ import { useServices } from "../../api/services.ts";
 import { Button } from "../../components/Button.tsx";
 import { ConfirmDialog } from "../../components/Dialog.tsx";
 import { ManagedSettlement } from "./ManagedSettlement.tsx";
-import { FormRows, TextRow, SelectRow, TextAreaRow } from "../../components/fields.tsx";
+import { FormRows, TextRow, SelectRow, TextAreaRow, PickRow } from "../../components/fields.tsx";
 import { ErrorBox } from "../../components/ui.tsx";
 import { links } from "../../lib/router.ts";
 import { WORK_ORDER_DONE } from "../../lib/status.ts";
@@ -18,6 +19,8 @@ import { Reassign } from "./Reassign.tsx";
 import { DeliveryInputs } from "./DeliveryInputs.tsx";
 import { GoalControls, useGoalDisconnected } from "./GoalControls.tsx";
 import { ManagedConversation } from "./ManagedConversation.tsx";
+import { WorkOrderWorkflows } from "./WorkflowPanel.tsx";
+import { useWorkflow } from "../../api/workflows.ts";
 import { useDirectory } from "./GoalButton.tsx";
 import { candidateProblem, executionTarget, executors, lines, scopeLabel, type Directory } from "./goalDraft.ts";
 import { DayTime, DotChip } from "./WorkOrderBits.tsx";
@@ -25,7 +28,7 @@ import { DayTime, DotChip } from "./WorkOrderBits.tsx";
 type Criterion = ManagedOrder["criteria"][number];
 type Props = { wo: WorkOrderDetail; m: ManagedOrder };
 
-const verdict = { pending: "待验收", passed: "已通过", failed: "未通过", na: "不适用" };
+const verdict = { pending: "未检查", passed: "已通过", failed: "未通过", na: "不适用" };
 
 function useManagedAction(wo: WorkOrderDetail, path: "control" | "dispatch" | "review", done?: () => void) {
   const { queryClient } = useServices();
@@ -44,6 +47,11 @@ function useManagedAction(wo: WorkOrderDetail, path: "control" | "dispatch" | "r
 function Evidence({ c }: { c: Criterion }) {
   return <>
     <strong>{verdict[c.status]} · {c.title}</strong>
+    {c.rule?.applicableWhen && <p>适用条件 · {c.rule.applicableWhen}</p>}
+    <p className="muted">{c.rule?.checkName ? "需要平台检查 · " + c.rule.checkName : "由本人核对产物和来源"}</p>
+    {c.status === "pending" && !c.evidence && !c.evidenceClearedAt && <p>尚未登记核对依据</p>}
+    {(c.status === "pending" || c.status === "na") && c.evidence && !c.evidenceClearedAt && <p>原因 · {c.evidence}</p>}
+    {c.status === "failed" && !c.evidenceClearedAt && <p>未通过 · {c.evidence}。请只修正「{c.title}」涉及的问题，修订后重验{c.rule?.checkName ?? "这一项及受影响的结果"}。不会自动重派。</p>}
     {c.evidenceClearedAt ? <p>证据已清除，当前无法复核 · <DayTime iso={c.evidenceClearedAt} />
       {c.reviewedAt && <> · 原核对时间 <DayTime iso={c.reviewedAt} /></>}</p> : c.evidence && <details className="fold">
       <summary>查看证据 · {c.source === "check" ? "平台检查" : "用户核对"}</summary>
@@ -54,33 +62,36 @@ function Evidence({ c }: { c: Criterion }) {
 
 function Review({ wo, m, c, blocked }: Props & { c: Criterion; blocked: string | null }) {
   const [evidence, setEvidence] = useState("");
-  const [status, setStatus] = useState<"passed" | "failed" | null>(null);
+  const [status, setStatus] = useState<Criterion["status"] | null>(null);
   const action = useManagedAction(wo, "review", () => setStatus(null));
   const valid = !!evidence.trim() && evidence.trim().length <= 4000;
   return <details className="fold">
     <summary>人工核对</summary>
     <div className="fold-body">
-      <FormRows><TextAreaRow label="核对依据" hint="填写结果、版本和来源，最多 4000 字。不要写入密钥。" value={evidence} onChange={setEvidence} /></FormRows>
+      <FormRows><TextAreaRow label="核对依据" hint="填写产物、版本和来源，或暂缓、环境不支持、不适用的原因。最多 4000 字。不要写入密钥。" value={evidence} onChange={setEvidence} /></FormRows>
       <div className="goal-actions">
         <Button disabled={!valid} onClick={() => setStatus("failed")}>未通过</Button>
+        <Button disabled={!valid} onClick={() => setStatus("pending")}>记录未检查</Button>
+        {c.rule?.applicableWhen && <Button disabled={!valid || !!blocked} onClick={() => setStatus("na")}>不适用</Button>}
         <Button disabled={!valid || !!blocked} title={blocked ?? undefined} onClick={() => setStatus("passed")}>通过</Button>
       </div>
-      <ConfirmDialog open={!!status} title={c.title} confirmVariant="primary" confirmLabel={status === "passed" ? "记录通过" : "记录未通过"}
-        confirmDisabled={status === "passed" && !!blocked} pending={action.isPending} error={action.error} onCancel={() => setStatus(null)}
+      <ConfirmDialog open={!!status} title={c.title} confirmVariant="primary" confirmLabel={status === "passed" ? "记录通过" : status ? "记录" + verdict[status] : "记录"}
+        confirmDisabled={(status === "passed" || status === "na") && !!blocked} pending={action.isPending} error={action.error} onCancel={() => setStatus(null)}
         onConfirm={() => {
           const { workOrderId: _id, ...body } = OrderReview.parse({ workOrderId: wo.id, revision: m.revision, criterionId: c.id, status, evidence });
           action.send(body);
         }}>
         <p className="msg-text">{evidence}</p>
         {status === "passed" && blocked && <p role="alert">{blocked}</p>}
-        <p>记录后需修订才能重新验收或派发。全部通过将结束任务单。人工核对无法覆盖失败的平台检查。</p>
+        <p>{status === "pending" ? "未检查仍需补验，不会放行下游。" : "记录后需修订才能重新验收或派发。全部必需项通过且其余项注明不适用后结束任务单。" }人工核对无法覆盖失败的平台检查。</p>
       </ConfirmDialog>
     </div>
   </details>;
 }
 
-function Dispatch({ wo, m, d }: Props & { d: Directory }) {
+function Dispatch({ wo, m, d, step }: Props & { d: Directory; step?: WorkOrderDetail["plan"][number] }) {
   const [preset, setPreset] = useState<"read_only" | "workspace_write">("read_only");
+  const [defer, setDefer] = useState(false);
   const [runtimeId, setRuntimeId] = useState("");
   const [model, setModel] = useState("");
   const [reserve, setReserve] = useState("");
@@ -89,20 +100,25 @@ function Dispatch({ wo, m, d }: Props & { d: Directory }) {
   const owner = d.dots.find((x) => x.id === wo.dotId);
   const s = m.scope;
   if (s.kind === "materials") return <p>仅限提供的资料，不启动执行器。</p>;
-  if (m.agentId || m.criteria.some((c) => c.status !== "pending")) return <p>本版已派发或验收。如需重做，请先修订。</p>;
+  if ((!step && m.agentId) || m.criteria.some(c => c.status !== "pending" && !(step && c.status === "failed" && c.source === "check")))
+    return <p>本版已派发或验收。如需重做，请先修订。</p>;
   if (s.kind === "project" && !s.workspaceId) return <p>本单未固定工作区。需要执行时请新建目标并指定工作区。</p>;
   if (s.kind === "project" && !d.workspaces.some((w) => w.id === s.workspaceId && w.projectId === s.projectId && w.status === "ready"))
     return <p>指定的工作区暂不可用。</p>;
   const issue = owner ? candidateProblem(owner, s, d) : "找不到负责人";
   if (!owner || issue) return <p>{issue}</p>;
-  const canWrite = s.kind === "project" && owner.permissionCeiling !== "read_only";
+  const canWrite = s.kind === "project" && owner.permissionCeiling !== "read_only" && step?.managed?.kind !== "review" &&
+    !wo.plan.some(s => s.managed?.kind === "review" && s.status === "done");
   const choices = executors(d, s, preset);
   const rt = choices.find((x) => x.id === runtimeId);
   const reserveUsd = Number(reserve);
   const valid = !m.strictBudget && (!m.goalBudgetUsd || (Number.isFinite(reserveUsd) && reserveUsd > 0)) && !!rt && (!model || rt.status.models.includes(model)) && (canWrite || preset === "read_only");
-  const fingerprint = JSON.stringify([m.revision, m.goalBudgetUsd, reserve, owner.updatedAt, rt?.id, rt?.updatedAt, rt?.accountId, preset, model, rt?.defaultModel, executionTarget(d, s).version]);
+  const canDefer = !step && s.kind === "project" && d.projects.some(p => p.id === s.projectId && p.machineId === null)
+    && preset === "read_only" && !m.inputs?.length && !!wo.budget.costUsd && wo.budget.costUsd <= 1;
+  const requireApproval = canDefer && defer;
+  const fingerprint = JSON.stringify([requireApproval, m.revision, m.goalBudgetUsd, reserve, owner.updatedAt, rt?.id, rt?.updatedAt, rt?.accountId, preset, model, rt?.defaultModel, executionTarget(d, s).version]);
   return <details className="fold">
-    <summary>选择执行器并派发</summary>
+    <summary>{step?.managed?.kind === "review" ? "选择审查执行器并只读派发" : "选择执行器并派发"}</summary>
     <div className="fold-body">
       <FormRows>
         {m.goalBudgetUsd && <TextRow label="本次预留（美元）" hint="填写正数。若有未核对费用，需先回到原单对账。" value={reserve} onChange={setReserve} />}
@@ -113,18 +129,27 @@ function Dispatch({ wo, m, d }: Props & { d: Directory }) {
         {rt && <SelectRow label="模型" value={model} onChange={setModel}
           options={[{ value: "", label: rt.defaultModel ?? "使用条目默认值" }, ...rt.status.models.map((v) => ({ value: v, label: v }))]} />}
       </FormRows>
+      {!choices.length && <p className="notice">当前目标没有同时满足所选权限、已就绪和禁止联网条件的执行器。</p>}
+      {rt && <p>已在指定机器就绪，支持所选权限并可阻止联网。使用 {rt.name} · {rt.accountId}，费用以实际计量为准。</p>}
+      {canDefer && <PickRow label="先放入待办，等本人另行批准再派发" checked={defer} onChange={setDefer} />}
       <Button disabled={!valid} onClick={() => setConfirm(fingerprint)}>核对派发</Button>
-      <ConfirmDialog open={confirm !== null} title={"派发第 " + m.revision + " 版"} confirmLabel="确认派发一次" confirmVariant="primary"
+      <ConfirmDialog open={confirm !== null} title={"派发第 " + m.revision + " 版"} confirmLabel={requireApproval ? "提交本人审批" : "确认派发一次"} confirmVariant="primary"
         confirmDisabled={!valid || confirm !== fingerprint} pending={action.isPending} error={action.error}
         onCancel={() => setConfirm(null)} onConfirm={() => {
-          if (!valid || confirm !== fingerprint) return;
-          const { workOrderId: _id, ...body } = OrderDispatch.parse({ workOrderId: wo.id, revision: m.revision, runtimeId, preset, ...(m.goalBudgetUsd && { reserveUsd }), ...(model && { model }) });
+          if (!valid || confirm !== fingerprint || !rt) return;
+          const { workOrderId: _id, ...body } = OrderDispatch.parse({ workOrderId: wo.id, revision: m.revision, runtimeId, preset,
+            ...(requireApproval && { requireApproval: true }),
+            runtimeVersion: { accountId: rt.accountId, updatedAt: rt.updatedAt }, stepId: step?.id,
+            ...(m.goalBudgetUsd && { reserveUsd }), ...(model && { model }) });
           action.send(body);
         }}>
         <p>{wo.title} · {scopeLabel(d, s)}</p>
+        {step && <p>{step.title} · {step.managed?.kind === "review" ? "独立会话，只读审查原始产物" : "仅派发此步骤"}</p>}
+        <p>账号 · {rt?.accountId}</p>
         {m.goalBudgetUsd && <p>本次预留 {reserveUsd} 美元，目标共享预算 {m.goalBudgetUsd} 美元。实际费用可能超出预留。</p>}
         <p>{rt?.name} · {model || rt?.defaultModel || "默认模型"} · {preset === "read_only" ? "只读" : "允许写入此工作区"} · 禁止联网</p>
         {m.inputs?.map(i => <p className="msg-text" key={i.workOrderId}>同时发送获准摘要 · {i.workOrderId} 第 {i.revision} 版 · {i.summary}</p>)}
+        {requireApproval && <p>本次只生成待办，不启动执行器。可在主控或获准的私网设备核对。</p>}
         <p>会将本项要求与验收清单交给执行器，可能产生费用。沿用任务单、Dot 和平台预算，仍需满足平台审批。</p>
         {confirm !== fingerprint && <p role="alert">配置已变化，请返回核对。</p>}
       </ConfirmDialog>
@@ -132,19 +157,37 @@ function Dispatch({ wo, m, d }: Props & { d: Directory }) {
   </details>;
 }
 
-function Revise({ wo, m }: Props) {
-  const [description, setDescription] = useState(wo.description);
+export function Revise({ wo, m, initialDescription, onSaved }: Props & { initialDescription?: string; onSaved?: () => void }) {
+  const [description, setDescription] = useState(initialDescription ?? wo.description);
+  const workflowId = wo.executionPolicy.strategy === "workflow" ? wo.executionPolicy.workflowId : null;
+  const workflow = useWorkflow(workflowId).data;
+  const [reuse, setReuse] = useState(false);
+  const [plan, setPlan] = useState<PlanDraft>(() => ({
+    steps: wo.plan.map(s => ({ title: s.title, kind: s.managed?.kind ?? "execute",
+      dependsOn: s.dependsOn.map(id => wo.plan.findIndex(p => p.id === id)) })),
+    criterionRules: m.criteria.map(c => c.rule ?? {}),
+  }));
   const [text, setText] = useState(m.criteria.map((c) => c.title).join("\n"));
   const [open, setOpen] = useState(false);
-  const action = useManagedAction(wo, "control", () => setOpen(false));
-  const parsed = OrderControl.safeParse({ workOrderId: wo.id, revision: m.revision, action: "revise", description, criteria: lines(text) });
-  return <details className="fold">
+  const action = useManagedAction(wo, "control", () => { setOpen(false); onSaved?.(); });
+  const canReuse = !!workflowId && workflow?.state === "completed" && !m.paused && !m.blockedBy && !m.changedHead &&
+    m.accepted?.revision === m.revision && description === wo.description && !plan.steps?.length;
+  const keep = canReuse && reuse;
+  const parsed = OrderControl.safeParse({ workOrderId: wo.id, revision: m.revision, action: "revise", description, criteria: lines(text), ...plan,
+    ...(workflowId && (keep ? { reuseWorkflowId: workflowId } : { retireWorkflowId: workflowId })) });
+  return <details className="fold" open={initialDescription !== undefined}>
     <summary>修订或重做</summary>
     <div className="fold-body">
       <FormRows>
         <TextAreaRow label="修订后的要求" value={description} onChange={setDescription} />
-        <TextAreaRow label="修订后的验收清单" hint="每行一条，最多 20 条。" value={text} onChange={setText} />
+        <TextAreaRow label="修订后的验收清单" hint="每行一条，最多 20 条。更名后请重新核对该项证据规则。" value={text} onChange={v => {
+          setPlan({ ...plan, criterionRules: lines(v).map(c => plan.criterionRules?.[lines(text).indexOf(c)] ?? {}) });
+          setText(v);
+        }} />
+        <PlanFields scope={m.scope} criteria={lines(text)} {...plan} change={patch => setPlan({ ...plan, ...patch })} />
+        {canReuse && <PickRow label="仅改验收清单，重新核实原分工产物并逐项重验，不新增执行" checked={reuse} onChange={setReuse} />}
       </FormRows>
+      {!!m.workflowTurnsUsed && !keep && <p>已占用 {m.workflowTurnsUsed} 次专用操作。请留空通用步骤。重做需另行批准设计、实现与验证各一次。</p>}
       <Button disabled={!parsed.success} onClick={() => setOpen(true)}>核对改动</Button>
       <ConfirmDialog open={open} title="确认修订" confirmLabel="保存新版本" confirmVariant="primary"
         pending={action.isPending} error={action.error} onCancel={() => setOpen(false)} onConfirm={() => {
@@ -156,10 +199,89 @@ function Revise({ wo, m }: Props) {
         <p className="msg-text">{wo.description}{"\n"}{m.criteria.map((c) => c.title).join("\n")}</p>
         <strong>第 {m.revision + 1} 版</strong>
         <p className="msg-text">{description}{"\n"}{text}</p>
-        <p>保留原记录，清空接单确认与获准摘要，重新逐项验收。不会自动重派。</p>
+        <PlanSummary {...plan} />
+        <p>{keep ? "保留原分工、授权材料与客观产物。清空人工判定，重新逐项验收。无法核实时停止修订。" :
+          "保留原记录，清空接单确认与获准摘要，重新逐项验收。不会自动重派。"}</p>
+        {workflowId && !keep && <p>本版将停止使用原分工。原费用和占用次数保留，没有新的付费授权。</p>}
       </ConfirmDialog>
     </div>
   </details>;
+}
+
+function WorkflowProposal({ wo, m, d }: Props & { d: Directory }) {
+  const [runtimeId, setRuntime] = useState("");
+  const [designModel, setDesign] = useState("");
+  const [implementationModel, setImplementation] = useState("");
+  const [reserve, setReserve] = useState("");
+  const { queryClient } = useServices();
+  const proposal = useManagedAction(wo, "control", () => {
+    void queryClient.invalidateQueries({ queryKey: qk.workflows() });
+    void queryClient.invalidateQueries({ queryKey: qk.requests({ status: "pending" }) });
+  });
+  const scope = m.scope;
+  if (scope.kind !== "project" || !d.workspaces.some(ws => ws.id === scope.workspaceId &&
+      ws.kind === "worktree" && ws.machineId === null && ws.status === "ready")) return null;
+  const candidates = executors(d, scope, "workspace_write").filter(r => r.kind === "codex" && r.status.loginGeneration &&
+    r.status.supportedLevels.includes("read_only") && new Set(r.status.models).size > 1);
+  const rt = candidates.find(r => r.id === runtimeId);
+  const options = [{ value: "", label: "明确选择模型" }, ...(rt?.status.models ?? []).map(value => ({ value, label: value }))];
+  const reserveUsd = m.goalBudgetUsd ? Number(reserve) : undefined;
+  const valid = !m.strictBudget && (!m.goalBudgetUsd || (reserveUsd && Number.isFinite(reserveUsd) && reserveUsd > 0)) &&
+    designModel !== implementationModel && rt?.status.models.includes(designModel) && rt.status.models.includes(implementationModel);
+  return <details className="fold">
+    <summary>申请双模型工作流</summary>
+    <div className="fold-body goal-summary">
+      <p>仅限本机独立 Git 工作树。设计只读、实现可写、验证只读，各一次。需在收件箱单独批准，之后逐步确认。完成验证后仍需逐项验收。</p>
+      <p>原 Claude 设计预设不能保证断网。本单只接受可断网的两个不同 Codex 模型。不会自动替换模型或追加返工。</p>
+      {!!m.workflowTurnsUsed && <p>原分工累计占用 {m.workflowTurnsUsed} 次。这次申请追加设计、实现、验证各一次。</p>}
+      {!candidates.length ? <p>请先检测本机 Codex。需要可核实登录主体、支持工作区写入和只读权限且至少有两个模型的条目。</p> : <FormRows>
+        <SelectRow label="执行器与账号" value={runtimeId} onChange={id => { setRuntime(id); setDesign(""); setImplementation(""); }}
+          options={[{ value: "", label: "选择本机执行器" }, ...candidates.map(r => ({ value: r.id, label: r.name + " · " + r.accountId }))]} />
+        <SelectRow label="设计模型" value={designModel} onChange={setDesign} options={options} />
+        <SelectRow label="实现与验证模型" value={implementationModel} onChange={setImplementation} options={options} />
+        {m.goalBudgetUsd && <TextRow label="每一阶段预留（美元）" value={reserve} onChange={setReserve} />}
+      </FormRows>}
+      <Button disabled={!valid || proposal.isPending} onClick={() => proposal.send({ revision: m.revision,
+        action: "workflow", runtimeId, designModel, implementationModel, reserveUsd, priorWorkflowTurns: m.workflowTurnsUsed })}>
+        {m.workflowTurnsUsed ? "申请追加专用额度" : "申请专用审批"}</Button>
+      <ErrorBox error={proposal.error} />
+    </div>
+  </details>;
+}
+
+function Steps({ wo, m, d, editable, attempt }: Props & {
+  d: Directory; editable: boolean; attempt: ReturnType<typeof useAttemptEvidence>;
+}) {
+  const [failure, setFailure] = useState("");
+  const action = useManagedAction(wo, "control", () => setFailure(""));
+  const active = wo.plan.find(s => s.status === "in_progress");
+  return <section>
+    <h3>执行步骤 · {wo.plan.filter(s => s.status === "done").length} / {wo.plan.length} 已核对</h3>
+    <ol>{wo.plan.map(s => {
+      const missing = s.dependsOn.filter(id => !wo.plan.some(t => t.id === id && t.status === "done" && t.managed?.proof));
+      const canConfirm = editable && s === active && attempt.turn && attempt.turn.agentId === s.agentIds[0];
+      const confirm = (reason?: string) => {
+        if (canConfirm) action.send({ revision: m.revision, action: "confirm_step", stepId: s.id, turnId: attempt.turn?.id, failure: reason });
+      };
+      return <li key={s.id} className="goal-summary">
+        <strong>{s.title} · {s.managed?.kind === "review" ? "独立只读审查" : "执行"}</strong>
+        {s.agentIds.map(id => <a className="link" key={id} href={links.agent(id)}>打开本步执行与检查记录</a>)}
+        {s.managed?.proof && <><p>已核对 · <DayTime iso={s.managed.proof.verifiedAt} /></p><ProofReferences proof={s.managed.proof} /></>}
+        {!!missing.length && <p>等待核对 · {missing.map(id => wo.plan.find(t => t.id === id)?.title).join("、")}</p>}
+        {s.status === "blocked" && <p role="alert">未通过 · {s.notes}。请只修正本步问题，修订后重验本步和依赖项。</p>}
+        {s.status === "in_progress" && <p>已派发，等待执行结束和本人核对</p>}
+        {canConfirm && <>
+          <Button disabled={!!attempt.blocked || action.isPending} onClick={() => confirm()}>确认本步通过</Button>
+          <details className="fold"><summary>标记本步未通过</summary>
+            <FormRows><TextRow label="失败原因" maxLength={1000} value={failure} onChange={setFailure} /></FormRows>
+            <Button disabled={!failure.trim() || action.isPending} onClick={() => confirm(failure)}>记录失败并阻止依赖步骤</Button>
+          </details>
+        </>}
+        {editable && !active && s.status === "pending" && !missing.length && <Dispatch wo={wo} m={m} d={d} step={s} />}
+      </li>;
+    })}</ol>
+    <ErrorBox error={action.error} />
+  </section>;
 }
 
 export function ManagedPanel({ wo, m, compact = false }: Props & { compact?: boolean }) {
@@ -168,6 +290,9 @@ export function ManagedPanel({ wo, m, compact = false }: Props & { compact?: boo
   const machineProblem = !d.pending && !d.error && executionTarget(d, m.scope).blocked;
   const orders = useWorkOrders({});
   const attempt = useAttemptEvidence(m, wo.id);
+  const workflowId = wo.executionPolicy.strategy === "workflow" ? wo.executionPolicy.workflowId : null;
+  const workflow = useWorkflow(workflowId);
+  const workflowStarted = !!workflowId && (!!m.agentId || !!workflow.data?.operations.length);
   const control = useManagedAction(wo, "control");
   const owner = d.dots.find((x) => x.id === wo.dotId);
   const active = !m.supersededBy && !WORK_ORDER_DONE.includes(wo.status);
@@ -175,14 +300,15 @@ export function ManagedPanel({ wo, m, compact = false }: Props & { compact?: boo
   const lookup = (id: string) => siblings.find(x => x.id === id)?.managed;
   const cleared = evidenceCleared(m, lookup);
   const waiting = m.dependsOn.filter((id) => !siblings.some((x) => x.id === id && x.status === "completed" && x.managed &&
-    !evidenceCleared(x.managed, lookup) && x.managed.criteria.every((c) => c.status === "passed")));
+    !x.managed.changedHead && !evidenceCleared(x.managed, lookup) && x.managed.criteria.every(satisfied)));
   const settled = m.criteria.filter((c) => c.status === "passed").length;
   const expired = !!m.accepted && (m.accepted.revision !== m.revision || (!!owner && m.accepted.generation !== (owner.contextGeneration ?? 1)));
   const ready = active && !cleared && !disconnected && !m.paused && !m.blockedBy && !expired && !waiting.length && !orders.error;
   const processing = ready && (!!m.accepted || !!m.agentId || m.criteria.some(c => c.status !== "pending"));
-  const version = [wo.id, m.revision, owner?.contextGeneration ?? 1, cleared].join("/");
+  const version = [wo.id, m.revision, owner?.contextGeneration ?? 1, cleared, m.agentId].join("/");
   return <section className="goal-summary">
     <h2>{m.goalTitle} · 第 {m.revision} 版</h2>
+    {m.coordination?.origin && <a className="link" href={links.dot(m.coordination.origin.dotId, m.coordination.origin.sessionId)}>发起会话</a>}
     {m.replaces && <a className="link" href={links.workOrder(m.replaces)}>查看被接替的原单</a>}
     {m.supersededBy ? <p className="notice">本单已改派，仅供查阅。<a href={links.workOrder(m.supersededBy)}>查看接替单</a></p> :
       <GoalControls m={m} items={siblings} compact={compact} />}
@@ -204,6 +330,14 @@ export function ManagedPanel({ wo, m, compact = false }: Props & { compact?: boo
     {!compact && !m.supersededBy && <DeliveryInputs key={version} wo={wo} m={m} d={d} siblings={siblings}
       ready={ready && !d.error && !d.pending} pending={control.isPending} send={control.send} />}
     {m.agentId && <AttemptEvidence agentId={m.agentId} attempt={attempt} />}
+    {!compact && workflowId && <WorkOrderWorkflows workOrder={wo} />}
+    {(workflowStarted || !!m.workflowTurnsUsed) && active && <p>原分工已占用 {m.workflowTurnsUsed ?? workflow.data?.operations.length} 次。修订或改派后仍需专用审批。改派请使用本机独立工作树，留空通用步骤。</p>}
+    {workflowId && active && (expired || m.changedHead || workflow.data?.state === "blocked" ||
+      workflow.data?.runtimeSnapshot.some(s => !s.loginGeneration || s.loginGeneration !== d.runtimes.find(rt => rt.id === s.runtimeId)?.status.loginGeneration)) &&
+      <p role="alert">原分工授权或产物待核实。无法核对时请修订要求，重新申请分工。</p>}
+    {m.changedHead && <p role="alert">工作区提交已变化，原证据失效。请修订后重新核对。</p>}
+    {!!wo.plan.length && <Steps key={version} wo={wo} m={m} d={d} attempt={attempt}
+      editable={!compact && processing && !m.changedHead && !d.error && !d.pending} />}
     {siblings.length > 1 && <details className="fold" open={!!waiting.length}>
       <summary>同一目标与依赖 · {siblings.length} 项</summary>
       <ul>{siblings.filter((x) => x.id !== wo.id).map((x) => <li key={x.id}>
@@ -211,14 +345,20 @@ export function ManagedPanel({ wo, m, compact = false }: Props & { compact?: boo
         <a href={links.workOrder(x.id)}>{x.title}</a>
       </li>)}</ul>
     </details>}
-    <h3>验收清单 · {settled} / {m.criteria.length} 已通过</h3>
+    <h3>验收清单 · {settled} / {m.criteria.length} 已通过 · {m.criteria.filter(c => c.status === "na").length} 不适用</h3>
     {m.criteria.map((c) => <div className="card goal-summary" key={c.id}>
       <Evidence c={c} />
       {!compact && processing && c.status === "pending" && <Review key={version} wo={wo} m={m} c={c}
-        blocked={m.changedHead ? "工作区提交已变化，请修订任务后重新核对。" : attempt.blocked} />}
+        blocked={m.changedHead ? "工作区提交已变化，请修订任务后重新核对。" : wo.plan.some(s => s.status !== "done")
+          ? "请先确认所有执行步骤" : workflowId && workflow.data?.state !== "completed"
+          ? "请先完成专用工作流设计、实现和验证" : attempt.blocked} />}
     </div>)}
     {compact ? <a className="link" href={links.workOrder(wo.id)}>打开详情核对与办理</a> : <>
-      {processing && !d.error && !d.pending && <Dispatch key={version} wo={wo} m={m} d={d} />}
+      {!wo.plan.length && !workflowId && processing && !d.error && !d.pending && <>
+        {!m.workflowTurnsUsed && <Dispatch key={version} wo={wo} m={m} d={d} />}
+        {!m.agentId && wo.executionPolicy.strategy === "undecided" && m.criteria.every(c => c.status === "pending") &&
+          <WorkflowProposal wo={wo} m={m} d={d} />}
+      </>}
       {active && !disconnected && <Revise key={version} wo={wo} m={m} />}
       {active && !disconnected && m.paused && m.members?.includes(wo.id) && !d.error && !d.pending && (
         <Reassign key={version} d={d} currentId={wo.dotId} workOrderId={wo.id} revision={m.revision} />
@@ -231,6 +371,7 @@ export function ManagedPanel({ wo, m, compact = false }: Props & { compact?: boo
           {h.accepted && <p>第 {h.accepted.revision} 版接单 · {h.accepted.dotId} · <DayTime iso={h.accepted.at} /></p>}
           {h.inputs?.map(i => <p key={i.workOrderId}>曾引用 {i.workOrderId} · 第 {i.revision} 版 · {i.criterionId}</p>)}
           <p className="msg-text">{h.description}</p>
+          {h.steps?.map((s, i) => <p key={i}>{s.title} · {s.agentIds.map(id => <a key={id} href={links.agent(id)}>旧版步骤记录</a>)}</p>)}
           {h.criteria.map((c) => <div key={c.id}><Evidence c={c} /></div>)}
           {h.agentId && <a href={links.agent(h.agentId)}>旧版执行记录</a>}
         </div>

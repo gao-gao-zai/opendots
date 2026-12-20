@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { AGENT_HOLDS_WRITE_LOCK, evidenceCleared, selectChecks, type Merge } from "@opendots/contracts";
-import { managedBinding } from "./managed-context.ts";
+import { AGENT_HOLDS_WRITE_LOCK, evidenceCleared, mergeCheckpoints, satisfied, selectChecks, type Merge } from "@opendots/contracts";
+import { executionProofCurrent, managedBinding } from "./managed-context.ts";
 import { sha256Hex } from "./sha256.ts";
 import type { Draft } from "./draft.ts";
 import type { StateView } from "./state.ts";
@@ -15,7 +15,8 @@ export function mergeConfigHash(view: StateView, projectId: string) {
 // Remember historical writers even if the workspace was later removed. An
 // unresolved writer cannot safely be matched to an alternate Git ref yet.
 export function managedSources(view: StateView, projectId: string, merge?: Merge) {
-  const approval = merge?.approval;
+  // Never apply even a partial exemption if the current approval has become stale.
+  const approval = merge?.approval && merge.projectId === projectId && !mergeProblem(view, merge) ? merge.approval : undefined;
   const names = new Set<string>(), checkpoints = new Set<string>();
   let unresolved = false;
   for (const ws of view.find("workspaces", { projectId })) {
@@ -30,13 +31,9 @@ export function managedSources(view: StateView, projectId: string, merge?: Merge
       for (const turn of turns) {
         // Exempt only this exact reviewed turn. A different order, revision
         // or agent must remain protected even if it recorded the same SHA.
-        if (approval && merge?.workOrderId === agent.workOrderId && !merge.revokedAt &&
-            approval.workspaceId === ws.id && managed.revision === approval.revision &&
-            approval.mergeVersion === (managed.mergeVersion ?? 0) &&
-            managed.agentId === agent.id && turn.workOrderId === agent.workOrderId &&
-            turn.checkpointCommit === approval.sourceCommit && managed.criteria.length &&
-            !evidenceCleared(managed, id => view.get("workOrders", id)?.managed) &&
-            managed.criteria.every(c => c.status === "passed" && c.turnId === turn.id && c.checkpointCommit === approval.sourceCommit)) continue;
+        if (approval && merge?.workOrderId === agent.workOrderId && approval.workspaceId === ws.id &&
+            turn.workOrderId === agent.workOrderId && approval.checkpoints?.some(p =>
+              p.agentId === agent.id && p.turnId === turn.id && p.checkpointCommit === turn.checkpointCommit)) continue;
         if (turn.finishLost && turn.checkpointError) unresolved = true;
         if (turn.checkpointCommit) checkpoints.add(turn.checkpointCommit);
         else if (turn.checkpointError || ((turn.finishLost || turn.status !== "completed") && !turn.checkpointUnchangedHead)) unresolved = true;
@@ -104,14 +101,27 @@ export function mergeProblem(view: StateView, merge: Merge): string | null {
   if (!dot || dot.id !== merge.dotId || dot.status === "paused" || dot.permissionCeiling === "read_only" ||
       !m.executionSessionId || managedBinding(view, dot, { workOrderId: order.id, revision: proof.revision })?.sessionId !== m.executionSessionId ||
       m.originPermits?.some(key => !view.permitCurrent?.(key, dot.id))) return "原执行授权已失效";
-  const agent = m.agentId ? view.get("agents", m.agentId) : null;
+  const writer = m.artifactAgentId ?? m.agentId;
+  const agent = writer ? view.get("agents", writer) : null;
   if (!agent || agent.workOrderId !== order.id || agent.workspaceId !== ws.id || agent.dotId !== dot.id ||
-      agent.preset !== "workspace_write" || !m.criteria.length || m.criteria.some(c => {
-        const t = c.turnId ? view.get("agentTurns", c.turnId) : null;
-        return c.status !== "passed" || c.checkpointCommit !== proof.sourceCommit || !t || t.agentId !== agent.id ||
-          t.workOrderId !== order.id || t.checkpointCommit !== proof.sourceCommit || t.status !== "completed" ||
-          t.report?.status !== "done" || !!t.checkpointError || !!t.scope?.outOfScope.length;
-      })) return "来源提交与本版验收证据不一致";
+      agent.preset !== "workspace_write" || !m.criteria.length || m.criteria.some(c =>
+        !satisfied(c) || (c.status === "na" && !c.evidence?.trim()) || c.checkpointCommit !== proof.sourceCommit ||
+        c.turnId !== m.criteria[0]?.turnId || !executionProofCurrent(view, order.id, agent, c)))
+    return "来源提交与本版验收证据不一致";
+  for (const step of order.plan) {
+    const recorded = step.managed?.proof;
+    const owner = step.agentIds[0] && view.get("agents", step.agentIds[0]);
+    if (step.status !== "done" || step.agentIds.length !== 1 || !owner || owner.workspaceId !== ws.id || owner.dotId !== dot.id ||
+        !recorded || recorded.revision !== proof.revision || recorded.writer !== (owner.preset === "workspace_write") ||
+        (recorded.writer && step.managed?.kind !== "execute") || !executionProofCurrent(view, order.id, owner, recorded))
+      return "本版步骤的执行或检查依据已变化，请重新核对";
+  }
+  const expected = mergeCheckpoints(order.plan, m);
+  if (!expected.some(p => p.agentId === agent.id && p.turnId === m.criteria[0]?.turnId && p.checkpointCommit === proof.sourceCommit) ||
+      expected.length !== proof.checkpoints?.length || expected.some((p, index) => {
+        const approved = proof.checkpoints?.[index];
+        return p.agentId !== approved?.agentId || p.turnId !== approved.turnId || p.checkpointCommit !== approved.checkpointCommit;
+      })) return "请逐项核对并批准本版的全部写入提交";
   if (view.find("agents", { workspaceId: ws.id, status: [...AGENT_HOLDS_WRITE_LOCK] }).some(a => a.preset !== "read_only"))
     return "来源工作区仍有写入任务";
   const checks = selectChecks(view.find("commandConfigs", { projectId: project.id, kind: "check", status: "approved" }), { when: "before_merge" });

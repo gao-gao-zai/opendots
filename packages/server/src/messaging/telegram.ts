@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { BOT_MENU, type BotEvent } from "@opendots/contracts";
 import { randomInt } from "node:crypto";
+import { previews, render } from "./render.ts";
 import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
 import { cardText, deliver, json, Refused, type Endpoint, type Transport } from "./transport.ts";
@@ -51,11 +52,19 @@ export function telegram(config: Endpoint, credential: string, owner: string | n
         try {
           const who = user.parse(await call("getMe", {}, h.signal));
           if (!who.is_bot || String(who.id) !== config.botId) return h.ready(false, "令牌与机器人编号不匹配");
-          const menu = owner && await call("setMyCommands", {
-            scope: { type: "chat", chat_id: owner },
-            commands: Object.entries(BOT_MENU).map(([command, description]) => ({ command, description })),
-          }, h.signal).catch(() => false);
-          h.ready(true, owner && !menu ? "已连接，菜单不可用，发送 /help" : "已连接，等待本人私聊");
+          let lastMenu: string | undefined;
+          const refreshMenu = async () => {
+            if (!owner || h.signal.aborted) return;
+            const commands = Object.entries(h.menu?.() ?? BOT_MENU).map(([command, description]) => ({ command, description }));
+            const version = JSON.stringify(commands);
+            if (lastMenu === version) return;
+            lastMenu = version;
+            const ok = await call("setMyCommands", { scope: { type: "chat", chat_id: owner }, commands },
+              h.signal).catch(() => false);
+            h.ready(true, ok ? "已连接，等待本人私聊" : "已连接，菜单不可用，发送 /help");
+          };
+          if (owner) await refreshMenu();
+          else h.ready(true, "已连接，等待本人私聊");
           while (!h.signal.aborted) {
             const batch = z.array(z.looseObject({ update_id: z.int() })).parse(await call("getUpdates",
               { allowed_updates: ["message", "callback_query"], offset, timeout: 25 }, h.signal));
@@ -65,6 +74,7 @@ export function telegram(config: Endpoint, credential: string, owner: string | n
               if (event) await h.accept(event);
               offset = raw.update_id + 1;
             }
+            await refreshMenu();
           }
         } catch (e) {
           if (h.signal.aborted) return;
@@ -79,17 +89,26 @@ export function telegram(config: Endpoint, credential: string, owner: string | n
     async ack(event, signal) {
       await call("answerCallbackQuery", { callback_query_id: event.eventId }, signal);
     },
-    async send(event, card, signal, edit) {
+    async send(event, card, signal, edit, visible = () => true) {
       const text = cardText(card, 4096);
       const peer = { chat_id: event.account, message_thread_id: event.thread ? Number(event.thread) : undefined };
       if (!edit && config.features.stream && event.kind === "message") {
-        await call("sendMessageDraft", { ...peer, draft_id: randomInt(1, 2 ** 31), text: card.title }, signal).catch(() => {});
+        const draft_id = randomInt(1, 2 ** 31);
+        const frames = previews(card);
+        for (const [i, preview] of frames.entries()) {
+          if (i) await delay(500, undefined, { signal }).catch(() => {});
+          if (!visible() || signal.aborted) return { state: "expired" };
+          try { await call("sendMessageDraft", { ...peer, draft_id, text: preview }, signal); }
+          catch { break; } // An unsupported draft must not swallow the formal response.
+        }
       }
+      const formatted = render(text, card.title);
       const send = async (rich: boolean, mid?: string) => {
+        if (!visible()) return { state: "expired" as const };
         const result = await call(mid ? "editMessageText" : "sendMessage", {
           ...(mid ? { chat_id: event.account, message_id: Number(mid) } : peer),
-          text, link_preview_options: { is_disabled: true }, protect_content: true,
-          entities: rich ? [{ type: "bold", offset: 0, length: card.title.length }] : undefined,
+          text: rich ? formatted.plain : text, link_preview_options: { is_disabled: true }, protect_content: true,
+          entities: rich ? formatted.entities : undefined,
           reply_markup: rich && config.features.buttons && card.buttons.length ? {
             inline_keyboard: card.buttons.map(b => [{ text: b.label, callback_data: b.ref }]),
           } : undefined,
@@ -100,7 +119,7 @@ export function telegram(config: Endpoint, credential: string, owner: string | n
         try {
           return await send(true, edit);
         } catch (e) {
-          if (e instanceof Refused && e.status === 400) return send(false);
+          if (e instanceof Refused && e.status === 400) return send(false, edit);
           throw e;
         }
       }, signal);

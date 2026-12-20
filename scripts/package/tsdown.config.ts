@@ -18,7 +18,8 @@ const at = (rel: string): string => fileURLToPath(new URL(`../../${rel}`, import
 
 const outDir = process.env.OPENDOTS_PACKAGE_OUT ?? at("release/.stage/app");
 const manual = loadSource(at(""), process.env.OPENDOTS_BUILD_COMMIT ?? "source");
-if (!matches(manual)) throw new Error("Agent 手册与配置契约不匹配，请复核手册和示例后更新指纹。");
+const runningBuild = process.env.OPENDOTS_BUILD_COMMIT ?? "source";
+if (!matches(manual, runningBuild)) throw new Error("Agent 手册与配置契约不匹配，请复核手册和示例后更新指纹。");
 
 /** 可选的原生模块：ws 的 bufferutil、utf-8-validate，linkedom 的 canvas，proxy-agent-negotiate 的 kerberos。都在 try 里加载，缺了照常跑。 */
 const OPTIONAL_NATIVE = ["bufferutil", "utf-8-validate", "canvas", "kerberos"];
@@ -39,7 +40,7 @@ function entry(name: string, file: string, banner: string): UserConfig {
     format: "esm",
     platform: "node",
     target: "node24.15",
-    ...(name === "server" ? { define: { __OD_GUIDE__: JSON.stringify(JSON.stringify(manual)) } } : {}),
+    ...(name === "server" ? { define: { __OD_BUILD__: JSON.stringify(runningBuild), __OD_GUIDE__: JSON.stringify(JSON.stringify(manual)) } } : {}),
     fixedExtension: true, // 产物是 .mjs
     sourcemap: true,
     minify: false,

@@ -66,6 +66,92 @@ function setup(isBotAudienceCurrent = (_dotId: string, _audience: string) => fal
 }
 
 describe("受管会话", () => {
+  it("只恢复确定未发的本地请求，轮转任务且不重放已开始或已计费的轮次", async () => {
+    const { runtime, send, contexts, inputs, faux, store } = setup();
+    await runtime.stop();
+    await send(a, "a-one");
+    await send(a, "a-two");
+    await send(b, "b-one");
+    const pending = contexts.pending();
+    expect(pending).toHaveLength(3);
+    expect(contexts.read(dotId, b).messages[0]?.requestState).toBe("queued");
+    faux.setResponses(["first", "second", "third"].map(text => fauxAssistantMessage(text)));
+    runtime.start();
+    await runtime.drain();
+    expect(inputs).toHaveLength(3);
+    expect(inputs[0]).toContain("a-one");
+    expect(inputs[1]).toContain("b-one");
+    expect(inputs[2]).toContain("a-two");
+    expect(contexts.read(dotId, b).messages[0]?.requestState).toBeUndefined();
+    expect(contexts.pending()).toEqual([]);
+    await runtime.stop();
+    db.run("INSERT INTO managed_pending VALUES (?)", pending[0]!.id);
+    runtime.start();
+    await runtime.drain();
+    expect(store.find("dotTurns", {})).toHaveLength(3);
+    expect(contexts.pending()).toEqual([]);
+    await runtime.stop();
+  });
+
+  it("只从当前分区压缩早期消息，清除后重建上下文不复活旧摘录", async () => {
+    const { runtime, send, inputs, faux } = setup();
+    faux.setResponses(Array.from({ length: 15 }, () => fauxAssistantMessage("ok")));
+    await send(b, "private-other-scope");
+    await runtime.drain();
+    await send(a, needle);
+    await runtime.drain();
+    for (let i = 0; i < 10; i++) {
+      await send(a, "follow-up-" + i);
+      await runtime.drain();
+    }
+    expect(inputs.at(-1)).toContain("summary");
+    expect(inputs.at(-1)).toContain(needle);
+    expect(inputs.at(-1)).not.toContain("private-other-scope");
+    purgeLeak(db, { reveal: () => null, values: () => [] }, { outputsDir: "missing", reportsDir: "missing" }, { values: [needle], secretNames: [] });
+    await send(a, "after purge");
+    await runtime.drain();
+    expect(inputs.at(-1)).toContain("after purge");
+    expect(inputs.at(-1)).not.toContain(needle);
+    await runtime.stop();
+  });
+
+  it("重启不把已经撤权的任务发给模型", async () => {
+    const { runtime, send, contexts, inputs, projector, dot } = setup();
+    await runtime.stop();
+    await send(a, "obsolete");
+    projector.upsert("dots", { ...dot, contextGeneration: 2 });
+    runtime.start();
+    await runtime.drain();
+    expect(inputs).toEqual([]);
+    expect(contexts.pending()).toEqual([]);
+    await runtime.stop();
+  });
+
+  it("记忆历史隔离、检索、冲突、恢复、清除与删除同步", async () => {
+    const { contexts, runtime } = setup();
+    const { id } = contexts.change(dotId, a, "src", save);
+    expect(contexts.read(dotId, a, needle).memories).toHaveLength(1);
+    const edit = { kind: "edit", id, version: 1, title: "新版本", body: "本地文档" } as const;
+    contexts.change(dotId, a, "edit", edit);
+    expect(() => contexts.history(dotId, b, id)).toThrow();
+    expect(() => contexts.change(dotId, a, "stale", edit)).toThrow();
+    expect(contexts.read(dotId, a, needle).memories).toHaveLength(0);
+    expect(contexts.read(dotId, a, "新版本").memories[0]?.version).toBe(2);
+    expect(contexts.history(dotId, a, id)[0]?.title).toBe(needle);
+    contexts.change(dotId, a, "restore", { kind: "restore", id, from: 1, version: 2 });
+    expect(contexts.read(dotId, a, needle).memories[0]?.version).toBe(3);
+    purgeLeak(db, { reveal: () => null, values: () => [] }, { outputsDir: "missing", reportsDir: "missing" }, { values: [needle], secretNames: [] });
+    expect(JSON.stringify(contexts.history(dotId, a, id))).not.toContain(needle);
+    expect(contexts.read(dotId, a).memories[0]?.version).toBe(4);
+    expect(() => contexts.change(dotId, a, "stale-window", { ...edit, version: 3, body: needle })).toThrow("记忆已更新");
+    expect(() => contexts.change(dotId, a, "stale-restore", { kind: "restore", id, from: 1, version: 3 })).toThrow("记忆已更新");
+    expect(contexts.read(dotId, a, needle).memories).toEqual([]);
+    contexts.change(dotId, a, "delete", { kind: "delete", id });
+    expect(db.all("SELECT * FROM managed_memory_history")).toEqual([]);
+    expect(db.all("SELECT * FROM managed_memory_fts")).toEqual([]);
+    await runtime.stop();
+  });
+
   it("同名项目串行切换 API 轮次，只恢复相同会话，不夹带旧提示、其他单和记忆", async () => {
     const { store, contexts, runtime, send, faux, inputs, errors, dot, clock } = setup();
     const gate = new Gate();
@@ -126,7 +212,7 @@ describe("受管会话", () => {
     const { contexts, store, runtime } = setup();
     const source = contexts.change(dotId, a, "save", save);
     expect(contexts.change(dotId, a, "save", save)).toEqual(source);
-    const share = { kind: "share", layer: "role", sourceId: source.id, title: "中文", body: "偏好中文", confirmed: true } as const;
+    const share = { kind: "share", layer: "role", sourceId: source.id, sourceVersion: 1, title: "中文", body: "偏好中文", confirmed: true } as const;
     expect(ManagedMemoryAction.safeParse({ ...share, confirmed: false }).success).toBe(false);
     expect(() => contexts.change(dotId, b, "bad", share)).toThrow();
     expect(() => contexts.change(dotId, b, "save", save)).toThrow();
@@ -137,6 +223,8 @@ describe("受管会话", () => {
     expect(store.searchMemories(dotId, needle, { limit: 5 }).hits).toEqual([]);
     purgeLeak(db, { reveal: () => null, values: () => [] }, { outputsDir: "missing", reportsDir: "missing" }, { values: [needle], secretNames: [] });
     expect(JSON.stringify(db.all("SELECT * FROM managed_memories"))).not.toContain(needle);
+    expect(() => contexts.change(dotId, a, "old-share", { ...share, body: needle })).toThrow("来源记忆已变化");
+    expect(contexts.read(dotId, b, needle).memories).toEqual([]);
     contexts.change(dotId, a, "delete", { kind: "delete", id: source.id });
     expect(contexts.read(dotId, b).memories).toEqual([]);
     await runtime.stop();

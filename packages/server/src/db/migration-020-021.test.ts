@@ -122,6 +122,21 @@ function checkHistory(db: Db) {
 }
 
 describe("T19：019 旧库升级和独立快照恢复", () => {
+  it("从 021 升级只为现有记忆建立索引，不会将历史投递加入恢复队列", () => {
+    const { db, migrationsDir } = oldInstance();
+    for (const m of listMigrations()) {
+      if (m.version === 20 || m.version === 21) copyFileSync(m.path, join(migrationsDir, m.name));
+    }
+    runMigrations(db, { dir: migrationsDir });
+    db.run("INSERT INTO managed_memories VALUES ('id','dot',1,'task','session',NULL,'升级记录','offline-search')");
+    expect(runMigrations(db)).toEqual(["022_managed_recovery.sql"]);
+    expect(db.get("SELECT version FROM managed_memories WHERE id='id'")).toEqual({ version: 1 });
+    expect(db.get("SELECT memory_id FROM managed_memory_fts WHERE managed_memory_fts MATCH 'offline'")).toEqual({ memory_id: "id" });
+    expect(db.all("SELECT * FROM managed_pending")).toEqual([]);
+    expect(db.all("SELECT * FROM managed_memory_history")).toEqual([]);
+    checkHistory(db);
+  });
+
   it("备份失败不改动旧库，完整性正常但事件缺失的快照不能通过核对", async () => {
     const { db, from, to } = oldInstance();
     const input = { from, to, db: db.raw };
@@ -145,7 +160,7 @@ describe("T19：019 旧库升级和独立快照恢复", () => {
     const effects = db.all("SELECT * FROM effects ORDER BY effect_id");
     const events = db.all("SELECT * FROM events ORDER BY sequence");
 
-    expect(runMigrations(db)).toEqual(["020_managed_context.sql", "021_config_changes.sql"]);
+    expect(runMigrations(db)).toEqual(["020_managed_context.sql", "021_config_changes.sql", "022_managed_recovery.sql"]);
     expect(runMigrations(db)).toEqual([]);
     expect(db.get("SELECT managed_request_hash FROM command_receipts")).toEqual({ managed_request_hash: null });
     for (const table of ["managed_memories", "managed_memory_receipts", "config_changes"]) {

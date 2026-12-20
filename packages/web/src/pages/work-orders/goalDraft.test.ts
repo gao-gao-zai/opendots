@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { createElement } from "react";
 import { describe, expect, it } from "vitest";
-import { Project, codexCapabilities, type GoalScope, type ManagedOrder } from "@opendots/contracts";
+import { Project, codexCapabilities, type GoalScope, type ManagedOrder, type PlanStep } from "@opendots/contracts";
 import { qk } from "../../api/keys.ts";
 import { agentTurn, dot, runtime, workspace } from "../../test/fixtures.ts";
 import { workOrder } from "../../test/m2-f-fixtures.ts";
@@ -24,6 +24,54 @@ const d: Directory = {
 };
 
 describe("职责建档与范围推荐", () => {
+  it("已接单的本机独立工作树可以申请双模型专用审批，两个模型都要由本人选择", () => {
+    const m: ManagedOrder = { revision: 1, goalId: "g", goalTitle: "交付", members: ["wo_1"], scope: project,
+      criteria: [{ id: "r1-c1", title: "检查", status: "pending" }], paused: false, dependsOn: [], history: [],
+      accepted: { dotId: first.id, at: first.createdAt, generation: 1, revision: 1, scopeId: "scope", via: "confirm", dependencies: [] } };
+    const wo = { ...workOrder({ managed: m, dotId: first.id }), agents: [], infoTasks: [], dotMails: [] };
+    const rt = runtime();
+    const render = (kind: "project_root" | "worktree") => ssr(qc => {
+      qc.setQueryData(qk.projects(), { items: d.projects });
+      qc.setQueryData(qk.dots(), { items: d.dots });
+      qc.setQueryData(qk.workspaces(), { items: [workspace({ kind, machineId: null })] });
+      qc.setQueryData(qk.machines(), emptyPage);
+      qc.setQueryData(qk.runtimes(), { items: [{ ...rt, status: { ...rt.status, state: "ready", models: ["a", "b"],
+        loginGeneration: "11111111-1111-4111-8111-111111111111", supportedLevels: ["workspace_write", "read_only"] } }] });
+      qc.setQueryData(qk.workOrders(), { items: [wo] });
+    })(createElement(ManagedPanel, { wo, m }));
+    expect(render("project_root")).not.toContain("申请双模型工作流");
+    const html = render("worktree");
+    for (const text of ["申请双模型工作流", "设计模型", "实现与验证模型", "申请专用审批"]) expect(html).toContain(text);
+  });
+
+  it("新建、改派保留显式步骤、条件和检查名，独立审查须有前置步骤", () => {
+    const steps = [
+      { title: "复现", kind: "execute" as const, dependsOn: [] },
+      { title: "核验", kind: "review" as const, dependsOn: [0] },
+    ];
+    const item = { ...blankItem(first.id, project), title: "回归", description: "复核修复", criteria: "测试\n实机",
+      steps, criterionRules: [{ checkName: "test" }, { applicableWhen: "涉及硬件" }] };
+    expect(goalPreview(d, "目标", [item])?.items[0]).toMatchObject({ steps, criterionRules: item.criterionRules });
+    expect(replacementPreview(d, second.id, item, "")).toMatchObject({ steps, criterionRules: item.criterionRules });
+    expect(goalPreview(d, "目标", [{ ...item, steps: [{ ...steps[1]!, dependsOn: [] }] }])).toBeNull();
+  });
+
+  it("详情页显示只读审查依赖、未检查原因和失败后的最小复验范围", () => {
+    const m: ManagedOrder = {
+      goalId: "g", goalTitle: "复核", revision: 1, scope: project, dependsOn: [], paused: false, history: [],
+      criteria: [
+        { id: "c1", title: "实机", status: "pending", evidence: "现场环境未授权" },
+        { id: "c2", title: "回归", status: "failed", source: "check", rule: { checkName: "test:smoke" }, evidence: "退出码 2" },
+      ],
+    };
+    const wo = { ...workOrder({ managed: m, plan: [
+      { id: "s1", title: "复现", status: "pending", notes: null, dependsOn: [], agentIds: [], managed: { kind: "execute" } },
+      { id: "s2", title: "核验", status: "pending", notes: null, dependsOn: ["s1"], agentIds: [], managed: { kind: "review" } },
+    ] }), agents: [], infoTasks: [], dotMails: [] };
+    const html = ssr(qc => qc.setQueryData(qk.workOrders(), { items: [wo] }))(createElement(ManagedPanel, { wo, m }));
+    for (const text of ["独立只读审查", "等待核对 · 复现", "现场环境未授权", "修订后重验test:smoke", "退出码 2"]) expect(html).toContain(text);
+  });
+
   it("六个模板只更改文字，暂存和恢复不会带出授权、账号或密钥", () => {
     for (const t of templates) {
       const f = { ...EMPTY_DOT_FORM, ...templateFields(t.value, EMPTY_DOT_FORM) };
@@ -104,6 +152,22 @@ describe("职责建档与范围推荐", () => {
         description: "检查", criteria: "有记录" };
       expect(goalPreview(directory, "目标", [item])).toBeNull();
     }
+  });
+
+  it("合并预览逐项绑定本版写入，早期提交变化也需重新确认", () => {
+    const m: ManagedOrder = { revision: 2, goalId: "g", goalTitle: "目标", allowMerge: true, scope: project,
+      criteria: [{ id: "r2-c1", title: "结果", status: "passed", turnId: "t2", checkpointCommit: "b".repeat(40) }],
+      dependsOn: [], paused: false, history: [] };
+    const step = (id: string, sha: string, writer = true): PlanStep => ({
+      id, title: id, status: "done", notes: null, dependsOn: [], agentIds: ["agent-" + id],
+      managed: { kind: writer ? "execute" : "review", proof: { turnId: id, revision: 2, writer,
+        runtimeHash: "runtime", verifiedAt: "2026-01-01", proofHead: sha, checkpointCommit: writer ? sha : undefined } },
+    });
+    const preview = (sha: string) => mergePreview("wo_1", m, "od/x", "main", "c".repeat(40),
+      [step("t1", sha), step("t2", "b".repeat(40)), step("t3", "b".repeat(40), false)]);
+    const old = preview("a".repeat(40));
+    expect(old.merge?.checkpoints?.map(c => c.turnId)).toEqual(["t1", "t2"]);
+    expect(preview("d".repeat(40)).fingerprint).not.toBe(old.fingerprint);
   });
 
   it("合并确认绑定批准版本，撤销后相同提交也须重审，进行中的合并只允许撤销", () => {

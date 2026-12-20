@@ -25,6 +25,7 @@ export type WatchdogRule = WatchdogFire["rule"];
 export type WatchdogSettings = Settings["watchdog"];
 
 export interface WatchdogInput {
+  onPatrolCheck?: (dotId: string, minutes: number, inherited: boolean) => void;
   nowMs: number;
   /** 整份设置：M1 的规则用 watchdog，巡检用 patrol，截止时间和一直没接受用 rules（m2-spec 5.2）。 */
   settings: Settings;
@@ -65,7 +66,8 @@ export function lastActivityMs(agent: Agent, activity: ActivityTracker): number 
  */
 function patrolFires(view: WatchdogView, input: WatchdogInput, fire: (f: WatchdogFire) => void): void {
   for (const dot of view.find("dots", { status: ["idle", "running"] })) {
-    const due = patrolDueAt(view, dot, input.nowMs, input.settings.patrol.intervalMin);
+    const due = patrolDueAt(view, dot, input.nowMs, input.settings.patrol.intervalMin,
+      ms => input.onPatrolCheck?.(dot.id, ms / 60_000, dot.patrolIntervalMin == null));
     if (typeof due === "string") continue;
     const activity: Record<string, string> = {};
     for (const a of due.agents) {
