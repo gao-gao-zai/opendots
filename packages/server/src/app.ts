@@ -28,9 +28,10 @@ import {
   type SystemInfo,
   type Gate,
   type VaultState,
+  CommandRejected,
   remoteRuntimeId,
 } from "@opendots/contracts";
-import { CommandRejected, decide, hostEffectWriteBlockers, workflowEffectBlockers } from "@opendots/core";
+import { decide, hostEffectWriteBlockers, workflowEffectBlockers } from "@opendots/core";
 import { CodexOpenError, appServerEnv, createCodexDriver, readWindowsSandboxReadiness, setupWindowsSandbox } from "@opendots/adapter-codex";
 import { agentStateDir, agentStateRoot, cleanupAgentStateDirsOnStart } from "./agents/dirs.ts";
 import { AgentSupervisor, SpawnRecorder } from "./agents/supervisor.ts";
