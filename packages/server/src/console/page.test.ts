@@ -18,7 +18,11 @@ const sample={label:"主控",instance:"one",device:"离线页",deviceId:"dev",ma
 const sent=[];
 window.fetch=async(path,options)=>{
   if(path==="/snapshot")return Response.json(sample);
-  if(path==="/thread")return Response.json({messages:[]});
+  if(path==="/thread")return Response.json({messages:[
+    {user:true,question:"AAAAAAAA",text:"先问",at:1001},
+    {user:true,question:"BBBBBBBB",text:"再问",at:1002},
+    {user:false,question:"AAAAAAAA",text:"答复第一问",at:1003}
+  ]});
   if(path==="/act"){sent.push(JSON.parse(options.body));throw Error("模拟回执丢失")}
   if(path==="/receipt")return Response.json({state:"accepted"});
   throw Error("unexpected request");
@@ -40,6 +44,9 @@ const exercise = `
   await ask.onclick();
   const q=el("question");
   assert(document.activeElement===q,"composer focus");
+  await readThread();
+  assert(el("messages").innerText.includes("回复 #AAAAAAAA")&&
+    el("messages").querySelectorAll("p.user")[1].nextElementSibling.innerText.includes("暂未收到"),"reply pairing");
   q.value="中文选词";
   q.dispatchEvent(new KeyboardEvent("keydown",{key:"Enter",isComposing:true,bubbles:true}));
   await sync();

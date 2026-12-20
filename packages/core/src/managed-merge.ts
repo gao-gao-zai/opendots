@@ -37,6 +37,7 @@ export function managedSources(view: StateView, projectId: string, merge?: Merge
             turn.checkpointCommit === approval.sourceCommit && managed.criteria.length &&
             !evidenceCleared(managed, id => view.get("workOrders", id)?.managed) &&
             managed.criteria.every(c => c.status === "passed" && c.turnId === turn.id && c.checkpointCommit === approval.sourceCommit)) continue;
+        if (turn.finishLost && turn.checkpointError) unresolved = true;
         if (turn.checkpointCommit) checkpoints.add(turn.checkpointCommit);
         else if (turn.checkpointError || ((turn.finishLost || turn.status !== "completed") && !turn.checkpointUnchangedHead)) unresolved = true;
       }

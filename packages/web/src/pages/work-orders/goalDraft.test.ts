@@ -74,6 +74,8 @@ describe("职责建档与范围推荐", () => {
       identity: { machineIdHash: "a", uid: 1 }, hostKeys: ["key"], link: { state: "ready" }, ...change,
     } as unknown as Directory["machines"][number]] });
     const before = executionTarget(directory(), remote);
+    expect(before.expectedRemoteTarget).toMatch(/^[a-f0-9]{64}$/);
+    expect(executionTarget(directory({ hostKeys: ["another"] }), remote).expectedRemoteTarget).not.toBe(before.expectedRemoteTarget);
     expect(before.blocked).toBeNull();
     expect(executionTarget(directory({ hostKeys: ["another"] }), remote).version).not.toBe(before.version);
     expect(executionTarget(directory({ pendingIdentity: {} }), remote).invalid).toContain("核对");

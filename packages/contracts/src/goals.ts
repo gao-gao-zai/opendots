@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { z } from "zod";
-import type { WorkOrder } from "./entities.ts";
+import type { Project, WorkOrder, Workspace } from "./entities.ts";
+import type { Machine } from "./machine.ts";
+import { sha256Hex } from "./sha256.ts";
 
 const id = z.string().trim().min(1).max(256);
 const title = z.string().trim().min(1).max(160);
@@ -15,11 +17,17 @@ export const GoalScope = z.discriminatedUnion("kind", [
 ]);
 export type GoalScope = z.infer<typeof GoalScope>;
 
+export function remoteTargetVersion(machine: Machine, project?: Project | null, ws?: Workspace | null) {
+  return sha256Hex(JSON.stringify([machine.id, machine.identity?.machineIdHash, machine.identity?.uid,
+    [...machine.hostKeys].sort(), project?.id, project?.rootPath, ws?.id, ws?.path, ws?.branch]));
+}
+
 export const GoalCreate = z.strictObject({
   budgetUsd: z.number().positive().optional(), strictBudget: z.boolean().optional(),
   title,
   items: z.array(z.strictObject({
     dotId: id, title, description, scope: GoalScope, criteria,
+    expectedRemoteTarget: z.string().regex(/^[a-f0-9]{64}$/).optional(),
     dependsOn: z.array(z.number().int().nonnegative()).max(15).optional(),
     allowMerge: z.boolean().optional(), budgetUsd: z.number().positive().optional(),
   })).min(1).max(16),

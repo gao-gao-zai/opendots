@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { expect, it } from "vitest";
 import { CommandBody, goalReport, goalSummary } from "@opendots/contracts";
-import { boot, endTurn, report, setup, spawn, worktree, MODEL } from "./regress/helpers.ts";
+import { boot, endTurn, question, report, setup, spawn, worktree, MODEL } from "./regress/helpers.ts";
 import { setupA } from "./m2-a-helpers.ts";
 import { managedAgentProblem } from "../src/index.ts";
 
@@ -59,6 +59,35 @@ it("waits for all upstream evidence, rejects legacy completion and new execution
   expect(s.get("workOrders", b).status).toBe("completed");
   expect(goalSummary([s.get("workOrders", a), s.get("workOrders", b)]).status).toBe("completed");
 });
+it("blocks a pending approval and question after a dependency loses evidence, but still allows refusal and stop", () => {
+  const { s, item, project, open } = fixture();
+  const [a, b] = open(item, { ...project, dependsOn: [0] }) as [string, string];
+  s.run("user", review(a));
+  s.run("user", dispatch(b));
+  const agentId = s.get("workOrders", b).managed!.agentId!;
+  const turnId = boot(s, agentId).currentTurnId;
+  const approval = "req:codex:b:1:1", answer = "req:codex:b:1:2";
+  s.ingest(agentId, { type: "request.updated", turnId, request: question(approval, {
+    kind: "agent_approval", nativeMethod: "item/commandExecution/requestApproval", isBlocking: true,
+    options: [{ id: "accept", label: "批准" }, { id: "decline", label: "拒绝" }],
+  }) });
+  s.ingest(agentId, { type: "request.updated", turnId, request: question(answer) });
+  const upstream = s.get("workOrders", a);
+  const m = upstream.managed!;
+  s.state.applyEvent({ type: "work_order.updated", payload: { ...upstream, managed: { ...m,
+    criteria: m.criteria.map(c => ({ ...c, evidence: undefined, evidenceClearedAt: s.now })),
+  } } });
+  const reply = (requestId: string, optionId: string) => s.try("user", { type: "request.respond", payload: { requestId, by: "user", optionId } });
+  expect(reply(approval, "accept")).toMatchObject({ ok: false, code: "forbidden" });
+  expect(reply(answer, "decline")).toMatchObject({ ok: false, code: "forbidden" });
+  expect(s.get("requests", approval).status).toBe("pending");
+  expect(s.get("requests", answer).status).toBe("pending");
+  expect(s.pending("agent.respond")).toHaveLength(0);
+  expect(reply(approval, "decline")).toMatchObject({ ok: true });
+  expect(s.one("agent.respond").body.payload).toMatchObject({ response: { kind: "decision", optionId: "decline" } });
+  s.run("user", { type: "agent.stop", payload: { agentId, by: "user" } });
+});
+
 it("invalidates a launch on pause and rejects stale controls", () => {
   const { s, project, open } = fixture();
   const id = open(project)[0]!;

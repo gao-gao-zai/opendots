@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { mkdtempSync, readFileSync, statSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
@@ -140,6 +140,56 @@ function setup(host = false, opts: { headCommit?: (ws: { path: string }) => Prom
 }
 
 describe("AgentSupervisor", () => {
+  it.each([
+    ["accept", false], ["accept", true], ["answer", true], ["decline", true],
+  ] as const)("agent.respond 出队时复核前置依据，始终保留拒绝 (%s, cleared=%s)", async (option, cleared) => {
+    const { sim, sup, session, agentId: first, dataDir } = setup();
+    try {
+      const { dotId, workspaceId } = sim.get("agents", first);
+      const projectId = sim.get("workspaces", workspaceId!).projectId;
+      const item = { dotId: dotId!, title: "核对", description: "核对来源", criteria: ["通过"] };
+      sim.run("user", { type: "settings.update", payload: { patch: { maxConcurrentAgents: 2 } } });
+      const { workOrderIds: [a, b] } = sim.run("user", { type: "goal.create", payload: { title: "审查", items: [
+        { ...item, scope: { kind: "materials" } },
+        { ...item, scope: { kind: "project", projectId, workspaceId: workspaceId! }, dependsOn: [0] },
+      ] } }).result as { workOrderIds: [string, string] };
+      sim.run("user", { type: "work_order.review", payload: { workOrderId: a, revision: 1, criterionId: "r1-c1", status: "passed", evidence: "来源" } });
+      sim.run("user", { type: "work_order.dispatch", payload: { workOrderId: b, revision: 1, runtimeId: "rt:codex", preset: "read_only" } });
+      const agentId = sim.get("workOrders", b).managed!.agentId!;
+      const start = sim.one("agent.start", e => "agentId" in e.body.payload && e.body.payload.agentId === agentId);
+      const ctx = { attempt: 1, signal: new AbortController().signal };
+      const handlers = sup.handlers();
+      sim.succeed(start, await handlers["agent.start"](start as never, ctx));
+      const turnId = sim.get("agents", agentId).currentTurnId!;
+      sim.ingest(agentId, { type: "turn.updated", turnId, status: "running", nativeTurnId: "t1" });
+      const requestId = "req:codex:b:1:1";
+      sim.ingest(agentId, { type: "request.updated", turnId, request: {
+        id: requestId, status: "pending", title: "核对", body: "是否继续", hasFullText: true, isBlocking: true,
+        nativeParams: {}, itemNativeId: null,
+        ...(option === "answer" ? { kind: "agent_question", nativeMethod: "item/tool/requestUserInput", options: [] } :
+          { kind: "agent_approval", nativeMethod: "item/commandExecution/requestApproval", options: [{ id: "accept", label: "批准" }, { id: "decline", label: "拒绝" }] }),
+      } });
+      sim.run("user", { type: "request.respond", payload: { requestId, by: "user", ...(option === "answer" ? { text: "继续" } : { optionId: option }) } });
+      const respond = sim.one("agent.respond");
+      if (cleared) {
+        const upstream = sim.get("workOrders", a);
+        const m = upstream.managed!;
+        sim.state.applyEvent({ type: "work_order.updated", payload: { ...upstream, managed: { ...m,
+          criteria: m.criteria.map(c => ({ ...c, evidence: undefined, evidenceClearedAt: sim.now })),
+        } } });
+      }
+      const sent = vi.spyOn(session as AgentSession, "respond");
+      const result = handlers["agent.respond"](respond as never, ctx);
+      if (!cleared || option === "decline") {
+        await expect(result).resolves.toEqual({});
+        expect(sent).toHaveBeenCalledWith({ requestId, response: { kind: "decision", optionId: option } });
+      } else {
+        await expect(result).rejects.toMatchObject({ name: "EffectFatalError", failureKind: "config_mismatch", message: expect.stringContaining("验收依据已清除") });
+        expect(sent).not.toHaveBeenCalled();
+      }
+    } finally { rmSync(dataDir, { recursive: true, force: true }); }
+  });
+
   it.each([false, true])("Codex 开会话在总开关 %s 时选择原生审核，不要求独立模型", async (enabled) => {
     const t = setup();
     try {

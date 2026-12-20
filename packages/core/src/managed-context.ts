@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { evidenceCleared, type Dot, type ManagedAddress, type ManagedBinding, type ManagedOrder } from "@opendots/contracts";
+import { evidenceCleared, remoteTargetVersion, type Dot, type ManagedAddress, type ManagedBinding, type ManagedOrder } from "@opendots/contracts";
 import { sha256Hex } from "./sha256.ts";
 import type { StateView } from "./state.ts";
 
@@ -27,8 +27,7 @@ export function remoteTarget(view: Pick<StateView, "get">, scope: ManagedOrder["
   if (!machine || !machine.enabled || !machine.identity || !machine.hostKeys.length ||
       machine.pendingHostKeys || machine.pendingIdentity) return null;
   const ws = scope.kind === "project" && scope.workspaceId ? view.get("workspaces", scope.workspaceId) : null;
-  return sha256Hex(JSON.stringify([machine.id, machine.identity.machineIdHash, machine.identity.uid,
-    [...machine.hostKeys].sort(), project?.id, project?.rootPath, ws?.id, ws?.path, ws?.branch]));
+  return remoteTargetVersion(machine, project, ws);
 }
 
 function localBinding(view: Pick<StateView, "get">, dot: Dot, address: ManagedAddress): ManagedBinding | null {

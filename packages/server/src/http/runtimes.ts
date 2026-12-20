@@ -7,7 +7,14 @@ import { allRuntimes, builtinRuntime } from "@opendots/core";
 import type { Hono } from "hono";
 import { BrainCheckUnavailable } from "../dot/brain-hooks.ts";
 import type { HttpAppDeps } from "./deps.ts";
+import type { Db } from "../db/database.ts";
 import { HttpError, notFound } from "./errors.ts";
+
+// 内置 Codex 可没有独立的执行器记录。私聊和私网派发均须在命令入队后再次核对。
+export function remoteRuntimeVersion({ store, db }: { store: HttpAppDeps["store"]; db: Db }, id: string) {
+  return [store.get("agentRuntimes", id), store.settings().codex,
+    db.get("SELECT MAX(sequence) AS generation FROM events WHERE event_type IN ('secret.updated','vault.updated')")];
+}
 
 export const RUNTIME_COMMAND_ROUTES: readonly CommandRoute[] = [
   { method: "POST", path: "/runtimes", command: "runtime.create", params: {}, tokenScope: "web" },

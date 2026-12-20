@@ -316,7 +316,10 @@ function currentCheckpoint(d: Draft, x: Ctx<"checkpoint.commit">, agent: Agent, 
   // A loaded session may stay idle after a terminal turn. Lost sessions must
   // have drained their process trees before the checkpoint can attest to HEAD.
   if (!finishing && agent.sessionLoaded) return false;
-  return !d.find("processes", { agentId: agent.id }).some(proc =>
+  const processes = d.find("processes", { agentId: agent.id });
+  if (recovering && agent.machineId && !processes.some(proc =>
+      proc.ownerKind === "agent" && proc.machineId === agent.machineId && proc.generation === agent.generation)) return false;
+  return !processes.some(proc =>
     proc.abandoned || (proc.status === "running" && (!agent.sessionLoaded || proc.ownerKind !== "agent" || proc.generation !== agent.generation)));
 }
 
@@ -333,6 +336,13 @@ function checkpointResult(d: Draft, x: Ctx<"checkpoint.commit">): void {
     const next = { ...turn };
     delete next.checkpointUnchangedHead;
     if (turn.recoveryCheckpointEffectId === x.effectId) delete next.recoveryCheckpointEffectId;
+    // A late SHA is not proof of the current worktree. Preserve the raw effect
+    // result in history but never use it to advance HEAD or remove artifacts.
+    if (r && (turn.finishLost || turn.recoveryCheckpointEffectId) && agent?.machineId &&
+        agent.workOrderId && d.get("workOrders", agent.workOrderId)?.managed && !currentCheckpoint(d, x, agent, turn)) {
+      d.put("agentTurns", { ...next, checkpointError: "原执行机、进程或工作区尚未核实，不能采信迟到的检查点" });
+      return;
+    }
     if (r) {
       // A clean index alone cannot rule out a commit made directly by the writer.
       if (agent && r.skipped === "no_changes" && !commit && r.head && !r.excludedLarge.length && !r.excludedArtifacts.length &&

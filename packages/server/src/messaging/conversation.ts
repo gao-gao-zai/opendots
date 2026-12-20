@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { dependenciesReady, managedBinding, readBotReply, workOrderCost } from "@opendots/core";
-import { listRuntimes } from "../http/runtimes.ts";
+import { dependenciesReady, managedBinding, readBotReply, remoteTarget, workOrderCost } from "@opendots/core";
+import { listRuntimes, remoteRuntimeVersion } from "../http/runtimes.ts";
 import { BOT_MENU, type CommandBody, goalReport, WORK_ORDER_TERMINAL, type BotCard, type BotEvent, type BotView,
   type Dot, type GoalScope, type Request, type WorkOrder } from "@opendots/contracts";
 import { createHash, randomBytes } from "node:crypto";
@@ -51,12 +51,18 @@ export class Conversation {
   private signal: AbortSignal;
   onSend!: (e: BotEvent, key: string, output: Output) => void;
 
-  constructor(deps: BotDeps, binding: Binding, current: () => boolean, persist: () => void, signal = new AbortController().signal) {
+  constructor(deps: BotDeps, binding: Binding, current: () => boolean, persist: () => void,
+      signal = new AbortController().signal, previous?: Conversation) {
     this.deps = deps;
     this.binding = binding;
     this.current = current;
     this.persist = persist;
     this.signal = signal;
+    // 清除泄露时只沿用话题路由和受众标识，不复用持有原文的分页、操作或验证。
+    if (previous) {
+      this.chosen = previous.chosen;
+      this.audiences = previous.audiences;
+    }
   }
   private dot(id: string) {
     if (!this.current() || !this.binding.allow.includes(id)) return null;
@@ -278,9 +284,10 @@ export class Conversation {
     }], valid);
   }
   private assignPlan(ctx: Context, proposal: Proposal, authorized: () => boolean) {
-    const selected: { dotId: string; scope: GoalScope; title: string; description: string; criteria: string[]; dependsOn: number[] }[] = [];
+    const selected: { dotId: string; scope: GoalScope; expectedRemoteTarget?: string; title: string; description: string; criteria: string[]; dependsOn: number[] }[] = [];
     let step = 0;
-    const once = (n: number) => () => authorized() && n === step;
+    const once = (n: number) => () => authorized() && n === step &&
+      selected.every(i => remoteTarget(this.deps.store, i.scope) === i.expectedRemoteTarget);
     const next = (c: Context): void => {
       const item = proposal.items[selected.length];
       const n = ++step;
@@ -305,12 +312,12 @@ export class Conversation {
           run: choose => {
             const scopeStep = ++step;
             const choices = this.scopes(d);
-            this.list(choose, "选择范围 · " + d.name, choices.map(({ scope, name }) => ({
+            this.list(choose, "选择范围 · " + d.name, choices.map(({ scope, name, expectedRemoteTarget }) => ({
               label: name, run: confirm => {
                 const review = ++step;
-                const check = () => once(review)() && this.scopes(d).some(x => hash(x) === hash({ name, scope }));
+                const check = () => once(review)() && this.scopes(d).some(x => hash(x) === hash({ name, scope, expectedRemoteTarget }));
                 this.say(confirm, title, [d.name, name, ...lines], [{ label: "确认此项", run: pickNext => {
-                  selected.push({ ...item, scope, dotId: d.id });
+                  selected.push({ ...item, scope, dotId: d.id, expectedRemoteTarget });
                   next(pickNext);
                 } }], check);
               },
@@ -338,10 +345,11 @@ export class Conversation {
     const criteria = rest.length ? rest : [description ?? ""];
     if (!description || criteria.length > 20 || criteria.some(x => !x || x.length > 1000)) return this.say(ctx, "请补充需求及验收条件，每项不超过 1000 字");
     const title = clip(description, 70);
-    const valid = () => this.dot(d.id)?.updatedAt === d.updatedAt;
-    this.list(ctx, "选择目标 · " + d.name, this.scopes(d).map(({ name, scope }) => ({
+    const choices = this.scopes(d);
+    const valid = () => this.dot(d.id)?.updatedAt === d.updatedAt && hash(this.scopes(d)) === hash(choices);
+    this.list(ctx, "选择目标 · " + d.name, choices.map(({ name, scope, expectedRemoteTarget }) => ({
       label: name, run: c => {
-        const item = { title, description, criteria, scope, dotId: d.id, budgetUsd };
+        const item = { title, description, criteria, scope, dotId: d.id, budgetUsd, expectedRemoteTarget };
         this.say(c, "确认登记 · " + d.name, [name, description, "美元预算 · " + (budgetUsd ?? "未设置"), "验收 · " + criteria.join("；"), "只登记。派发执行另行批准。"], [
           { label: "确认建单", run: next => this.execute(next, { type: "goal.create", payload: { title, items: [item] } }, valid) },
         ], valid);
@@ -362,7 +370,10 @@ export class Conversation {
     if (d.allowHostAgents) for (const machineId of [null, ...d.hostMachineIds]) {
       choices.push({ name: "电脑只读 · " + (machineId ?? "本机"), scope: { kind: "host", machineId } });
     }
-    return choices;
+    return choices.flatMap(choice => {
+      const expectedRemoteTarget = remoteTarget(this.deps.store, choice.scope);
+      return expectedRemoteTarget === null ? [] : [{ ...choice, expectedRemoteTarget }];
+    });
   }
   private status(ctx: Context, w: WorkOrder, prefix = "任务", evidence = false, edit?: string) {
     const m = w.managed;
@@ -487,7 +498,7 @@ export class Conversation {
         if (preset === "workspace_write" && (scope.kind !== "project" ||
           !["workspace_write", "full_access"].includes(this.dot(w.dotId)?.permissionCeiling ?? ""))) continue;
         const label = (preset === "read_only" ? "只读" : "工作区写入") + " · " + rt.name;
-        const stamp = () => hash([this.dot(w.dotId), this.deps.store.get("agentRuntimes", rt.id),
+        const stamp = () => hash([this.dot(w.dotId), remoteRuntimeVersion(this.deps, rt.id),
           machine && this.deps.store.get("machines", machine),
           scope.kind === "project" && this.deps.store.get("projects", scope.projectId),
           scope.kind === "project" && scope.workspaceId && this.deps.store.get("workspaces", scope.workspaceId)]);
@@ -572,7 +583,7 @@ export class Conversation {
     const owner = this.dot(r.dotId);
     const guard = w?.managed ? this.guard(w) : () => !w || hash(w) === hash(this.deps.store.get("workOrders", w.id));
     const resources = () => agent ? hash([
-      this.deps.store.get("agents", agent.id), this.deps.store.get("agentRuntimes", agent.runtimeId),
+      this.deps.store.get("agents", agent.id), remoteRuntimeVersion(this.deps, agent.runtimeId),
       agent.workspaceId && this.deps.store.get("workspaces", agent.workspaceId),
       agent.machineId && this.deps.store.get("machines", agent.machineId),
     ]) : null;

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { GoalCreate, OrderMerge, type ManagedOrder, type AgentRuntime, type Dot, type GoalScope, type MachineView, type Project, type Workspace } from "@opendots/contracts";
+import { GoalCreate, OrderMerge, remoteTargetVersion, type ManagedOrder, type AgentRuntime, type Dot, type GoalScope, type MachineView, type Project, type Workspace } from "@opendots/contracts";
 import { brainRuntimeReason } from "../dots/brainForm.ts";
 
 export interface Directory {
@@ -65,7 +65,10 @@ export function executionTarget(d: Directory, scope: GoalScope) {
     machine?.pendingCleanup ? "原执行机仍有进程未确认清理，请先核对远端状态" : null);
   // Include identity and directory changes even when the displayed name has not changed.
   const version = JSON.stringify([scopeLabel(d, scope), machine?.identity, machine?.hostKeys, blocked]);
-  return { invalid, blocked, version };
+  const expectedRemoteTarget = machine && !invalid ? remoteTargetVersion(machine,
+    scope.kind === "project" ? d.projects.find(p => p.id === scope.projectId) : null,
+    scope.kind === "project" ? d.workspaces.find(w => w.id === scope.workspaceId) : null) : undefined;
+  return { invalid, blocked, version, expectedRemoteTarget };
 }
 
 export function executors(d: Directory, scope: GoalScope, level: "read_only" | "workspace_write") {
@@ -146,7 +149,8 @@ export function replacementPreview(d: Directory, currentId: string, draft: ItemD
   const amount = budget.trim() ? Number(budget) : undefined;
   if (amount !== undefined && (!Number.isFinite(amount) || amount <= 0)) return null;
   const { dotId, title, description, scope, criteria } = item;
-  return { dotId, title, description, scope, criteria, ...(amount !== undefined && { budgetUsd: amount }) };
+  return { dotId, title, description, scope, criteria, expectedRemoteTarget: item.expectedRemoteTarget,
+    ...(amount !== undefined && { budgetUsd: amount }) };
 }
 
 export function selectionFor(item: ItemDraft) {
@@ -160,11 +164,13 @@ export function goalPreview(d: Directory, title: string, items: readonly ItemDra
     if (!s || item.dependsOn.some((n) => n < 0 || n >= i)) return null;
     if (s.kind === "project" && (!d.projects.some((p) => p.id === s.projectId) ||
       (s.workspaceId && !availableWorkspaces(d, s.projectId).some(w => w.id === s.workspaceId)))) return null;
-    if (executionTarget(d, s).invalid) return null;
+    const { invalid, expectedRemoteTarget } = executionTarget(d, s);
+    if (invalid) return null;
     const { dot } = recommend(d, s, selectionFor(item));
     if (new Set(lines(item.criteria)).size !== lines(item.criteria).length) return null;
     if (!dot) return null;
-    body.push({ ...(item.allowMerge && s.kind === "project" && s.workspaceId && { allowMerge: true }), dotId: dot.id, title: item.title || title, description: item.description, scope: s, criteria: lines(item.criteria), dependsOn: item.dependsOn });
+    body.push({ ...(item.allowMerge && s.kind === "project" && s.workspaceId && { allowMerge: true }), dotId: dot.id,
+      title: item.title || title, description: item.description, scope: s, expectedRemoteTarget, criteria: lines(item.criteria), dependsOn: item.dependsOn });
   }
   return GoalCreate.safeParse({ title, items: body }).data ?? null;
 }

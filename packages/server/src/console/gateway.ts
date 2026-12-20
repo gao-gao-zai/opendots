@@ -82,7 +82,9 @@ export function restrictedApp(origin: string, access: Access) {
   app.post("/act", async c => {
     const d = auth(c);
     const { id, action } = await parse(c, Action);
-    return c.json(await access.submit(d, id, action));
+    const result = await access.submit(d, id, action);
+    // 等待提交期间可能已清除旧提案，只序列化此刻仍可读取的草案。
+    return c.json(action.op === "plan" ? access.receipt(d, id) : result);
   });
   app.post("/receipt", async c => {
     const d = auth(c);
@@ -147,6 +149,9 @@ export class PrivateConsole {
     this.server?.close();
     this.server?.closeAllConnections();
     this.server = undefined;
+  }
+  invalidateContent() {
+    this.access?.invalidateContent();
   }
   permitCurrent(commandId: string, dotId: string): boolean {
     return !!this.origin && !!this.access?.permitCurrent(commandId, dotId);

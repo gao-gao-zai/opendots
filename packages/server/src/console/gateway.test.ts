@@ -24,7 +24,7 @@ import { privateIp, restrictedApp } from "./gateway.ts";
 import { JS } from "./page.ts";
 
 const origin = "https://desk.test:9443";
-async function setup() {
+async function setup(reportedUsd?: number) {
   const db = openDatabase(":memory:");
   const store = new SqliteStore(db);
   const clock = { now: () => new Date().toISOString(), nowMs: Date.now };
@@ -34,9 +34,20 @@ async function setup() {
   const { faux, streamSimple } = createFaux();
   const inputs: string[] = [];
   const planner = { resolveModel: async () => ({ model: faux.getModel() }), redact,
-    streamSimple: ((model, context, options) => {
+    streamSimple: (async (model, context, options) => {
       inputs.push(JSON.stringify(context));
-      return streamSimple(model, context, options);
+      const stream = await streamSimple(model, context, options);
+      // The faux provider recalculates usage from its price list. Simulate an
+      // independent provider bill at the stream boundary, after that step.
+      if (reportedUsd !== undefined) {
+        const result = stream.result.bind(stream);
+        stream.result = async () => {
+          const reply = await result();
+          reply.usage.cost.total = reportedUsd;
+          return reply;
+        };
+      }
+      return stream;
     }) satisfies typeof streamSimple };
   const access = new Access({ db, store, bus, clock, open: () => true, redact,
     plan: (prompt, commandId, scope, signal, authorized, chief) => planGoal(
@@ -83,6 +94,35 @@ async function setup() {
 }
 
 describe("独立的私网控制台", () => {
+  it("清除泄露会作废缓存和在途提案，原设备仍能查回执且同编号不会重复调用", async () => {
+    const { access, post, action, pair, projector, inputs, faux, close } = await setup();
+    const gate = new Gate();
+    try {
+      projector.upsert("dots", fx.dot({ role: "chief", projectIds: [], name: "规划助手" }));
+      const { cookie } = await pair(["plan"]);
+      const marker = "ordinary-marker-only-in-draft";
+      const proposal = (description: string) => fauxAssistantMessage(JSON.stringify({
+        title: "提案", questions: [], items: [{ title: "清单", candidate: 0, description, criteria: ["说明"], dependsOn: [] }],
+      }));
+      faux.setResponses([proposal(marker), gated(gate, proposal(marker)), proposal("新提案")]);
+      const plan = (id: string) => post("/act", { id, action: { op: "plan", prompt: "整理", target: action.target } }, cookie);
+      const receipt = async (id: string) => (await post("/receipt", { id }, cookie)).json();
+      const cached = randomUUID();
+      expect(await (await plan(cached)).text()).toContain(marker);
+      expect(JSON.stringify(await receipt(cached))).toContain(marker);
+      const pending = randomUUID();
+      const result = plan(pending);
+      await gate.entered;
+      access.invalidateContent();
+      expect(gate.aborted).toBe(true);
+      expect((await result).status).toBe(403);
+      expect(await receipt(pending)).toEqual({ state: "rejected" });
+      expect(await receipt(cached)).toEqual({ state: "accepted" });
+      expect(await (await plan(cached)).json()).toEqual({ state: "accepted" });
+      expect(inputs).toHaveLength(2);
+      expect(await (await plan(randomUUID())).text()).toContain("新提案");
+    } finally { gate.open(); close(); }
+  });
   it("同名项目仅在获准远端登记，失联和待核账单独展示，不能恢复或换机续用旧授权", async () => {
     const { store, access, post, action, pair, projector, close } = await setup();
     try {
@@ -166,12 +206,20 @@ describe("独立的私网控制台", () => {
       expect(inputs).toHaveLength(1);
       expect(inputs[0]).not.toMatch(/SECRET|本机私有内容|列出结果|config_change/);
       expect(await (await post("/receipt", { id }, phone.cookie)).json()).toMatchObject({ state: "accepted", order: w.id });
-      const read = async () => (await post("/thread", thread, laptop.cookie)).json();
+      const read = async () => (await post("/thread", thread, laptop.cookie)).json() as Promise<{
+        messages: { question: string; text: string; user: boolean }[];
+      }>;
       expect(await read()).toMatchObject({ messages: [{ user: true, text: "请解释 隐藏" }, { user: false, text: "解释 隐藏" }] });
+      const first = (await read()).messages;
+      expect(first[0]!.question).toMatch(/^[0-9a-f]{64}$/);
+      expect(first[1]!.question).toBe(first[0]!.question);
       expect(JSON.stringify(await (await post("/snapshot", {}, reader.cookie)).json())).not.toContain("解释");
       expect(await (await send({ ...question, text: "追问" }, laptop.cookie)).json()).toMatchObject({ state: "accepted" });
       await runtime.drain();
       expect(inputs[1]).toContain("解释 隐藏");
+      const followup = (await read()).messages;
+      expect(followup[2]!.question).not.toBe(first[0]!.question);
+      expect(followup[3]!.question).toBe(followup[2]!.question);
       await send({ ...question, text: "处理中撤销" });
       await gate.entered;
       access.revoke(phone.id);
@@ -186,7 +234,7 @@ describe("独立的私网控制台", () => {
     } finally { gate.open(); await runtime.stop(); close(); }
   });
   it("总 Dot 提案不暴露职责目录、不自动下单，只允许获准原端核对一次调用的结果", async () => {
-    const { store, access, post, action, pair, projector, inputs, faux, close } = await setup();
+    const { store, access, post, action, pair, projector, inputs, faux, close } = await setup(0.027);
     try {
       projector.upsert("dots", fx.dot({ role: "chief", projectIds: [], name: "规划助手" }));
       const phone = await pair(["plan"]);
@@ -196,9 +244,10 @@ describe("独立的私网控制台", () => {
       const request = (cookie: string) => post("/act", { id, action: plan }, cookie);
       expect((await request(other.cookie)).status).toBe(403);
       expect((await post("/act", { id: randomUUID(), action }, phone.cookie)).status).toBe(403);
-      faux.setResponses([fauxAssistantMessage(JSON.stringify({ title: "计划", questions: ["如何核对？"], items: [
+      const priced = fauxAssistantMessage(JSON.stringify({ title: "计划", questions: ["如何核对？"], items: [
         { title: "项目", description: "建议 SECRET", candidate: 0, criteria: ["说明"], dependsOn: [] },
-      ] }))]);
+      ] }));
+      faux.setResponses([priced]);
       const result = await (await request(phone.cookie)).json();
       expect(result).toEqual({ state: "accepted", draft: { target: plan.target, title: "计划", questions: ["如何核对？"],
         items: [{ title: "项目", description: "建议 隐藏", criteria: ["说明"], dependsOn: [] }] } });
@@ -207,7 +256,7 @@ describe("独立的私网控制台", () => {
       expect(inputs).toHaveLength(1);
       expect(inputs[0]).not.toMatch(/项目助手|不在许可中/);
       expect(store.find("workOrders", {})).toHaveLength(0);
-      expect(store.find("dotTurns", {})).toMatchObject([{ purpose: "goal_preview", modelRequests: 1 }]);
+      expect(store.find("dotTurns", {})).toMatchObject([{ purpose: "goal_preview", modelRequests: 1, costUsd: 0.027 }]);
       access.revoke(phone.id);
       expect((await post("/receipt", { id }, phone.cookie)).status).toBe(401);
     } finally { close(); }

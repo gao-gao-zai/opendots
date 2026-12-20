@@ -5,6 +5,7 @@ import { z } from "zod";
 import { WORK_ORDER_TERMINAL, type CommandBody, type ConsoleAdmin, type ConsoleAudit, type ConsoleInfo,
   type ConsolePermission, type Delivery, type GoalScope, type WorkOrder } from "@opendots/contracts";
 import type { Proposal } from "../http/goal-preview.ts";
+import { remoteRuntimeVersion } from "../http/runtimes.ts";
 import type { Clock, ReadStore } from "../types.ts";
 import type { Db } from "../db/database.ts";
 import type { VaultManager } from "../secrets/manager.ts";
@@ -64,6 +65,7 @@ export class Access {
   private waiting = new Map<string, Pending>();
   private devices = new Map<string, Device>();
   private approvals = new Map<string, Approval>();
+  private content = new AbortController();
   private receipts = new Map<string, { digest: string; result: Result; dispatch?: string; question?: string }>();
   private drafts = new Map<string, { command: string; expires: number; draft: Draft }>();
   constructor(deps: ConsoleDeps, label: string) {
@@ -121,6 +123,13 @@ export class Access {
       approvals: [...this.approvals.values()].map(({ id, summary, expires }) => ({ id, summary, expires })),
       recent: this.recent(),
     };
+  }
+  // 设备授权与幂等回执继续有效，含原文的草案、审批及尚在生成的提案全部作废。
+  invalidateContent() {
+    this.content.abort();
+    this.content = new AbortController();
+    this.drafts.clear();
+    this.clean();
   }
   close() {
     this.active = false;
@@ -241,7 +250,9 @@ export class Access {
       if (row.managed?.audience !== b.audience || row.managed?.sessionId !== b.sessionId) return [];
       const user = row.source === "user" && row.kind === "user_message";
       if (!user && !(row.kind === "platform_notice" && row.source === "platform" && row.attrs.reply_to)) return [];
-      return [{ user, text: redact(row.text).slice(0, 8000), at: row.createdAt }];
+      const question = user ? row.id : row.attrs.reply_to;
+      if (typeof question !== "string") return [];
+      return [{ user, question: fingerprint([b.sessionId, question]), text: redact(row.text).slice(0, 8000), at: row.createdAt }];
     });
     return { messages };
   }
@@ -345,11 +356,7 @@ export class Access {
       } else body = { type: "work_order.control", payload: { ...address, action: action.op } };
     }
     // 内置执行器可能没有独立记录。仍绑定模型设置和密钥变化，不沿用旧批准。
-    const execution = body.type === "work_order.dispatch" && [
-      this.deps.store.get("agentRuntimes", body.payload.runtimeId),
-      this.deps.store.settings().codex,
-      this.deps.db.get("SELECT MAX(sequence) AS generation FROM events WHERE event_type IN ('secret.updated','vault.updated')"),
-    ];
+    const execution = body.type === "work_order.dispatch" && remoteRuntimeVersion(this.deps, body.payload.runtimeId);
     const stamp = fingerprint([target.id, order, execution, this.deps.store.get("dots", target.dotId)?.contextGeneration]);
     return { target, body, stamp, order };
   }
@@ -371,7 +378,8 @@ export class Access {
     const chief = this.chief();
     const target = this.targets(d).find(t => t.id === action.target);
     if (!chief || !this.deps.plan || !target?.ready || !d.permissions.includes("plan") || chief.key !== d.chief) deny();
-    const signal = AbortSignal.any([d.controller.signal, AbortSignal.timeout(Math.max(0, Math.min(60000, d.expires - Date.now())))]);
+    const signal = AbortSignal.any([this.content.signal, d.controller.signal,
+      AbortSignal.timeout(Math.max(0, Math.min(60000, d.expires - Date.now())))]);
     const valid = () => this.live(d) && !signal.aborted && this.chief()?.key === d.chief &&
       this.targets(d).some(t => t.id === target.id && t.ready);
     this.finish(command, { state: "planning" });
@@ -405,9 +413,10 @@ export class Access {
     this.receipts.set(command, { digest, result: { state: "unknown" } });
     try {
       if (action.op === "plan") return await this.preview(d, command, action);
+      const { signal } = this.content;
       const { body, target, order, stamp } = this.prepare(d, action);
       const valid = () => {
-        try { return this.live(d) && this.prepare(d, action).stamp === stamp; }
+        try { return !signal.aborted && this.live(d) && this.prepare(d, action).stamp === stamp; }
         catch { return false; }
       };
       if (action.op === "request" && order) {

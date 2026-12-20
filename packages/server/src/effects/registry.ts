@@ -6,8 +6,10 @@
 import {
   AGENT_HOLDS_WRITE_LOCK,
   selectChecks,
+  type Agent,
   type CommandConfig,
   type CommandConfigKind,
+  type EffectOf,
   type EffectResultOf,
   type Project,
   type Workspace,
@@ -169,6 +171,31 @@ export function createEffectHandlers(deps: EffectRegistryDeps): EffectHandlers {
       if (left.length > 0) throw new MachineUnavailableError(m, `工作区在服务器 ${machineName(m)} 上还有 ${left.length} 个没确认结束的进程，等确认清掉后再${what}`);
     }
     awaitSettled(m);
+  };
+  // 同一机器编号可以重新确认成另一台服务器。旧队列和等待沙箱期间失效的收尾都不能在那里执行。
+  const authorizeRemoteFinish = (
+    agent: Agent, w: Workspace, body: EffectOf<"check_run.execute" | "scope_check.execute">, effectId: string,
+  ): void => {
+    if (!agent.workOrderId || (!w.machineId && !agent.machineId)) return;
+    const order = need(store.get("workOrders", agent.workOrderId), "任务单");
+    if (!order.managed) return;
+    const current = need(store.get("agents", agent.id), "Agent");
+    const f = current.finishing;
+    const turn = f && store.get("agentTurns", f.turnId);
+    if (current.workOrderId !== order.id || current.status !== "finishing" || f?.step !== 4 ||
+        current.currentTurnId !== f.turnId || !turn || turn.agentId !== agent.id || turn.workOrderId !== order.id || turn.finishLost ||
+        managedCheckpointProblem(store, agent.id, w.id))
+      throw new EffectFatalError("config_mismatch", "受管任务收尾已失效，或原执行机和工作区已变化");
+    if (body.type === "scope_check.execute") {
+      if (f.scopeEffectId !== effectId || body.payload.turnId !== turn.id || turn.scope !== null)
+        throw new EffectFatalError("config_mismatch", "改动范围检查已不属于当前收尾");
+      awaitRemoteRun(w.machineId, w.id, "检查改动范围");
+    } else {
+      const run = store.get("checkRuns", body.payload.checkRunId);
+      if (!run || run.kind !== "check" || run.status !== "running" || run.agentId !== agent.id || run.workspaceId !== w.id ||
+          run.turnId !== turn.id || run.id !== f.checkRunId || run.id !== turn.checkRunId)
+        throw new EffectFatalError("config_mismatch", "项目检查已不属于当前收尾");
+    }
   };
   const environmentAgent = (agentId: string, environmentGeneration: number, states: readonly string[]) => {
     const a = need(store.get("agents", agentId), "Agent ");
@@ -350,8 +377,12 @@ export function createEffectHandlers(deps: EffectRegistryDeps): EffectHandlers {
       const m = machineOf(w);
       awaitRemoteRun(m, w.id, "跑项目检查");
       const agent = p.agentId ? store.get("agents", p.agentId) : null;
+      const finishingAgent = p.kind === "check" && p.agentId && (m || agent?.machineId) ? need(agent, "Agent") : null;
+      if (finishingAgent) authorizeRemoteFinish(finishingAgent, w, e.body, e.effectId);
+      const context = await sandbox(m, ctx.signal);
+      if (finishingAgent) authorizeRemoteFinish(finishingAgent, w, e.body, e.effectId);
       return runChecks({
-        ...(await sandbox(m, ctx.signal)),
+        ...context,
         git: gitOn(m),
         workspacePath: w.path,
         // 和决策函数用同一个规则挑这个 Agent 交回汇报后要跑的（6.4）。
@@ -370,6 +401,7 @@ export function createEffectHandlers(deps: EffectRegistryDeps): EffectHandlers {
       const p = e.body.payload;
       const w = ws(p.workspaceId);
       const agent = need(store.get("agents", p.agentId), `Agent ${p.agentId} `);
+      authorizeRemoteFinish(agent, w, e.body, e.effectId);
       const git = gitOn(machineOf(w));
       return gitOp(() => scopeCheck({ git, path: w.path, startCommit: agent.startCommit, changeScope: agent.changeScope, artifacts: w.artifacts }));
     },

@@ -19,7 +19,7 @@ import {
   type TerminateReason,
   type Workspace,
 } from "@opendots/contracts";
-import { noSandboxRiskCleared } from "@opendots/core";
+import { managedResponseProblem, noSandboxRiskCleared } from "@opendots/core";
 import { isMachineUnavailableError, MachineUnavailableError } from "../remote/errors.ts";
 import type { Logger } from "../runtime/basics.ts";
 import { ensureDir, tmpName } from "../runtime/tmp.ts";
@@ -740,7 +740,13 @@ export class AgentSupervisor {
       },
       "agent.respond": async (e) => {
         const p = e.body.payload;
-        await this.need(p.agentId).session.respond({ requestId: p.requestId, response: p.response });
+        const live = this.need(p.agentId);
+        const agent = this.deps.store.get("agents", p.agentId);
+        if (!agent) throw new EffectFatalError("no_session", "Agent 已不存在");
+        const problem = managedResponseProblem(this.deps.store, agent, p.requestId,
+          p.response.kind === "decision" ? p.response.optionId : null, live.generation);
+        if (problem) throw new EffectFatalError("config_mismatch", problem);
+        await live.session.respond({ requestId: p.requestId, response: p.response });
         return {};
       },
       "agent.close_idle": async (e) => {

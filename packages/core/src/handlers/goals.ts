@@ -5,7 +5,7 @@ import { acceptance, rememberVersion, revokeInput, shareInput } from "./managed-
 import { dependenciesReady, managedBinding, remoteTarget } from "../managed-context.ts";
 import {
   AGENT_HOLDS_SLOT, Command, PRESET_RANK, WORK_ORDER_TERMINAL,
-  type Agent, type GoalScope, type ManagedOrder, type WorkOrder,
+  type Agent, type GoalScope, type ManagedOrder, type Request, type WorkOrder,
 } from "@opendots/contracts";
 import type { HandlerMap } from "../decide.ts";
 import type { Draft } from "../draft.ts";
@@ -36,8 +36,9 @@ function accessProblem(d: StateView, dotId: string, scope: GoalScope): string | 
   return null;
 }
 
-function pinRemote(d: StateView, scope: GoalScope) {
+function pinRemote(d: StateView, scope: GoalScope, expected?: string) {
   const pin = remoteTarget(d, scope);
+  if (expected !== undefined && expected !== pin) reject("invalid_state", "远端执行机或目录已变化，请重新预览");
   if (pin === null) reject("forbidden", "请先在主控核对执行机身份和主机指纹");
   return pin ? { remoteTarget: pin } : {};
 }
@@ -84,6 +85,33 @@ export function managedAgentProblem(d: StateView, a: Agent, now: string): string
   return goalBudgetProblem(d, wo, a.managedReserveUsd, true);
 }
 
+// ACP option IDs are opaque. Only a unique, explicitly negative option is a refusal.
+function refusesRequest(a: Agent, request: Request, optionId: string | null): boolean {
+  if (request.kind === "spawn_approval") return optionId?.trim().toLowerCase() === "reject";
+  if (request.kind !== "agent_approval" || !optionId) return false;
+  if (a.driver === "codex") return ["decline", "cancel", "denied", "abort"].includes(optionId);
+  if (a.driver === "claude") return optionId === "deny" || optionId === "deny_stop";
+  if (a.driver === "builtin") return optionId === "deny";
+  const raw = request.nativeParams as { options?: { optionId?: unknown; kind?: unknown }[] } | null;
+  const matches = Array.isArray(raw?.options) ? raw.options.filter(o => o?.optionId === optionId) : [];
+  return matches.length === 1 && (matches[0]?.kind === "reject_once" || matches[0]?.kind === "reject_always");
+}
+
+/** A dependency can lose its evidence without a shared input or a change of session. */
+export function managedResponseProblem(d: StateView, a: Agent, requestId: string, optionId: string | null, liveGeneration?: number): string | null {
+  const order = a.workOrderId ? d.get("workOrders", a.workOrderId) : null;
+  const m = order?.managed;
+  if (!order || !m) return null;
+  const request = d.get("requests", requestId);
+  if (!request || request.agentId !== a.id || (liveGeneration !== undefined &&
+      (request.status !== "answered" || request.responseCapability !== "live" || request.generation !== liveGeneration ||
+       a.generation !== liveGeneration || !a.sessionLoaded || request.turnId !== a.currentTurnId))) return "原请求或会话已失效";
+  if (refusesRequest(a, request, optionId)) return null;
+  if (!m.executionSessionId || dispatchSession(d, order, m) !== m.executionSessionId ||
+      m.agentId !== a.id || m.paused || m.blockedBy || order.status !== "working") return "原执行授权已失效";
+  return dependenciesReady(d, m) ? null : "前置交付尚未通过验收或验收依据已清除";
+}
+
 // Only the owner endpoints below may launch managed work. Do not allow an older
 // tool, even one owned by the same Dot, to attach work or certify completion.
 export function guardManagedCommand(d: Draft, cmd: Command): void {
@@ -105,13 +133,15 @@ export function guardManagedCommand(d: Draft, cmd: Command): void {
   if (cmd.actor !== "user" && cmd.actor !== "dot") return;
   const agentId = typeof p.agentId === "string" ? p.agentId :
     typeof p.requestId === "string" ? d.get("requests", p.requestId)?.agentId : null;
-  const workOrderId = agentId && d.get("agents", agentId)?.workOrderId;
-  const order = workOrderId ? d.get("workOrders", workOrderId) : null;
-  if (!order?.managed) return;
-  if (type === "request.respond" && (!order.managed.executionSessionId || dispatchSession(d, order, order.managed) !== order.managed.executionSessionId ||
-      order.managed.agentId !== agentId || order.managed.paused || order.status !== "working")) reject("forbidden", "原执行授权已失效");
+  const agent = agentId ? d.get("agents", agentId) : null;
+  const order = agent?.workOrderId ? d.get("workOrders", agent.workOrderId) : null;
+  if (!agent || !order?.managed) return;
   if (cmd.actor !== "user" || d.viaClient || !["agent.stop", "agent.interrupt", "agent.archive", "request.respond"].includes(type))
     reject("forbidden", "受管 Agent 只接受当前任务范围内的操作");
+  if (type === "request.respond") {
+    const problem = managedResponseProblem(d, agent, payload.requestId, payload.optionId);
+    if (problem) reject("forbidden", problem);
+  }
   if (type === "request.respond" && cmd.commandId.startsWith("cmd:bot:") && payload.optionId === "approve" &&
       d.get("requests", payload.requestId)?.kind === "spawn_approval") {
     const originPermits = [...(order.managed.originPermits ?? []), cmd.commandId];
@@ -197,7 +227,7 @@ export const goalHandlers: H = {
       const problem = accessProblem(d, dot.id, item.scope);
       if (problem) reject("forbidden", problem);
       const managed: ManagedOrder = {
-        ...pinRemote(d, item.scope),
+        ...pinRemote(d, item.scope, item.expectedRemoteTarget),
         goalBudgetUsd: cmd.body.payload.budgetUsd, strictBudget: cmd.body.payload.strictBudget, allowMerge: item.allowMerge,
         goalId, goalTitle, members: workOrderIds, revision: 1, paused: false, history: [], scope: item.scope,
         criteria: criteriaFor(item.criteria, 1),
@@ -275,7 +305,7 @@ export const goalHandlers: H = {
     d.put("workOrders", newWorkOrderRecord({
       id, dotId: dot.id, title: checkTitle(item.title, "任务单"), description: item.description,
       status: "working", plan: [], origin: "user", createdAt: d.now, updatedAt: d.now,
-      managed: { ...pinRemote(d, item.scope), goalBudgetUsd: m.goalBudgetUsd, strictBudget: m.strictBudget, allowMerge: item.allowMerge,
+      managed: { ...pinRemote(d, item.scope, item.expectedRemoteTarget), goalBudgetUsd: m.goalBudgetUsd, strictBudget: m.strictBudget, allowMerge: item.allowMerge,
         goalId: m.goalId, goalTitle: m.goalTitle, members, replaces: wo.id, revision: 1,
         paused: false, history: [], scope: item.scope, criteria: criteriaFor(item.criteria, 1), dependsOn: m.dependsOn },
       acceptanceCriteria: item.criteria.join("\n"), executionPolicy: newExecutionPolicy(d, dot.id),

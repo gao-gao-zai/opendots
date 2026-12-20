@@ -68,6 +68,9 @@ export function createMessaging(deps: BotDeps) {
       for (const bot of bots.values()) bot.stop();
       bots.clear();
     },
+    invalidateContent() {
+      for (const bot of bots.values()) bot.invalidateContent();
+    },
     get(platform: BotPlatform) {
       return bots.get(platform) ?? conflict("服务尚未就绪");
     },
@@ -79,6 +82,8 @@ class Bot {
   private deps: BotDeps;
   private cfg: Binding;
   private controller = new AbortController();
+  private content?: AbortController;
+  private transport?: Transport;
   private connected = false;
   private status = "未启用";
   private candidate: BotView["candidate"] = null;
@@ -109,6 +114,8 @@ class Bot {
   }
   stop() {
     this.controller.abort();
+    this.transport = undefined;
+    this.content = undefined;
     this.conversation = undefined;
     this.invite = undefined;
     this.candidate = null;
@@ -185,19 +192,17 @@ class Bot {
     }
   }
 
-  connect() {
-    const c = this.cfg;
-    const { vault, db, open } = this.deps;
-    if (!c.enabled || !open() || !/^od-private-bot\.(telegram|qq)\.[a-f0-9]{32}$/.test(c.secretName)) return;
-    const token = vault.values().find(v => v.name === c.secretName)?.value;
-    if (!token) { this.status = "凭据不可用，请重新录入"; return; }
-    this.controller = new AbortController();
-    const signal = this.controller.signal;
-    const current = () => !signal.aborted && open() && this.cfg === c;
-    const transport: Transport = c.platform === "telegram" ? telegram(c, token, c.account) : qq(c, token);
-    this.status = "正在连接";
+  // 保持平台连接和绑定。旧队列、在途重试及规划共用旧信号，迟到的回执不能重新注册按钮。
+  invalidateContent() {
+    const transport = this.transport;
+    if (!transport) return;
+    this.content?.abort();
+    this.content = new AbortController();
+    const signal = AbortSignal.any([this.controller.signal, this.content.signal]);
+    const { db, open } = this.deps;
+    const current = () => !signal.aborted && open();
     let queue = Promise.resolve();
-    const chat = this.conversation = new Conversation(this.deps, c, current, () => this.persist(), signal);
+    const chat = this.conversation = new Conversation(this.deps, this.cfg, current, () => this.persist(), signal, this.conversation);
     chat.onSend = (event, key, output) => {
       queue = queue.then(async () => {
         if (!current() || !output.visible()) return;
@@ -211,6 +216,21 @@ class Bot {
         if (result.state === "sent") output.register([result.id, ...(result.index ? [result.index] : [])]);
       }).catch(() => { if (current()) this.delivery = "unknown"; });
     };
+  }
+
+  connect() {
+    const c = this.cfg;
+    const { vault, db, open } = this.deps;
+    if (!c.enabled || !open() || !/^od-private-bot\.(telegram|qq)\.[a-f0-9]{32}$/.test(c.secretName)) return;
+    const token = vault.values().find(v => v.name === c.secretName)?.value;
+    if (!token) { this.status = "凭据不可用，请重新录入"; return; }
+    this.controller = new AbortController();
+    const signal = this.controller.signal;
+    const current = () => !signal.aborted && open() && this.cfg === c;
+    const transport: Transport = c.platform === "telegram" ? telegram(c, token, c.account) : qq(c, token);
+    this.status = "正在连接";
+    this.transport = transport;
+    this.invalidateContent();
     const accept = async (event: BotEvent) => {
       if (!current() || !Number.isFinite(event.at) || Date.now() - event.at > 300_000 ||
           event.at > Date.now() + 30_000 || event.at + 999 < c.since) return;
@@ -228,7 +248,7 @@ class Bot {
       db.run("DELETE FROM bot_receipts WHERE at < ?", Date.now() - 30 * 86400_000);
       if (!db.run("INSERT OR IGNORE INTO bot_receipts(key,epoch,thread,at,state) VALUES(?,?,?,?,'unknown')", key, c.epoch, event.thread, Date.now()).changes) return;
       if (event.kind !== "message") void transport.ack(event, signal).catch(() => {});
-      await chat.run(event, key);
+      await this.conversation?.run(event, key);
     };
     void transport.listen({ signal, accept,
       ready: (connected, status) => { if (current()) { this.connected = connected; this.status = status; } },

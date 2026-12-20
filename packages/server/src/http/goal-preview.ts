@@ -103,7 +103,7 @@ export async function planGoal(
       const response = await (await stream(model, context, { signal, cacheRetention: "none", maxTokens: 4096, sessionId, apiKey })).result();
       const u = response.usage;
       if (u) usage = { inputTokens: u.input, outputTokens: u.output, cacheReadTokens: u.cacheRead, cacheWriteTokens: u.cacheWrite,
-        costUsd: Object.values(model.cost).some(n => typeof n === "number" && n > 0) ? costOf(model, u) : null };
+        costUsd: u.cost?.total > 0 || Object.values(model.cost).some(n => typeof n === "number" && n > 0) ? costOf(model, u) : null };
       guard();
       if (response.stopReason !== "stop" || response.content.some(x => x.type === "toolCall")) throw Error();
       const text = response.content.filter(x => x.type === "text").map(x => x.text).join("");

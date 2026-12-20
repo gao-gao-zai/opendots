@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { EffectRecord, Machine } from "@opendots/contracts";
+import { sha256Hex } from "@opendots/core";
 import { createEffectHandlers, type EffectRegistryDeps } from "../effects/registry.ts";
 import type { Host, UnlockIndexResult } from "../host/api.ts";
 import { resolvePaths } from "../runtime/basics.ts";
@@ -207,7 +208,7 @@ async function effects(rows: Rows, o: { settled?: boolean; gitStub?: boolean; sa
     machineSettled: () => o.settled ?? true,
   } as unknown as EffectRegistryDeps);
   const ctx = { attempt: 1, signal: new AbortController().signal };
-  const run = (type: string, payload: Record<string, unknown>) => (handlers as Record<string, (e: never, c: typeof ctx) => Promise<unknown>>)[type]!({ body: { type, payload } } as never, ctx);
+  const run = (type: string, payload: Record<string, unknown>, effectId = "eff_1") => (handlers as Record<string, (e: never, c: typeof ctx) => Promise<unknown>>)[type]!({ effectId, body: { type, payload } } as never, ctx);
   return { store, handlers, run, gitCalls, removeManaged };
 }
 
@@ -286,6 +287,64 @@ describe("动作按机器接线（3.2、4.6 第 5 条、6.5）", () => {
 
 describe("服务器上的检查、初始化、合并检查（W1，m7-spec 6.6）", () => {
   const checkRun = { checkRunId: "chk_1", workspaceId: "ws_r", agentId: null, generation: 0, preset: "workspace_write", network: false };
+  const check = { ...checkRun, agentId: "ag_r", kind: "check" };
+  const scope = { agentId: "ag_r", workspaceId: "ws_r", turnId: "trn_1" };
+  function finishingRows() {
+    const rows = remoteRows();
+    const identity = { machineIdHash: "a".repeat(64), uid: 1000 };
+    const hostKeys = [`SHA256:${"A".repeat(43)}`];
+    rows.machines = [ready({ identity, hostKeys })];
+    const remoteTarget = sha256Hex(JSON.stringify(["mch_1", identity.machineIdHash, identity.uid, hostKeys,
+      "prj_r", "/srv/proj", "ws_r", `${WT}/prj_r/ws_r`, "od/x"]));
+    rows.workOrders = [{ id: "wo_1", managed: { agentId: "ag_r", executionSessionId: "approved", remoteTarget,
+      scope: { kind: "project", projectId: "prj_r", workspaceId: "ws_r" } } }];
+    Object.assign(rows.agents![0]!, { workOrderId: "wo_1", status: "finishing", currentTurnId: "trn_1", preset: "workspace_write",
+      finishing: { step: 4, turnId: "trn_1", checkRunId: "chk_1", scopeEffectId: "eff_scope" } });
+    rows.agentTurns = [fx.agentTurn({ id: "trn_1", agentId: "ag_r", workOrderId: "wo_1", status: "completed", checkRunId: "chk_1" })];
+    rows.checkRuns = [fx.checkRun({ id: "chk_1", agentId: "ag_r", workspaceId: "ws_r", turnId: "trn_1" })];
+    return rows;
+  }
+
+  it.each(["identity", "lost", "turn"] as const)("受管收尾出队时核对执行机、收尾状态和轮次 · %s", async why => {
+    const rows = finishingRows();
+    if (why === "identity") rows.machines![0]!.identity = { machineIdHash: "b".repeat(64), uid: 1000 };
+    if (why === "lost") Object.assign(rows.agents![0]!, { status: "failed", finishing: null });
+    if (why === "turn") rows.agents![0]!.currentTurnId = "trn_other";
+    const sandbox = vi.fn(() => ({}));
+    const t = await effects(rows, { sandbox });
+    await expect(t.run("check_run.execute", check)).rejects.toBeInstanceOf(EffectFatalError);
+    await expect(t.run("scope_check.execute", scope, "eff_scope")).rejects.toBeInstanceOf(EffectFatalError);
+    expect(sandbox).not.toHaveBeenCalled();
+    expect(t.gitCalls).toEqual([]);
+  });
+
+  it("只执行当前收尾的范围检查和项目检查，等待沙箱时断线也要停下", async () => {
+    const rows = finishingRows();
+    const sandbox = vi.fn(async () => {
+      Object.assign(rows.agents![0]!, { status: "failed", finishing: null });
+      return {};
+    });
+    const t = await effects(rows, { sandbox });
+    await expect(t.run("scope_check.execute", scope, "old")).rejects.toBeInstanceOf(EffectFatalError);
+    rows.checkRuns![0]!.turnId = "trn_other";
+    await expect(t.run("check_run.execute", check)).rejects.toBeInstanceOf(EffectFatalError);
+    rows.checkRuns![0]!.turnId = "trn_1";
+    expect(sandbox).not.toHaveBeenCalled();
+    expect(t.gitCalls).toEqual([]);
+    // 正确的范围检查能走到远端 Git 桩，正确的项目检查则在沙箱返回后失效。
+    await expect(t.run("scope_check.execute", scope, "eff_scope")).rejects.toBeInstanceOf(MachineUnavailableError);
+    await expect(t.run("check_run.execute", check)).rejects.toBeInstanceOf(EffectFatalError);
+    expect(sandbox).toHaveBeenCalledTimes(1);
+    expect(t.gitCalls).toEqual(["mch_1"]);
+  });
+
+  it("普通远端检查不依赖受管收尾状态", async () => {
+    const t = await effects(remoteRows());
+    await expect(t.run("check_run.execute", check)).rejects.toBeInstanceOf(MachineUnavailableError);
+    await expect(t.run("scope_check.execute", scope)).rejects.toBeInstanceOf(MachineUnavailableError);
+    expect(t.gitCalls).toEqual(["mch_1", "mch_1"]);
+  });
+
   it("工作区里还有确认不了的进程、这次连上后的清理没做完：推迟，不取沙箱参数、不跑", async () => {
     const rows = remoteRows();
     rows.processes!.push(fx.process({ id: "prc_old", ownerKind: "check_run", ownerId: "chk_0", machineId: "mch_1", workspaceId: "ws_r", updatedAt: BEFORE } as never));

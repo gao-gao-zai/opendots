@@ -6,7 +6,7 @@ import { fauxAssistantMessage } from "@earendil-works/pi-ai";
 import { expect, it, vi } from "vitest";
 import type { BotCard, BotEvent, BotView } from "@opendots/contracts";
 import { createOpenDots } from "../app.ts";
-import { createFaux } from "../dot/testing/faux.ts";
+import { createFaux, Gate } from "../dot/testing/faux.ts";
 import { createProcessManager } from "../process/index.ts";
 import { TEST_KDF, TEST_KDF_LIMITS } from "../secrets/testing.ts";
 import { plainSimulator, type Hooks } from "./transport.ts";
@@ -15,15 +15,17 @@ const mock = vi.hoisted(() => {
   const sent: { e: BotEvent; card: BotCard; id: string }[] = [];
   const received: Hooks[] = [];
   const ack = vi.fn(async () => {});
+  const beforeSend = vi.fn(async (_signal: AbortSignal) => {});
   const make = () => ({
     listen: async (h: Hooks) => { received.push(h); h.ready(true, "mock"); },
-    send: async (e: BotEvent, card: BotCard) => {
+    send: async (e: BotEvent, card: BotCard, signal: AbortSignal) => {
+      await beforeSend(signal);
       const id = String(sent.length + 1);
       sent.push({ e, card, id });
       return { state: "sent", id };
     }, ack,
   });
-  return { make, sent, received, ack };
+  return { make, sent, received, ack, beforeSend };
 });
 vi.mock("./telegram.ts", () => ({ telegram: mock.make }));
 vi.mock("./qq.ts", () => ({ qq: mock.make }));
@@ -202,6 +204,42 @@ it.each(["telegram", "qq"])("private %s through real authenticated HTTP, vault, 
     expect(browser.status).toBe("accepted");
     expect((await send(resume)).card.title).toContain("失效");
     expect(app.store.get("workOrders", id)?.managed?.revision).toBe(3);
+    {
+      const marker = "ordinary-marker-only-on-page-two";
+      const longReply = "记录".repeat(550) + marker;
+      faux.setResponses([fauxAssistantMessage(longReply)]);
+      await send("/ask " + id + " 长回复");
+      await send(button("确认提问"));
+      await vi.waitFor(() => expect(app.store.find("deliveries", { dotId: original }).some(
+        d => d.text === longReply,
+      )).toBe(true), { timeout: 5000 });
+      const first = await send("/reply " + id);
+      expect(JSON.stringify(first.card)).not.toContain(marker);
+      const stale = button("继续查看下一页");
+      await send("/reply " + id);
+      const queued = button("继续查看下一页");
+      const old = hooks();
+      const gate = new Gate();
+      mock.beforeSend.mockImplementationOnce(signal => gate.wait(signal));
+      try {
+        // 挡住一次发送，让已生成的第二页排在后面。清除后旧引用和排队的卡片都不能外发原文。
+        await old.accept(event("/help"));
+        await gate.entered;
+        await old.accept(queued);
+        const purge = await fetch(origin + "/api/v1/maintenance/purge-leak", {
+          method: "POST", headers: { Origin: origin, Cookie, "Content-Type": "application/json" },
+          body: JSON.stringify({ commandId: "purge-private-reply", values: [marker] }),
+        });
+        expect(purge.status, await purge.text()).toBe(200);
+        expect(gate.aborted).toBe(true);
+      } finally { gate.open(); }
+      expect(hooks()).toBe(old);
+      expect((await api()).account).toBe("owner");
+      expect(app.store.find("deliveries", { dotId: original }).some(d => d.text.includes("‹secret:leaked›"))).toBe(true);
+      expect((await send(stale)).card.title).toContain("失效");
+      expect((await send("/reply " + id)).card.lines.join("")).toContain("敏感内容已隐藏");
+      expect(JSON.stringify(mock.sent)).not.toContain(marker);
+    }
     expect((await send("/accept " + id)).card.title).toContain("核对负责人");
     const confirmOwner = button("确认接单");
     await send({ ...confirmOwner, account: "other" });
@@ -262,6 +300,14 @@ it.each(["telegram", "qq"])("private %s through real authenticated HTTP, vault, 
         expect((await send("/dispatch " + limitedId + amount)).card.title).toContain("预留金额");
       await send("/dispatch " + limitedId + " 0.5");
       expect((await send(button("只读"))).card.lines.join(" ")).toContain("本次预留 USD 0.5");
+      await send(button("发起验证"));
+      const stale = (await api()).verification!;
+      const changeModel = (defaultModel: string) => app.run("user", {
+        type: "settings.update", payload: { patch: { codex: { defaultModel } } },
+      });
+      await changeModel("offline-model-a");
+      await api({ action: "verify", challenge: stale.challenge, passphrase }, 409);
+      expect(app.store.find("agents", {})).toHaveLength(0);
       await send("列出运行状态 | 不作变更");
       await send(button("电脑只读"));
       await send(button("确认建单"));
@@ -289,6 +335,13 @@ it.each(["telegram", "qq"])("private %s through real authenticated HTTP, vault, 
       await send(await plain("离线样本"));
       await send(await plain("确认建单"));
       await send(await plain("选择执行器"));
+      await send(await plain("只读"));
+      const oldCard = await plain("允许派发");
+      await changeModel("offline-model-b");
+      await send(oldCard);
+      expect(dispatch).toBe(1);
+      const projectOrder = app.store.find("workOrders", { title: "检查本地项目" })[0]!;
+      await send("/dispatch " + projectOrder.id);
       await send(await plain("只读"));
       const allow = await plain("允许派发");
       await send({ ...event(allow), replyTo: "forwarded" });

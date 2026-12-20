@@ -76,6 +76,20 @@ it("T28：资料依据被清除后保留原判定与清除时间，旧共享、�
   expect(dependenciesReady(store, order(2).managed!)).toBe(false);
 });
 
+it("部分验收后取消，清除依据和重放均不覆盖取消原因", async () => {
+  const { address, order, run, review, purge } = await setup();
+  expect((await review(4, needle)).status).toBe("accepted");
+  expect((await run({ type: "work_order.cancel", payload: {
+    workOrderId: address(4).workOrderId, reason: "委托已结束", by: "user", dotId: null,
+  } })).status).toBe("accepted");
+  purge();
+  const canceled = order(4);
+  expect(canceled.result).toBe("已取消：委托已结束");
+  expect(canceled.managed!.criteria[0]!.evidenceClearedAt).toBeTruthy();
+  rebuildProjections(db);
+  expect(order(4)).toEqual(canceled);
+});
+
 it("仅清除共享摘要或旧版依据不污染来源或新修订，未完单不得沿用被清除的通过项", async () => {
   const { address, order, run, review, share, purge, store, dot } = await setup();
   expect((await review(0, "可保留的依据")).status).toBe("accepted");

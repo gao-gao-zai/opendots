@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Agent 的生命周期：开新一轮、收尾流程（4.8）、停止（4.5）、进程退出、归档（2.3）。
 import { workflowTurnStarted, workflowTurnFinished } from "./workflow-state.ts";
-import type { Agent, AgentTurn, OutboxMessage, Report, TurnEndKind } from "@opendots/contracts";
+import type { Agent, AgentTurn, EffectRecord, OutboxMessage, Report, TurnEndKind } from "@opendots/contracts";
 import { AGENT_MCP_SERVER_NAME, selectChecks, WORK_ORDER_OPEN } from "@opendots/contracts";
 import type { Draft } from "../draft.ts";
 import { relocationNote } from "./data-dir.ts";
@@ -363,6 +363,13 @@ export function enterFinishing(
   advanceFinishing(d, agentId);
 }
 
+function queueTurnCheckpoint(d: Draft, turn: AgentTurn, workspaceId: string): string {
+  return d.effect({
+    type: "checkpoint.commit",
+    payload: { agentId: turn.agentId, workspaceId, turnId: turn.id, turnOrdinal: turn.ordinal, marker: "turn" },
+  });
+}
+
 /** 按快照里记下的步骤往下走，遇到要等的动作就停。重启后也从这里继续（5.8）。 */
 export function advanceFinishing(d: Draft, agentId: string): void {
   for (let guard = 0; guard < 12; guard++) {
@@ -384,11 +391,7 @@ export function advanceFinishing(d: Draft, agentId: string): void {
           break;
         }
         if (f.checkpointEffectId) return; // 等结果
-        const eff = d.effect({
-          type: "checkpoint.commit",
-          payload: { agentId: a.id, workspaceId: a.workspaceId, turnId: turn.id, turnOrdinal: turn.ordinal, marker: "turn" },
-        });
-        save({ checkpointEffectId: eff });
+        save({ checkpointEffectId: queueTurnCheckpoint(d, turn, a.workspaceId) });
         return;
       }
       case 3: {
@@ -618,6 +621,15 @@ export interface StopOptions {
   silent?: boolean;
 }
 
+function cancelAgentEffect(d: Draft, rec: EffectRecord): void {
+  d.cancelEffect(rec);
+  // 还没开始的项目检查不会再有结果，正在跑的会由执行器提交取消结果。
+  if (rec.status === "pending" && rec.body.type === "check_run.execute") {
+    const cr = d.get("checkRuns", rec.body.payload.checkRunId);
+    if (cr?.status === "running") d.put("checkRuns", { ...cr, status: "cancelled", completedAt: d.now });
+  }
+}
+
 export function stopAgent(d: Draft, agentId: string, opt: StopOptions): Agent {
   const a = must(d, "agents", agentId);
   if (a.status === "stopping" || a.status === "stopped" || a.status === "archived") return a;
@@ -625,12 +637,7 @@ export function stopAgent(d: Draft, agentId: string, opt: StopOptions): Agent {
   for (const rec of d.effects({ queueKey: `agent:${a.id}`, status: ["pending", "running"] })) {
     // 检查点提交照样做：改动要留在工作区的提交里（4.5、4.8）。
     if (rec.body.type === "checkpoint.commit" || rec.body.type === "agent.environment.clean") continue;
-    d.cancelEffect(rec);
-    // 还没开始的项目检查不会再有结果：检查记录直接改为 cancelled（正在跑的会以 cancelled 提交结果）。
-    if (rec.status === "pending" && rec.body.type === "check_run.execute") {
-      const cr = d.get("checkRuns", rec.body.payload.checkRunId);
-      if (cr && cr.status === "running") d.put("checkRuns", { ...cr, status: "cancelled", completedAt: d.now });
-    }
+    cancelAgentEffect(d, rec);
   }
   if (a.spawnApprovalRequestId) {
     const r = d.get("requests", a.spawnApprovalRequestId);
@@ -878,8 +885,18 @@ export function onMachineLost(d: Draft, agentId: string, machineName: string): M
       if (turn) workflowTurnFinished(d, a, turn, false);
       const why = `和服务器 ${machineName} 的连接断了，收尾没做完`;
       if (turn && a.workOrderId && d.get("workOrders", a.workOrderId)?.managed) {
-        // Keep the original effect. Retrying a second checkpoint could race a delayed receipt.
-        const id = a.finishing?.step === 2 ? a.finishing.checkpointEffectId : null;
+        const f = a.finishing;
+        // 断线后只允许补拍原轮次的检查点。还在等命令结束时尚未排队，已排队的只等原回执。
+        let id = f?.step === 2 ? f.checkpointEffectId : null;
+        if (f?.step === 1 && a.workspaceId && isPlatformWorktree(d, a.workspaceId)) {
+          id = f.checkpointEffectId ?? turn.recoveryCheckpointEffectId ?? queueTurnCheckpoint(d, turn, a.workspaceId);
+        }
+        if (f?.step === 4) {
+          for (const rec of d.effects({ queueKey: `agent:${a.id}`, status: ["pending", "running"] })) {
+            if ((rec.body.type === "scope_check.execute" && rec.effectId === f.scopeEffectId) ||
+                (rec.body.type === "check_run.execute" && rec.body.payload.checkRunId === f.checkRunId)) cancelAgentEffect(d, rec);
+          }
+        }
         d.put("agentTurns", { ...turn, finishLost: true, ...(id ? { recoveryCheckpointEffectId: id } : {}) });
       }
       const next = setAgent(d, a.id, {

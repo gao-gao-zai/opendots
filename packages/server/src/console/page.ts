@@ -98,12 +98,13 @@ async function readThread(){
     threadView=current;
     const list=el("messages"),follow=list.scrollTop+list.clientHeight>=list.scrollHeight-12;
     list.replaceChildren();
+    const answered=new Set(messages.filter(m=>!m.user).map(m=>m.question));
     for(const m of messages){
-      ui("small",(m.user?"设备提问":"专业 Dot")+" · "+new Date(m.at).toLocaleString(),list);
+      ui("small",(m.user?"设备提问":"专业 Dot 回复")+" #"+m.question.slice(0,8)+" · "+new Date(m.at).toLocaleString(),list);
       ui("p",m.text,list).className=m.user?"user":"reply";
+      if(m.user&&!answered.has(m.question))ui("small","暂未收到这条提问的回复，不会自动重发。",list);
     }
     if(!messages.length)ui("p","本版尚无私网问答。",list);
-    else if(messages[messages.length-1].user)ui("small","暂未收到回复，不会自动重发。",list);
     if(follow)list.scrollTop=list.scrollHeight;
   }catch(e){
     if(ticket!==threadSeq)return;

@@ -1553,6 +1553,9 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
         dots.purgeLeak(commandId, async () => {
           await managedRuntime.cancel();
           await bus.idle();
+          // 和下方数据库改写同步进行，中间不让新卡片或提案读到清除前的内容。
+          messaging.invalidateContent();
+          privateConsole.invalidateContent();
           return purgeLeakEverywhere(db, vault, paths, input, memoryRepos, logger);
         }),
       purgeSettled: (commandId) => dots.purgeSettled(commandId),
