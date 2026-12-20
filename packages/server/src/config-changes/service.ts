@@ -38,7 +38,7 @@ const queueLabels: Record<NonNullable<Agent["queuedReason"]>, string> = {
   concurrency: "执行并发已满", account_limited: "账号受限", workspace_not_ready: "工作区未就绪",
   write_lock: "等待工作区写锁", spawn_approval: "等待启动批准", cost_cap: "达到花费上限",
   work_order_budget: "达到本单预算上限", platform_paused: "全局暂停", host_environment: "等待电脑环境就绪",
-  host_concurrency: "电脑任务并发已满", host_write_lock: "等待电脑写锁", workflow_stage: "等待前置工作流阶段",
+  host_concurrency: "电脑任务并发已满", host_write_lock: "等待电脑写锁", workflow_stage: "受管执行条件或工作流阶段尚未满足",
   machine_unavailable: "机器暂不可用",
 };
 

@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import { type CommandBody, ConfigField, type ConfigOperation } from "@opendots/contracts";
-import { decide, patrolDueAt } from "@opendots/core";
+import { decide, managedBinding, patrolDueAt } from "@opendots/core";
 import { afterEach, describe, expect, it } from "vitest";
 import { CommandBus } from "../bus/command-bus.ts";
 import { openDatabase, type Db } from "../db/database.ts";
@@ -93,14 +93,25 @@ async function setup(file = ":memory:") {
 
 describe("配置差异与本人授权", () => {
   it("诊断只采用本单调度记录，不需要字段授权，也不能借已授字段创建提议", async () => {
-    const { projector, order, run, grant, service, inputs, faux, send } = await setup();
-    projector.upsert("workOrders", { ...order, managed: { ...order.managed!, agentId: "ag_1" } });
-    const agent = fx.agent({ workOrderId: order.id, title: "private-agent", queuedReason: "write_lock" });
+    const { projector, order, run, grant, service, inputs, faux, send, dot, store } = await setup();
+    const ws = fx.workspace();
+    projector.upsert("projects", fx.project());
+    projector.upsert("workspaces", ws);
+    const managed = { ...order.managed!, agentId: "ag_1",
+      scope: { kind: "project" as const, projectId: ws.projectId, workspaceId: ws.id } };
+    projector.upsert("workOrders", { ...order, managed });
+    const executionSessionId = managedBinding(store, dot, address)!.sessionId;
+    projector.upsert("workOrders", { ...order, managed: { ...managed, executionSessionId } });
+    // Each accepted command reschedules the queue. Let the scheduler derive the reason
+    // from a real competing writer rather than pre-populating queuedReason.
+    projector.upsert("agents", fx.agent({ id: "lock-holder", status: "running", preset: "workspace_write" }));
+    const agent = fx.agent({ workOrderId: order.id, title: "private-agent", preset: "workspace_write", pendingIntent: "start" });
     projector.upsert("agents", agent);
     expect(await run({}, "queue_diagnose")).toContain("等待工作区写锁");
+    expect(store.get("agents", agent.id)).toMatchObject({ status: "queued", queuedReason: "write_lock" });
     expect(inputs.at(-1)).not.toMatch(/private-agent|config_propose|foreign-secret/);
     expect(await run({ agentId: agent.id }, "queue_diagnose")).toContain("无法执行");
-    projector.upsert("agents", { ...agent, workOrderId: "other", queuedReason: "account_limited" });
+    projector.upsert("agents", { ...agent, workOrderId: "other", status: "idle", pendingIntent: null });
     expect(await run({}, "queue_diagnose")).toContain("没有可核对");
     expect(await grant(patrol)).toBe(200);
     faux.setResponses([call("config_propose", { field: patrol, value: 30 })]);
