@@ -156,7 +156,11 @@ it.each(["passed", "failed", "restart"])("T12 consumes one attempt before sendin
   expect(managed().repair).toMatchObject({ state: "used", failedTurn: first });
   const send = s.one("agent.send");
   expect(send.body.payload).toMatchObject({ repair: true, turnId: managed().repair?.retryTurn });
-  expect(JSON.stringify(send.body.payload)).not.toContain("不可信输出");
+  expect(JSON.stringify(send.body.payload)).not.toMatch(/不可信输出|run audit/);
+  if (send.body.type !== "agent.send") throw new Error("expected repair turn");
+  expect(JSON.parse(send.body.payload.text.split("\n").at(-1)!)).toEqual({
+    checkName: "audit", required: [{ position: 1, title: "检查通过" }],
+  });
   if (variant === "restart") {
     for (let n = 0; n < 2; n++)
       s.run("startup", { type: "runtime.reconcile", payload: { firstStart: false, startedAt: s.now } });
