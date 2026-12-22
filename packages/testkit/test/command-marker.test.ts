@@ -3,8 +3,10 @@ import { EventEmitter } from "node:events";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setImmediate } from "node:timers/promises";
 import { afterEach, expect, test } from "vitest";
-import { waitForMarker } from "./helpers/command-marker.ts";
+import type { Scenario } from "../src/scenario.ts";
+import { waitForCommandMarker, waitForMarker } from "./helpers/command-marker.ts";
 
 const bus = new EventEmitter();
 const subscribe = (notify: () => void) => {
@@ -28,6 +30,36 @@ test("命令在监听开始前就已启动", async () => {
   const path = marker();
   writeFileSync(path, "");
   await waitForMarker(path, subscribe, running);
+});
+
+test.each([
+  { target: { kind: "check", agentId: "agent" }, ownerKind: "check_run", ownerId: "run" },
+  { target: { kind: "init", workspaceId: "ws" }, ownerKind: "workspace", ownerId: "ws" },
+] as const)("先写标记的 $ownerKind 命令只在自己的运行中进程登记后就绪", async ({ target, ownerKind, ownerId }) => {
+  const path = marker();
+  writeFileSync(path, "");
+  const processes: Record<string, string>[] = [];
+  const sc = {
+    app: { bus: { subscribe } },
+    find(collection: string, where: Record<string, string>) {
+      if (collection === "checkRuns") return [{ ...running(), id: "run" }];
+      return processes.filter((row) => Object.entries(where).every(([key, value]) => row[key] === value));
+    },
+  } as unknown as Scenario;
+  const done = waitForCommandMarker(sc, target, path);
+  await setImmediate();
+  expect(bus.listenerCount("change")).toBe(1);
+  processes.push(
+    { ownerKind, ownerId: "other", status: "running" },
+    { ownerKind: "agent", ownerId, status: "running" },
+    { ownerKind, ownerId, status: "exited" },
+  );
+  bus.emit("change");
+  await setImmediate();
+  expect(bus.listenerCount("change")).toBe(1);
+  processes.push({ ownerKind, ownerId, status: "running" });
+  bus.emit("change");
+  await done;
 });
 
 test("监听开始后收到文件事件，无需新的总线事件", async () => {

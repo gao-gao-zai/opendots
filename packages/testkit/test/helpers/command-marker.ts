@@ -11,7 +11,13 @@ export function waitForCommandMarker(sc: Scenario, target: Target, path: string)
   return waitForMarker(path, (notify) => sc.app.bus.subscribe(notify), () => {
     const runs = sc.find("checkRuns", target);
     if (runs.length > 1) throw new Error("等待启动标记时匹配到多次命令执行");
-    return runs[0];
+    const run = runs[0];
+    if (run?.status !== "running") return run;
+    // 子进程可能在 process.started 提交前就写好标记。停止和崩溃恢复都需要先登记进程。
+    const owner = target.kind === "check"
+      ? { ownerKind: "check_run", ownerId: run.id }
+      : { ownerKind: "workspace", ownerId: target.workspaceId };
+    return sc.find("processes", { ...owner, status: "running" }).length ? run : undefined;
   });
 }
 
