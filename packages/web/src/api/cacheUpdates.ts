@@ -149,9 +149,6 @@ export function planCacheOps(event: StoredEvent): CacheOp[] {
     case "work_order.updated":
       // 详情（WorkOrderDetail）合并写入，保留 agents、infoTasks、dotMails。
       return [...entityOps("workOrders", qk.workOrder(body.payload.id), body.payload),
-        { op: "list", name: "workOrderIndex", idField: "id", entity: {
-          id: body.payload.id, title: body.payload.title, createdAt: body.payload.createdAt,
-        } },
         { op: "hierarchy", change: { kind: "workOrder", entity: body.payload } }];
     case "workspace.updated":
       // 快照里没有磁盘占用；列表合并写入，保留读模型里已有的 diskUsageBytes。
@@ -442,8 +439,16 @@ export function applyCacheOps(qc: QueryClient, ops: readonly CacheOp[]): void {
         for (const [key, data] of qc.getQueriesData<ListPage<Entity>>({ queryKey: [op.name] })) {
           if (!data || !Array.isArray(data.items)) continue;
           const filter = (key[1] ?? {}) as ListFilter;
-          const next = upsertList(data, op.entity, op.idField, matchesListFilter(op.name, op.entity, filter));
-          if (next !== data) qc.setQueryData(key, next);
+          const entity = op.name === "workOrders" && key[2] === "index"
+            ? { id: op.entity.id, title: op.entity.title, createdAt: op.entity.createdAt }
+            : op.entity;
+          const next = upsertList(data, entity, op.idField, matchesListFilter(op.name, op.entity, filter));
+          if (next !== data) {
+            // 一条增量事件不能补齐断线期间漏掉的其他单。setQueryData 会清掉失效标志。
+            const needsRefresh = op.name === "workOrders" && qc.getQueryState(key)?.isInvalidated;
+            qc.setQueryData(key, next);
+            if (needsRefresh) void qc.invalidateQueries({ queryKey: key, exact: true, refetchType: "none" });
+          }
         }
         break;
       case "entity": {

@@ -191,7 +191,8 @@ export function useWorkOrderIndexRows() {
     // A mounted full list may already have the same complete index. Seed from it
     // without mounting another full-list observer or copying task bodies.
     initialData: () => {
-      const full = qc.getQueryData<ListPage<WorkOrder>>(qk.workOrders());
+      const state = qc.getQueryState<ListPage<WorkOrder>>(qk.workOrders());
+      const full = state?.isInvalidated ? undefined : state?.data;
       return full ? { items: full.items.map(({ id, title, createdAt }) => ({ id, title, createdAt })), nextCursor: null } : undefined;
     },
     initialDataUpdatedAt: () => qc.getQueryState(qk.workOrders())?.dataUpdatedAt,

@@ -16,7 +16,6 @@ export type ListName =
   | "dotSessions"
   | "deliveries"
   | "workOrders"
-  | "workOrderIndex"
   | "agents"
   | "agentTurns"
   | "requests"
@@ -70,7 +69,8 @@ export const qk = {
   dotMessagesFrom: (dotId: string, sessionId: string, fromOrdinal: number) => ["dotMessagesFrom", dotId, sessionId, fromOrdinal] as const,
   deliveries: (dotId: string, status?: string) => list("deliveries", { dotId, status }),
   workOrders: (filter: WorkOrderListFilter = {}) => list("workOrders", filter),
-  workOrderIndex: () => list("workOrderIndex"),
+  // 和完整列表共用失效前缀。最后一项只区分投影，不参与实体筛选。
+  workOrderIndex: () => ["workOrders", {}, "index"] as const,
   /** WorkOrderDetail：任务单本身加上名下的 Agent、信息搜集任务和 Dot 消息。 */
   workOrder: (id: string) => ["workOrder", id] as const,
   agents: (filter: AgentListFilter = {}) => list("agents", filter),
