@@ -1,6 +1,6 @@
 # 第六阶段开发版交付检查
 
-[版本目标](README.md) · [验收矩阵](04-acceptance.md) · [使用私用入口](08-private-access.md) · [Agent 操作手册](../agent-guide/README.md)
+[版本目标](README.md) · [验收矩阵](04-acceptance.md) · [使用私用入口](08-private-access.md) · [Agent 操作手册](../agent-guide/README.md) · [第六阶段结果](14-stage6-results.md)
 
 本轮只准备内部开发版 `0.2.0-dev.1`。使用独立数据目录，不覆盖正在使用的实例。本页不授予真实调用、安装、部署或发布权限。
 
