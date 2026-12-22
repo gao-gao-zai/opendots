@@ -58,4 +58,4 @@
 
 ## 维护这份手册
 
-当修改配置字段、默认值、权限、运行机制或主控菜单时，同一变更应更新对应章节和最小示例。核对类型契约、实际处理函数、对外入口和验证用例。维护者在仓库根目录用 Node 24 以上版本执行 `node --input-type=module -e "import {loadSource,fingerprint} from './packages/server/src/agent-guide/source.ts'; console.log(fingerprint(loadSource(process.cwd(),'source')))"` 核对指纹。复核内容和示例后同步更新 `source.ts` 的 `expected`，再运行手册测试。若源码与文档冲突，报告版本差异并停止依赖有疑问的写操作。[R18 产品要求](../v0.2.0/01-product.md)和[技术方案](../v0.2.0/02-architecture.md)描述目标能力，不能作为当前已获得授权的依据。
+修改配置字段、默认值、权限、运行机制或主控菜单时，维护者应同步更新对应章节和最小示例，核对类型契约、实际处理函数、对外入口和验证用例，再按[贡献指南](../../CONTRIBUTING.md#embedded-agent-guide)更新手册指纹并运行测试。若源码与文档冲突，报告版本差异并停止依赖有疑问的写操作。[R18 产品要求](../v0.2.0/01-product.md)和[技术方案](../v0.2.0/02-architecture.md)描述目标能力，不能作为当前已获得授权的依据。

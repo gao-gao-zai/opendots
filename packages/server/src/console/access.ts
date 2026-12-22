@@ -17,7 +17,7 @@ import { remoteCancellation } from "../managed-context/cancel.ts";
 import { remoteSteps, dispatchSteps, remoteStepAttempt, stepWritable } from "../managed-context/steps.ts";
 import { HttpError } from "../http/errors.ts";
 import { executionState, recoveryPending, reviewProof, shortCode, orderSource, recordOrderSources, initOrderSources, questionPhase } from "./order-summary.ts";
-import { dispatchBudgetAvailable, fingerprint, inScope, resources, type Target } from "./resources.ts";
+import { currentOrderView, dispatchBudgetAvailable, fingerprint, inScope, resources, type Target } from "./resources.ts";
 
 export interface ConsoleDeps {
   db: Db; store: ReadStore; clock: Clock; vault: VaultManager; bus: CommandBus;
@@ -94,7 +94,9 @@ export class Access {
     deps.db.exec(`CREATE TABLE IF NOT EXISTS console_audit (
       seq INTEGER PRIMARY KEY, instance TEXT NOT NULL, device TEXT NOT NULL, label TEXT NOT NULL,
       operation TEXT NOT NULL, at INTEGER NOT NULL, target TEXT NOT NULL, outcome TEXT NOT NULL,
-      command TEXT NOT NULL, machine TEXT NOT NULL, revision INTEGER)`);
+      command TEXT NOT NULL, machine TEXT NOT NULL, revision INTEGER);
+      CREATE INDEX IF NOT EXISTS console_audit_created ON console_audit(target, seq DESC)
+        WHERE operation='create' AND outcome='accepted'`);
   }
   private audit(d: { id: string; label: string }, action: string, outcome: string, command = "", target = "", machine = "", revision?: number) {
     if (!this.deps.open()) return;
@@ -376,9 +378,12 @@ export class Access {
       d.permissions.filter(p => !["request", "write", "review", "verify"].includes(p));
     const preferenceLost = !!d.preferred && !targets.some(t => t.id === d.preferred && this.selectable(d, t));
     if (preferenceLost) delete d.preferred;
-    const orders = store.find("workOrders", {}, { orderBy: "updatedAt", desc: true }).flatMap(w => {
+    // Narrow candidates before deserializing. Scope, source and device authorization
+    // still run below on every row; merge all permitted Dots in one global order.
+    const orders = store.find("workOrders", { dotId: [...new Set(targets.map(t => t.dotId))], "managed.revision": { gte: 1 } },
+      { orderBy: "updatedAt", desc: true }).flatMap(w => {
       if (!w.managed) return [];
-      const t = inScope(store, targets, w);
+      const t = inScope(currentOrderView(store, w), targets, w);
       if (!t) return [];
       const m = w.managed;
       const source = this.deps.db.get<{ label: string; device: string }>(

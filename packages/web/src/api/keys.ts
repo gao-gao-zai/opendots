@@ -2,7 +2,7 @@
 // TanStack Query 的查询键。列表一律是 [名字, 筛选条件]，筛选条件的字段名和实体字段同名，
 // 这样事件带来的快照可以直接判断"该不该出现在这个列表里"（见 cacheUpdates.ts）。
 // 不是实体字段的筛选（Agent 的 owner、untracked，Dot 消息的 dotId）在 cacheUpdates.ts 的 LIST_MATCHERS 里另算。
-import type { Settings } from "@opendots/contracts";
+import type { Settings, WorkOrder } from "@opendots/contracts";
 import type { ApiClient } from "./client.ts";
 
 export type ListFilter = Readonly<Record<string, string | undefined>>;
@@ -16,6 +16,7 @@ export type ListName =
   | "dotSessions"
   | "deliveries"
   | "workOrders"
+  | "workOrderIndex"
   | "agents"
   | "agentTurns"
   | "requests"
@@ -48,6 +49,8 @@ export type WorkOrderListFilter = {
   origin?: string;
 };
 
+export type WorkOrderIndexEntry = Pick<WorkOrder, "id" | "title" | "createdAt">;
+
 export const qk = {
   system: () => ["system"] as const,
   settings: () => ["settings"] as const,
@@ -67,6 +70,7 @@ export const qk = {
   dotMessagesFrom: (dotId: string, sessionId: string, fromOrdinal: number) => ["dotMessagesFrom", dotId, sessionId, fromOrdinal] as const,
   deliveries: (dotId: string, status?: string) => list("deliveries", { dotId, status }),
   workOrders: (filter: WorkOrderListFilter = {}) => list("workOrders", filter),
+  workOrderIndex: () => list("workOrderIndex"),
   /** WorkOrderDetail：任务单本身加上名下的 Agent、信息搜集任务和 Dot 消息。 */
   workOrder: (id: string) => ["workOrder", id] as const,
   agents: (filter: AgentListFilter = {}) => list("agents", filter),

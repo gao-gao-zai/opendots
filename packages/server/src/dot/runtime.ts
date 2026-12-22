@@ -62,6 +62,7 @@ import { buildSummaryPrompt } from "./compaction/pi-prompts.ts";
 import { generateInPrefixSummary, type ShadowHooks } from "./compaction/summarize-in-prefix.ts";
 import { generateSerializedSummary } from "./compaction/summarize-serialized.ts";
 import { buildBatchMessage, localTimeWithOffset, sameIds, selectBatch } from "./batch.ts";
+import { ReportBatcher } from "./report-batcher.ts";
 import { consoleLogger, realTimers, type DotLogger, type DotRuntimeDeps, type Timers } from "./deps.ts";
 import { buildSessionContent, DEFAULT_DOT_BEHAVIOR } from "./prompt.ts";
 import { replyStyleUpdateText, skillReadReferences, withSkillReadReferences } from "./skill-context.ts";
@@ -276,6 +277,7 @@ async function defaultStreamSimple(): Promise<StreamFn> {
 export class DotRuntime {
   readonly dotId: string;
   private readonly deps: DotRuntimeDeps;
+  private readonly reportBatcher: ReportBatcher;
   private readonly timers: Timers;
   private readonly log: DotLogger;
   private readonly delays: number[];
@@ -381,6 +383,10 @@ export class DotRuntime {
   constructor(dotId: string, deps: DotRuntimeDeps) {
     this.dotId = dotId;
     this.deps = deps;
+    this.reportBatcher = new ReportBatcher(deps.sink, () => {
+      try { this.deliverBatch(false); }
+      catch (err) { this.log.error(`Dot ${this.dotId} 合并汇报失败`, err); }
+    });
     this.timers = deps.timers ?? realTimers;
     this.log = deps.logger ?? consoleLogger;
     this.delays = deps.retryDelaysMs ?? DEFAULT_RETRY_DELAYS_MS;
@@ -592,6 +598,10 @@ export class DotRuntime {
     for (;;) {
       const c = this.chain;
       await c;
+      if (this.reportBatcher.pending) {
+        await this.reportBatcher.pending;
+        continue;
+      }
       const p = this.pumping;
       if (p) {
         await p;
@@ -632,6 +642,10 @@ export class DotRuntime {
    * 同步执行，不会和 pi 取队列交错。
    */
   deliver(): void {
+    this.deliverBatch(true);
+  }
+
+  private deliverBatch(coalesceReports: boolean): void {
     const agent = this.agent;
     const session = this.session;
     if (!agent || !session || !this.model || this.stopped || this.runAbort || this.isBlocked()) return;
@@ -658,6 +672,7 @@ export class DotRuntime {
       return;
     }
     const deliveryIds = rows.map((r) => r.id);
+    if (coalesceReports && this.reportBatcher.hold(rows)) return;
     if (this.queued && sameIds(this.queued.deliveryIds, deliveryIds)) {
       this.kick();
       return;
@@ -982,6 +997,7 @@ export class DotRuntime {
 
   /** 中止当前运行，清空内存里的记录，等在途的提交都完成（3.2 第 7 步、3.8 第 3 步）。abortText：中止的那一轮记下的原因。 */
   private async teardown(abortText = "运行被中止"): Promise<void> {
+    this.reportBatcher.cancel();
     this.gen++;
     const agent = this.agent;
     this.agent = null;

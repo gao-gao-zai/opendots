@@ -449,7 +449,13 @@ const READ_DOCS: Record<ReadPath, ReadDoc> = {
   "/dots/:id/sessions": { summary: "Dot 的会话（含已结束的）", json: listOf(ref("DotSession")) },
   "/dots/:id/sessions/:sid/messages": { summary: "分页读 Dot 对话", query: PAGE, json: listOf(ref("DotMessage")) },
   "/dots/:id/deliveries": { summary: "投递", query: ["status", "kind", "agentId"], json: listOf(ref("Delivery")) },
-  "/work-orders": { summary: "任务单", query: WORK_ORDERS_QUERY, json: listOf(ref("WorkOrder")) },
+  "/work-orders": {
+    summary: "任务单",
+    description: "默认返回完整任务单。view=index 只返回 id、title、createdAt，供全局编号及标题链接使用；保持相同筛选、可见性、编号顺序及完整条数。",
+    query: WORK_ORDERS_QUERY,
+    json: { anyOf: [listOf(ref("WorkOrder")), listOf({ type: "object", additionalProperties: false, required: ["id", "title", "createdAt"],
+      properties: { id: { type: "string" }, title: { type: "string" }, createdAt: { type: "string" } } })] },
+  },
   "/work-orders/:id": {
     summary: "任务单详情：计划、结果、待决策问题、引用、转交的报告清单、停滞计数，加上名下的 Agent、信息搜集任务和相关的 Dot 消息",
     description: "转交报告的全文用 /agents/{id}/turns/{turnId}/report。",

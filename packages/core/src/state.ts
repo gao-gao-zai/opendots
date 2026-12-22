@@ -255,11 +255,16 @@ export interface EffectWhere {
   type?: readonly string[];
 }
 
+/** Only the fields needed for stable display numbers and links; never an execution input. */
+export type WorkOrderIndexEntry = Pick<WorkOrder, "id" | "title" | "createdAt">;
+
 export interface StateView {
   /** Ephemeral origin grants are unavailable in replay and after a restart. */
   permitCurrent?(commandId: string, dotId: string): boolean;
   get<C extends Collection>(c: C, id: string): Entities[C] | null;
   find<C extends Collection>(c: C, where: Where<Entities[C]>, opts?: FindOptions<Entities[C]>): Entities[C][];
+  /** Optional display projection. Same visibility, filtering and default id order as find(workOrders). */
+  workOrderIndex?(where: Where<WorkOrder>): WorkOrderIndexEntry[];
   /** 符合条件的有几条（和 find 同样的条件）。只要个数时用它：SQLite 用 COUNT，不读出、不解析整行。 */
   count<C extends Collection>(c: C, where: Where<Entities[C]>): number;
   /**

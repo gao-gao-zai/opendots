@@ -4,7 +4,7 @@
 // 上下文占用按能力标"约"或者不显示（6.2）、Claude 估算的花费、经本机代理的模型调用（9.2 第 6 条）。
 import { useQuery } from "@tanstack/react-query";
 import type { Agent, AgentRuntime, AgentStatus, ClaudeAuth } from "@opendots/contracts";
-import { useProjects, useRequests, useSystem, useWorkOrders, useWorkspaces } from "../../api/queries.ts";
+import { useProjects, useRequests, useSystem, useWorkOrderIndexRows, useWorkspaces } from "../../api/queries.ts";
 import { useMachineNames } from "../../api/machines.ts";
 import { useRuntimes } from "../../api/runtimes.ts";
 import { useServices } from "../../api/services.ts";
@@ -77,7 +77,7 @@ export function QueuedNextLink({ a }: { a: Agent }) {
  * "未挂任务单"只指交接过来、还没登记进任务单的（isUntrackedAgent）；Dot 没挂单就派的写中性的"没有任务单"；没有 Dot 的写"—"。
  */
 export function AgentWorkOrder({ a, onOpen }: { a: Agent; onOpen?: (workOrderId: string) => void }) {
-  const list = useWorkOrders({});
+  const list = useWorkOrderIndexRows();
   const nums = useWorkOrderNumbers();
   if (!a.workOrderId) return isUntrackedAgent(a) ? <span className="tag">未挂任务单</span> : a.dotId ? "没有任务单" : "—";
   const id = a.workOrderId;

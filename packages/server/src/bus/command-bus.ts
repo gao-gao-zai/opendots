@@ -57,13 +57,14 @@ interface Job {
   cmd: Command;
   guard?: () => boolean;
   resolve: (o: CommandOutcome) => void;
+  settled?: (() => void)[];
 }
 
 /** 调度与业务时钟分开，测试装上假定时器也不影响队列。 */
 const realSetImmediate: (fn: () => void) => void = globalThis.setImmediate.bind(globalThis);
 const realNow = performance.now.bind(performance);
 const BATCH_BUDGET_MS = 8;
-const MAX_ADJACENT_CALLBACKS = 4;
+const MAX_COALESCED_CALLBACKS = 64;
 const callbackActors = new Set<Command["actor"]>([
   "dot", "runtime", "adapter", "executor", "mcp", "watchdog", "timer", "process", "startup",
 ]);
@@ -136,6 +137,18 @@ export class CommandBus implements CommandSink, EventFeed {
     return this.queue.length;
   }
 
+  /** 只供投递消费者等待固定的回调前缀；命令仍逐条提交、发布并按时间预算让出。 */
+  pendingCallbacksSettled(): Promise<void> | null {
+    let last: Job | undefined;
+    for (let i = 0; i < Math.min(this.queue.length, MAX_COALESCED_CALLBACKS); i++) {
+      const job = this.queue[i]!;
+      if (!isInternalCallback(job)) break;
+      last = job;
+    }
+    const boundary = last;
+    return boundary ? new Promise((resolve) => (boundary.settled ??= []).push(resolve)) : null;
+  }
+
   private idleWaiters: (() => void)[] = [];
 
   /** 队列清空时 resolve（关闭服务前用）。 */
@@ -158,17 +171,11 @@ export class CommandBus implements CommandSink, EventFeed {
     this.draining = true;
     const batch = this.deps.batchSize ?? 64;
     const now = this.deps.monotonicNow ?? realNow;
-    const initialDepth = this.queue.length;
-    let callbacks = 0;
     let n = 0;
     try {
       const started = now();
       while (this.queue.length > 0) {
-        // 让出时 Dot 可立即取走首条汇报或工具结果，拆开同波回调可能多发一次模型请求（D-143）。
-        // 仅为本批开始时已相邻的最多四条内部回调放宽时间预算，重入不续期，条数上限始终优先。
-        const callback = n < initialDepth && isInternalCallback(this.queue[0]!);
-        const keepTogether = callback && callbacks > 0 && callbacks < MAX_ADJACENT_CALLBACKS;
-        if (n > 0 && (n >= batch || (!keepTogether && now() - started >= BATCH_BUDGET_MS))) {
+        if (n > 0 && (n >= batch || now() - started >= BATCH_BUDGET_MS)) {
           this.scheduled = true;
           const resume = () => {
             this.scheduled = false;
@@ -183,8 +190,8 @@ export class CommandBus implements CommandSink, EventFeed {
         }
         const job = this.queue.shift()!;
         n++;
-        callbacks = callback ? callbacks + 1 : 0;
         job.resolve(this.process(job.cmd, job.guard));
+        for (const settled of job.settled ?? []) settled();
       }
     } finally {
       this.draining = false;

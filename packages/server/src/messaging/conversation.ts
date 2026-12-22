@@ -9,7 +9,7 @@ import { HttpError } from "../http/errors.ts";
 import { remoteCancellation } from "../managed-context/cancel.ts";
 import { dispatchSteps, remoteStepAttempt, remoteSteps, stepWritable } from "../managed-context/steps.ts";
 import { executionState, recoveryPending, reviewProof, shortCode as code, initOrderSources, recordOrderSources, orderSource, questionPhase } from "../console/order-summary.ts";
-import { dispatchBudgetAvailable, privateRuntime } from "../console/resources.ts";
+import { currentOrderView, dispatchBudgetAvailable, privateRuntime } from "../console/resources.ts";
 import type { Binding, BotDeps } from "./service.ts";
 import type { Proposal } from "../http/goal-preview.ts";
 
@@ -630,6 +630,24 @@ export class Conversation {
     const d = this.dot(w.dotId);
     return !!(d && w.managed && managedBinding(this.deps.store, d, { workOrderId: w.id, revision: w.managed.revision }));
   }
+  /** 同步读取列表时复用刚取出的根单。每次复核都重新查单和资源，绝不复用前一次的权限。 */
+  private listSession(w: WorkOrder) {
+    const dot = this.dot(w.dotId);
+    return dot && w.managed && managedBinding(currentOrderView(this.deps.store, w), dot,
+      { workOrderId: w.id, revision: w.managed.revision })?.sessionId;
+  }
+  private listEntry(w: WorkOrder, session: string) {
+    // 翻页/按钮只保留标识和摘要，不为每张卡保留整批任务正文。
+    const id = w.id, stamp = hash(w);
+    const read = () => {
+      const fresh = this.deps.store.get("workOrders", id);
+      return fresh && this.listSession(fresh) === session && hash(fresh) === stamp ? fresh : null;
+    };
+    return { valid: () => !!read(), action: { label: code(id) + " · " + w.title, run: (ctx: Context) => {
+      const fresh = read();
+      return fresh ? this.status(ctx, fresh) : this.say(ctx, expired);
+    } } };
+  }
   private guard(w: WorkOrder) {
     const stamp = hash(w);
     const session = () => {
@@ -912,7 +930,8 @@ export class Conversation {
     const chief = selected.every(id => available.some(d => d.id === id && d.role === "chief" &&
       d.status === "idle" && d.brain.kind === "api" && d.model));
     const specialist = available.some(d => d.role === "specialist");
-    const orders = this.deps.store.find("workOrders", {}).filter(w => this.readable(w) && !w.managed?.supersededBy);
+    const orders = this.deps.store.find("workOrders", { dotId: this.binding.allow, "managed.revision": { gte: 1 } })
+      .filter(w => !w.managed?.supersededBy && this.listSession(w));
     const active = orders.filter(w => !WORK_ORDER_TERMINAL.includes(w.status));
     const ready = active.filter(w => {
       const m = w.managed!;
@@ -991,15 +1010,22 @@ export class Conversation {
     }
     const pause = /^(暂停|停一下|暂停一下)[。！! ]*$/.test(text);
     if (!cmd && !quoted && !pause) return this.begin(ctx, text);
-    const orders = this.deps.store.find("workOrders", {}, { orderBy: "updatedAt", desc: true })
-      .filter(w => this.readable(w));
+    // Filter authorized Dot candidates in SQL; keep the original readable check,
+    // global ordering and all-candidate guards for cross-page invalidation.
+    const sessions = new Map<string, string>();
+    const orders = this.deps.store.find("workOrders", { dotId: this.binding.allow, "managed.revision": { gte: 1 } }, { orderBy: "updatedAt", desc: true })
+      .filter(w => {
+        const session = this.listSession(w);
+        if (!session) return false;
+        sessions.set(w.id, session);
+        return true;
+      });
     const matches = orders.filter(w => id ? w.id === id || code(w.id) === id.toUpperCase() : quoted && w.id === quoted.target);
     if (matches.length !== 1 || cmd === "tasks") {
       const visible = orders.filter(w => !w.managed?.supersededBy &&
         (cmd !== "tasks" || !arg || w.title.includes(arg) || code(w.id).includes(arg.toUpperCase())));
-      const guards = visible.map(w => this.guard(w));
-      return this.list(ctx, "选择任务，查看后再操作", visible
-        .map(w => ({ label: code(w.id) + " · " + w.title, run: c => this.status(c, w) })), 0, () => guards.every(check => check()));
+      const entries = visible.map(w => this.listEntry(w, sessions.get(w.id)!));
+      return this.list(ctx, "选择任务，查看后再操作", entries.map(e => e.action), 0, () => entries.every(e => e.valid()));
     }
     const w = matches[0]!;
     if (quoted && (quoted.target !== w.id || quoted.revision !== w.managed!.revision))

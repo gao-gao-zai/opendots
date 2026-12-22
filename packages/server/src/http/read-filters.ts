@@ -29,6 +29,7 @@ export const DOTS_QUERY: readonly QueryParam[] = [
 ];
 
 export const WORK_ORDERS_QUERY: readonly QueryParam[] = [
+  { name: "view", values: ["index"], single: true, description: "仅返回编号、标题和创建时间，省略时返回完整任务单" },
   { name: "dotId", description: "办理的专业 Dot" },
   { name: "status", values: WorkOrderStatus.options },
   { name: "issuerDotId", description: "下单的总 Dot" },

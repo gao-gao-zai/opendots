@@ -46,5 +46,9 @@ export function legacyView<T extends StateView>(view: T): T {
     }
     return scoped.has(c) ? filtered.find(c, where).length : view.count(c, where);
   };
+  // An inherited projection would bypass this view's managed/linked-record checks.
+  // Keep the fallback on filtered.find, including basedOnWorkOrderId visibility.
+  filtered.workOrderIndex = where => filtered.find("workOrders", where)
+    .map(({ id, title, createdAt }) => ({ id, title, createdAt }));
   return filtered;
 }

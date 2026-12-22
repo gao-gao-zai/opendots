@@ -66,7 +66,15 @@ export function resources(store: ReadStore, now: string): Target[] {
   return out;
 }
 
-export function inScope(store: ReadStore, targets: Target[], w: WorkOrder) {
+// 仅供同步列表遍历。根单必须来自刚完成的 find/get。其他来源、设备和资源照常逐项读库。
+// 不能把这个视图存进按钮回调，回调执行时必须重新读取当前任务单。
+export function currentOrderView(store: ReadStore, order: WorkOrder): Pick<ReadStore, "get"> {
+  const get = ((collection, id) => collection === "workOrders" && id === order.id
+    ? order : store.get(collection, id)) as ReadStore["get"];
+  return { get };
+}
+
+export function inScope(store: Pick<ReadStore, "get">, targets: Target[], w: WorkOrder) {
   const dot = store.get("dots", w.dotId);
   const m = w.managed;
   if (!dot || !m || !managedBinding(store, dot, { workOrderId: w.id, revision: m.revision })) return undefined;

@@ -100,7 +100,8 @@ export class DotDirector {
     const last = ctx.messages.at(-1);
     const cur = this.active.get(dotId);
     if (last?.role === "toolResult") {
-      if (cur) return this.play(dotId, ctx, cur.batch, cur.steps);
+      if (cur?.toolIds.includes(last.toolCallId)) return this.play(dotId, ctx, cur.batch, cur.steps);
+      this.active.delete(dotId);
       return fauxAssistantMessage("好的。");
     }
     const items = envelopeItems(textOf(last));

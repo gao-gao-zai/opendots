@@ -12,12 +12,12 @@ import {
   type StoredEvent,
   type SystemStatus,
 } from "@opendots/contracts";
-import type { Collection, EffectWhere, Entities, FindOptions, PlatformState, PlatformStateKey, SumField, Where } from "@opendots/core";
+import type { Collection, EffectWhere, Entities, FindOptions, PlatformState, PlatformStateKey, SumField, Where, WorkOrderIndexEntry } from "@opendots/core";
 import type { Db, Row } from "../db/database.ts";
 import { SCAN_MAX, canUseFts, ftsQuery, memorySnippet, scanMemories, searchTerms } from "../memory/search.ts";
 import type { DotCommandRecord, MemorySearchOptions, MemorySearchResult, ReadStore, Receipt } from "../types.ts";
 import { TABLES } from "./tables.ts";
-import { countSql, findSql, sumSql } from "./where.ts";
+import { countSql, findSql, sumSql, whereSql } from "./where.ts";
 
 /** settings 表里的保留键（以 $ 开头，不属于 Settings）。 */
 export const SYSTEM_STATUS_KEY = "$system";
@@ -92,6 +92,14 @@ export class SqliteStore implements ReadStore {
   count<C extends Collection>(c: C, where: Where<Entities[C]>): number {
     const q = countSql(TABLES[c], where as Record<string, unknown>);
     return Number(this.db.get<{ n: number }>(q.sql, ...q.params)?.n ?? 0);
+  }
+
+  workOrderIndex(where: Where<Entities["workOrders"]>): WorkOrderIndexEntry[] {
+    const q = whereSql(TABLES.workOrders, where);
+    // SQLite extracts the title; do not transfer/JSON.parse descriptions, results or plans.
+    return this.db.all<WorkOrderIndexEntry>(
+      "SELECT t.work_order_id AS id, json_extract(t.payload_json, '$.title') AS title, t.created_at AS createdAt " +
+      `FROM work_orders t${q.sql} ORDER BY t.work_order_id`, ...q.params);
   }
 
   sum<C extends Collection>(c: C, field: SumField<Entities[C]>, where: Where<Entities[C]>): number {

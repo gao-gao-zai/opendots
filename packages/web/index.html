@@ -12,7 +12,14 @@
     <script src="/theme-init.js"></script>
   </head>
   <body>
-    <div id="root"></div>
+    <div id="root">
+      <!-- 首次渲染会替换这里。即使整个脚本目录丢失，仍能看到恢复办法。 -->
+      <section id="startup" role="status">
+        <h1>正在打开 OpenDots</h1>
+        <p>如果页面一直没有打开，请刷新。若仍无法打开，请确认本机服务正在运行，且网页文件与服务版本一致。</p>
+        <a href="">刷新页面</a>
+      </section>
+    </div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

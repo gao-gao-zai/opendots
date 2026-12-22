@@ -148,7 +148,11 @@ export function planCacheOps(event: StoredEvent): CacheOp[] {
       return [{ op: "list", name: "deliveries", idField: "id", entity: body.payload }];
     case "work_order.updated":
       // 详情（WorkOrderDetail）合并写入，保留 agents、infoTasks、dotMails。
-      return [...entityOps("workOrders", qk.workOrder(body.payload.id), body.payload), { op: "hierarchy", change: { kind: "workOrder", entity: body.payload } }];
+      return [...entityOps("workOrders", qk.workOrder(body.payload.id), body.payload),
+        { op: "list", name: "workOrderIndex", idField: "id", entity: {
+          id: body.payload.id, title: body.payload.title, createdAt: body.payload.createdAt,
+        } },
+        { op: "hierarchy", change: { kind: "workOrder", entity: body.payload } }];
     case "workspace.updated":
       // 快照里没有磁盘占用；列表合并写入，保留读模型里已有的 diskUsageBytes。
       return [{ op: "list", name: "workspaces", idField: "id", entity: body.payload }];

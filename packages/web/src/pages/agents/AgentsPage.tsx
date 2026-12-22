@@ -3,7 +3,7 @@
 // 点一行进 #/agents/<id> 的 Agent 详情（760 宽一栏，顶栏"Agent / 标题"）；#/agents/new 是新建 Agent 的表单。
 // 里程碑 2（m2-spec 6.1、8.2）：没有 Dot 的 Agent 写"你"（你直接管）；有"没有 Dot 的""未挂任务单的"筛选和"新建 Agent"。
 import type { Agent } from "@opendots/contracts";
-import { useAgents, useDots, useWorkOrders } from "../../api/queries.ts";
+import { useAgents, useDots, useWorkOrderIndexRows, useWorkOrders } from "../../api/queries.ts";
 import { ButtonLink } from "../../components/Button.tsx";
 import { EmptyState, ListLayout } from "../../components/Layout.tsx";
 import { Avatar, Tag } from "../../components/Status.tsx";
@@ -35,7 +35,9 @@ function withOwner(f: AgentFilter, c: OwnerChoice): AgentFilter {
 
 function Filters({ filter }: { filter: AgentFilter }) {
   const dots = useDots();
-  const wos = useWorkOrders({ dotId: filter.dotId }, true);
+  const index = useWorkOrderIndexRows();
+  const byDot = useWorkOrders({ dotId: filter.dotId }, !!filter.dotId);
+  const wos = filter.dotId ? byDot : index;
   const nums = useWorkOrderNumbers();
   const go = (next: AgentFilter) => navigate(hrefFor({ page: "agents", agentId: null, filter: next }));
   const owner = ownerChoice(filter);
@@ -102,7 +104,7 @@ function WorkOrderText({ a, titles, nums }: { a: Agent; titles: Map<string, stri
 function AgentList({ filter }: { filter: AgentFilter }) {
   const agents = useAgents(filter);
   const dots = useDots();
-  const wos = useWorkOrders({});
+  const wos = useWorkOrderIndexRows();
   const nums = useWorkOrderNumbers();
   const titles = new Map((wos.data?.items ?? []).map((w) => [w.id, w.title]));
   // 没有 Dot 的 Agent（你直接建的，m2-spec 6.1）写"你"。

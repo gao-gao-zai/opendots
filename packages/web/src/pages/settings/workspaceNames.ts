@@ -4,7 +4,7 @@
 // 用在设置 · 工作区和新建 Agent 的工作区选择里。
 import { useMemo } from "react";
 import type { Agent, WorkOrder, Workspace } from "@opendots/contracts";
-import { useAgents, useWorkOrders } from "../../api/queries.ts";
+import { useAgents, useWorkOrderIndexRows } from "../../api/queries.ts";
 import { label, t, workspaceKind } from "../../i18n/zh.ts";
 import { workOrderNumbers } from "../work-orders/workOrders.ts";
 
@@ -64,9 +64,9 @@ export function workspaceOptionLabel(w: Pick<Workspace, "kind" | "branch" | "wor
   return branch ? `${head} · ${branch}` : head;
 }
 
-/** 读全部任务单和 Agent（和侧栏、任务单页同一份缓存），给出 workspaceOwner。 */
+/** 复用全局轻量任务索引和 Agent 列表，给出 workspaceOwner。 */
 export function useWorkspaceOwners(): (w: Pick<Workspace, "id" | "workOrderId">) => WorkspaceOwner {
-  const workOrders = useWorkOrders({});
+  const workOrders = useWorkOrderIndexRows();
   const agents = useAgents({});
   return useMemo(() => {
     const list = workOrders.data?.items ?? [];

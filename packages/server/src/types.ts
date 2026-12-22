@@ -30,6 +30,8 @@ export interface IdGen {
 /** 提交命令（5.1）：进全局队列，串行处理，提交完成后 resolve。被拒绝的命令也 resolve（status: rejected）。 */
 export interface CommandSink {
   submit(cmd: Command): Promise<CommandOutcome>;
+  /** 当前队首最多 64 条连续内部回调处理完后 resolve；用户、客户端或授权复核处截断，无待处理回调时返回 null。固定边界不随新提交延长。 */
+  pendingCallbacksSettled?(): Promise<void> | null;
 }
 
 /** 订阅已提交的事件，严格按序号（5.1）。返回取消订阅的函数。 */

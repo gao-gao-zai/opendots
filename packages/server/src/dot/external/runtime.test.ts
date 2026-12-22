@@ -9,6 +9,7 @@ import { dispatchDotTool } from "../tool-dispatch.ts";
 import { CollectingLogger } from "../testing/faux.ts";
 import { CLAUDE_LIKE, CODEX_LIKE, FakeBrainDriver, StepTimers, brainError, type FakeBrainSession } from "../testing/fake-brain.ts";
 import { CODEX_BASE_OVERHEAD_TOKENS, estimateSessionTokens } from "./usage.ts";
+import { fx } from "../../store/fixtures.ts";
 import { DotOutputFeed } from "../output.ts";
 import { DOT_PAUSED_TEXT, ExternalDotRuntime, RUNAWAY_TOOL_TEXT, SESSION_ENDED_TEXT, toolLockFailure, type DotMcpBinding, type DotProxyLedger, type ExternalRuntimeDeps } from "./runtime.ts";
 
@@ -139,6 +140,39 @@ async function endTurn(env: Env, s: FakeBrainSession = env.driver.session, extra
   s.emit({ type: "turn.ended", status: "completed", errorKind: null, message: null, ...extra });
   await env.settle();
 }
+
+test("外部大脑的合并计时到期后仍等固定回调边界，重读两条汇报只发一批", async () => {
+  const env = await setup();
+  let open!: () => void;
+  const boundary = new Promise<void>((resolve) => { open = resolve; });
+  let reached!: () => void;
+  const waiting = new Promise<void>((resolve) => { reached = resolve; });
+  let waits = 0;
+  env.deps.sink.pendingCallbacksSettled = () => { waits++; reached(); return boundary; };
+  const put = (text: string) => {
+    const id = env.host.newId("delivery");
+    env.host.state.applyEvent({ type: "delivery.updated", payload: fx.delivery({
+      id, dotId: env.dotId, kind: "agent_report", source: "agent", text,
+    }) });
+    env.rt.deliver();
+    return id;
+  };
+  const a = put("边界前的报告");
+  // 手动触发合批计时器；不能靠等待几毫秒碰巧把两条消息放在同一时间片。
+  env.timers.fire((ms) => ms === env.host.store.settings().executor.steerMergeWindowMs);
+  await waiting;
+  expect(env.driver.opens).toHaveLength(0);
+  const b = put("边界后的报告");
+  open();
+  await env.rt.whenSettled();
+  expect(env.driver.session.deliveries).toHaveLength(1);
+  expect(env.driver.session.last().text).toContain("边界前的报告");
+  expect(env.driver.session.last().text).toContain("边界后的报告");
+  await startTurn(env);
+  expect(env.delivery(a).status).toBe("delivered");
+  expect(env.delivery(b).status).toBe("delivered");
+  expect(waits).toBe(1);
+});
 
 function usage(contextTokens: number, quality: "exact" | "estimate" | "replay" = "exact") {
   return { type: "usage", quality, contextTokens, inputTokens: 100, outputTokens: 20, cacheReadTokens: 5, cacheWriteTokens: 0, window: 200_000, autoCompactLimit: 180_000 } as const;

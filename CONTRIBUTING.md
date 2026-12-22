@@ -35,6 +35,16 @@ pnpm test:ci
 
 Dependency installation uses the registry. With a populated pnpm store, add `--offline` to reproduce the install without registry access. The source archive check reads `HEAD`, so run it on the commit you want to verify. The remaining commands need no model credentials. Native package builds, real-model acceptance, and release publishing run separately from CI.
 
+### Embedded Agent guide
+
+The server embeds the four [Agent guide chapters](docs/agent-guide/README.md). When you change a chapter or the settings contracts, review the examples, defaults and permissions against the handlers and UI. From the repository root, compute the fingerprint of the reviewed content.
+
+```sh
+node --input-type=module -e "import {loadSource,fingerprint} from './packages/server/src/agent-guide/source.ts'; console.log(fingerprint(loadSource(process.cwd(),'source')))"
+```
+
+Update `expected` in [source.ts](packages/server/src/agent-guide/source.ts) and run `pnpm exec vitest run packages/server/src/agent-guide`. Keep development commands here so the packaged manual does not require source files. The complete offline package build also scans the embedded text.
+
 ### Offline coverage and skips
 
 [`pnpm test:ci`](vitest.ci.config.ts) runs contracts, packaging checks, core decisions, driver adapters and selected server suites. Scenario tests exercise reported spend recovery, approvals, Codex status, work orders, memory, sensitive data removal after archival, token pairing, budget recovery after restart, computer tasks and cross-model workflows. They use temporary data and simulated drivers. Run `pnpm test` for the wider suite and check the Vitest report for conditional skips. A file outside the CI selection does not count as a skipped test.

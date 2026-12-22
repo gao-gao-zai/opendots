@@ -161,3 +161,35 @@ test("场景 3：Dot 还在说话时两个 Agent 先后汇报，攒到下一个�
   expect(users.filter((t) => t.includes(`汇报来自 ${rb}`))).toHaveLength(1);
   expect(sc.find("agents", { status: "completed" })).toHaveLength(2);
 });
+
+test("场景 3：同波汇报夹杂五种内部回调，每条都让出后仍只有一次模型请求", async () => {
+  s = await Scenario.create({ script: (sess, turn) => { if (turn.index === 0) sess.message("开始查"); } });
+  const sc = s;
+  scriptSpawnTwo(sc, fauxAssistantMessage("都派出去了"));
+  await sc.tell("查前后端");
+  await sc.until("两个 Agent 都在跑", () => sc.find("agents", { status: "running" }).length === 2);
+  const a = sc.codex.session(sc.one("agents", { title: "查前端" }).id)!;
+  const b = sc.codex.session(sc.one("agents", { title: "查后端" }).id)!;
+  await a.submitReport({ summary: "混合回调前的汇报" });
+  await b.submitReport({ summary: "混合回调后的汇报" });
+  const n0 = sc.model.requests.length;
+  // 只替换测试实例的调度时钟：每次检查都超预算，实际写盘快慢不影响复现。
+  let tick = 0;
+  const scheduling = (sc.app.bus as unknown as { deps: { monotonicNow?: () => number } }).deps;
+  scheduling.monotonicNow = () => (tick += 10);
+  a.endTurn("completed");
+  const callbacks = (["runtime", "executor", "process", "timer", "watchdog"] as const).map((actor, i) => sc.app.bus.submit({
+    commandId: `s03-mixed-${i}`, actor, issuedAt: "2026-11-15T00:00:00.000Z",
+    body: { type: "notification.read", payload: { notificationId: `s03-absent-${i}` } },
+  }));
+  b.endTurn("completed");
+  await Promise.all(callbacks);
+  await sc.until("两条汇报都送达", () => sc.deliveries({ kind: "agent_report" }).filter((d) => d.status === "delivered").length === 2);
+  const after = sc.model.requests.slice(n0);
+  expect(after).toHaveLength(1);
+  const last = textOf(after[0]!.messages.at(-1));
+  expect(last).toContain("混合回调前的汇报");
+  expect(last).toContain("混合回调后的汇报");
+  expect(last.split(`<<od:${nonce(sc)}:batch`)).toHaveLength(2);
+  expect(last.indexOf("混合回调前的汇报")).toBeLessThan(last.indexOf("混合回调后的汇报"));
+});

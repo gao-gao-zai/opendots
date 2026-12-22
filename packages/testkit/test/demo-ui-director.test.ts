@@ -64,3 +64,9 @@ it("另一调用的工具结果不能触发原单的下一步", async () => {
   const { ask, tools } = await begin();
   expect(textOf(await ask({ ...tools[0]!, toolCallId: "other" }, order("wo_B", "IndexedDB")))).toBe("收到。");
 });
+
+it("直接收到其他调用的结果也不续演，迟到的旧结果不能重启已结束的剧本", async () => {
+  const { ask, tools } = await begin();
+  expect(textOf(await ask({ ...tools[0]!, toolCallId: "other" }))).toBe("好的。");
+  expect(textOf(await ask(...tools))).toBe("好的。");
+});

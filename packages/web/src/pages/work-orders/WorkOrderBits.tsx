@@ -4,7 +4,7 @@
 import { useMemo } from "react";
 import type { ReactNode } from "react";
 import type { Agent, PlanStep, WorkOrder } from "@opendots/contracts";
-import { useDots, useRequests, useWorkOrder, useWorkOrders } from "../../api/queries.ts";
+import { useDots, useRequests, useWorkOrder, useWorkOrderIndexRows } from "../../api/queries.ts";
 import { Icon } from "../../components/icons.tsx";
 import { Avatar } from "../../components/Status.tsx";
 import { Id } from "../../components/ui.tsx";
@@ -92,9 +92,9 @@ export function DotChip({ dotId, empty, link = true }: { dotId: string | null | 
   );
 }
 
-/** 全部任务单的编号（#12，按创建先后数，见 workOrders.ts 的 workOrderNumbers）。和侧栏、Dot 页共用同一份列表缓存。 */
+/** 全部任务单的编号（#12）。与 Dot 引用和工作区名称共用轻量索引缓存。 */
 export function useWorkOrderNumbers(): Map<string, number> {
-  const all = useWorkOrders({});
+  const all = useWorkOrderIndexRows();
   return useMemo(() => workOrderNumbers(all.data?.items ?? []), [all.data]);
 }
 

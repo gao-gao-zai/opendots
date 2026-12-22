@@ -44,6 +44,7 @@ describe("G 块：OpenAPI", () => {
     const dots = doc.paths["/dots"]?.get;
     expect(param(dots, "role")).toMatchObject({ in: "query", style: "form", explode: false, schema: { type: "array", items: { enum: ["chief", "specialist"] } } });
     const wos = doc.paths["/work-orders"]?.get;
+    expect(param(wos, "view")?.schema).toEqual({ type: "string", enum: ["index"] });
     expect(param(wos, "origin")?.schema.items?.enum).toEqual(["user", "dot"]);
     expect(param(wos, "issuerDotId")?.schema).toEqual({ type: "string" });
     const agents = doc.paths["/agents"]?.get;

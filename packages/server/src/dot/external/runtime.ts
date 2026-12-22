@@ -46,6 +46,7 @@ import {
 import { buildBoard, capStatus, diffBoard, dotMetered, nonceFromBytes, renderItem, windowOverrideOf, type BoardExtra, type CapHit } from "@opendots/core";
 import { cleanText } from "../../info/scan.ts";
 import { localTimeWithOffset, selectBatch } from "../batch.ts";
+import { ReportBatcher } from "../report-batcher.ts";
 import { estimateMessageTokens } from "../compaction/cut-point.ts";
 import { messageText } from "../compaction/envelope-items.ts";
 import { serializedSystemPrompt } from "../compaction/pi-prompts.ts";
@@ -395,6 +396,7 @@ function untilAborted<T>(p: Promise<T>, signal: AbortSignal | undefined): Promis
 export class ExternalDotRuntime {
   readonly dotId: string;
   private readonly deps: ExternalRuntimeDeps;
+  private readonly reportBatcher: ReportBatcher;
   private stopped = false;
   private gen = 0;
   private chain: Promise<void> = Promise.resolve();
@@ -497,6 +499,7 @@ export class ExternalDotRuntime {
   constructor(dotId: string, deps: ExternalRuntimeDeps) {
     this.dotId = dotId;
     this.deps = deps;
+    this.reportBatcher = new ReportBatcher(deps.sink, () => { void this.serial(() => this.pump(false)); });
   }
 
   // ================= 对 manager =================
@@ -560,6 +563,7 @@ export class ExternalDotRuntime {
 
   /** 换大脑、删除：结束进程，吊销凭据。 */
   async teardown(): Promise<void> {
+    this.reportBatcher.cancel();
     // 摘要还在跑（串行队列里）：先取消，不排在它后面等（2.13）。
     this.summaryAbort?.abort();
     await this.serial(async () => {
@@ -580,6 +584,7 @@ export class ExternalDotRuntime {
   /** 平台关闭。crash 为 true 时不提交任何东西（测试模拟崩溃）。 */
   async stop(opts: { crash?: boolean } = {}): Promise<void> {
     this.stopped = true;
+    this.reportBatcher.cancel();
     this.summaryAbort?.abort();
     this.clearTimers();
     for (const w of this.turnWaiters.splice(0)) w();
@@ -605,6 +610,7 @@ export class ExternalDotRuntime {
     for (let i = 0; i < 5; i++) {
       await this.chain.catch(() => undefined);
       await this.events.catch(() => undefined);
+      if (this.reportBatcher.pending) await this.reportBatcher.pending;
     }
   }
 
@@ -829,7 +835,7 @@ export class ExternalDotRuntime {
 
   // ================= 发批（m5-spec 2.8） =================
 
-  private async pump(): Promise<void> {
+  private async pump(coalesceReports = true): Promise<void> {
     if (this.stopped || this.opening) return;
     const dot = this.dot();
     const session = this.currentSession(dot);
@@ -853,6 +859,7 @@ export class ExternalDotRuntime {
     }
     const rowsAll = this.undelivered();
     let rows = selectBatch(rowsAll, this.inFlight);
+    if (rows && coalesceReports && this.reportBatcher.hold(rows)) return;
     const reseedNow = session.reseedPending !== null && this.turnActive && !this.reseedInFlight(session.reseedPending) && this.reseededTurn !== this.turnsStarted;
     const missedNow = this.resumeMissed === session.id && !this.turnActive && !this.awaitingTurn && this.missedToSend(session.id).length > 0;
     const noticeNow = this.interruptedNotice === session.id && !this.turnActive && !this.awaitingTurn;

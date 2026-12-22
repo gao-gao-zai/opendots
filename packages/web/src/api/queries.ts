@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 读接口的查询钩子（routes.ts 的 READ_ROUTES）。实时更新由事件流改缓存，这里只管首次拉取。
 import { useEffect } from "react";
-import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
+import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query";
 import type {
   Agent,
   AgentTurn,
@@ -41,7 +41,7 @@ import type {
 import { ApiRequestError } from "./client.ts";
 import type { ApiClient } from "./client.ts";
 import { qk, settingsQuery } from "./keys.ts";
-import type { AgentListFilter, ListPage, MemoryListFilter, WorkOrderListFilter } from "./keys.ts";
+import type { AgentListFilter, ListPage, MemoryListFilter, WorkOrderListFilter, WorkOrderIndexEntry } from "./keys.ts";
 import { useServices } from "./services.ts";
 
 export type WorkspaceRow = Workspace & { diskUsageBytes?: number | null };
@@ -178,6 +178,23 @@ export function useWorkOrders(filter: WorkOrderListFilter, enabled = true) {
     queryKey: qk.workOrders(filter),
     queryFn: () => api.get<ListPage<WorkOrder>>("/work-orders", { ...filter, managed: 1 }),
     enabled,
+  });
+}
+
+/** Shared complete index for display numbers and title links, without task bodies. */
+export function useWorkOrderIndexRows() {
+  const { api } = useServices();
+  const qc = useQueryClient();
+  return useQuery({
+    queryKey: qk.workOrderIndex(),
+    queryFn: () => api.get<ListPage<WorkOrderIndexEntry>>("/work-orders", { managed: 1, view: "index" }),
+    // A mounted full list may already have the same complete index. Seed from it
+    // without mounting another full-list observer or copying task bodies.
+    initialData: () => {
+      const full = qc.getQueryData<ListPage<WorkOrder>>(qk.workOrders());
+      return full ? { items: full.items.map(({ id, title, createdAt }) => ({ id, title, createdAt })), nextCursor: null } : undefined;
+    },
+    initialDataUpdatedAt: () => qc.getQueryState(qk.workOrders())?.dataUpdatedAt,
   });
 }
 

@@ -323,7 +323,16 @@ function readHandlers(deps: HttpAppDeps, get: (path: string, h: (c: Context) => 
   });
 
   // ---- 任务单 ----
-  get("/work-orders", (c) => c.json(list(store.find("workOrders", filterFrom(c, WORK_ORDERS_QUERY) as Where<WorkOrder>))));
+  get("/work-orders", (c) => {
+    const { view, ...filters } = filterFrom(c, WORK_ORDERS_QUERY);
+    const where = filters as Where<WorkOrder>;
+    if (view === "index") {
+      const rows = store.workOrderIndex ? store.workOrderIndex(where) : store.find("workOrders", where)
+        .map(({ id, title, createdAt }) => ({ id, title, createdAt }));
+      return c.json(list(rows));
+    }
+    return c.json(list(store.find("workOrders", where)));
+  });
   get("/work-orders/:id", (c) => {
     const wo = mustGet("workOrders", param(c, "id"));
     const workOrderId = wo.id;

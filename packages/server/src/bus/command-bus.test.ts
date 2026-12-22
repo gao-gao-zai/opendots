@@ -359,7 +359,7 @@ describe("CommandBus：串行和发布顺序", () => {
     expect(deferred).toHaveLength(0);
   });
 
-  it("同时结束的 Agent 在 Dot 取走首条汇报前逐条提交，重入的终态不延长这一批", async () => {
+  it("汇报消费者可跨时间片等固定回调边界，重入的终态不延长等待", async () => {
     let ms = 0;
     const deferred: (() => void)[] = [];
     const { bus, store } = setup((_v, c) => {
@@ -372,23 +372,27 @@ describe("CommandBus：串行和发布顺序", () => {
     bus.subscribe((e) => {
       published.push(store.lastSequence());
       if (e.commandId === "a") {
-        queueMicrotask(() => { taken = published.length; });
+        void bus.pendingCallbacksSettled()!.then(() => { taken = published.length; });
         nested.push(bus.submit(terminal("c")));
       }
     });
     const jobs = [bus.submit(terminal("a")), bus.submit(terminal("b"))];
     await Promise.resolve(); // 总线出队
-    await Promise.resolve(); // 订阅者取走消息
+    expect(taken).toBe(0);
+    expect(published).toEqual([1]);
+    expect(bus.pending).toBe(2);
+    expect(deferred).toHaveLength(1);
+    deferred.shift()!();
+    await Promise.resolve(); // 固定边界完成，消费者读取两条；重入仍在下一批
     expect(taken).toBe(2);
     expect(published).toEqual([1, 2]);
     expect(bus.pending).toBe(1);
-    expect(deferred).toHaveLength(1);
     deferred.shift()!();
     await Promise.all([...jobs, ...nested]);
     expect(published).toEqual([1, 2, 3]);
   });
 
-  it.each([1, 4, 64])("相邻内部回调最多四条同批，用户、客户端和授权复核中断窗口，条数上限 %i", async (batchSize) => {
+  it.each([1, 4, 64])("所有来源均遵守时间预算，条数上限 %i", async (batchSize) => {
     let ms = 0;
     const deferred: (() => void)[] = [];
     const { bus, store } = setup((_v, c) => {
@@ -409,8 +413,56 @@ describe("CommandBus：串行和发布顺序", () => {
       deferred.shift()!();
     }
     ends.push(store.lastSequence());
-    expect(ends).toEqual(batchSize === 1 ? [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11] : [4, 5, 6, 7, 8, 9, 10, 11]);
+    expect(ends).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]);
     expect((await Promise.all(jobs)).every((o) => o.status === "accepted")).toBe(true);
+  });
+
+  it.each(["user", "client", "guarded"])("固定回调边界在 %s 前截断，不等待其后的回调", async (kind) => {
+    const deferred: (() => void)[] = [];
+    const { bus, store } = setup((_v, c) => out({ events: [ntf(c.commandId)] }), {
+      batchSize: 1, defer: (fn) => deferred.push(fn),
+    });
+    const first = bus.submit(terminal("a"));
+    const boundary = bus.pendingCallbacksSettled()!;
+    const next = kind === "guarded" ? bus.submitGuarded(terminal("protected"), () => false) :
+      bus.submit({ ...cmd("protected"), actor: kind as "user" | "client" });
+    const later = bus.submit(terminal("later"));
+    // 本次快照已经固定为 a；另一次取快照也必须停在 protected 前面。
+    const second = bus.pendingCallbacksSettled()!;
+    await Promise.resolve();
+    await Promise.all([first, boundary, second]);
+    expect(store.lastSequence()).toBe(1);
+    expect(bus.pendingCallbacksSettled()).toBeNull();
+    deferred.shift()!();
+    deferred.shift()!();
+    await Promise.all([next, later]);
+  });
+
+  it("混合内部回调跨越四条窗口，拒绝、重复及格式错误都能完成固定边界，最多等 64 条", async () => {
+    const deferred: (() => void)[] = [];
+    const { bus, store } = setup((_v, c) => {
+      if (c.commandId === "rejected") throw new CommandRejected("bad_request", "test");
+      return out({ events: [ntf(c.commandId)] });
+    }, { batchSize: 1, defer: (fn) => deferred.push(fn) });
+    const actors = ["runtime", "dot", "adapter", "executor", "process", "timer", "watchdog", "mcp"] as const;
+    const jobs = Array.from({ length: 66 }, (_, i) => bus.submit({
+      ...cmd(i === 5 ? "rejected" : i === 6 ? "c0" : `c${i}`), actor: actors[i % actors.length]!,
+      ...(i === 63 ? { body: { type: "invalid" } as unknown as Command["body"] } : {}),
+    }));
+    let settledAt = -1;
+    const boundary = bus.pendingCallbacksSettled()!.then(() => { settledAt = bus.pending; });
+    await Promise.resolve();
+    for (let i = 1; i < 64; i++) deferred.shift()!();
+    await boundary;
+    expect(settledAt).toBe(2);
+    expect(store.lastSequence()).toBe(61);
+    deferred.shift()!();
+    deferred.shift()!();
+    const outcomes = await Promise.all(jobs);
+    expect(outcomes[5]).toMatchObject({ status: "rejected", code: "bad_request" });
+    expect(outcomes[6]).toMatchObject({ status: "accepted", duplicate: true });
+    expect(outcomes[63]).toMatchObject({ status: "rejected", code: "bad_request" });
+    expect(bus.pendingCallbacksSettled()).toBeNull();
   });
 
   it("单条慢命令超时也会完整提交，同步 defer 不丢失下一批", async () => {

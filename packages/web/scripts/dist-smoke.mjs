@@ -48,8 +48,12 @@ async function smoke() {
   }
   const report = data => fetch("/smoke/result", { method: "POST", body: JSON.stringify(data) });
   try {
-    frame.src = "/";
+    await fetch("/smoke/missing-entry");
+    frame.src = "/?startup#/dots";
+    await check("missing entry", () => get('#startup[role="alert"] h1')?.textContent.includes("加载失败"));
+    get("#startup a").click();
     await check("default", () => get('select[aria-label="继续原任务"] option[value="wo_1"]') && get("[data-composer]:enabled"));
+    await check("entry retry", () => !get("#startup") && win.location.hash === "#/dots" && win.location.search === "?startup");
     const initial = scripts();
     const select = get('select[aria-label="继续原任务"]');
     select.value = "wo_1";
@@ -108,6 +112,9 @@ for (const file of ["index.html", "theme-init.js", ...readdirSync("dist/assets")
   assets.set("/" + file, { data, type });
 }
 const result = Promise.withResolvers();
+const entry = assets.get("/index.html").data.toString().match(/<script\b[^>]*type="module"[^>]*src="([^"]+)"/)?.[1];
+assert.ok(entry && assets.has(entry));
+let failEntry = false;
 let failNext = false;
 let missing = null;
 let paired = true;
@@ -124,11 +131,16 @@ const server = createServer((req, res) => {
       '<!doctype html><iframe width="1100" height="800"></iframe><script src="/smoke.js"></script>');
     if (path === "/smoke.js") return res.writeHead(200, { "Content-Type": "text/javascript; charset=utf-8" }).end("(" + smoke + ")()");
     if (path === "/smoke/locked") { reads.set("/system", { gate: "locked" }); return res.end(); }
+    if (path === "/smoke/missing-entry") { failEntry = true; return res.end(); }
     if (path === "/smoke/missing") { failNext = true; return res.end(); }
     if (path === "/smoke/unpaired" || path === "/smoke/paired") { paired = path === "/smoke/paired"; return res.end(); }
     if (path === "/favicon.ico") return res.writeHead(204).end();
     const file = assets.get(path === "/" ? "/index.html" : path);
     if (file) {
+      if (failEntry && path === entry) {
+        failEntry = false;
+        return res.writeHead(404).end();
+      }
       if (failNext && path.endsWith(".js")) {
         missing = path;
         failNext = false;

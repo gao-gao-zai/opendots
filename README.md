@@ -4,6 +4,8 @@ English | [简体中文](README.zh-CN.md) | [Contributing](CONTRIBUTING.md) | [S
 
 **[Download v0.1.0-rc.1](https://github.com/gao-gao-zai/opendots/releases/tag/v0.1.0-rc.1)** · Windows x64 installer or portable ZIP, Linux x64 archive, source and checksums. This pre-release is unsigned. Windows device testing for this build is pending.
 
+**This branch tracks [v0.2.0 development](docs/v0.2.0/README.md).** The download above points to the previous release. This branch adds role-based routing, per-task acceptance, [private messaging and browser access](docs/v0.2.0/08-private-access.md), and [separately authorized configuration changes](docs/agent-guide/README.md). Use a separate data directory for evaluation. Before upgrading, stop the service and back up the entire data directory. To roll back, restore that backup. The older app cannot open a migrated database.
+
 OpenDots is an open-source, local-first multi-agent orchestration tool. Long-lived **Dots**, each with its own memory, manage **Agents** that use your accounts and API keys. Agents can run on Codex, Claude Code, DeepSeek Harness and other ACP drivers, or use the built-in lightweight runtime.
 
 Inspired by OpenAI's dots, OpenDots keeps orchestration, memory and secrets on your computer. Dots use a configured model API, Codex or Claude, and store their memory in versioned Markdown files you can open and edit. The SSH preview can run Agents on your own Linux server.
