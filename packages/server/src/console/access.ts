@@ -13,7 +13,8 @@ import type { Db } from "../db/database.ts";
 import type { VaultManager } from "../secrets/manager.ts";
 import type { CommandBus } from "../bus/command-bus.ts";
 import { noSecrets, remoteQuestion, sensitiveAnswer } from "../messaging/render.ts";
-import { canRemoteAmend, remoteAmendPayload } from "../managed-context/remote-revision.ts";
+import { canRemoteAmend, remoteAmendPayload, RemoteStructure, remoteStructurePayload, proposalQuestions } from "../managed-context/remote-revision.ts";
+import { remoteGoalMembers } from "../managed-context/remote-goal.ts";
 import { remoteCancellation } from "../managed-context/cancel.ts";
 import { remoteSteps, dispatchSteps, remoteStepAttempt, stepWritable } from "../managed-context/steps.ts";
 import { HttpError } from "../http/errors.ts";
@@ -48,6 +49,7 @@ export const Intent = z.discriminatedUnion("op", [
   z.strictObject({ op: z.literal("accept"), target: uid, ...address }),
   z.strictObject({ op: z.literal("amend"), ...address, description: body }),
   z.strictObject({ op: z.literal("revise"), ...address, description: body, criteria }),
+  RemoteStructure.safeExtend({ op: z.literal("structure"), ...address }),
   z.strictObject({ op: z.literal("request"), ...address, stepId: uid.optional(), runtime: uid, preset: z.enum(["read_only", "workspace_write"]).optional(), reserveUsd: z.number().positive().max(10000).optional() }),
   z.strictObject({ op: z.literal("review"), ...address, criterionId: uid, status: z.enum(["passed", "failed"]), evidence: body.max(500) }),
   z.strictObject({ op: z.literal("confirmStep"), ...address, stepId: uid, turnId: uid, failure: body.max(500).optional() }),
@@ -401,6 +403,8 @@ export class Access {
           onController: !steps || (!!w.plan.length && !showSteps),
           ownerReady: this.ready(t, view), canDispatch,
           canAmend: m.paused && permissions.includes("revise") && (!w.plan.length || showSteps) && canRemoteAmend(w),
+          canStructure: m.paused && permissions.includes("revise") && permissions.includes("steps") && canRemoteAmend(w),
+          description: permissions.includes("revise") ? redact(w.description) : undefined,
           lockedRules: m.criteria.some(c => c.rule?.checkName || c.rule?.applicableWhen),
           steps: showSteps ? w.plan.map(s => ({
             id: s.id, title: redact(s.title), status: s.status, kind: s.managed!.kind, dependsOn: s.dependsOn,
@@ -415,6 +419,8 @@ export class Access {
           accepted: !!m.accepted, blocked: !!m.blockedBy,
           ready: !m.blockedBy && dependenciesReady(view, m), reserve: m.goalBudgetUsd !== undefined, strict: !!m.strictBudget,
           criteria: m.criteria.map(c => ({ id: c.id, title: redact(c.title), status: c.status,
+            rule: permissions.includes("revise") ? { checkName: c.rule?.checkName && redact(c.rule.checkName),
+              applicableWhen: c.rule?.applicableWhen && redact(c.rule.applicableWhen) } : undefined,
             ...(c.evidenceClearedAt ? { evidence: "证据已清除，当前无法复核" } : {
               evidence: c.evidence && redact(c.evidence).slice(0, 500),
               source: c.source, reviewedAt: c.reviewedAt, commit: c.checkpointCommit, proofHead: c.proofHead,
@@ -467,6 +473,22 @@ export class Access {
         dotStatus: store.get("dots", t.dotId)?.status, selectable: this.selectable(d, t),
         canWrite: permissions.includes("write") && this.canWrite(d, t), runtimes: permissions.includes("request") ? t.runtimes.map(r => ({ id: r.id, name: redact(r.name) })) : [] })),
     };
+  }
+  goalImpact(d: Device, input: z.infer<typeof Thread>) {
+    if (!this.live(d)) deny();
+    const targets = this.targets(d), w = this.deps.store.get("workOrders", input.id);
+    const t = w && inScope(this.deps.store, targets, w);
+    if (!w?.managed || w.managed.revision !== input.revision || !t || t.id !== input.target) deny();
+    const orders = remoteGoalMembers(this.deps.store, w, o => !!inScope(this.deps.store, targets, o));
+    if (!orders) deny("成员或授权不完整，请回主控核对整个目标，未执行操作");
+    return { title: this.deps.redact(w.managed.goalTitle), readonly: true,
+      message: "整目标暂停或取消将影响全部成员及依赖；在途动作需核实，已发生费用和改动保留。请回主控核对后操作，此处未执行。",
+      members: orders.map(order => { const target = inScope(this.deps.store, targets, order)!;
+        return { code: shortCode(order.id), title: this.deps.redact(order.title), revision: order.managed!.revision,
+          status: order.status, paused: order.managed!.paused, target: this.deps.redact(this.targetLabel(target, d)),
+          dependsOn: order.managed!.dependsOn.map(shortCode), inFlight: !!order.managed!.agentId,
+          spent: workOrderCost(this.deps.store, order.id) };
+      }) };
   }
   private prepare(d: Device, action: Exclude<Intent, { op: "plan" }>) {
     if (!this.live(d)) deny();
@@ -526,11 +548,12 @@ export class Access {
         return { body, order, target, stamp: card.ticket };
       }
       const reviewing = action.op === "review" || action.op === "confirmStep";
-      const permission = reviewing ? "review" : action.op === "amend" ? "revise" : action.op === "request" || action.op === "revise" || action.op === "accept" || action.op === "ask" ? action.op : "control";
+      const permission = reviewing ? "review" : action.op === "amend" || action.op === "structure" ? "revise" : action.op === "request" || action.op === "revise" || action.op === "accept" || action.op === "ask" ? action.op : "control";
       if (!d.permissions.includes(permission)) deny();
       if (!reviewing && action.op !== "pause" && action.op !== "cancel" &&
         (!target.ready || !order.budget.costUsd || order.budget.reached || workOrderCost(this.deps.store, order.id) >= order.budget.costUsd || order.budget.costUsd > d.maxUsd)) deny("机器未就绪或预算不符");
       const steps = remoteSteps(order);
+      if (action.op === "structure" && (!steps || !d.permissions.includes("steps"))) deny("结构修订需步骤权限，专用工作流须回主控处理");
       if ((action.op === "request" || action.op === "revise" || action.op === "amend" || reviewing) && (!steps || (steps.length && !d.permissions.includes("steps"))))
         deny("请在主控逐步核对计划、修订和派发");
       if (action.op === "revise" && (recoveryPending(order) || order.managed.criteria.some(c => c.rule?.checkName || c.rule?.applicableWhen)))
@@ -586,6 +609,11 @@ export class Access {
         const payload = remoteAmendPayload(order, action.description);
         if (!payload) deny("请先暂停并核实任务，填写不同的新要求。验收规则和步骤仍由主控维护。");
         body = { type: "work_order.control", payload };
+      } else if (action.op === "structure") {
+        const { op: _op, id: _id, revision: _revision, ...draft } = action;
+        const payload = remoteStructurePayload(order, draft);
+        if (!payload) deny("请先暂停并核实原轮次，完整填写步骤、依赖与验收规则");
+        body = { type: "work_order.control", payload };
       } else if (action.op === "revise") {
         if (!order.managed.paused) deny("请先暂停任务");
         body = { type: "work_order.control", payload: { ...address, action: "revise", description: action.description,
@@ -628,7 +656,7 @@ export class Access {
     } catch { deny("总 Dot 未返回有效提案，请核对状态与用量。未创建任务。"); }
     if (!valid()) deny();
     // 不向浏览器转交模型指定的收件人、资源或任何授权信息。只短暂保留本设备最后一次提案。
-    const draft = { title: proposal.title, questions: proposal.questions, target: target.id,
+    const draft = { title: proposal.title, questions: proposalQuestions(proposal), target: target.id,
       items: proposal.items.map(({ title, description, criteria, dependsOn }) => ({ title, description, criteria, dependsOn })) };
     this.drafts.set(d.id, { command, draft, expires: Date.now() + 180_000 });
     this.audit(d, "plan", "accepted", command, target.id, target.machine);

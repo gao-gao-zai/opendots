@@ -43,6 +43,7 @@ import type { ApiClient } from "./client.ts";
 import { qk, settingsQuery } from "./keys.ts";
 import type { AgentListFilter, ListPage, MemoryListFilter, WorkOrderListFilter, WorkOrderIndexEntry } from "./keys.ts";
 import { useServices } from "./services.ts";
+import { workOrderBoardKey, type WorkOrderBoardPage, type WorkOrderBoardQuery } from "./workOrderBoard.ts";
 
 export type WorkspaceRow = Workspace & { diskUsageBytes?: number | null };
 export interface TurnReport {
@@ -179,6 +180,13 @@ export function useWorkOrders(filter: WorkOrderListFilter, enabled = true) {
     queryFn: () => api.get<ListPage<WorkOrder>>("/work-orders", { ...filter, managed: 1 }),
     enabled,
   });
+}
+
+/** Owner board: one bounded page, never a full-body list or an auto-loaded feed. */
+export function useWorkOrderBoard(query: WorkOrderBoardQuery) {
+  const { api } = useServices();
+  return useQuery({ queryKey: workOrderBoardKey(query),
+    queryFn: () => api.get<WorkOrderBoardPage>("/work-orders", { ...query, managed: 1, view: "board" }), retry: false });
 }
 
 /** Shared complete index for display numbers and title links, without task bodies. */

@@ -35,7 +35,8 @@ import { API_PREFIX } from "./commands.ts";
 import { legacyWork } from "@opendots/core";
 import { listRuntimes } from "./runtimes.ts";
 import type { HttpAppDeps } from "./deps.ts";
-import { badRequest, notFound } from "./errors.ts";
+import { badRequest, notFound, HttpError } from "./errors.ts";
+import { workOrderBoardRequest } from "./work-order-board.ts";
 import { infoPageOf, infoPageSummaryOf, infoTaskFiles, pageInfoLog, parseInfoLog, savedPageNumbers } from "./info-files.ts";
 import {
   AGENTS_QUERY,
@@ -189,8 +190,12 @@ export function registerReadRoutes(app: Hono, deps: HttpAppDeps): void {
   });
   // 两套闭包各自持有固定读权限，并发请求不能互换 store。
   const legacy = new Map<string, (c: Context) => Response | Promise<Response>>();
-  readHandlers({ ...deps, store: legacyView(deps.store) }, (path, h) => legacy.set(path, h));
+  const legacyStore = legacyView(deps.store);
+  legacyStore.workOrderBoard = undefined;
+  readHandlers({ ...deps, store: legacyStore }, (path, h) => legacy.set(path, h));
   readHandlers(deps, (path, owner) => app.get(API_PREFIX + path, c => {
+    if (path === "/work-orders" && c.req.query("view") === "board" && (clientOf(c) || c.req.query("managed") !== "1"))
+      throw new HttpError("forbidden", "轻量看板仅供本人在主控查看");
     const restricted = clientOf(c) || path.endsWith("/deliveries") || (path.startsWith("/work-orders") && c.req.query("managed") !== "1");
     return restricted ? legacy.get(path)!(c) : owner(c);
   }));
@@ -326,6 +331,14 @@ function readHandlers(deps: HttpAppDeps, get: (path: string, h: (c: Context) => 
   get("/work-orders", (c) => {
     const { view, ...filters } = filterFrom(c, WORK_ORDERS_QUERY);
     const where = filters as Where<WorkOrder>;
+    if (view === "board") {
+      // Check the normalized view as well: spaces or trailing commas must not
+      // reach an inherited owner projection through the legacy reader.
+      if (clientOf(c) || c.req.query("managed") !== "1") throw new HttpError("forbidden", "轻量看板仅供本人在主控查看");
+      c.header("Cache-Control", "no-store");
+      if (!store.workOrderBoard) throw new HttpError("invalid_state", "当前读模型不支持轻量看板");
+      return c.json(store.workOrderBoard(workOrderBoardRequest(c, where, deps.clock.now())));
+    }
     if (view === "index") {
       const rows = store.workOrderIndex ? store.workOrderIndex(where) : store.find("workOrders", where)
         .map(({ id, title, createdAt }) => ({ id, title, createdAt }));

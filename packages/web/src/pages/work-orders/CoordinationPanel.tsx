@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { taskCoordination, type CoordinationEvidence, type CoordinationRow, type WorkOrder } from "@opendots/contracts";
 import { links } from "../../lib/router.ts";
+import { Button } from "../../components/Button.tsx";
 
 const labels: Record<CoordinationRow["state"], string> = {
   delivered: "已交付，可复核", canceled: "已取消", failed: "未通过", blocked: "受阻，需核对",
@@ -8,8 +9,10 @@ const labels: Record<CoordinationRow["state"], string> = {
 };
 const stepLabels = { done: "已核对", ready: "依赖就绪", waiting: "等待前置步骤", running: "执行中", blocked: "受阻" };
 
-export function CoordinationPanel({ orders, evidence, disconnected }: {
-  orders: readonly WorkOrder[]; evidence?: CoordinationEvidence; disconnected: boolean;
+export function CoordinationPanel({ orders, evidence, disconnected, currentId, onAction }: {
+  orders: readonly WorkOrder[]; evidence?: CoordinationEvidence | readonly CoordinationEvidence[]; disconnected: boolean;
+  currentId?: string;
+  onAction?: (row: CoordinationRow, kind: CoordinationRow["diagnosis"]["actions"][number]["kind"]) => void;
 }) {
   const report = taskCoordination(orders, evidence);
   if (!report) return null;
@@ -20,6 +23,7 @@ export function CoordinationPanel({ orders, evidence, disconnected }: {
       {disconnected && <p role="alert">实时状态中断，以下为最后已知状态，请刷新后再操作。</p>}
       <p>结论来自当前版本、步骤核对和验收记录。依赖就绪仅表示前置条件满足，执行器、权限、账单与平台审批仍由原入口复核。</p>
       {!report.complete ? <p role="alert">请刷新完整目标目录；缺项时不显示就绪建议，也不判断全部完成。</p> : <>
+        <p role="status">协调待办 · {report.rows.reduce((n, row) => n + row.diagnosis.actions.length, 0)} 项待本人核对。状态或版本变化后自动重新生成，不启动模型或付费轮次。</p>
         {report.conflicts.map((conflict, i) => <p className="notice" role="status" key={i}>
           {conflict.ids.map(id => orders.find(o => o.id === id)?.title).join("、")} · {conflict.text}
         </p>)}
@@ -37,6 +41,24 @@ export function CoordinationPanel({ orders, evidence, disconnected }: {
             <ol className="fold-body">{row.steps.map(step => <li key={step.id}>{step.title} · {stepLabels[step.state]}<p>{step.reason}</p></li>)}</ol>
           </details>}
           <p><strong>下一步 · </strong>{row.next}</p>
+          <section className="card goal-summary" aria-label={row.title + "的诊断与接续待办"}>
+            <strong>本版证据诊断 · {row.diagnosis.summary}</strong>
+            {row.diagnosis.facts.map((fact, i) => <p key={i}>{fact}</p>)}
+            {row.diagnosis.uncertainties.map((fact, i) => <p className="notice" key={i}>待核实 · {fact}</p>)}
+            {row.diagnosis.execution?.checks.map(check => <p key={check.number}>
+              平台检查子项 {check.number} · {check.status}{check.exitCode !== null && <> · 退出码 {check.exitCode}</>}
+            </p>)}
+            {!!row.diagnosis.recheckCriteria.length && <p>需重新核对的原验收项 · {row.diagnosis.recheckCriteria.join("、")}</p>}
+            <ul>{row.diagnosis.actions.map(action => <li key={action.kind}>
+              <strong>{action.title}</strong><p>{action.reason}</p>
+              {onAction && currentId === row.id && action.kind !== "handoff" ? <Button viewOnly size="sm" disabled={disconnected}
+                onClick={() => onAction(row, action.kind)}>打开办理 · {action.title}</Button> :
+                <a className="link" href={links.workOrder(row.id)}>到本项核对并办理</a>}
+            </li>)}</ul>
+            {row.state === "delivered" && orders.filter(o => o.managed?.dependsOn.includes(row.id)).map(downstream =>
+              <p key={downstream.id}><a className="link" href={links.workOrder(downstream.id)}>接续 {downstream.title}：预览并确认最小交接摘要</a>
+                （下游另行核对接单、来源版本和费用；不会传递原报告）</p>)}
+          </section>
           <a className="link" href={links.workOrder(row.id)}>打开本项办理、原始报告与验收依据</a>
           {!!row.references.length && <details className="fold"><summary>按验收项查看证据引用</summary>
             <div className="fold-body">{row.references.map((ref, i) => <p key={i}>{ref.criterion}

@@ -107,6 +107,8 @@ export function recommend(d: Directory, scope: GoalScope, choice: {
 }
 
 export interface ItemDraft extends PlanDraft {
+  questions?: string[];
+  clarifiedFor?: string;
   // Dependencies on existing orders are held with the rest of an extension draft.
   waitFor?: string[];
   scope: GoalScope | null;
@@ -131,7 +133,8 @@ export function lines(text: string) {
 export interface SuggestedGoal {
   title: string;
   questions: string[];
-  items: { title: string; description: string; criteria: string[]; dependsOn: number[]; scope: GoalScope | null; dotId: string | null }[];
+  globalQuestions?: string[];
+  items: { title: string; description: string; criteria: string[]; dependsOn: number[]; scope: GoalScope | null; dotId: string | null; questions?: string[] }[];
 }
 
 // Use only the scope the user selected before the model call. A response cannot
@@ -140,7 +143,41 @@ export function proposalItems(suggestion: SuggestedGoal, owner: string, scope: G
   return suggestion.items.map((item, index) => ({
     ...blankItem(owner, scope), proposed: item.dotId ?? undefined, title: item.title, description: item.description,
     criteria: item.criteria.join("\n"), dependsOn: item.dependsOn.filter((i) => i >= 0 && i < index),
+    questions: item.questions ?? [],
   }));
+}
+
+export function globalProposalQuestions(suggestion: SuggestedGoal) {
+  // A legacy proposal has no trustworthy item binding.
+  return suggestion.globalQuestions ?? suggestion.questions;
+}
+
+export function clarificationStamp(item: ItemDraft) {
+  const { clarifiedFor: _stamp, ...content } = item;
+  return JSON.stringify(content);
+}
+
+export function needsClarification(item: ItemDraft) {
+  return !!item.questions?.length && item.clarifiedFor !== clarificationStamp(item);
+}
+
+/** Keep original indices stable. Never remove an edge to make an item ready. */
+export function partitionGoalItems(items: readonly ItemDraft[], valid: (item: ItemDraft) => boolean,
+  globallyBlocked = false, created: Readonly<Record<number, string>> = {}) {
+  const ready: number[] = [];
+  const deferred: number[] = [];
+  items.forEach((item, i) => {
+    if (created[i]) return;
+    const dependenciesReady = item.dependsOn.every(n => Number.isInteger(n) && n >= 0 && n < i &&
+      (!!created[n] || ready.includes(n)));
+    if (!globallyBlocked && !needsClarification(item) && valid(item) && dependenciesReady) ready.push(i);
+    else deferred.push(i);
+  });
+  return { ready, deferred };
+}
+
+export function selectedGoalItems(items: readonly ItemDraft[], indices: readonly number[]) {
+  return indices.map(i => ({ ...items[i]!, dependsOn: items[i]!.dependsOn.map(n => indices.indexOf(n)) }));
 }
 
 export function replacementPreview(d: Directory, currentId: string, draft: ItemDraft, budget: string) {

@@ -119,3 +119,60 @@ it("16 项稠密交接只在当前报告复用就绪结论，源证据失效时�
   expect(changed.rows.flatMap(r => r.dependencies).filter(d => d.ready)).toHaveLength(0);
   expect(changed.delivered).toBe(0);
 });
+
+
+it("失败、冲突、暂停、未知及迟到组合产生可审核待办，绝不携带原报告和命令正文", () => {
+  const a = order("a", { managed: managed({ agentId: "ag", paused: true,
+    recovery: { turnId: "turn", effectId: "fx", detectedAt: "now" } }) });
+  const turn = { id: "turn", workOrderId: "a", agentId: "ag", status: "completed", checkRunId: "check",
+    report: { status: "done", summary: "private-report", openIssues: "private-issues" },
+    failure: { kind: "other", message: "private-message" } } as AgentTurn;
+  const run = { id: "check", kind: "check", agentId: "ag", turnId: "turn", workspaceId: "ws", status: "failed",
+    results: [{ name: "private-name", status: "failed", exitCode: 1, commandLine: "private-command", outputTail: "private-output" }] } as unknown as CheckRun;
+  const before = JSON.stringify(a);
+  const d = taskCoordination([a, order("b"), order("c")], { workOrderId: "a", turn, run })!.rows[0]!.diagnosis;
+  expect(d.signals).toEqual(expect.arrayContaining(["failed", "conflict", "paused", "unknown"]));
+  expect(d.execution?.checks).toEqual([{ number: 1, status: "failed", exitCode: 1 }]);
+  expect(d.actions.map(x => x.kind)).toEqual(expect.arrayContaining(["inspect", "reconcile", "retest", "resume"]));
+  expect(d.actions.every(x => x.approval === "owner_review")).toBe(true);
+  expect(d.uncertainties.join()).toMatch(/根因尚未定位/);
+  expect(JSON.stringify(d)).not.toContain("private-");
+  expect(JSON.stringify(a)).toBe(before);
+  const late = taskCoordination([a, order("b"), order("c")], { workOrderId: "a", turn: { ...turn, agentId: "old" }, run })!.rows[0]!.diagnosis;
+  expect(late.signals).toContain("stale");
+  expect(late.execution).toBeUndefined();
+});
+
+it("重验草案保留全部验收，失败项定向复验，未知轮次、专用分工和版本变化不产生可采用草案", async () => {
+  const { retestProposal } = await import("../src/task-coordination.ts");
+  const a = order("a", { managed: managed({ criteria: [
+    { id: "c1", title: "已通过", status: "passed", source: "owner", evidence: "proof", reviewedAt: "now" },
+    { id: "c2", title: "失败", status: "failed" },
+  ] }) });
+  const p = retestProposal(a)!;
+  expect(StepPlanProposal.safeParse(p).success).toBe(true);
+  expect(p.steps[0]!.criteria).toEqual([1, 2]);
+  expect(p.steps[1]!.criteria).toEqual([2]);
+  expect(p.steps.at(-1)!.kind).toBe("review");
+  for (const patch of [{ changedHead: "new" }, { workflowTurnsUsed: 1 },
+    { recovery: { turnId: "old", effectId: "fx", detectedAt: "now" } }])
+    expect(retestProposal({ ...a, managed: { ...a.managed!, ...patch } })).toBeNull();
+  const erased = { ...a, managed: { ...a.managed!, criteria: a.managed!.criteria.map(c => ({ ...c, evidenceClearedAt: "now" })) } };
+  const d = taskCoordination([erased, order("b"), order("c")])!.rows[0]!.diagnosis;
+  expect(d.criteria.every(c => !c.available && !c.turnId && !c.checkRunId)).toBe(true);
+  expect(d.actions.some(a => a.kind === "handoff")).toBe(false);
+});
+
+
+it("完成状态与旧通过记录不能盖过当前关联失败轮次，独立下游保持等待", () => {
+  const a = order("a", { status: "completed", managed: managed({ agentId: "ag", criteria: [
+    { id: "c1", title: "回归", status: "passed", source: "owner", reviewedAt: "now", evidence: "原依据" },
+  ] }) });
+  const b = order("b", { managed: managed({ dependsOn: ["a"] }) });
+  const turn = { id: "t", workOrderId: "a", agentId: "ag", status: "failed", report: null } as AgentTurn;
+  const report = taskCoordination([a, b, order("c")], { workOrderId: "a", turn })!;
+  expect(report.delivered).toBe(0);
+  expect(report.rows[1]!.dependencies[0]!.ready).toBe(false);
+  expect(report.rows[0]!.diagnosis.signals).toContain("failed");
+  expect(report.rows[0]!.diagnosis.actions.some(a => a.kind === "handoff")).toBe(false);
+});

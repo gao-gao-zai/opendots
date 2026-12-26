@@ -9,6 +9,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { DEFAULT_SETTINGS } from "@opendots/contracts";
 import type { DotListItem, Settings } from "@opendots/contracts";
 import { qk } from "./api/keys.ts";
+import { workOrderBoardKey } from "./api/workOrderBoard.ts";
 import { ServicesContext } from "./api/services.ts";
 import type { Services } from "./api/services.ts";
 import { RequestCard } from "./components/RequestCard.tsx";
@@ -164,7 +165,15 @@ describe("层级视图和任务单看板", () => {
 
   it("看板按状态分栏", () => {
     const list = [workOrder({ id: "wo_1", status: "submitted", title: "待接受的单" }), workOrder({ id: "wo_2", status: "input_required", title: "要补充的单" })];
-    const render = setup((qc) => qc.setQueryData(qk.workOrders({}), { items: list, nextCursor: null }));
+    const render = setup(qc => {
+      qc.setQueryData(qk.workOrderIndex(), { items: list.map(({ id, title, createdAt }) => ({ id, title, createdAt })), nextCursor: null });
+      qc.setQueryData(workOrderBoardKey({ tab: "all", closed: "7d", q: "", limit: 40 }), {
+        items: list.map(w => ({ id: w.id, title: w.title, dotId: w.dotId, status: w.status, createdAt: w.createdAt,
+          updatedAt: w.updatedAt, deadline: w.deadline, closedAt: w.closedAt, origin: w.origin, issuerDotId: w.issuerDotId,
+          stall: { count: w.stall.count, level: w.stall.level }, managed: null, progress: { done: 0, total: 0, kind: "plan" } })),
+        nextCursor: null, total: 2, counts: { all: 2, submitted: 1, working: 0, input_required: 1, done: 0 }, asOf: "",
+      });
+    });
     const out = render(createElement(WorkOrdersPage, { route: { page: "workOrders", workOrderId: null, filter: {} } }));
     for (const s of ["待接受", "进行中", "需要补充信息", "已结束", "待接受的单", "要补充的单"]) expect(out, s).toContain(s);
   });

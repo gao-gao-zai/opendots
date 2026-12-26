@@ -42,7 +42,7 @@ const active = () => grants.filter(g => g.expires > Date.now());
 function view() {
   return { compatible: true, grants: active(), operations: operations.map(op => ({ ...op,
     status: op.status === "pending" && (op.expires <= Date.now() || !active().some(g => g.id === op.grantId)) ? "expired" : op.status,
-  })).map(({ grantId, ...op }) => op) };
+  })).map(({ grantId: _grantId, ...op }) => op) };
 }
 function proposal(grant, after, restoreOf = null) {
   const before = values[grant.field];

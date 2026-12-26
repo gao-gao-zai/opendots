@@ -12,9 +12,11 @@ import { executionState, recoveryPending, reviewProof, shortCode as code, initOr
 import { currentOrderView, dispatchBudgetAvailable, listBinding, listBudget, listView, privateRuntime } from "../console/resources.ts";
 import type { Binding, BotDeps } from "./service.ts";
 import type { Proposal } from "../http/goal-preview.ts";
+import { taskWindow } from "./task-window.ts";
 import { targetedOrders } from "./targeted-orders.ts";
 import { listReadEpoch, sameListReadEpoch, type ListReadEpoch } from "../store/list-validation.ts";
-import { canRemoteAmend, remoteAmendPayload } from "../managed-context/remote-revision.ts";
+import { canRemoteAmend, remoteAmendPayload, remoteStructurePayload, structureSteps, structureCriteria, proposalQuestions, type RemoteStructure } from "../managed-context/remote-revision.ts";
+import { remoteGoalMembers } from "../managed-context/remote-goal.ts";
 
 type Context = { e: BotEvent; key: string; follow?: boolean; question?: string };
 interface Output {
@@ -93,6 +95,17 @@ function privateStop(text: string, quoted: boolean): "pause" | "clarify" | "none
 
 export function quotedStop(text: string) {
   return privateStop(text, true) === "pause";
+}
+
+export function naturalLookup(text: string): { kind: "status" | "evidence"; search: string } | null {
+  const query = text.trim().replace(/[？?！!。]+$/u, "");
+  const simple = quotedQuery(query);
+  if (simple) return { kind: simple, search: "" };
+  if (/^(?:请|麻烦)?(?:看看|查看|查一下|看下|看一下)?(?:当前|现在|我的|这些|已有)?(?:有哪些任务|任务列表|任务进度|任务状态|任务完成了吗|任务做完了吗|有什么进展|进展如何|进行得怎么样了|这个任务怎么样了)$/u.test(query))
+    return { kind: "status", search: "" };
+  const named = /^(?:请|麻烦)?(?:看看|查看|查一下|看下|看一下)?(.{1,80}?)(?:的)?(?:进度|状态|验收证据|验收结果)(?:如何|怎么样了?|怎样了?|呢|到哪了|到哪一步了)?$/u.exec(query);
+  if (!named || /[，,；;\n]|(?:别|不要|停止|暂停|取消|改为|改成)/u.test(named[1]!)) return null;
+  return { kind: /验收证据|验收结果/u.test(query) ? "evidence" : "status", search: named[1]!.replace(/的$/u, "").trim() };
 }
 
 // 只渲染已完成的字段。分片先合并再做密钥匹配，拒绝从模型或日志直接转发流。
@@ -381,7 +394,8 @@ export class Conversation {
         // Keep receiving pause and revoke events while the model is working.
         void request(prompt, c.key, signal, valid, permitted).then(proposal => {
           if (!valid()) return;
-          if (proposal.questions.length) return this.say(c, "请补充需求后重新 /plan", proposal.questions, [], valid);
+          const questions = proposalQuestions(proposal);
+          if (questions.length) return this.say(c, "请补充需求后重新 /plan", questions, [], valid);
           if (proposal.items.some(i => i.description.length + i.criteria.join("").length > 1000) ||
               noSecrets.test(JSON.stringify(proposal))) return this.say(c, "提案过长或含敏感内容，请在主控中分项规划");
           this.assignPlan(c, proposal, valid);
@@ -565,6 +579,53 @@ export class Conversation {
       ...w.plan.map(s => [s.id, s.title, s.dependsOn.length ? "依赖 " + s.dependsOn.join("、") : ""].filter(Boolean).join(" · ")),
     ], [{ label: "保存要求修订", run: c => this.execute(c, { type: "work_order.control", payload }, valid) }], valid, w);
   }
+  private structure(ctx: Context, w: WorkOrder): void {
+    if (!canRemoteAmend(w)) return this.say(ctx, "请先在主控核实原轮次或专用工作流");
+    const valid = this.guard(w);
+    if (!w.managed!.paused) return this.say(ctx, "请先暂停任务，再分步修改", ["暂停会冻结本版派发，停止结果仍需核实。"], [{
+      label: "暂停并打开修订模板", run: async c => {
+        await this.control(c, w, "pause", "");
+        const fresh = this.deps.store.get("workOrders", w.id);
+        if (fresh?.managed?.paused && fresh.managed.revision === w.managed!.revision + 1 && this.readable(fresh)) this.structure(c, fresh);
+      },
+    }], valid, w);
+    let phase = 0;
+    const draft: RemoteStructure = { description: w.description, steps: remoteSteps(w)!,
+      criteria: w.managed!.criteria.map(c => c.title), criterionRules: w.managed!.criteria.map(c => ({ ...c.rule })) };
+    const current = (n: number) => () => valid() && phase === n;
+    const next = (c: Context): void => {
+      const n = phase;
+      if (n === 3) {
+        const payload = remoteStructurePayload(w, draft);
+        if (!payload) return this.say(c, "模板不符合约束，请重新 /structure，尚未修订");
+        return this.say(c, "确认完整结构修订 " + code(w.id), [
+          "版本 " + w.managed!.revision + "；保存后仍暂停，原执行记录、批准和验收结论需按新版重新核对。",
+          "原要求 · " + w.description, "新要求 · " + draft.description,
+          ...w.plan.map(s => "原步骤 · " + s.title + " · " + s.managed?.kind + " · 依赖 " + (s.dependsOn.join(",") || "无")),
+          ...w.managed!.criteria.map(item => "原验收 · " + item.title + " · 检查 " + (item.rule?.checkName ?? "无") + " · 条件 " + (item.rule?.applicableWhen ?? "无")),
+          ...draft.steps.map((s, i) => "新步骤 " + (i + 1) + " · " + s.title + " · " + s.kind + " · 前置 " + (s.dependsOn.map(x => x + 1).join(",") || "无")),
+          ...draft.criteria.map((title, i) => "新验收 · " + title + " · 检查 " + (draft.criterionRules[i]!.checkName ?? "无") + " · 条件 " + (draft.criterionRules[i]!.applicableWhen ?? "无")),
+        ], [{ label: "保存完整结构修订", run: confirm => this.execute(confirm, { type: "work_order.control", payload }, current(n)) }], current(n), w);
+      }
+      const titles = ["1/3 · 填写完整要求", "2/3 · 填写全部步骤与依赖", "3/3 · 填写全部验收与规则"];
+      const help = [
+        ["输入新要求，或填写 保留。尚未保存。", "原要求 · " + draft.description],
+        ["每行：执行或审查 | 标题 | 前置步骤序号（逗号分隔，无则 -）", "示例：执行 | 实现 | -", "审查 | 复核 | 1", "填写 保留 沿用全部步骤，填写 无 明确删除全部步骤。"],
+        ["每行：验收标题 | 指定检查名（无则 -） | 适用条件（无则 -）", "示例：离线回归通过 | offline | 修改代码时", "填写 保留 沿用所有验收规则。删除或替换必需验收将作为本次明确修订留存。"],
+      ];
+      const answer: Action = { label: "填写本步（/do 引用后加答案）", answer: true, run: (event, text) => {
+        if (!current(n)()) return this.say(event, expired);
+        if (text.trim() !== "保留") {
+          if (n === 0) { if (!text.trim() || text.length > 4000) return this.say(event, "要求最多 4000 字，请重新 /structure"); draft.description = text.trim(); }
+          else if (n === 1) { const steps = structureSteps(text); if (!steps) return this.say(event, "步骤模板无效，请重新 /structure；依赖只能指向前面的序号"); draft.steps = steps; }
+          else { const criteria = structureCriteria(text); if (!criteria) return this.say(event, "验收模板无效，请重新 /structure；每行三栏，最多 12 项"); Object.assign(draft, criteria); }
+        }
+        phase++; next(event);
+      } };
+      this.say(c, titles[n]!, help[n]!, [answer], current(n), w);
+    };
+    next(ctx);
+  }
   private status(ctx: Context, w: WorkOrder, prefix = "任务", evidence = false, edit?: string) {
     const m = w.managed;
     const dot = this.dot(w.dotId);
@@ -619,7 +680,7 @@ export class Conversation {
         else actions.push({ label: w.plan.length ? "选择执行步骤" : "选择执行器", run: c => this.dispatch(c, w) });
       }
       if (this.canRevise(w)) lines.push("修改 /revise " + key + " 新需求 | 验收条件");
-      if (canRemoteAmend(w)) lines.push("仅改要求并保留规则 /amend " + key + " 新需求");
+      if (canRemoteAmend(w)) lines.push("仅改要求并保留规则 /amend " + key + " 新需求", "分步修改步骤、依赖与验收规则 /structure " + key);
       if (remoteCancellation(this.deps.store, w, o => this.readable(o))) lines.push("取消 /cancel " + key);
       if (!m.paused && dot.brain.kind === "api" && dot.model) {
         lines.push("提问 /ask " + key + " 问题", "查看私聊回复 /reply " + key);
@@ -632,11 +693,15 @@ export class Conversation {
   private goal(ctx: Context, w: WorkOrder) {
     const ids = w.managed?.members;
     if (!ids || w.managed?.supersededBy) return this.say(ctx, expired);
-    const orders = ids.map(id => this.deps.store.get("workOrders", id)).filter((o): o is WorkOrder => !!o && this.readable(o));
-    const report = orders.length === ids.length && goalReport(orders);
-    if (!report) return this.say(ctx, "请在主控查看完整目标");
+    const orders = remoteGoalMembers(this.deps.store, w, o => this.readable(o));
+    const report = orders && goalReport(orders);
+    if (!report || !orders) return this.say(ctx, "成员或授权不完整，请在主控查看完整目标，未执行整目标操作");
     const guards = orders.map(o => this.guard(o));
     const lines = report.rows.map(row => [code(row.id), clip(row.title, 40), row.status, "验收 " + row.passed + "/" + row.total].join(" · "));
+    lines.push("整目标暂停/取消影响预览（只读）：所有成员及依赖都会受影响，已发生费用和改动保留；运行中的停止结果需另行核实。");
+    for (const order of orders) lines.push([code(order.id), "版本 " + order.managed!.revision, this.execution(order).location,
+      "前置 " + (order.managed!.dependsOn.map(code).join("、") || "无"), order.managed!.agentId ? "存在执行器，请核实在途动作" : "无已登记执行器"].join(" · "));
+    lines.push("请在主控核对完整影响后暂停或取消整个目标，此处未发出操作。");
     this.say(ctx, "已验收 " + report.state.completed + "/" + report.state.total, lines, [], () => guards.every(g => g()), w);
   }
   // Reconstruct from the current projection, never from a delayed event payload.
@@ -751,6 +816,52 @@ export class Conversation {
     const allow = JSON.stringify(this.binding.allow);
     const epoch = listReadEpoch(this.deps.store, this.deps.db);
     return epoch && this.current() && JSON.stringify(this.binding.allow) === allow ? { epoch, allow } : undefined;
+  }
+  private suggestRevision(ctx: Context, w: WorkOrder) {
+    this.say(ctx, "已识别为修改现有任务", ["请发送 /structure " + code(w.id) + " 分步修订，或 /amend " +
+      code(w.id) + " 新要求。未新建或修改任务。"], [], this.guard(w), w);
+  }
+  private windowTasks(ctx: Context, query: string, start: ListSnapshot, intent?: "status" | "evidence" | "change") {
+    const window = taskWindow(this.deps.store, [...this.binding.allow], query, start.epoch);
+    if (!window) return false;
+    const valid = () => {
+      try {
+        const now = this.listSnapshot();
+        return !!now && now.allow === start.allow && window.compatible(now.epoch) &&
+          sameListSnapshot(now, this.listSnapshot());
+      } catch { return false; }
+    };
+    const page = (c: Context, cursor?: { id: string; at: string }) => {
+      if (!valid()) return this.say(c, expired);
+      const actions: Action[] = [];
+      let last: typeof cursor;
+      let first: WorkOrder | undefined;
+      outer: for (const { orders, stamps } of window.batches(cursor)) {
+        const view = listView(this.deps.store, orders);
+        for (const w of orders) {
+          if (w.managed?.supersededBy || !stamps.has(w.id)) continue;
+          const session = this.listSession(w, view);
+          if (!session) continue;
+          if (actions.length === 4) {
+            const after = last!;
+            actions.push({ label: "下一页", run: next => page(next, after) });
+            break outer;
+          }
+          first ??= w;
+          last = stamps.get(w.id);
+          actions.push(this.listEntry(w, session).action);
+        }
+      }
+      if (!valid()) return this.say(c, expired);
+      if (!cursor && intent && actions.length === 1 && first)
+        return intent === "change" ? this.suggestRevision(c, first) : this.status(c, first, "任务", intent === "evidence");
+      const title = intent === "change" ? "选择要修改的任务，随后使用 /structure；未新建或修改" :
+        intent ? "选择要查询的任务，未新建任务" : "选择任务，查看后再操作";
+      this.say(c, title, actions.length ?
+        ["按钮或 /do 引用三分钟内有效。列表发生变化时请重新查询。"] : ["没有可用项。"], actions, valid);
+    };
+    page(ctx);
+    return true;
   }
   private listTasks(ctx: Context, entries: ListEntry[], initial?: ListSnapshot, title = "选择任务，查看后再操作") {
     // The synchronous initial traversal already checked every entry. Only an
@@ -1094,7 +1205,7 @@ export class Conversation {
       pause: active.some(w => !w.managed!.paused),
       resume: active.some(w => w.managed!.paused && !w.managed!.blockedBy && !this.execution(w).uncertain),
       cancel: active.some(w => remoteCancellation(view, w, o => orderIds.has(o.id))),
-      revise: active.some(w => this.canRevise(w)), inbox: this.deps.store.find("requests", { status: "pending" }).some(r => this.mayReadRequest(r)),
+      structure: active.some(canRemoteAmend), revise: active.some(w => this.canRevise(w)), inbox: this.deps.store.find("requests", { status: "pending" }).some(r => this.mayReadRequest(r)),
       review: ready.some(w => this.canReview(w, view)),
       step: ready.some(w => w.plan.length && this.stepAttempt(w)),
       accept: ready.some(w => !w.managed!.accepted && !w.managed!.agentId && w.managed!.criteria.every(c => c.status === "pending")),
@@ -1148,7 +1259,7 @@ export class Conversation {
       if (!arg) this.chosen.set(e.thread, this.binding.defaultDot);
       return this.begin(ctx, arg);
     }
-    if (text.startsWith("/") && !["tasks", "status", "evidence", "open", "pause", "resume", "cancel", "revise", "amend", "dispatch", "ask", "reply", "review", "step", "goal", "accept"].includes(cmd)) {
+    if (text.startsWith("/") && !["tasks", "status", "evidence", "open", "pause", "resume", "cancel", "revise", "amend", "structure", "dispatch", "ask", "reply", "review", "step", "goal", "accept"].includes(cmd)) {
       const options = Object.keys(this.menu(e.thread)).filter(k => k.startsWith(cmd));
       return this.say(ctx, "未执行，请选择完整命令", options.length ? options.map(k => "/" + k) : ["/help"]);
     }
@@ -1163,11 +1274,15 @@ export class Conversation {
     ]);
     const pause = stop === "pause";
     if (pause && stopId) id = stopId[1] ?? stopId[4]!;
-    if (!cmd && !quoted && !pause) return this.begin(ctx, text);
+    const lookup = !cmd && !quoted ? naturalLookup(text) : null;
+    const change = !cmd && !quoted && (managedStopIntent(text).kind === "change" || /(?:改成|改为|修改.{0,12}(?:要求|步骤|验收)|调整.{0,12}(?:要求|步骤|验收))/u.test(text));
+    if (!cmd && !quoted && !pause && !lookup && !change) return this.begin(ctx, text);
     // Filter authorized Dot candidates in SQL; keep the original readable check,
     // global ordering and all-candidate guards for cross-page invalidation.
     const sessions = new Map<string, string>();
     const initial = this.listSnapshot();
+    if (cmd === "tasks" && initial && this.windowTasks(ctx, arg, initial)) return;
+    if ((lookup || change) && initial && this.windowTasks(ctx, lookup?.search ?? "", initial, change ? "change" : lookup!.kind)) return;
     const orders = (() => {
       // An exact identifier may also collide with a short code. Check every
       // matching candidate; keep the original list on ambiguity or no match.
@@ -1186,6 +1301,12 @@ export class Conversation {
         return true;
       });
     })();
+    if (lookup || change) {
+      const candidates = orders.filter(w => !w.managed!.supersededBy && (!lookup?.search || w.title.includes(lookup.search) || code(w.id).includes(lookup.search.toUpperCase())));
+      if (candidates.length === 1) return change ? this.suggestRevision(ctx, candidates[0]!) : this.status(ctx, candidates[0]!, "任务", lookup?.kind === "evidence");
+      const entries = candidates.map(w => this.listEntry(w, sessions.get(w.id)!));
+      return this.listTasks(ctx, entries, initial, change ? "选择要修改的任务，随后使用 /structure；未新建或修改" : "选择要查询的任务，未新建任务");
+    }
     if (pause && !id && !quoted) {
       const eligible = orders.filter(w => !w.managed!.supersededBy && !w.managed!.paused && !WORK_ORDER_TERMINAL.includes(w.status));
       if (eligible.length === 1) return this.control(ctx, eligible[0]!, "pause", "");
@@ -1214,6 +1335,7 @@ export class Conversation {
     if (cmd === "dispatch") return this.dispatch(ctx, w, args);
     if (cmd === "goal") return this.goal(ctx, w);
     if (cmd === "amend") return this.amend(ctx, w, args.join(" "));
+    if (cmd === "structure") return args.length ? this.say(ctx, "请只发送 /structure 任务编号，随后按模板填写") : this.structure(ctx, w);
     if (cmd === "review") return this.review(ctx, w, args);
     if (cmd === "step") return this.step(ctx, w, args);
     if (cmd === "ask" && !args.length) return this.say(ctx, "请在编号后输入问题");

@@ -52,3 +52,18 @@ it("旧目标快照、授权撤回和不完整目录不能用于汇总，未授�
   projector.upsert("dots", { ...worker, projectIds: [] });
   expect(() => chiefActions(store, req)).toThrow();
 });
+
+
+it("总 Dot 诊断给出失败事实与下游接续，正文不外泄且不自动启动任何操作", () => {
+  const { store, req, projector, order } = setup();
+  projector.upsert("workOrders", { ...order, managed: { ...order.managed!, criteria: [
+    { id: "c", title: "回归", status: "failed", evidence: "private-original-report" },
+  ] } });
+  const before = JSON.stringify(store.find("workOrders", {}));
+  const result = chiefActions(store, req).invoke("goal_diagnose", {});
+  const data = JSON.parse(result);
+  expect(data[0].diagnosis.signals).toContain("failed");
+  expect(data[0].affected).toMatchObject([{ item: 2, action: "先保留等待，修订或重验后重新确认交接" }]);
+  expect(result).not.toContain("private-original-report");
+  expect(JSON.stringify(store.find("workOrders", {}))).toBe(before);
+});

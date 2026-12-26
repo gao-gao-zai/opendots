@@ -120,6 +120,7 @@ function Changes({ initialOrder }: { initialOrder: string | null }) {
         限时允许查询和提议
       </Button>
     </Section>
+    {!!view?.grants.length && <p>在本版隔离会话里发「查看刚才的配置回执」，可直接核对批准、保存和生效情况，不需要调用模型。若同时授权多个字段、重新授权或重启，请用原操作编号查询。</p>}
     {view?.grants.map(g => <Section key={g.id} title={CONFIG_FIELDS[g.field].label} desc={"授权至 " + time(g.expires)}>
       <p>{name(g.dotId)} · {g.dotId} · <a href={links.workOrder(g.workOrderId)}>{g.workOrderId}</a> · 第 {g.revision} 版</p>
       <Button disabled={busy} onClick={() => send({ action: "revoke", id: g.id })}>撤销授权</Button>

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { useState } from "react";
-import type { ManagedOrder, StepPlanDraft, WorkOrderDetail } from "@opendots/contracts";
+import type { CoordinationRow, ManagedOrder, StepPlanDraft, WorkOrderDetail } from "@opendots/contracts";
 import { selectChecks, evidenceCleared, OrderControl, OrderDispatch, OrderReview, runtimeDefaultModel, satisfied } from "@opendots/contracts";
 import { PlanFields, PlanSummary, type PlanDraft } from "./ManagedPlan.tsx";
 import { useCommand } from "../../api/commands.ts";
@@ -329,6 +329,7 @@ function Steps({ wo, m, d, editable, attempt }: Props & {
 }
 
 export function ManagedPanel({ wo, m, compact = false }: Props & { compact?: boolean }) {
+  const [coordinationRequest, setCoordinationRequest] = useState<{ version: string; kind: string; text: string } | null>(null);
   const d = useDirectory();
   const disconnected = useGoalDisconnected();
   const machineProblem = !d.pending && !d.error && executionTarget(d, m.scope).blocked;
@@ -368,14 +369,34 @@ export function ManagedPanel({ wo, m, compact = false }: Props & { compact?: boo
     <ErrorBox error={control.error ?? d.error ?? orders.error} />
     <p>{scopeLabel(d, m.scope)}</p>
     {!compact && <CoordinationPanel orders={siblings.length ? siblings : [wo]} disconnected={disconnected || !!orders.error}
-      evidence={{ workOrderId: wo.id, turn: attempt.turn, run: attempt.run }} />}
+      evidence={{ workOrderId: wo.id, turn: attempt.turn, run: attempt.run }} currentId={wo.id}
+      onAction={(row: CoordinationRow, kind) => {
+        if (row.id !== wo.id || row.revision !== m.revision || disconnected) return;
+        const destination = kind === "handoff" ? "managed-inputs-" : ["revise", "retest"].includes(kind) ? "managed-revise-" : "managed-evidence-";
+        const section = document.getElementById(destination + wo.id);
+        section?.querySelectorAll("details").forEach(details => { details.open = true; });
+        section?.scrollIntoView({ behavior: "smooth", block: "start" });
+        if (["retest", "inspect", "reconcile", "revise", "resume"].includes(kind)) setCoordinationRequest({ version, kind,
+          text: kind === "retest" ? "请根据本单当前失败记录生成可核对的重验步骤草案，覆盖全部原验收项，列出最小修正和重验范围。保留原范围与禁止事项，不启动执行、不重发或增加付费授权。" :
+            "请核对本单当前执行与验收依据，区分已知事实、未知原因和受影响验收项，提出需要本人确认的接续动作。不要更改任务、重发或外发原始报告。" });
+      }} />}
+    {!compact && coordinationRequest && <section className="card goal-summary" role="status">
+      <strong>已打开本项接续预览</strong>
+      {coordinationRequest.version !== version ? <p>版本或授权已变化，原预览失效。请从当前协调待办重新打开。</p> : <>
+        <p>先核对原依据与费用；发送给负责人可能产生模型费用，仍需本人主动发送。重验建议由本版工具生成后可在“负责人步骤建议”载入修订预览。</p>
+        {owner && ready ? <ManagedConversation key={version + ":coordination:" + coordinationRequest.kind}
+          dot={owner} workOrderId={wo.id} m={m} ready={ready} initialText={coordinationRequest.text} /> :
+          <p>本单当前不能发起模型会话。请先通过下方原执行、暂停核实或修订入口办理；不会自动恢复。</p>}
+      </>}
+      <Button viewOnly size="sm" onClick={() => setCoordinationRequest(null)}>关闭接续预览</Button>
+    </section>}
     {machineProblem && <p className="notice" role="status">{machineProblem}。断线期间请先核对停止回执。</p>}
     {!compact && !disconnected && <ManagedSettlement key={wo.id + ":" + m.revision} wo={wo} m={m} d={d} evidenceUnavailable={cleared} />}
     {cleared && <p role="alert">本单或前置交付的依据已清除，当前无法复核。原判定仅供查阅，不能用于新的验收、共享或合并。</p>}
     {m.blockedBy && <p role="alert">{m.blockedBy}</p>}
     {expired && active && !m.paused && <p role="alert">原接单已过期，请核对当前权限和执行结果后修订。</p>}
-    {!compact && !m.supersededBy && <DeliveryInputs key={"DeliveryInputs:" + version} wo={wo} m={m} d={d} siblings={siblings}
-      ready={ready && !d.error && !d.pending} pending={control.isPending} send={control.send} />}
+    {!compact && !m.supersededBy && <div id={"managed-inputs-" + wo.id}><DeliveryInputs key={"DeliveryInputs:" + version} wo={wo} m={m} d={d} siblings={siblings}
+      ready={ready && !d.error && !d.pending} pending={control.isPending} send={control.send} /></div>}
     {active && m.recovery && !m.recovery.confirmedAt && <section className="notice" role="alert">
       <h3>上次执行可能已发出，未收到确认</h3>
       <p>原轮次 <code>{m.recovery.turnId}</code> · <DayTime iso={m.recovery.detectedAt} />。核对原进程、实际产物与完整账单后再确认。此操作不会重发、恢复或判定通过。</p>
@@ -390,7 +411,7 @@ export function ManagedPanel({ wo, m, compact = false }: Props & { compact?: boo
         }}>我已核实原轮次</Button>}
     </section>}
     {active && <RecoveryGuide m={m} attempt={attempt} pendingBills={wo.goalCost?.pending.length ?? 0} />}
-    {m.agentId && <AttemptEvidence agentId={m.agentId} attempt={attempt} />}
+    <div id={"managed-evidence-" + wo.id}>{m.agentId && <AttemptEvidence agentId={m.agentId} attempt={attempt} />}</div>
     {!compact && workflowId && <WorkOrderWorkflows workOrder={wo} />}
     {(workflowStarted || !!m.workflowTurnsUsed) && active && <p>原分工已占用 {m.workflowTurnsUsed ?? workflow.data?.operations.length} 次。修订或改派后仍需专用审批。改派请使用本机独立工作树，留空通用步骤。</p>}
     {workflowId && active && (expired || m.changedHead || workflow.data?.state === "blocked" ||
@@ -420,7 +441,7 @@ export function ManagedPanel({ wo, m, compact = false }: Props & { compact?: boo
         {!m.agentId && wo.executionPolicy.strategy === "undecided" && m.criteria.every(c => c.status === "pending") &&
           <WorkflowProposal wo={wo} m={m} d={d} />}
       </>}
-      {active && !pendingRecovery && !disconnected && <Revise key={"Revise:" + version} wo={wo} m={m} />}
+      {active && !pendingRecovery && !disconnected && <div id={"managed-revise-" + wo.id}><Revise key={"Revise:" + version} wo={wo} m={m} /></div>}
       {active && !pendingRecovery && owner && !disconnected && <StepSuggestion key={"StepSuggestion:" + version}
         order={wo} dot={owner} conversationId={"managed-conversation-" + wo.id}
         renderDraft={(draft, blocked, done, messageId) => <Revise key={messageId} wo={wo} m={m} suggestion={draft} blockedReason={blocked} onSaved={done} />} />}

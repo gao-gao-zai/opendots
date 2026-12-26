@@ -21,7 +21,7 @@ const order = fx.workOrder({ status: "working", plan: [
 it("主控专业 Dot 能查本版目标和证据，只能建议变更并提交待验草稿", () => {
   const before = JSON.stringify(order);
   const { invoke, tools } = withGoalTools(managedTools(dl), dl, () => order);
-  expect(tools.map(t => t.name)).toEqual(["read_guide", "goal_current", "goal_evidence", "goal_propose", "step_submit"]);
+  expect(tools.map(t => t.name)).toEqual(["read_guide", "goal_current", "goal_evidence", "goal_diagnose", "goal_propose", "step_submit"]);
   expect(invoke("goal_current", {})).toContain("核对交付");
   expect(invoke("goal_evidence", {})).toContain("check_1");
   expect(invoke("goal_evidence", {})).not.toContain("private-erased");
@@ -72,4 +72,22 @@ it("结构化步骤建议只覆盖本单原验收，拒绝越界字段、循环�
     const restricted = withGoalTools(managedTools(dl), dl, () => ({ ...planned, managed: m }));
     expect(restricted.tools.map(t => t.name)).not.toContain("step_plan");
   }
+});
+
+
+it("专业 Dot 用当前失败生成有来源的重验修订草案；诊断拒绝跨单参数并保留未知原因", () => {
+  const failed = fx.workOrder({ ...order, plan: [], managed: { ...order.managed!, agentId: undefined,
+    scope: { kind: "project", projectId: "one", workspaceId: "fixed" },
+    criteria: [{ id: "c1", title: "回归", status: "failed", evidence: "private-source" }] } });
+  let current = failed;
+  const tools = withGoalTools(managedTools(dl), dl, () => current);
+  const before = JSON.stringify(current);
+  expect(JSON.parse(tools.invoke("goal_diagnose", {})).actions.map((a: { kind: string }) => a.kind)).toContain("retest");
+  expect(tools.invoke("goal_diagnose", {})).not.toContain("private-source");
+  expect(tools.invoke("goal_diagnose", { workOrderId: "other" })).toContain("不符");
+  expect(decodeStepDraft(tools.invoke("goal_retest", {}))).toMatchObject({ ...binding,
+    proposal: { steps: [{ title: "核对原产物、版本与失败范围" }, { title: "按失败事实最小修正并重验" }, { kind: "review" }] } });
+  expect(JSON.stringify(current)).toBe(before);
+  current = { ...failed, managed: { ...failed.managed!, revision: 2 } };
+  expect(decodeStepDraft(tools.invoke("goal_retest", {}))).toBeNull();
 });

@@ -4,10 +4,11 @@
 // 表格每行是编号、标题、办理的 Dot、状态、计划进度、更新时间。点一行在右侧抽屉里打开那张单（Ctrl/⌘ 点还是链接），
 // 抽屉里能点进名下的 Agent 再返回；"在任务单页打开"进 #/work-orders/<id> 的完整详情。
 // 已结束的默认只看最近 7 天，表格下面可以换。
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { MouseEvent } from "react";
-import type { WorkOrder } from "@opendots/contracts";
-import { useDots, useWorkOrders } from "../../api/queries.ts";
+import { WORK_ORDER_TERMINAL } from "@opendots/contracts";
+import { useDots, useWorkOrderBoard } from "../../api/queries.ts";
+import type { WorkOrderBoardRow } from "../../api/workOrderBoard.ts";
 import { FilterTabs, SearchBox } from "../../components/Controls.tsx";
 import { Drawer, useDrawerStack } from "../../components/Drawer.tsx";
 import { EmptyState, ListLayout } from "../../components/Layout.tsx";
@@ -17,18 +18,18 @@ import { CLOSED_WITHIN, hrefFor, navigate } from "../../lib/router.ts";
 import type { ClosedWithin, Route, WorkOrderFilter } from "../../lib/router.ts";
 import { label, workOrderOrigin, workOrderStatus } from "../../i18n/zh.ts";
 import { AgentPanel } from "../agents/AgentPanel.tsx";
-import { DayTime, DeadlineTag, DotChip, PlanBar, StallTag, useWorkOrderNumbers } from "./WorkOrderBits.tsx";
+import { DayTime, DotChip, useWorkOrderNumbers } from "./WorkOrderBits.tsx";
+import { Button } from "../../components/Button.tsx";
+import { ApiRequestError } from "../../api/client.ts";
 import { GoalButton } from "./GoalButton.tsx";
 import { WorkOrderDetail } from "./WorkOrderDetail.tsx";
 import { WorkOrderPanel } from "./WorkOrderPanel.tsx";
 import {
   CLOSED_WITHIN_LABEL,
   DEFAULT_CLOSED_WITHIN,
-  boardColumns,
-  filterWorkOrders,
-  matchesWorkOrderSearch,
+  BOARD_COLUMNS,
+  deadlineState,
   originChoice,
-  planProgress,
   withOriginChoice,
   workOrderQuery,
 } from "./workOrders.ts";
@@ -73,8 +74,9 @@ function plainClick(e: MouseEvent): boolean {
   return e.button === 0 && !e.ctrlKey && !e.metaKey && !e.shiftKey && !e.altKey;
 }
 
-function TableRow({ wo, num, selected, onOpen }: { wo: WorkOrder; num: number | undefined; selected: boolean; onOpen: () => void }) {
-  const p = planProgress(wo.plan);
+function TableRow({ wo, num, selected, onOpen }: { wo: WorkOrderBoardRow; num: number | undefined; selected: boolean; onOpen: () => void }) {
+  const p = wo.progress;
+  const deadline = deadlineState(wo, new Date());
   return (
     <a
       className={`aw-tr aw-tr-body${selected ? " is-selected" : ""}`}
@@ -92,11 +94,13 @@ function TableRow({ wo, num, selected, onOpen }: { wo: WorkOrder; num: number | 
           <span className="aw-t-row">
             <span className="t">{wo.managed && <span className="muted">{wo.managed.goalTitle} · </span>}{wo.title}</span>
             {wo.managed?.paused && <span className="tag">已暂停</span>}
-            <DeadlineTag wo={wo} />
-            <StallTag wo={wo} />
+            {wo.deadline && <span className="tag" title={deadline === "overdue" ? "已经过了截止时间（到了只提醒一次，不作废）" : undefined}>
+              <span><DayTime iso={wo.deadline} />{deadline === "overdue" ? " 截止，已过" : " 截止"}</span></span>}
+            {!WORK_ORDER_TERMINAL.includes(wo.status) && wo.stall.count > 0 && <span className="tag"
+              title={`连续 ${wo.stall.count} 次巡检没有进展${wo.stall.level >= 2 ? "，重新规划后仍然停滞" : wo.stall.level >= 1 ? "，已提醒 Dot" : ""}`}>停滞 {wo.stall.count}</span>}
           </span>
           <span className="aw-td-sub">
-            <DotChipName dotId={wo.dotId} /> · {wo.managed ? `验收 ${wo.managed.criteria.filter((c) => c.status === "passed").length} / ${wo.managed.criteria.length}` : p.total ? `计划 ${p.done} / ${p.total}` : "还没有计划"} · <DayTime iso={wo.updatedAt} />
+            <DotChipName dotId={wo.dotId} /> · {wo.managed ? `验收 ${p.done} / ${p.total}` : p.total ? `计划 ${p.done} / ${p.total}` : "还没有计划"} · <DayTime iso={wo.updatedAt} />
           </span>
         </span>
       </span>
@@ -107,7 +111,9 @@ function TableRow({ wo, num, selected, onOpen }: { wo: WorkOrder; num: number | 
         <StatusDot status={wo.status} label={label(workOrderStatus, wo.status)} />
       </span>
       <span className="aw-c-prog">
-        <PlanBar wo={wo} />
+        {p.total ? <span className="wo-prog" title={wo.managed ? "已通过 / 验收项" : "做完和跳过的步数 / 总步数"}>
+          <span className="progress"><span style={{ width: `${Math.round(p.done / p.total * 100)}%` }} /></span>
+          <span className="val">{p.done} / {p.total}</span></span> : <span className="wo-none">还没有计划</span>}
       </span>
       <span className="aw-c-time">
         <DayTime iso={wo.updatedAt} />
@@ -123,15 +129,21 @@ function DotChipName({ dotId }: { dotId: string }) {
 }
 
 function Board({ filter }: { filter: WorkOrderFilter }) {
-  const wos = useWorkOrders(workOrderQuery(filter));
   const nums = useWorkOrderNumbers();
   const [tab, setTab] = useState<BoardTab>("all");
   const [search, setSearch] = useState("");
-  const d = useDrawerStack<Panel>();
+  const [query, setQuery] = useState("");
+  useEffect(() => { const timer = setTimeout(() => setQuery(search.trim()), 250); return () => clearTimeout(timer); }, [search]);
   const closed = filter.closed ?? DEFAULT_CLOSED_WITHIN;
-  const items = filterWorkOrders(wos.data?.items ?? [], filter).filter((w) => matchesWorkOrderSearch(w, nums.get(w.id), search));
-  const columns = boardColumns(items, closed, new Date());
-  const rows = tab === "all" ? columns.flatMap((c) => c.items) : (columns.find((c) => c.column.key === tab)?.items ?? []);
+  const pageFor = JSON.stringify([filter, tab, query]);
+  const [paging, setPaging] = useState<{ for: string; cursors: (string | undefined)[] }>({ for: pageFor, cursors: [undefined] });
+  const cursors = paging.for === pageFor ? paging.cursors : [undefined];
+  const cursor = cursors[cursors.length - 1];
+  const wos = useWorkOrderBoard({ ...workOrderQuery(filter), tab, closed, q: query, limit: 40, ...(cursor && { cursor }) });
+  const d = useDrawerStack<Panel>();
+  const rows = wos.data?.items ?? [];
+  const counts = wos.data?.counts;
+  const stalePage = wos.error instanceof ApiRequestError && wos.error.code === "conflict";
   const filtered = !!(filter.dotId || filter.issuerDotId || filter.origin);
   const openWo = d.top?.kind === "wo" ? d.top.id : null;
   const goClosed = (c: ClosedWithin) => navigate(hrefFor({ page: "workOrders", workOrderId: null, filter: { ...filter, closed: c } }));
@@ -151,22 +163,24 @@ function Board({ filter }: { filter: WorkOrderFilter }) {
           value={tab}
           onChange={setTab}
           tabs={[
-            { value: "all", label: "全部", count: columns.reduce((n, c) => n + c.items.length, 0) },
-            ...columns.map((c) => ({ value: c.column.key, label: c.column.title, count: c.items.length })),
+            { value: "all", label: "全部", count: counts?.all ?? 0 },
+            ...BOARD_COLUMNS.map(column => ({ value: column.key, label: column.title, count: counts?.[column.key] ?? 0 })),
           ]}
         />
         <span className="push" />
         <GoalButton />
         <Filters filter={filter} />
-        <SearchBox className="wo-search" value={search} onChange={setSearch} placeholder="搜索任务单或目标" />
+        <SearchBox className="wo-search" value={search} onChange={setSearch} placeholder="搜索任务单、目标或 #编号" />
       </div>
       {wos.isPending ? (
         <Loading />
       ) : wos.error ? (
-        <ErrorBox error={wos.error} />
-      ) : !filtered && (wos.data?.items.length ?? 0) === 0 ? (
-        <EmptyState icon="clipboard" title="还没有任务单">
+        <><ErrorBox error={wos.error} />{stalePage && <Button viewOnly onClick={() => { setPaging({ for: pageFor, cursors: [undefined] });
+          if (!cursor) void wos.refetch(); }}>返回第一页重新核对</Button>}</>
+      ) : !filtered && !query && tab === "all" && (wos.data?.total ?? 0) === 0 ? (
+        <EmptyState icon="clipboard" title="当前时间范围内没有任务单">
           任务单由 Dot 登记：在 Dot 的对话里交代一件事，或者让总 Dot 分派。
+          {closed !== "all" && <button type="button" className="link" onClick={() => goClosed("all")}>显示全部历史</button>}
         </EmptyState>
       ) : (
         <>
@@ -189,6 +203,11 @@ function Board({ filter }: { filter: WorkOrderFilter }) {
             )}
           </div>
           <p className="aw-list-foot">
+            <span>第 {cursors.length} 页 · 共 {wos.data?.total ?? 0} 项 · 每页最多 40 项</span>
+            <Button viewOnly disabled={cursors.length <= 1 || wos.isFetching} onClick={() => setPaging({ for: pageFor, cursors: cursors.slice(0, -1) })}>上一页</Button>
+            <Button viewOnly disabled={!wos.data?.nextCursor || wos.isFetching} onClick={() => {
+              if (wos.data?.nextCursor) setPaging({ for: pageFor, cursors: [...cursors, wos.data.nextCursor] });
+            }}>下一页</Button>
             <span>已结束的只显示</span>
             <select className="filter" aria-label="已结束的看多久以内" value={closed} onChange={(e) => goClosed(e.target.value as ClosedWithin)}>
               {CLOSED_WITHIN.map((c) => (

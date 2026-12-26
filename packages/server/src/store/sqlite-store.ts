@@ -18,6 +18,7 @@ import { SCAN_MAX, canUseFts, ftsQuery, memorySnippet, scanMemories, searchTerms
 import type { DotCommandRecord, MemorySearchOptions, MemorySearchResult, ReadStore, Receipt } from "../types.ts";
 import { TABLES } from "./tables.ts";
 import { countSql, findSql, sumSql, whereSql } from "./where.ts";
+import { readWorkOrderBoard, type WorkOrderBoardInput } from "./work-order-board.ts";
 
 /** settings 表里的保留键（以 $ 开头，不属于 Settings）。 */
 export const SYSTEM_STATUS_KEY = "$system";
@@ -106,6 +107,10 @@ export class SqliteStore implements ReadStore {
     return this.db.all<WorkOrderIndexEntry>(
       "SELECT t.work_order_id AS id, json_extract(t.payload_json, '$.title') AS title, t.created_at AS createdAt " +
       `FROM work_orders t${q.sql} ORDER BY t.work_order_id`, ...q.params);
+  }
+
+  workOrderBoard(input: WorkOrderBoardInput) {
+    return readWorkOrderBoard(this.db, input);
   }
 
   sum<C extends Collection>(c: C, field: SumField<Entities[C]>, where: Where<Entities[C]>): number {

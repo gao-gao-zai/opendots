@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { configTargetClarification, dependentOrderIds, evidenceCleared, managedStopIntent, requestedConfigChange, type WorkOrder } from "@opendots/contracts";
+import { configFollowUp, configTargetClarification, dependentOrderIds, evidenceCleared, managedStopIntent, requestedConfigChange, type WorkOrder } from "@opendots/contracts";
 
 export type GoalIntent =
   | { action: "pause" | "resume" | "cancel"; whole: boolean }
@@ -29,7 +29,7 @@ export function goalIntent(raw: string, entry: "new" | "existing" = "existing"):
   // A configuration request must never seed a revision of the work description.
   const message = configTargetClarification(raw);
   if (message) return { action: "clarify", message };
-  if (requestedConfigChange(raw)) return { action: "config" };
+  if (requestedConfigChange(raw) || configFollowUp(raw)) return { action: "config" };
   const text = raw.trim().replace(/[。！!]+$/u, "").replace(/^(?:请|麻烦)(?:帮我)?\s*/u, "");
   // Preserve prohibitions in drafts. They are part of the new requirement.
   const append = /^(?:追加(?:一项)?|再加(?:一项)?|加一项|顺便|新建目标)[：:\s]*(.*)$/su.exec(text);

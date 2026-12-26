@@ -78,10 +78,10 @@ async function setup(file = ":memory:") {
     expect((await h.request("POST", "/api/v1/dots/dot_1/messages", { body, cookie })).status).toBe(200);
   };
   const run = async (args: Parameters<typeof fauxToolCall>[1], name = "config_propose", cookie = h.cookie, managed = address) => {
-    faux.setResponses([call(name, args)]);
+    faux.setResponses([call(name, name === "config_receipt" ? { field: args?.field ?? null } : args)]);
     await send(cookie, managed, name === "config_propose"
       ? "把 " + String(args?.field) + " 设为 " + (args?.value === null ? "继承" : String(args?.value))
-      : "只查询本单状态");
+      : name === "config_receipt" ? "核对配置操作 " + String(args?.id) : "只查询本单状态");
     await runtime.drain();
     expect(errors).toEqual([]);
     return contexts.read(dot.id, managed).messages.at(-1)?.text;
@@ -94,6 +94,69 @@ async function setup(file = ":memory:") {
 }
 
 describe("配置差异与本人授权", () => {
+  it("S10 本轮自动核对内嵌指南，最近回执在本地依次核对待批、保存与恢复，不回送模型", async () => {
+    const { run, post, inputs, grant, send, latest, contexts, dot, store } = await setup();
+    const query = async () => {
+      await send(undefined, address, "查看刚才的配置回执");
+      await runtime.drain();
+      return contexts.read(dot.id, address).messages.at(-1)?.text;
+    };
+    await grant(patrol);
+    await run({ field: patrol, value: 37 });
+    const proposal = latest();
+    expect(inputs.at(-1)).toContain("只改负责本单的专业 Dot");
+    expect(await query()).toContain("尚未批准");
+    expect(await post(approve(proposal))).toBe(200);
+    expect(await query()).toContain("当前读回 37");
+    expect(await post({ action: "restore", id: proposal.id })).toBe(200);
+    const restoration = latest();
+    expect(await query()).toContain(restoration.id);
+    expect(store.get("dots", dot.id)?.patrolIntervalMin).toBe(37);
+    expect(await post(approve(restoration))).toBe(200);
+    expect(await query()).toContain("当前读回 继承全局值");
+    expect(inputs).toHaveLength(1);
+    await run({ field: patrol }, "config_read");
+    expect(inputs.at(-1)).not.toContain(proposal.id);
+    expect(inputs.at(-1)).not.toContain(restoration.id);
+    expect(inputs.at(-1)).not.toMatch(/当前读回 (37|继承全局值)|需要恢复时在主控生成恢复提议/);
+  });
+
+  it("S10 只接受本人本条消息里唯一的回执编号，不能取自历史或工具猜测", async () => {
+    const { grant, run, latest, send, faux, dot, contexts } = await setup();
+    await grant(patrol);
+    await run({ field: patrol, value: 37 });
+    const op = latest();
+    for (const text of ["查回执", "核对 " + op.id + " 和 " + crypto.randomUUID(), "查看 " + crypto.randomUUID()]) {
+      faux.setResponses([call("config_receipt", { field: patrol, id: op.id })]);
+      await send(undefined, address, text);
+      await runtime.drain();
+      expect(contexts.read(dot.id, address).messages.at(-1)?.text).toContain("无法执行");
+    }
+    expect(await run({ field: patrol, id: op.id }, "config_receipt")).toContain("尚未批准");
+  });
+
+  it("S10 多字段、其他浏览器和重新授权都不能隐式复用原操作", async () => {
+    const { run, grant, send, inputs, h, contexts, dot, latest, post, service } = await setup();
+    await grant(patrol);
+    await run({ field: patrol, value: 37 });
+    const op = latest();
+    const ambiguous = async (cookie?: string) => {
+      await send(cookie, address, "刚才的配置修改生效了吗？");
+      await runtime.drain();
+      const text = contexts.read(dot.id, address).messages.at(-1)?.text;
+      expect(text).toContain("无法唯一确定");
+      expect(text).not.toContain(op.id);
+    };
+    await ambiguous(await pair(h));
+    await grant(global);
+    await ambiguous();
+    await post({ action: "revoke", id: service.view().grants.find(g => g.field === global)!.id });
+    await grant(patrol);
+    await ambiguous();
+    expect(inputs).toHaveLength(1);
+    expect(service.view().operations).toHaveLength(1);
+  });
+
   it("T51 排队诊断后要求改同名助手，先核对目标，模型、消息和审计没有其他项目或密钥", async () => {
     const { projector, order, grant, service, inputs, faux, send, dot, store, contexts, h } = await setup();
     const ws = fx.workspace();

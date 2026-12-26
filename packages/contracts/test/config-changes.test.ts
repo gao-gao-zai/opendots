@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { expect, it } from "vitest";
-import { CONFIG_FIELDS, configTargetClarification, ConfigChange, ConfigField, requestedConfigChange } from "../src/index.ts";
+import { configFollowUp, CONFIG_FIELDS, configTargetClarification, ConfigChange, ConfigField, requestedConfigChange } from "../src/index.ts";
 
 it("T51 不能按助手名字或泛称猜对象，明确指向本单的变更保留原语义", () => {
   expect(configTargetClarification("把开发助手的巡检改为半小时")).toContain("请先确认");
@@ -68,4 +68,13 @@ it("批准只接受操作编号和对应差异摘要，不能替换字段、目�
   for (const extra of [{ field: "info.maxConcurrent" }, { dotId: "other" }, { value: 3 }, { patch: {} }]) {
     expect(ConfigChange.safeParse({ ...approval, ...extra }).success).toBe(false);
   }
+});
+
+it("S10 配置回执追问要求完整短句，不吞掉撤销、停止、反问或夹带的修改", () => {
+  for (const text of ["查看刚才的配置回执", "刚才的配置生效了吗？", "刚才那次配置怎么恢复"]) {
+    expect(configFollowUp(text)).toBe(true);
+    expect(requestedConfigChange(text)).toBeNull();
+  }
+  for (const text of ["不要查看刚才的配置回执", "暂停，查看刚才的配置状态", "刚才的配置怎么恢复，改成 4", "上次的配置改为 4"])
+    expect(configFollowUp(text)).toBe(false);
 });

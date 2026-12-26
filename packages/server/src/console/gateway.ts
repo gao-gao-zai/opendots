@@ -105,6 +105,10 @@ export function restrictedApp(origin: string, access: Access) {
     const d = auth(c);
     return c.json(access.thread(d, await parse(c, Thread)));
   });
+  app.post("/impact", async c => {
+    const d = auth(c);
+    return c.json(access.goalImpact(d, await parse(c, Thread)));
+  });
   app.post("/act", async c => {
     const d = auth(c);
     const { id, action } = await parse(c, Action);

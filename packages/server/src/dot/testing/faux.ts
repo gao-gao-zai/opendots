@@ -261,3 +261,5 @@ export async function createDotEnv(opts: DotEnvOptions = {}): Promise<DotEnv> {
   };
   return env;
 }
+
+export { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";

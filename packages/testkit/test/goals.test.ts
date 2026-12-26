@@ -163,7 +163,7 @@ test("chief coordination binds the full current group, meters once and never gra
     const first = sc.model.requests[0]!;
     expect(JSON.stringify(first.messages)).not.toMatch(/原始目标|内部|核查/);
     const tools = first.messages.flatMap(m => m.role === "system" ? m.toolsAdded ?? [] : []);
-    expect(tools.map(t => t.name)).toEqual(["goal_current", "goal_evidence", "goal_summary", "goal_propose", "goal_draft"]);
+    expect(tools.map(t => t.name)).toEqual(["goal_current", "goal_evidence", "goal_diagnose", "goal_summary", "goal_propose", "goal_draft"]);
     const draft = await client.post(path, { ...request, commandId: crypto.randomUUID() });
     expect(draft.body.result).toContain("文档 · 验收要求 有索引");
     expect((await client.post(path, { ...request, commandId: crypto.randomUUID() })).status).toBe(409);

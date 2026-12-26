@@ -88,6 +88,11 @@ export function requestedConfigChange(raw: string): { field: ConfigField; value:
   return Number.isSafeInteger(value) ? { field, value } : null;
 }
 
+/** 只读追问由本地平台核实。不能由模型代填操作号，也不能在多个最近字段中猜测。 */
+export function configFollowUp(text: string): boolean {
+  return /^(?:请|帮我)?(?:查询|查看|核对|检查|看看|看一下)?(?:刚才|刚刚|最近|上次|上一次)(?:的|那次|那项|这次)?配置(?:修改|变更|代改|提议)?(?:的)?(?:回执|状态|结果|生效了吗|改好了吗|保存了吗|是否生效|是否保存|能恢复吗|怎么恢复)[。？?！!]*$/u.test(text.trim().replace(/\s+/gu, ""));
+}
+
 /** 不按名字猜选助手，也不向当前任务透露其他项目中存在多少个同名对象。 */
 export function configTargetClarification(raw: string): string | undefined {
   // 用占位值核对巡检对象。周期表达只用于澄清，不能替代原文授权配置提议。

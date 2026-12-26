@@ -18,7 +18,9 @@ import { availableWorkspaces, blankItem, candidateProblem, executionTarget, exec
 import "./goals.css";
 import { PlanFields, PlanSummary } from "./ManagedPlan.tsx";
 import { LegacyWork } from "./LegacyWork.tsx";
-import { lines, resourceOrigin } from "./goalDraft.ts";
+import { clarificationStamp, globalProposalQuestions, lines, needsClarification, partitionGoalItems, resourceOrigin, selectedGoalItems } from "./goalDraft.ts";
+import { GoalContinuation } from "./GoalContinuation.tsx";
+import { ApiRequestError } from "../../api/client.ts";
 
 export function useDirectory() {
   const dots = useDots();
@@ -158,8 +160,9 @@ function Proposal({ scope, onApply }: { scope: GoalScope | null; onApply: (p: Su
       </ConfirmDialog>
       {preview.data && <>
         <strong>{preview.data.title}</strong>
-        {preview.data.questions.map((q, i) => <p key={i}>待澄清 · {q}</p>)}
-        {preview.data.items.map((x, i) => <p key={i} className="msg-text">{i + 1}. {x.title} · {x.description}</p>)}
+        {globalProposalQuestions(preview.data).map((q, i) => <p key={i}>全局待澄清 · {q}</p>)}
+        {preview.data.items.map((x, i) => <div key={i}><p className="msg-text">{i + 1}. {x.title} · {x.description}</p>
+          {x.questions?.map((q, j) => <p key={j}>本项待澄清 · {q}</p>)}</div>)}
         <Button viewOnly disabled={!preview.data.items.length} onClick={() => onApply(preview.data)}>替换当前草稿并调整</Button>
       </>}
     </div>
@@ -175,24 +178,29 @@ export function GoalEditor({ owner, scope, close, origin, request = "", onSaved 
   const [items, setItems] = useState([{ ...blankItem(owner, scope), description: request }]);
   const [budget, setBudget] = useState("");
   const [strict, setStrict] = useState(false);
-  const resolved = goalPreview(d, title, items);
+  const [questions, setQuestions] = useState<string[]>([]);
+  const [clarified, setClarified] = useState<string | null>(null);
+  const answers = JSON.stringify([questions, title, items]);
+  const pendingQuestions = questions.length > 0 && clarified !== answers;
+  const partition = partitionGoalItems(items, item => !!goalPreview(d, title, [{ ...item, dependsOn: [] }]), pendingQuestions);
+  const selected = selectedGoalItems(items, partition.ready);
+  const resolved = selected.length ? goalPreview(d, title, selected) : null;
   const transfer = !!origin && !!owner && resolved?.items.some(item => item.dotId !== owner);
   const chief = d.dots.find(x => x.role === "chief" && !x.archivedAt && !x.rotating && ["idle", "running"].includes(x.status));
-  const resourceEntry = !origin && !!scope;
-  const coordinator = resourceEntry && resolved ? resourceOrigin(d, resolved.items, items) : undefined;
+  const resourceEntry = !origin && (!!scope || !!partition.deferred.length);
+  const coordinator = resourceEntry && resolved ? resourceOrigin(d, resolved.items, selected) : undefined;
   const source = origin && transfer && chief ? { ...origin, transfer: {
     chiefId: chief.id, generation: chief.contextGeneration ?? 1, confirmed: true as const,
   } } : origin ?? coordinator;
-  const draft = !resolved || (transfer && !chief) || (resourceEntry && !coordinator) ? null :
+  const draft = !resolved || (transfer && !chief) || (resourceEntry && !coordinator) || (!!partition.deferred.length && !chief) ? null :
     { ...resolved, ...(source && { origin: source }) };
   const budgetUsd = Number(budget);
   const registration = !budget.trim() ? draft : draft && Number.isFinite(budgetUsd) && budgetUsd > 0
     ? { ...draft, budgetUsd, strictBudget: strict } : null;
   const [draftGeneration, setDraftGeneration] = useState(0);
-  const [questions, setQuestions] = useState<string[]>([]);
-  const [clarified, setClarified] = useState<string | null>(null);
-  const answers = JSON.stringify([questions, items]);
-  const pendingQuestions = questions.length > 0 && clarified !== answers;
+  const [continuation, setContinuation] = useState<{ created: Record<number, string>; goalId: string } | null>(null);
+  const [receiptWarning, setReceiptWarning] = useState(false);
+  const [confirmedIndices, setConfirmedIndices] = useState<number[]>([]);
   const proposalScope = items.length === 1 ? items[0]?.scope ?? null : null;
   const [routingEnabled, setRoutingEnabled] = useState(false);
   const [readOnlyFor, setReadOnlyFor] = useState<string | null>(null);
@@ -215,7 +223,17 @@ export function GoalEditor({ owner, scope, close, origin, request = "", onSaved 
     reuseUnknownReceipt: true,
     invalidate: () => [qk.workOrders()],
     onSuccess: (res) => {
-      const first = (res.result as { workOrderIds?: string[] } | null)?.workOrderIds?.[0];
+      const result = res.result as { goalId?: string; workOrderIds?: string[] } | null;
+      const first = result?.workOrderIds?.[0];
+      if (!result?.goalId || !result.workOrderIds || result.workOrderIds.length !== confirmedIndices.length ||
+          new Set(result.workOrderIds).size !== result.workOrderIds.length) {
+        setReceiptWarning(true); setConfirmation(null); return;
+      }
+      if (confirmedIndices.length < items.length) {
+        setContinuation({ goalId: result.goalId,
+          created: Object.fromEntries(confirmedIndices.map((index, i) => [index, result.workOrderIds![i]!])) });
+        setConfirmation(null); onSaved?.(); return;
+      }
       onSaved?.();
       close();
       navigate(first ? links.workOrder(first) : links.workOrders());
@@ -227,6 +245,9 @@ export function GoalEditor({ owner, scope, close, origin, request = "", onSaved 
     return () => el.close();
   }, []);
   const changed = pendingQuestions || JSON.stringify(preview) !== JSON.stringify(confirmation) || !!d.error || version !== versions;
+  const uncertain = create.isError && !(create.error instanceof ApiRequestError && create.error.status >= 400 && create.error.status < 500);
+  if (continuation) return <GoalContinuation title={title} initialItems={items} initialCreated={continuation.created}
+    goalId={continuation.goalId} questions={questions} close={close} onSaved={onSaved} />;
   return (
     <dialog className="dialog goal-editor" ref={dialog} aria-label="新建目标" onCancel={(e) => { e.preventDefault(); if (!create.isPending) close(); }}>
       <h2>新建目标</h2>
@@ -235,7 +256,7 @@ export function GoalEditor({ owner, scope, close, origin, request = "", onSaved 
         {d.dots.some((x) => x.role === "chief" && x.brain.kind === "api") && (
           <Proposal key={JSON.stringify(proposalScope)} scope={proposalScope} onApply={(p) => {
             setTitle(p.title);
-            setQuestions(p.questions);
+            setQuestions(globalProposalQuestions(p));
             setClarified(null);
             setDraftGeneration(n => n + 1);
             setItems(proposalItems(p, owner, proposalScope));
@@ -248,7 +269,13 @@ export function GoalEditor({ owner, scope, close, origin, request = "", onSaved 
         </FormRows>
         {items.map((item, i) => <section key={draftGeneration + "-" + i}>
           <h2>交付项 {i + 1}</h2>
-          <ItemFields item={item} earlier={items.slice(0, i)} d={d} owner={owner} change={(v) => setItems(items.map((x, j) => j === i ? v : x))} />
+          <ItemFields item={item} earlier={items.slice(0, i)} d={d} owner={owner} change={(v) => setItems(items.map((x, j) => j === i ?
+            { ...v, questions: x.questions, clarifiedFor: x.clarifiedFor } : x))} />
+          {item.questions?.map((q, j) => <p className="notice" key={j}>本项待澄清 · {q}</p>)}
+          {!!item.questions?.length && <FormRows><PickRow label="我已在本项要求中补充答案，并核对本项疑问"
+            checked={!needsClarification(item)} onChange={on => setItems(items.map((x, j) => j === i ?
+              { ...x, clarifiedFor: on ? clarificationStamp(x) : undefined } : x))} /></FormRows>}
+          {partition.deferred.includes(i) && <p role="status">保留待安排 · 本项或其前置项需要澄清、选择范围或负责人。</p>}
         </section>)}
         <section className="goal-summary">
           <FormRows>
@@ -272,24 +299,29 @@ export function GoalEditor({ owner, scope, close, origin, request = "", onSaved 
         </section>
         <div className="goal-actions">
           <Button viewOnly disabled={items.length >= 16} onClick={() => setItems([...items, blankItem(owner)])}>添加交付项</Button>
-          {items.length > 1 && <Button viewOnly onClick={() => setItems(items.slice(0, -1))}>移除最后一项</Button>}
+          {items.length > 1 && !draftGeneration && <Button viewOnly onClick={() => setItems(items.slice(0, -1))}>移除最后一项</Button>}
         </div>
         {questions.length > 0 && <FormRows><PickRow label="我已逐项核对上述疑问，并在对应交付项中说明需要的答案"
           checked={!pendingQuestions} onChange={on => setClarified(on ? answers : null)} /></FormRows>}
         {resourceEntry && resolved && !coordinator && <p role="alert">跨负责人协调需要可用的总 Dot。可先登记同一负责人能办理的交付项。</p>}
+        {!!partition.deferred.length && !chief && <p role="status">分项先办后的接续需要可用的总 Dot。草稿保持待安排，请先配置协调者或补齐所有交付项。</p>}
         {transfer && <p className="notice">{chief ? "需要由总 Dot「" + chief.name + "」协调。请核对各项可共享的内容。" :
           "没有可用的总 Dot。可先移除跨职责交付项，仅登记当前负责人能办的工作，其他事项待安排。"}</p>}
         {!preview && <p className="muted">请填写目标标题、范围、负责人、具体要求（最多 12000 字）和不重复的验收清单。</p>}
       </>}
       <div className="dialog-actions">
         <Button viewOnly onClick={close}>取消</Button>
-        <Button viewOnly variant="primary" disabled={!preview || pendingQuestions || !!d.error} onClick={() => { create.reset(); setVersions(version); setConfirmation(preview); }}>核对目标</Button>
+        <Button viewOnly variant="primary" disabled={!preview || pendingQuestions || !!d.error || receiptWarning} onClick={() => { create.reset(); setConfirmedIndices(partition.ready); setVersions(version); setConfirmation(preview); }}>核对目标</Button>
       </div>
+      {receiptWarning && <p role="alert">建单回执无法完整核对，已停止再次建单。请先在任务列表核对原请求，避免重复。</p>}
       <ConfirmDialog open={!!confirmation} title={confirmation?.title} confirmLabel={transfer ? "同意转交并创建任务单" : "确认创建任务单"} confirmVariant="primary"
-        confirmDisabled={changed} pending={create.isPending} error={create.error}
-        onCancel={() => { if (!create.isPending) setConfirmation(null); }}
-        onConfirm={() => { if (!changed && confirmation && !create.isPending) create.mutate(confirmation); }}>
+        confirmDisabled={changed && !uncertain} pending={create.isPending} error={create.error}
+        onCancel={() => { if (!create.isPending && !uncertain) setConfirmation(null); }}
+        onConfirm={() => { if ((!changed || uncertain) && confirmation && !create.isPending) create.mutate(confirmation); }}>
+        {uncertain && <p role="alert">原请求结果尚未确认。请再次确认以核对同一请求回执；核对前不能改动内容或新建另一批，避免重复建单。</p>}
         {confirmation && <LegacyWork items={confirmation.items} />}
+        {!!partition.deferred.length && <p className="notice">本次只创建原第 {partition.ready.map(i => i + 1).join("、")} 项；
+          原第 {partition.deferred.map(i => i + 1).join("、")} 项保留待澄清。成功后留在此处，逐项确认追加到同一目标。共享预算适用于全部后续项。</p>}
         {transfer && <p>由总 Dot「{chief?.name}」协调。各负责人只接收对应交付项的要求和验收清单，不转发原会话或其他项的材料。</p>}
         {confirmation?.origin?.resourceGeneration && <p>协调者 · {d.dots.find(x => x.id === confirmation.origin!.dotId)?.name} · {confirmation.origin.dotId}。
           可从该 Dot 继续原任务，追加跨职责工作仍需本人同意。不会发送当前会话的内容。</p>}

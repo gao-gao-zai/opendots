@@ -23,7 +23,7 @@ type Deps = {
   compatible?: () => boolean;
 };
 
-type Grant = ConfigGrant & { sessionId: string; owner: string };
+type Grant = ConfigGrant & { sessionId: string; owner: string; lastProposal?: string };
 type Proposal = Omit<ConfigOperation, "status" | "verified" | "digest"> & {
   grantId: string; sessionId: string; deliveryId: string | null; version: number; settingsVersion: number;
   dotConfigVersion?: number;
@@ -216,6 +216,16 @@ export class ConfigChanges {
   }
 
   /** 当前授权可核对同一任务会话的旧操作。先核对受众，其他任务和不存在的编号给出相同拒绝。 */
+  // Keep a pointer on the live grant only. Re-pairing, re-granting and
+  // restarting must never make an older proposal the implicit target.
+  followUp(dl: Delivery): string {
+    const grants = this.allowed(dl);
+    if (grants.length !== 1 || !grants[0]?.lastProposal)
+      return "当前授权无法唯一确定最近的操作。请在主控的配置代改页面按原操作编号核对。未修改配置。";
+    const g = grants[0];
+    return this.receipt(dl, g.field, g.lastProposal!);
+  }
+
   receipt(dl: Delivery, field: ConfigField, id: string): string {
     const g = this.allowed(dl).find(g => g.field === field);
     if (!g) return conflict();
@@ -230,8 +240,11 @@ export class ConfigChanges {
     const check = op.status !== "saved" ? "未应用这项提议" :
       !op.verified ? "当前配置或版本与写后记录不一致" :
       "当前配置与写后版本一致，" + configRuntimeMessage(op);
+    const follow = op.status === "pending" ? "请本人核对差异，批准或拒绝。"
+      : op.status === "saved" && op.verified ? "需要恢复时在主控生成恢复提议，再单独批准；同字段授权和版本必须仍然有效。"
+      : "先核对当前值和原操作，不能沿用过期差异或覆盖后续修改。";
     return "操作 " + id + " · " + field + " · " + state[op.status] + "。提议值 " + label(op.after, op.effectiveAfter) +
-      "，当前读回 " + label(actual.value, actual.effective) + "。" + check + "。";
+      "，当前读回 " + label(actual.value, actual.effective) + "。" + check + "。" + follow;
   }
 
   tool(dl: Delivery, field: ConfigField, after?: number | null): string {
@@ -269,6 +282,7 @@ export class ConfigChanges {
       ...(g.field === "patrol.intervalMin" ? { dotConfigVersion: this.dotConfigVersion() } : {}),
     };
     this.deps.db.run("INSERT INTO config_changes (id,proposal) VALUES (?,?)", p.id, JSON.stringify(p));
+    g.lastProposal = p.id;
     return p;
   }
 

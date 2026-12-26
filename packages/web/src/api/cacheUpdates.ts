@@ -437,6 +437,7 @@ export function applyCacheOps(qc: QueryClient, ops: readonly CacheOp[]): void {
     switch (op.op) {
       case "list":
         for (const [key, data] of qc.getQueriesData<ListPage<Entity>>({ queryKey: [op.name] })) {
+          if (op.name === "workOrders" && key[2] === "board") { refetchAfter.push(key); continue; }
           if (!data || !Array.isArray(data.items)) continue;
           const filter = (key[1] ?? {}) as ListFilter;
           const entity = op.name === "workOrders" && key[2] === "index"
@@ -478,6 +479,7 @@ export function applyCacheOps(qc: QueryClient, ops: readonly CacheOp[]): void {
       }
       case "listPatch":
         for (const [key, data] of qc.getQueriesData<ListPage<Entity>>({ queryKey: [op.name] })) {
+          if (op.name === "workOrders" && key[2] === "board") { refetchAfter.push(key); continue; }
           if (!data || !Array.isArray(data.items) || !data.items.some((x) => x[op.idField] === op.id)) continue;
           qc.setQueryData(key, { ...data, items: data.items.map((x) => (x[op.idField] === op.id ? { ...x, ...op.patch } : x)) });
         }
@@ -504,6 +506,7 @@ export function applyCacheOps(qc: QueryClient, ops: readonly CacheOp[]): void {
       }
       case "listRemove":
         for (const [key, data] of qc.getQueriesData<ListPage<Entity>>({ queryKey: [op.name] })) {
+          if (op.name === "workOrders" && key[2] === "board") { refetchAfter.push(key); continue; }
           if (!data || !Array.isArray(data.items) || !data.items.some((x) => x[op.idField] === op.id)) continue;
           qc.setQueryData(key, { ...data, items: data.items.filter((x) => x[op.idField] !== op.id) });
         }

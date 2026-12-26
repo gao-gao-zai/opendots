@@ -19,6 +19,12 @@ const order = workOrder({ managed: {
   goalId: "goal:wo_1", goalTitle: "离线核对", members: ["wo_1"], revision: 1, paused: false,
   history: [], scope: { kind: "materials" }, dependsOn: [], criteria: [{ id: "c", title: "来源", status: "pending" }],
 } });
+const board = Array.from({ length: 41 }, (_, i) => ({
+  id: "wo_" + (i + 1), title: i ? "分页任务 " + (i + 1) : order.title, dotId: order.dotId, status: "working",
+  createdAt: order.createdAt, updatedAt: order.updatedAt, deadline: null, closedAt: null, origin: order.origin,
+  issuerDotId: null, stall: { count: 0, level: 0 }, managed: { goalTitle: "离线核对", paused: false },
+  progress: { total: 1, done: 0, kind: "criteria" },
+}));
 const reads = new Map([
   ["/settings", DEFAULT_SETTINGS], ["/system", { gate: "open", paused: null }], ["/vault", passVault({ state: "locked" })],
   ["/dots", page(dot())], ["/dots/dot_1", dot()], ["/dots/dot_1/costs", dotCosts()],
@@ -75,6 +81,12 @@ async function smoke() {
       win.location.hash = "#/" + route;
       await check(route, () => get("main")?.innerText.includes(label) && scripts().length > before);
       if (route === "work-orders") {
+        await check("board bounded", () => win.document.querySelectorAll(".aw-table [role=listitem]").length === 40 && !button("下一页")?.disabled);
+        button("下一页").click();
+        await check("board next", () => get(".aw-table")?.innerText.includes("分页任务 41") &&
+          !get('.aw-table a[href="#/work-orders/wo_1"]') && button("下一页")?.disabled && !button("上一页")?.disabled);
+        button("上一页").click();
+        await check("board previous", () => get('.aw-table a[href="#/work-orders/wo_1"]') && button("上一页")?.disabled);
         get('.aw-table a[href="#/work-orders/wo_1"]').click();
         await check("drawer", () => get(".drawer.is-open")?.innerText.includes("打开详情核对与办理"));
         get(".drawer.is-open [data-drawer-focus]").click();
@@ -156,6 +168,18 @@ const server = createServer((req, res) => {
         return;
       }
       if (!paired && key === "/system") return res.writeHead(401).end();
+      if (key === "/work-orders") {
+        const params = new URL(req.url, "http://127.0.0.1").searchParams;
+        if (params.get("view") === "index") return res.writeHead(200, { "Content-Type": "application/json" })
+          .end(JSON.stringify(page(...board.map(({ id, createdAt, title }) => ({ id, createdAt, title })))));
+        if (params.get("view") === "board" && params.get("managed") === "1") {
+          const next = params.get("cursor") === "page2";
+          return res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({
+            items: next ? board.slice(40) : board.slice(0, 40), nextCursor: next ? null : "page2",
+            total: 41, counts: { all: 41, working: 41, submitted: 0, done: 0, input_required: 0 }, asOf: order.updatedAt,
+          }));
+        }
+      }
       if (reads.has(key)) return res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify(reads.get(key)));
     }
   }

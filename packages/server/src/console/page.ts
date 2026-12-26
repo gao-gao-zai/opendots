@@ -281,6 +281,13 @@ function card(w,d){
     el(el("composer").hidden?"dismiss":"question").focus();
   });
   if(w.closed)return p;
+  button(p,"整目标影响预览（只读）",async()=>{
+    const impact=await api("/impact",{...addr,target:w.target});
+    const view=ui("section","",p);ui("h3",impact.title+" · 整目标影响预览",view);
+    ui("p",impact.message,view);
+    for(const member of impact.members)ui("p",[member.code,member.title,"版本 "+member.revision,member.status,
+      member.target,"前置 "+(member.dependsOn.join("、")||"无"),member.inFlight?"存在执行器，停止结果待核实":"无已登记执行器","已计量 USD "+member.spent].join(" · "),view);
+  });
   if(!w.paused&&!w.accepted&&w.ready&&!w.agent&&target.ready&&w.budget&&w.budget<=d.maxUsd&&d.permissions.includes("accept"))
     button(p,"确认接单",()=>{if(confirm("确认 "+target.label+" 接手第 "+w.revision+" 版？不会启动执行器。更换材料需先修订。"))return act("accept",{target:w.target})});
   if(d.permissions.includes("control")){
@@ -297,6 +304,32 @@ function card(w,d){
     const description=prompt("新的任务要求");if(!description)return;
     const criteria=prompt("新的验收条件，用 | 分隔",w.criteria.map(c=>c.title).join("|"));
     if(criteria&&confirm((steps.length?"保留步骤并重置执行进度。":"")+"保存新版本并清空原有验收结论？"))return act("revise",{description,criteria:criteria.split("|")});
+  });
+  if(w.canStructure&&w.paused&&target.ready)button(p,"修改步骤、依赖与验收规则",()=>{
+    const form=ui("section","",p);ui("h3","完整结构修订 · 第 "+w.revision+" 版",form);
+    ui("p","保存后仍暂停，原执行、批准和验收记录需按新版重新核对。依赖用前面步骤的序号；删除规则必须在预览中明确确认。",form);
+    const field=(title,value)=>{const label=ui("label",title,form),input=ui("textarea","",label);input.rows=4;input.value=value;return input};
+    const nl=String.fromCharCode(10);
+    const description=field("完整任务要求",w.description||"");
+    const plan=field("全部步骤：每行 执行或审查 | 标题 | 前置序号（逗号分隔，无则 -）；无步骤填写 无",steps.length?steps.map(s=>[s.kind==="review"?"审查":"执行",s.title,s.dependsOn.map(id=>steps.findIndex(x=>x.id===id)+1).join(",")||"-"].join(" | ")).join(nl):"无");
+    const checks=field("全部验收：每行 标题 | 指定检查（无则 -） | 适用条件（无则 -）",w.criteria.map(c=>[c.title,c.rule?.checkName||"-",c.rule?.applicableWhen||"-"].join(" | ")).join(nl));
+    const preview=ui("div","",form);
+    button(form,"预览完整修订",()=>{
+      preview.replaceChildren();
+      const rows=value=>value.trim().split(nl).map(line=>line.split("|").map(part=>part.trim()));
+      const planRows=plan.value.trim()==="无"?[]:rows(plan.value),criteriaRows=rows(checks.value);
+      if(planRows.some(row=>row.length!==3||!["执行","审查"].includes(row[0])||!row[1]||!row[2])||criteriaRows.some(row=>row.length!==3||row.some(v=>!v)))return alert("请完整填写每行三栏。");
+      const payload={description:description.value.trim(),steps:planRows.map(row=>({title:row[1],kind:row[0]==="审查"?"review":"execute",dependsOn:row[2]==="-"?[]:row[2].split(",").map(n=>Number(n.trim())-1)})),
+        criteria:criteriaRows.map(row=>row[0]),criterionRules:criteriaRows.map(row=>({...row[1]!=="-"&&{checkName:row[1]},...row[2]!=="-"&&{applicableWhen:row[2]}}))};
+      if(!payload.description||payload.steps.some((s,i)=>new Set(s.dependsOn).size!==s.dependsOn.length||s.dependsOn.some(n=>!Number.isInteger(n)||n<0||n>=i)))return alert("填写完整要求；前置序号只能指向前面的步骤且不能重复。");
+      ui("p","原要求 · "+(w.description||""),preview);ui("p","新要求 · "+payload.description,preview);
+      for(const s of steps)ui("p","原步骤 · "+s.title+" · "+s.kind+" · 前置 "+(s.dependsOn.join(",")||"无"),preview);
+      for(const c of w.criteria)ui("p","原验收 · "+c.title+" · 检查 "+(c.rule?.checkName||"无")+" · 条件 "+(c.rule?.applicableWhen||"无"),preview);
+      for(const [i,s] of payload.steps.entries())ui("p","新步骤 "+(i+1)+" · "+s.title+" · "+s.kind+" · 前置 "+(s.dependsOn.map(n=>n+1).join(",")||"无"),preview);
+      for(const [i,title] of payload.criteria.entries())ui("p","新验收 · "+title+" · 检查 "+(payload.criterionRules[i].checkName||"无")+" · 条件 "+(payload.criterionRules[i].applicableWhen||"无"),preview);
+      button(preview,"保存完整结构修订",()=>{if(confirm(w.title+" · 第 "+w.revision+" 版，确认完整替换步骤、依赖和验收规则？旧版本操作将失效，保存后仍暂停。"))return act("structure",payload)});
+    });
+    button(form,"放弃此草稿",()=>form.remove());description.focus();
   });
   if(w.canDispatch&&!w.onController&&!w.paused&&w.ready&&!w.strict&&target.ready&&w.ownerReady!==false&&!w.needsCheck&&!w.costPending&&w.budget&&w.budget<=d.maxUsd&&d.permissions.includes("request"))
     for(const step of steps.length?steps.filter(s=>s.dispatch):w.agent?[]:[null])

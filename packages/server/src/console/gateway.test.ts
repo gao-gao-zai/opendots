@@ -242,6 +242,78 @@ function privateChat(env: Env, platform: "qq" | "telegram", dotId: string) {
   return { bot, cards, send, click };
 }
 
+for (const platform of ["telegram", "qq"] as const) {
+  it(platform + " 无引用查询多候选不建单，改口不被当成新目标", async () => {
+    const env = await setup();
+    try {
+      const { dot, w } = await localTask(env);
+      await runCommand(env, "user", { type: "goal.create", payload: { title: "另一目标", items: [{
+        dotId: dot.id, title: "另一任务", description: "只读整理", criteria: ["清单"], scope: { kind: "materials" },
+      }] } });
+      const chat = privateChat(env, platform, dot.id), count = env.store.find("workOrders", {}).length;
+      await chat.send("现在有哪些任务？");
+      expect(chat.cards.at(-1)!.title).toContain("选择要查询");
+      expect(chat.cards.at(-1)!.buttons.filter(b => b.label.includes("本机检查") || b.label.includes("另一任务"))).toHaveLength(2);
+      await chat.click("本机检查");
+      expect(chat.cards.at(-1)!.title).toContain("任务");
+      await chat.send("本机检查的进度怎么样了？");
+      expect(chat.cards.at(-1)!.lines.join(" ")).toContain("本机检查");
+      await chat.send("把发布改为只打包");
+      expect(chat.cards.at(-1)!.title).toContain("选择要修改");
+      expect(env.store.find("workOrders", {})).toHaveLength(count);
+      expect(env.store.get("workOrders", w.id)!.managed!.paused).toBe(false);
+      expect(env.inputs).toHaveLength(0);
+    } finally { env.close(); }
+  });
+
+  it(platform + " 分步结构修订与浏览器旧版本冲突，依赖和规则完整保存", async () => {
+    const env = await setup();
+    try {
+      const { dot, w, target } = await localTask(env, true);
+      const browser = await env.pair(["revise", "steps", "control"], target);
+      const chat = privateChat(env, platform, dot.id);
+      await chat.send("/structure " + w.id);
+      await chat.click("暂停并打开");
+      expect(env.store.get("workOrders", w.id)!.managed!.revision).toBe(2);
+      const answer = (text: string) => chat.send("/do " + chat.cards.at(-1)!.buttons[0]!.ref + " " + text);
+      await answer("只打包并核对离线结果");
+      await answer("执行 | 打包 | -\n审查 | 独立核对 | 1");
+      await answer("离线检查通过 | offline | 修改代码时");
+      await chat.click("保存完整结构");
+      const latest = env.store.get("workOrders", w.id)!;
+      expect(latest).toMatchObject({ managed: { revision: 3, paused: true }, plan: [
+        { title: "打包", dependsOn: [] }, { title: "独立核对", dependsOn: ["s1"] },
+      ] });
+      expect(latest.managed!.criteria[0]!.rule).toEqual({ checkName: "offline", applicableWhen: "修改代码时" });
+      const stale = await env.post("/act", { id: randomUUID(), action: { op: "structure", id: w.id, revision: 2,
+        description: "迟到修订", steps: [], criteria: ["覆盖"], criterionRules: [{}] } }, browser.cookie);
+      expect(stale.status).toBe(403);
+      expect(env.store.get("workOrders", w.id)!.managed!.revision).toBe(3);
+    } finally { env.close(); }
+  });
+}
+
+it("浏览器结构修订检查步骤权限，整目标影响预览拒绝不完整成员", async () => {
+  const env = await setup();
+  try {
+    const { w, device, target } = await localTask(env);
+    const privileged = await env.pair(["control", "revise", "steps"], target);
+    const send = (cookie: string, action: object) => env.post("/act", { id: randomUUID(), action: { id: w.id, ...action } }, cookie);
+    await send(privileged.cookie, { op: "pause", revision: 1 });
+    const draft = { op: "structure", revision: 2, description: "分两步执行", steps: [
+      { title: "实现", kind: "execute", dependsOn: [] }, { title: "复核", kind: "review", dependsOn: [0] },
+    ], criteria: ["检查通过"], criterionRules: [{ checkName: "offline" }] };
+    expect((await send(device.cookie, draft)).status).toBe(403);
+    expect(await (await send(privileged.cookie, draft)).json()).toMatchObject({ state: "accepted" });
+    const before = env.store.get("workOrders", w.id)!;
+    const address = { id: w.id, target, revision: 3 };
+    expect(await (await env.post("/impact", address, privileged.cookie)).json()).toMatchObject({ readonly: true, members: [{ revision: 3 }] });
+    env.projector.upsert("workOrders", { ...before, managed: { ...before.managed!, members: [w.id, "missing"] } });
+    expect((await env.post("/impact", address, privileged.cookie)).status).toBe(403);
+    expect(env.store.get("workOrders", w.id)!.managed!.revision).toBe(3);
+  } finally { env.close(); }
+});
+
 describe("独立的私网控制台", () => {
   it.each(["console", "telegram", "qq"] as const)("T39 %s 同一资料任务的建单、暂停、修订、恢复、查证据和取消", async platform => {
     const env = await setup();

@@ -14,6 +14,11 @@ function stale(): never {
   throw new HttpError("conflict", "协调者、授权或任务状态已变化，请重新核对");
 }
 
+function modelDiagnosis(d: import("@opendots/contracts").CoordinationDiagnosis) {
+  return { signals: d.signals, recheckCriteria: d.recheckCriteria, execution: d.execution?.status,
+    check: d.execution?.checkStatus, checks: d.execution?.checks.slice(0, 24), actions: d.actions.map(a => a.kind) };
+}
+
 /** Owner-only, single-use toolset. No lookup by model-supplied IDs. No command sink. */
 export function chiefActions(store: ReadStore, req: z.infer<typeof ChiefRequest>) {
   const snapshot = () => {
@@ -40,10 +45,13 @@ export function chiefActions(store: ReadStore, req: z.infer<typeof ChiefRequest>
     });
     const coordination = taskCoordination(orders, evidence);
     if (!coordination?.complete) stale();
+    // The owner can see the evidence panel. The model receives only a bounded
+    // state projection, never work-order content, IDs, paths or proof texts.
     const items = report.rows.map((row, i) => ({
       number: i + 1, revision: row.revision, status: row.status, passed: row.passed, total: row.total,
       dependencies: orders[i]!.managed!.dependsOn.map(id => orders.findIndex(o => o.id === id) + 1),
       next: coordination.rows[i]!.next, blockers: coordination.rows[i]!.reasons,
+      diagnosis: modelDiagnosis(coordination.rows[i]!.diagnosis),
     }));
     const stamp = JSON.stringify([chief.model, orders.map(o => [o, store.get("dots", o.dotId)?.contextGeneration]), evidence]);
     return { chief, items, report, coordination, stamp };
@@ -60,6 +68,7 @@ export function chiefActions(store: ReadStore, req: z.infer<typeof ChiefRequest>
   const tools = [
     tool("goal_current", "查看当前目标的各单版本和状态", empty),
     tool("goal_evidence", "核对当前各单的验收结果及来源统计", empty),
+    tool("goal_diagnose", "按当前版本核对各单可复核证据、平台检查元数据、失败与未知原因，列出受影响下游和需本人确认的接续动作；不读取原始报告或派发。", empty),
     tool("goal_summary", "汇总全部交付项，包括未通过或待核实的结果", empty),
     tool("goal_propose", "为指定序号的交付项草拟变更和原因", change),
     tool("goal_draft", "按用户请求草拟跨职责追加项和验收要求，不执行", draft),
@@ -70,18 +79,29 @@ export function chiefActions(store: ReadStore, req: z.infer<typeof ChiefRequest>
       check();
       const { rows, state } = initial.report;
       const coordinated = initial.coordination;
+      if (name === "goal_diagnose" && empty.safeParse(args).success)
+        return JSON.stringify(coordinated.rows.map((r, i) => {
+          const affected = new Set([r.id]);
+          for (const id of affected) for (const child of coordinated.rows)
+            if (child.dependencies.some(d => d.id === id)) affected.add(child.id);
+          return { item: i + 1, diagnosis: r.diagnosis,
+            affected: coordinated.rows.flatMap((downstream, n) => downstream.id !== r.id && affected.has(downstream.id)
+              ? [{ item: n + 1, revision: downstream.revision, state: downstream.state,
+                action: r.state === "delivered" ? "在下游核对并确认允许分享的最小验收摘要" : "先保留等待，修订或重验后重新确认交接" }] : []),
+            boundary: "未创建任务、未分享正文、未授权派发；原费用和审批继续有效" };
+        }));
       if (name === "goal_current" && empty.safeParse(args).success)
         return rows.map((r, i) => `${i + 1}. ${r.title} · 第 ${r.revision} 版 · ${r.status}\n` +
           coordinated.rows[i]!.dependencies.map(d => `前置${d.ready ? "已就绪" : "未就绪"} · ${d.title}`).join("\n") +
           `\n下一步 · ${coordinated.rows[i]!.next}`).join("\n");
       if (name === "goal_evidence" && empty.safeParse(args).success)
         return rows.map((r, i) => `${i + 1}. ${r.status} · 通过 ${r.passed}/${r.total} · 平台检查 ${r.checks} · 未通过 ${r.failed.length} · 待核对 ${r.unchecked.length}\n` +
-          coordinated.rows[i]!.reasons.join("\n")).join("\n");
+          coordinated.rows[i]!.reasons.join("\n") + "\n" + JSON.stringify(coordinated.rows[i]!.diagnosis)).join("\n");
       if (name === "goal_summary" && empty.safeParse(args).success)
         return `${coordinated.status}。共 ${state.total} 项，可复核交付 ${coordinated.delivered}，失败 ${state.failed}，取消 ${state.canceled}，待核实 ${state.unconfirmed}。\n` +
           coordinated.rows.map((r, i) => `${i + 1}. 第 ${r.revision} 版 · ${rows[i]!.status}\n` +
             `通过记录 · ${r.passed.join("、") || "暂无"}\n未通过 · ${r.failed.join("、") || "暂无"}\n未检查 · ${r.unchecked.join("、") || "暂无"}\n` +
-            r.reasons.join("\n") + `\n下一步 · ${r.next}`).join("\n") +
+            r.reasons.join("\n") + `\n证据与接续 · ${JSON.stringify(r.diagnosis)}\n下一步 · ${r.next}`).join("\n") +
           (coordinated.conflicts.length ? "\n" + coordinated.conflicts.map(c => c.text).join("\n") : "");
       if (name === "goal_propose") {
         const p = change.parse(args);

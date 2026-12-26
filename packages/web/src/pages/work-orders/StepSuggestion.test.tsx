@@ -52,3 +52,16 @@ it("任务页报告直接显示下一步、失败、证据与办理入口；未�
   expect(failedHtml).toContain("新增轮次需本人确认");
   expect(failedHtml).toContain("最后已知状态");
 });
+
+
+it("协调失败和暂停自动形成可见待办，并提供直接办理入口而不派发", () => {
+  const failed = { ...wo, managed: { ...wo.managed!, paused: true,
+    criteria: [{ id: "c", title: "回归", status: "failed" as const }] } };
+  const html = ssr()(<CoordinationPanel orders={[failed]} disconnected={false} currentId={wo.id} onAction={() => {}} />);
+  expect(html).toContain("协调待办");
+  expect(html).toContain("打开办理 · 预览最小修订与重验");
+  expect(html).toContain("核对暂停后的接续条件");
+  expect(html).toContain("不启动模型或付费轮次");
+  const offline = ssr()(<CoordinationPanel orders={[failed]} disconnected currentId={wo.id} onAction={() => {}} />);
+  expect(offline).toContain('disabled');
+});
