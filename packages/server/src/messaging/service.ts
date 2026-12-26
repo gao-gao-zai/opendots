@@ -343,8 +343,9 @@ class Bot {
           this.outbox.settle(ref.key, sent.state);
           if (!current()) return;
           this.delivery = sent.state;
-          db.run("UPDATE bot_receipts SET state=?,message=?,ref=NULL,target=?,revision=? WHERE key=?",
-            sent.state, sent.state === "sent" ? sent.id : null, ref.target, ref.revision, ref.key);
+          db.run("UPDATE bot_receipts SET state=?,message=?,ref=?,target=?,revision=? WHERE key=?",
+            sent.state, sent.state === "sent" ? sent.id : null,
+            sent.state === "sent" ? sent.index ?? null : null, ref.target, ref.revision, ref.key);
         } catch { this.outbox.settle(ref.key, "unknown"); if (current()) this.delivery = "unknown"; }
       }).catch(() => { this.outbox.expire(ref.key); if (current()) this.delivery = "unknown"; });
     }

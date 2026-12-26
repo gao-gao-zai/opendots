@@ -31,7 +31,7 @@ const mock = vi.hoisted(() => {
       if (state) return { state };
       const id = String(sent.length + 1);
       sent.push({ e, card, id, edit });
-      return { state: "sent", id };
+      return { state: "sent", id, index: platform === "qq" ? "idx-" + id : undefined };
     }, ack,
   });
   return { make, sent, received, ack, beforeSend, refused };
@@ -284,6 +284,8 @@ it.each(["telegram", "qq"])("private %s through real authenticated HTTP, vault, 
       const anchor = event("private-input-must-never-be-persisted");
       const queued = { key: "offline-recovery", epoch: cfg.epoch, ...statusAnchor(anchor), target: id,
         revision: state.revision, session: state.session, expires: Date.now() + 60_000 };
+      app.db.run("INSERT INTO bot_receipts(key,epoch,thread,at,state) VALUES(?,?,?,?,'unknown')",
+        queued.key, cfg.epoch, anchor.thread, Date.now());
       expect(outbox.enqueue(queued)).toBe(true);
       expect(outbox.enqueue({ ...queued, key: "unknown-recovery" })).toBe(true);
       expect(outbox.begin("unknown-recovery")).toBe(true);
@@ -308,6 +310,8 @@ it.each(["telegram", "qq"])("private %s through real authenticated HTTP, vault, 
         recovered.start();
         await new Promise<void>(resolve => setImmediate(resolve));
         expect(mock.sent).toHaveLength(count + 1);
+        const quotedStatus = await send({ ...event("进度如何？"), replyTo: platform === "qq" ? "idx-" + status.id : status.id });
+        expect(quotedStatus.card.title).toContain(short);
       } finally { recovered.stop(); }
       // Restore the original mocked listener for subsequent test inputs.
       mock.received.push(mock.received.find(h => !h.signal.aborted)!);
@@ -414,6 +418,7 @@ it.each(["telegram", "qq"])("private %s through real authenticated HTTP, vault, 
       const rulesOrder = app.store.find("workOrders", { title: "保留规则修订" })[0]!;
       const revisions = () => app.store.find("workOrders", {}).map(w => [w.id, w.managed?.revision]);
       const before = revisions();
+      expect((await send("暂停其他项目，先别改文件")).card.title).toContain("未执行");
       const ambiguous = await send("先别继续");
       expect(ambiguous.card.title).toContain("选择要暂停的任务");
       expect(revisions()).toEqual(before);
@@ -459,6 +464,11 @@ it.each(["telegram", "qq"])("private %s through real authenticated HTTP, vault, 
     expect(app.store.get("workOrders", stale.id)?.status).toBe("working");
     const redirect = app.store.find("workOrders", { title: "旧记录2" })[0]!;
     const originalCard = await send("/status " + redirect.id);
+    for (const text of ["暂停其他项目，先别改文件", "暂停整个目标，别改文件", "如果暂停会怎样？", "不要暂停"]) {
+      const denied = await send({ ...event(text), replyTo: originalCard.id });
+      expect(denied.card.title, text).toContain("未执行");
+      expect(app.store.get("workOrders", redirect.id)?.managed).toMatchObject({ revision: 1, paused: false });
+    }
     const revision = await send({ ...event("进度如何？只排查，别改文件"), replyTo: originalCard.id });
     expect(revision.card.lines.join(" ")).toContain("暂停");
     expect(revision.card.buttons.some(b => b.label.includes("保存修订"))).toBe(false);

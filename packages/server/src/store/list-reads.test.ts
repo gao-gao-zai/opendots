@@ -262,6 +262,15 @@ it("invalidates a bot card after machine identity or Dot generation changes with
   expect(card.output.visible()).toBe(false);
   const refreshed = await bot.run("/tasks 远端任务");
   expect(refreshed.output.visible()).toBe(true);
+  for (const id of ["wo_000010", "wo_000011"])
+    f.projector.upsert("workOrders", { ...w, id, status: "working" });
+  const selector = await bot.run("先别继续");
+  expect(selector.output.card.buttons).toHaveLength(2);
+  expect(selector.output.card.title).toContain("选择要暂停的任务");
+  expect(selector.output.visible()).toBe(true);
   f.projector.upsert("dots", { ...dot, contextGeneration: 2 });
   expect(refreshed.output.visible()).toBe(false);
+  expect(selector.output.visible()).toBe(false);
+  const stale = await bot.run("", { ref: selector.output.card.buttons[0]!.ref, replyTo: selector.message });
+  expect(stale.output.card.title).toContain("失效");
 });

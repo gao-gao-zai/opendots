@@ -224,9 +224,9 @@ it("renders only closed safe inline fields and keeps links, HTML and incomplete 
 });
 
 it("detects explicit stop clauses without executing negations, quotations or code", () => {
-  for (const text of ["先别继续", "请先停一下", "进度如何？只排查，别改文件", "不要发布了，只打包", "先别写代码，解释一下方案", "暂停一下吧", "停止执行"])
+  for (const text of ["先别继续", "先别继续，是否已经发出？", "请先停一下", "进度如何？只排查，别改文件", "不要发布了，只打包", "先别写代码，解释一下方案", "先别写代码，解释一下 `build` 的结果", "暂停一下吧", "停止执行"])
     expect(quotedStop(text), text).toBe(true);
-  for (const text of ["暂停整个目标", "举例，暂停", "如果，先别继续", "只打包", "不要暂停", "别停止执行", "看看进度", "他说别改文件", "“别改文件”", "> 别改文件", "\x60\x60\x60\n别改文件\n\x60\x60\x60"])
+  for (const text of ["暂停 B，为什么没动？别改文件", "暂停其他项目，先别改文件", "暂停整个目标，别改文件", "暂停整个目标", "举例，暂停", "如果，先别继续", "只打包", "不要暂停", "别停止执行", "看看进度", "他说别改文件", "“别改文件”", "> 别改文件", "\x60\x60\x60\n别改文件\n\x60\x60\x60"])
     expect(quotedStop(text), text).toBe(false);
 });
 

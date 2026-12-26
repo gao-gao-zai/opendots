@@ -10,13 +10,13 @@ export type ManagedStopIntent =
 /** A conservative local safety decision, never an authorization or a resource resolver.
  * The caller must already have one exact task. An uncertain reference cannot select one. */
 export function managedStopIntent(raw: string): ManagedStopIntent {
-  if (configTargetClarification(raw) || requestedConfigChange(raw)) return { kind: "none" };
   const text = raw.trim().replace(/[。！!]+$/u, "").replace(/^(?:请|麻烦)(?:帮我)?\s*/u, "");
-  if (!text || /[「」“”"'‘’\x60]|例如|示例|举例|引用|假设|如果|假如|能否|可否|能不能|是否/u.test(text)) return { kind: "none" };
-  if (/^(?:顺便|另外)(?:让|请|找).{1,30}(?:助手|Dot)|^(?:追加|顺便|另外).*(?:另一个|其他|新的)(?:任务|项目|目标)/iu.test(text))
-    return { kind: "none" };
-  const first = text.split(/[，,。；;\n]/u)[0]!.trim();
-  const pause = /^(?:先)?(?:别继续|别再继续|别做|暂停|停下|停止)(?:一下)?\s*(整个目标|全部任务|这个目标|该目标|这项任务|当前任务|这个任务|这项|本单|任务)?(?:吧|了)?$/u.exec(first);
+  const first = text.split(/[，,。！!；;\n]/u)[0]!.trim();
+  // A second target cannot be resolved by picking a different clause.
+  if (/^(?:先|暂时)?(?:别|不要|暂停|停止|停下|停写|取消)/u.test(first) &&
+      /(?:其他|其它|另一个|别的|所有|全部)(?:项目|任务|目标|助手|机器|设备)|跨(?:项目|目标|任务)/u.test(text) &&
+      !/^(?:先)?(?:暂停|停止)全部任务(?:吧|了)?$/u.test(text)) return { kind: "clarify" };
+  const pause = /^(?:先)?(?:别继续|别再继续|别做|暂停|停下|停写|停一下|停止(?:写入|执行)?)(?:一下)?\s*(整个目标|全部任务|这个目标|该目标|这项任务|当前任务|这个任务|这项|本单|任务)?(?:吧|了)?$/u.exec(first);
   if (pause) return { kind: "pause", whole: /目标|全部/.test(pause[1] ?? "") };
   // A leading restriction remains a stop request even when followed by a question.
   // Match complete actions, so “不要发布按钮闪烁” cannot stop an unrelated task.
@@ -24,8 +24,12 @@ export function managedStopIntent(raw: string): ManagedStopIntent {
       /^(?:先)?(?:只|仅)(?:做)?(?:分析|研究|只读分析|读代码|打包)(?:就好|即可)?$/u.test(first) ||
       /^(?:只|仅)(?:分析|研究)[，,\s]*不(?:写代码|修改文件|执行)$/u.test(text))
     return { kind: "change", reason: "restriction", whole: false };
-  // An explicit other resource, multi-target command or new goal cannot select a task.
-  // A complete leading stop above can still protect the selected task before a follow-up question.
+  // Uncertainty in a follow-up question cannot negate an unquoted first
+  // instruction. Only infer less specific changes after these exclusions.
+  if (configTargetClarification(raw) || requestedConfigChange(raw)) return { kind: "none" };
+  if (!text || /[「」“”"'‘’\x60]|例如|示例|举例|引用|假设|如果|假如|能否|可否|能不能|是否/u.test(text)) return { kind: "none" };
+  if (/^(?:顺便|另外)(?:让|请|找).{1,30}(?:助手|Dot)|^(?:追加|顺便|另外).*(?:另一个|其他|新的)(?:任务|项目|目标)/iu.test(text))
+    return { kind: "none" };
   if (/(?:其他|其它|另一个|别的|所有|全部)(?:项目|目标|助手|机器|设备)|跨(?:项目|目标|任务)|新建目标|然后|同时|以及/u.test(text))
     return { kind: "clarify" };
   if (/(?:巡检(?:间隔)?|全局(?:Agent)?并发(?:上限)?|maxConcurrentAgents)\s*(?:改为|改成|设为|设置为|调整为)/iu.test(text)) {

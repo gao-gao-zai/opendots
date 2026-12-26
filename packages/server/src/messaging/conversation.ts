@@ -67,18 +67,32 @@ function quotedQuery(text: string) {
 }
 
 // 引用分步任务或受限任务的卡片时，只识别明确停写分句。普通步骤的修订另走 /revise。
-export function quotedStop(text: string) {
-  if (/[「」“”"'‘’\x60]|例如|示例|举例|引用|假设|如果|假如/u.test(text)) return false;
+function privateStop(text: string, quoted: boolean): "pause" | "clarify" | "none" {
   const intent = managedStopIntent(text);
-  if (intent.kind === "pause") return !intent.whole;
+  if (intent.kind === "pause") return intent.whole ? "clarify" : "pause";
+  const control = /暂停|停止|停下|停一下|停写|取消|(?:别|不要)(?:再)?(?:继续|改|修改|写|做|发布|执行)/u.test(text);
+  if (intent.kind === "clarify") return quoted || control ? "clarify" : "none";
   if (intent.kind === "change" && intent.reason === "restriction" &&
-      /^(?:请|麻烦)?(?:帮我)?\s*(?:先|暂时)?(?:不要|别|不得|禁止|不再|暂不)/u.test(text.trim())) return true;
+      /^(?:请|麻烦)?(?:帮我)?\s*(?:先|暂时)?(?:不要|别|不得|禁止|不再|暂不)/u.test(text.trim())) return "pause";
+  // A reference must not implicitly authorize a revision (which itself pauses)
+  // when a control phrase is quoted, hypothetical or explicitly negated.
+  if (/[「」“”"'‘’\x60]|例如|示例|举例|引用|假设|如果|假如|是否|能否|可否|能不能|不要暂停|别暂停|别停止|不要停止/u.test(text))
+    return quoted && control ? "clarify" : "none";
   const stop = /^(?:暂停(?:一下)?|停一下|停下|停写|停止(?:写入|执行)?)(?:吧)?$/u;
   const hold = /^(?:别|不要)(?:再)?(?:继续|(?:改|改动|改写|修改)(?:文件|代码)?|写入)(?:吧)?$/u;
-  return text.split(/[，,。！!；;\n]|(?<=[？?])/u).some(part => {
-    const clause = part.trim().replace(/^请?先?/u, "");
-    return stop.test(clause) || hold.test(clause);
-  });
+  // Only a known, target-free preface can precede a standalone stop.
+  // Never extract a control phrase from arbitrary prose about another task.
+  const clauses = text.split(/[，,。！!；;\n]|(?<=[？?])/u).map(part => part.trim()).filter(Boolean);
+  for (const part of clauses) {
+    const clause = part.replace(/^请?先?/u, "");
+    if (stop.test(clause) || hold.test(clause)) return "pause";
+    if (!quotedQuery(part) && !/^(?:只|仅)(?:排查|研究|分析|读代码)$/u.test(clause)) break;
+  }
+  return quoted && control ? "clarify" : "none";
+}
+
+export function quotedStop(text: string) {
+  return privateStop(text, true) === "pause";
 }
 
 // 只渲染已完成的字段。分片先合并再做密钥匹配，拒绝从模型或日志直接转发流。
@@ -695,7 +709,7 @@ export class Conversation {
     return dot && w.managed && listBinding(currentOrderView(view, w), dot,
       { workOrderId: w.id, revision: w.managed.revision })?.sessionId;
   }
-  private listEntry(w: WorkOrder, session: string): ListEntry {
+  private listEntry(w: WorkOrder, session: string, pause = false): ListEntry {
     // 翻页/按钮只保留标识和摘要，不为每张卡保留整批任务正文。
     const id = w.id, stamp = hash(w);
     const read = () => {
@@ -704,7 +718,8 @@ export class Conversation {
     };
     return { id, shared: !!w.managed?.inputs?.length, stamp, session, action: { label: code(id) + " · " + w.title, run: (ctx: Context) => {
       const fresh = read();
-      return fresh ? this.status(ctx, fresh) : this.say(ctx, expired);
+      if (!fresh) return this.say(ctx, expired);
+      return pause ? this.control(ctx, fresh, "pause", "") : this.status(ctx, fresh);
     } } };
   }
   private listValid(entries: readonly ListEntry[]) {
@@ -737,7 +752,7 @@ export class Conversation {
     const epoch = listReadEpoch(this.deps.store, this.deps.db);
     return epoch && this.current() && JSON.stringify(this.binding.allow) === allow ? { epoch, allow } : undefined;
   }
-  private listTasks(ctx: Context, entries: ListEntry[], initial?: ListSnapshot) {
+  private listTasks(ctx: Context, entries: ListEntry[], initial?: ListSnapshot, title = "选择任务，查看后再操作") {
     // The synchronous initial traversal already checked every entry. Only an
     // stable, connection-owned epoch can carry that proof to another check.
     // Only input edges read other orders and execution proofs. Keep the
@@ -768,7 +783,7 @@ export class Conversation {
     };
     // Closures retain only IDs, digests, labels and the epoch, never root bodies
     // or resource views. Selection still reads and checks its chosen order.
-    return this.showListPage(ctx, "选择任务，查看后再操作", entries.map(entry => entry.action), 0,
+    return this.showListPage(ctx, title, entries.map(entry => entry.action), 0,
       valid);
   }
   private guard(w: WorkOrder) {
@@ -1142,7 +1157,11 @@ export class Conversation {
     // single eligible task; multiple candidates require a deliberate choice.
     const stopId = !cmd && /^(?:([A-Fa-f0-9]{8}|wo[:_][\w:-]+)\s+([\s\S]+)|([\s\S]+?)\s+([A-Fa-f0-9]{8}|wo[:_][\w:-]+))[。！! ]*$/.exec(text);
     const stopText = stopId ? stopId[2] ?? stopId[3]! : text;
-    const pause = !cmd && quotedStop(stopText);
+    const stop = cmd ? "none" : privateStop(stopText, !!quoted);
+    if (stop === "clarify") return this.say(ctx, "未执行，请明确操作对象", [
+      "使用 /tasks 选择单项，再发 /pause 任务编号。整项目标请在主控核对。未暂停或修订任务。",
+    ]);
+    const pause = stop === "pause";
     if (pause && stopId) id = stopId[1] ?? stopId[4]!;
     if (!cmd && !quoted && !pause) return this.begin(ctx, text);
     // Filter authorized Dot candidates in SQL; keep the original readable check,
@@ -1170,9 +1189,8 @@ export class Conversation {
     if (pause && !id && !quoted) {
       const eligible = orders.filter(w => !w.managed!.supersededBy && !w.managed!.paused && !WORK_ORDER_TERMINAL.includes(w.status));
       if (eligible.length === 1) return this.control(ctx, eligible[0]!, "pause", "");
-      return this.list(ctx, "选择要暂停的任务，不会自动选择最近一项", eligible.map(w => ({
-        label: code(w.id) + " · " + w.title, run: c => this.control(c, w, "pause", ""),
-      })), 0, () => eligible.every(w => this.guard(w)()));
+      const entries = eligible.map(w => this.listEntry(w, sessions.get(w.id)!, true));
+      return this.listTasks(ctx, entries, initial, "选择要暂停的任务，不会自动选择最近一项");
     }
     const matches = cmd === "tasks" ? [] : orders.filter(w => id ? w.id === id || code(w.id) === id.toUpperCase() : quoted && w.id === quoted.target);
     if (matches.length !== 1) {
@@ -1192,10 +1210,7 @@ export class Conversation {
       "已配对的私网浏览器可搜索短号 " + code(w.id) + "，核对名称和执行机后再操作。"], [], this.guard(w), w);
     const query = !cmd && quoted && quotedQuery(text);
     if (query) return this.status(ctx, w, "任务", query === "evidence");
-    if (!cmd && quoted && (w.plan.length || !this.canRevise(w))) {
-      if (w.managed!.paused || WORK_ORDER_TERMINAL.includes(w.status) || !quotedStop(text)) return this.status(ctx, w);
-      return this.control(ctx, w, "pause", "");
-    }
+    if (!cmd && quoted && (w.plan.length || !this.canRevise(w))) return this.status(ctx, w);
     if (cmd === "dispatch") return this.dispatch(ctx, w, args);
     if (cmd === "goal") return this.goal(ctx, w);
     if (cmd === "amend") return this.amend(ctx, w, args.join(" "));

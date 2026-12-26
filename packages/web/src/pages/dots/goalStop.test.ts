@@ -10,8 +10,9 @@ const order = workOrder({ id: "a", managed: { members: ["a"], goalId: "g", goalT
 } });
 
 it("selected explicit stops skip preview; revisions, restrictions and unclassified additions first pause", () => {
-  expect(goalFollowUp("先别继续")).toMatchObject({ intent: { action: "pause" }, stop: { kind: "pause", whole: false } });
-  for (const text of ["先别写代码，进度怎么样了？", "先别写代码，解释一下方案", "不要发布了，只打包", "把发布改成只打包"])
+  for (const text of ["先别继续", "先别继续，是否已经发出？"])
+    expect(goalFollowUp(text)).toMatchObject({ intent: { action: "pause" }, stop: { kind: "pause", whole: false } });
+  for (const text of ["先别写代码，进度怎么样了？", "先别写代码，解释一下方案", "先别写代码，解释一下 `build` 的结果", "不要发布了，只打包", "把发布改成只打包"])
     expect(goalFollowUp(text), text).toMatchObject({ intent: { action: "revise" }, stop: { kind: "change" } });
   expect(goalFollowUp("补充一条要求：先核对来源")).toMatchObject({ intent: { action: "extend" }, stop: { kind: "change" } });
   for (const text of ["刚才那个版本发了吗？", "举例“先别做”", "把全局并发设为 4", "暂停 A 然后取消 B", "你好"])
