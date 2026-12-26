@@ -435,7 +435,7 @@ describe.runIf(isLinux)("经真的助手", () => {
 });
 
 describe("worktree 在服务器上建、核对、删（G2，6.2–6.4）", () => {
-  it("建在 clients/<实例编号>/worktrees 下面；核对完整；中途留下的 locked 去掉后重建；删掉目录和登记", async () => {
+  it("建在 clients/<实例编号>/worktrees 下面，完整时重放不变，未登记目录不能冒充 worktree", async () => {
     if (realGit === null) return;
     const r = await connect();
     const root = await initRepo(r);
@@ -448,21 +448,31 @@ describe("worktree 在服务器上建、核对、删（G2，6.2–6.4）", () =>
     expect(await verifyWorktree(git, root, made.path)).toMatchObject({ complete: true, branch: `refs/heads/${made.branch}` });
     // 再建一次：已经完整，原样返回
     expect(await createWorktree(input)).toEqual(made);
-    // 登记里有 locked（git worktree add 中途崩溃会留下）：核对不完整，重建时用 git worktree unlock 去掉再删
-    await raw(root, ["worktree", "lock", made.path], r.env);
-    expect(await verifyWorktree(git, root, made.path)).toMatchObject({ complete: false, reason: "有锁文件 locked" });
-    const again = await createWorktree(input);
-    expect(again.path).toBe(made.path);
-    expect(await verifyWorktree(git, root, made.path)).toMatchObject({ complete: true });
     // 没登记的目录
     const stray = path.posix.join(host.dirs.worktrees, "prj_1", "ws_stray");
     await mkdir(stray, { recursive: true });
     expect(await verifyWorktree(git, root, stray)).toMatchObject({ complete: false, reason: "没有登记为这个项目的 worktree" });
-    await removeWorktree(git, root, made.path);
-    expect(existsSync(made.path)).toBe(false);
-    expect(await raw(root, ["worktree", "list", "--porcelain"], r.env)).not.toContain(made.path);
-    // 分支保留
-    expect(await raw(root, ["branch", "--list", again.branch!], r.env)).toContain(again.branch!);
+  });
+
+  it("恢复中途留下的 locked，沿用登记分支，删除后只保留分支", async () => {
+    if (realGit === null) return;
+    const r = await connect();
+    const root = await initRepo(r);
+    const host = hostOf(r);
+    const git = new Git({ host, binary: realGit });
+    const input = { git, projectRoot: root, worktreesDir: host.dirs.worktrees, projectId: "prj_1", workspaceId: "ws_1", workOrderId: null, shortName: "fix", baseRef: null, defaultBranch: "main" };
+    const wt = path.posix.join(host.dirs.worktrees, input.projectId, input.workspaceId);
+    // 独立构造有锁的登记，不依赖首次创建流程。特意用不同于新建默认值的分支。
+    const branch = "opendots/recover-original";
+    await raw(root, ["worktree", "add", "-q", "-b", branch, wt, "HEAD"], r.env);
+    await raw(root, ["worktree", "lock", wt], r.env);
+    expect(await verifyWorktree(git, root, wt)).toMatchObject({ complete: false, reason: "有锁文件 locked" });
+    expect(await createWorktree(input)).toMatchObject({ path: wt, branch });
+    expect(await verifyWorktree(git, root, wt)).toMatchObject({ complete: true, branch: "refs/heads/" + branch });
+    await removeWorktree(git, root, wt);
+    expect(existsSync(wt)).toBe(false);
+    expect(await raw(root, ["worktree", "list", "--porcelain"], r.env)).not.toContain(wt);
+    expect(await raw(root, ["branch", "--list", branch], r.env)).toContain(branch);
   });
 
   it("目录坏了（.git 文件没了）：删目录交给助手，登记由 prune 清掉", async () => {
