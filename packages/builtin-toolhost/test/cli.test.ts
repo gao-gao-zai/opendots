@@ -46,8 +46,11 @@ class Client {
     });
     clients.push(this);
   }
-  send(id: number, method: string, params?: unknown): Promise<Message> {
+  request(id: number, method: string, params?: unknown): void {
     this.child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id, method, params })}\n`);
+  }
+  send(id: number, method: string, params?: unknown): Promise<Message> {
+    this.request(id, method, params);
     return this.response(id);
   }
   async response(id: unknown): Promise<Message> {
@@ -117,12 +120,24 @@ describe("工具宿主单文件进程", () => {
   it.skipIf(process.platform !== "linux")("stdin EOF 中止活跃命令并清理后台后代", async () => {
     const { client, work } = await fixture();
     const pidFile = path.join(work, "child.pid");
-    const running = client.send(2, "tool.call", { name: "run", arguments: { command: "sleep 30 & echo $! > child.pid; wait" }, approved: true });
-    await until(async () => { try { await access(pidFile); return true; } catch { return false; } });
-    const pid = Number((await readFile(pidFile, "utf8")).trim()); expect(pid).toBeGreaterThan(1);
+    // EOF 会等宿主清理进程树再关闭输出。完整结果以管道关闭为界，不与普通 RPC 的 5 秒轮询竞争。
+    client.request(2, "tool.call", { name: "run", arguments: { command: "sleep 30 & echo $! > child.pid; wait" }, approved: true });
+    let pid = 0;
+    await until(async () => {
+      try {
+        const text = await readFile(pidFile, "utf8");
+        if (!/^\d+\n$/.test(text)) return false;
+        pid = Number(text);
+        return true;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+        return false;
+      }
+    });
+    expect(pid).toBeGreaterThan(1);
     client.child.stdin.end();
-    expect(await running).toMatchObject({ result: { reason: "cancelled", treeCleaned: true } });
     expect(await client.exited).toBe(0);
+    expect(client.messages.filter(m => m.id === 2)).toMatchObject([{ result: { reason: "cancelled", treeCleaned: true } }]);
     await until(async () => {
       try { return (await readFile(`/proc/${pid}/stat`, "utf8")).split(") ")[1]?.startsWith("Z") ?? false; }
       catch (error) { return (error as NodeJS.ErrnoException).code === "ENOENT"; }
