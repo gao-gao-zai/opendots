@@ -105,3 +105,17 @@ it("关联平台失败优先于自述完成，别单/别轮/别工作区不能�
   for (const changed of [{ ...run, workspaceId: "other" }, { ...run, turnId: "other" }, { ...run, agentId: "other" }])
     expect(taskCoordination(group, { workOrderId: "a", turn, run: changed })!.rows[0]!.reasons).toEqual([]);
 });
+
+it("16 项稠密交接只在当前报告复用就绪结论，源证据失效时整条链待核实", () => {
+  const members = Array.from({ length: 16 }, (_, i) => "member-" + i);
+  const items = members.map((id, i) => order(id, { status: "completed", managed: managed({
+    members, dependsOn: members.slice(0, i),
+    criteria: [{ id: "c1", title: "回归", status: "passed", source: "owner", reviewedAt: "now", evidence: "已核对本版" }],
+  }) }));
+  const report = taskCoordination(items)!;
+  expect(report.rows.flatMap(r => r.dependencies).filter(d => d.ready)).toHaveLength(120);
+  items[0]!.managed!.criteria[0]!.evidenceClearedAt = "now";
+  const changed = taskCoordination(items)!;
+  expect(changed.rows.flatMap(r => r.dependencies).filter(d => d.ready)).toHaveLength(0);
+  expect(changed.delivered).toBe(0);
+});

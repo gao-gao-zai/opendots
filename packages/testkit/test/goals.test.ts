@@ -151,7 +151,9 @@ test("chief coordination binds the full current group, meters once and never gra
     expect((await client.post(path, { ...request, generation: request.generation + 1 })).status).toBe(409);
     const result = await client.post(path, request);
     expect(result.status, JSON.stringify(result.body)).toBe(200);
-    expect(result.body.result).toContain("共 2 项，交付 0");
+    expect(result.body.result).toContain("共 2 项，可复核交付 0");
+    expect(result.body.result).toContain("未检查 · 内部标准");
+    expect(result.body.result).toContain("下一步");
     expect((await client.post(path, request)).body).toEqual(result.body);
     expect((await client.post(path, { ...request, receiptOnly: true })).body).toEqual(result.body);
     expect((await client.post(path, { ...request, receiptOnly: true, commandId: crypto.randomUUID() })).status).toBe(409);

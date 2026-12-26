@@ -23,6 +23,7 @@ it("a leading prohibition cannot become a model question before the old executio
 it("queries, configuration, examples and ordinary questions never infer a pause", () => {
   for (const text of ["刚才那个版本发了吗？", "为什么暂停了", "停止按钮为什么没反应", "请解释一下方案", "你好",
     "不要取消", "不要发布按钮闪烁", "如果先别继续会怎么样", "举例“先别做”", "能否暂停一下？", "追加内容是什么", "取消按钮有问题",
+    "不要把巡检间隔改为 30 分钟", "把巡检间隔改为 30 分钟会如何？", "先别把全局并发改为 4",
     "把全局并发设为 4", "把本单巡检间隔改为 30 分钟", "把开发助手的巡检改为每小时一次",
     "顺便让电脑助手看看磁盘为什么快满了，先不要删除文件"])
     expect(managedStopIntent(text), text).toEqual({ kind: "none" });

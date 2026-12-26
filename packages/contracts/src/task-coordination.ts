@@ -112,15 +112,22 @@ export function taskCoordination(orders: readonly WorkOrder[], evidence?: Coordi
       !criterion || !satisfied(criterion) || criterion.evidenceClearedAt || input.summaryClearedAt ||
       (["turnId", "checkRunId", "checkpointCommit", "proofHead", "checkTree"] as const).some(key => criterion[key] !== input[key]);
   });
+  // One report reads an immutable group. Resolve a shared predecessor once,
+  // including failed proofs. Never retain a verdict across reports or revisions.
+  const ready = new Map<string, boolean>();
   const upstreamReady = (id: string, path = new Set<string>()): boolean => {
     if (path.has(id)) return false;
+    const known = ready.get(id);
+    if (known !== undefined) return known;
     const nextPath = new Set(path).add(id);
     const o = index.get(id), m = o?.managed;
-    return !!(o && m && o.status === "completed" && m.criteria.length && m.criteria.every(satisfied) && m.criteria.every(hasRecordedEvidence) &&
+    const valid = !!(o && m && o.status === "completed" && m.criteria.length && m.criteria.every(satisfied) && m.criteria.every(hasRecordedEvidence) &&
       !m.changedHead && !m.blockedBy && !m.paused && !(m.recovery && !m.recovery.confirmedAt) && !evidenceCleared(m, lookup) &&
       !platformConflict(o) && !inputProblem(o) && new Set(m.dependsOn).size === m.dependsOn.length &&
       o.plan.every(s => s.status === "done" && s.managed?.proof?.revision === m.revision) &&
       m.dependsOn.every(parent => upstreamReady(parent, nextPath)));
+    ready.set(id, valid);
+    return valid;
   };
   const cycle = (start: string, id: string, seen = new Set<string>()): boolean => {
     if (seen.has(id)) return false;

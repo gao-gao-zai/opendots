@@ -28,8 +28,12 @@ export function managedStopIntent(raw: string): ManagedStopIntent {
   // A complete leading stop above can still protect the selected task before a follow-up question.
   if (/(?:其他|其它|另一个|别的|所有|全部)(?:项目|目标|助手|机器|设备)|跨(?:项目|目标|任务)|新建目标|然后|同时|以及/u.test(text))
     return { kind: "clarify" };
-  if (/(?:巡检(?:间隔)?|全局(?:Agent)?并发(?:上限)?|maxConcurrentAgents)\s*(?:改为|改成|设为|设置为|调整为)/iu.test(text))
+  if (/(?:巡检(?:间隔)?|全局(?:Agent)?并发(?:上限)?|maxConcurrentAgents)\s*(?:改为|改成|设为|设置为|调整为)/iu.test(text)) {
+    // A negated edit or a question may use the existing read-only config
+    // tools. Neither grants a proposal nor authorizes a task revision.
+    if (/^(?:先|暂时)?(?:不要|别|不得|禁止|不再|暂不)|[?？]|怎么样|如何|为什么|[吗么]$/u.test(text)) return { kind: "none" };
     return { kind: "clarify" };
+  }
   if (/[?？]|为什么|为何|怎么|如何|什么|哪些|到哪|在哪|[吗么][呢吧]?$|告诉我|解释|说明一下|不要取消|别取消|别暂停|不要暂停/u.test(text) ||
       /^(?:暂停|停止|取消)(?:按钮|流程|状态|功能|入口|文案|事件|图标)/u.test(text) ||
       /^(?:查看|查询|看一下)?(?:当前|这个|本单|这项任务)?(?:进度|进展|状态|计划)$/u.test(text) ||

@@ -14,7 +14,7 @@ export function goalFollowUp(raw: string) {
   if (stop.kind === "pause") return { intent: { action: "pause", whole: stop.whole } as GoalIntent, stop };
   if (stop.kind === "clarify" && intent.action !== "cancel") return { intent: { action: "clarify" } as GoalIntent, stop: null };
   if (stop.kind === "change") {
-    const next: GoalIntent = (intent.action === "chat" || intent.action === "clarify") &&
+    const next: GoalIntent = (intent.action === "chat" || intent.action === "clarify" || intent.action === "query") &&
       (stop.reason === "restriction" || stop.reason === "addition") ?
       { action: stop.reason === "addition" ? "extend" : "revise", text: raw.trim() } : intent;
     if (["revise", "reassign", "extend"].includes(next.action)) return { intent: next, stop };
