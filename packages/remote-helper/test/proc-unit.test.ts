@@ -230,12 +230,14 @@ describe.runIf(isLinux)("杀进程树（进程组方式）", () => {
     const m = `${randHex()}:prc_esc`;
     const outFile = join(reaper.tmp(), "pid");
     // 根进程起一个 setsid 的后台进程后自己退出：后台进程换了会话、过继给 1 号进程，进程组、父子关系都找不到它
-    const root = reaper.spawnDetached(["/bin/sh", "-c", `setsid sleep 300 </dev/null >/dev/null 2>&1 & echo $! > ${outFile}`], { PATH: PATH_ENV, [MARKER_ENV]: m });
+    const root = reaper.spawnDetached(["/bin/sh", "-c", `setsid /bin/sleep 300 </dev/null >/dev/null 2>&1 & echo $! > ${outFile}`], { PATH: PATH_ENV, [MARKER_ENV]: m });
     await waitFor(() => existsSync(outFile) && readFileSync(outFile, "utf8").trim() !== "");
     const esc = reaper.add(Number(readFileSync(outFile, "utf8").trim()));
-    await waitFor(() => !alive(root));
+    // The shell can exit before its background job even runs setsid. Wait
+    // for the final exec so the probe really has to use the inherited marker.
+    await waitFor(async () => !alive(root) && (await procfs.cmdline(esc))?.toString().startsWith("/bin/sleep") === true);
     expect(alive(esc)).toBe(true);
-    expect((await procfs.stat(esc))?.pgid).not.toBe(root);
+    expect((await procfs.stat(esc))?.pgid).toBe(esc);
     const t = { container: `pgid:${root}`, pid: root, startTicks: null, cmdlineHash: "0".repeat(64), marker: m, descendants: [] };
     expect((await killer().probe(t)).alive).toEqual([esc]);
     // 不扫标记就找不到

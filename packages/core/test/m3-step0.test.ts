@@ -179,6 +179,21 @@ describe("buildMemoryIndex 的截断（m3-spec 4.4）：一次算出能列几条
     }
   });
 
+  it("行数和字节截断都按完整列表计算余量，跨位数与四字节字符不丢失", () => {
+    const memories = Array.from({ length: 104 }, (_, i) => mem(i, "标题😀" + i, "核对🧭"));
+    const lines = [...memories].reverse().map(formatMemoryLine);
+    for (const shown of [1, 4, 5, 94, 95, 104]) {
+      const tail = shown < lines.length ? ["还有 " + (lines.length - shown) + " 条没有列出，用 memory_search 查找"] : [];
+      const bytes = bytesOf([...lines.slice(0, shown), ...tail].join("\n"));
+      for (const limit of [bytes - 1, bytes]) {
+        const idx = build(memories, shown + 1, limit);
+        expect(idx.text).toBe(reference(lines, shown + 1, limit));
+        expect(idx.total).toBe(memories.length);
+        expect(idx.shown).toBe(limit === bytes ? shown : shown - 1);
+      }
+    }
+  });
+
   it("500 条、标题和描述都到上限：很快算完，结果不超上限", () => {
     const memories = Array.from({ length: 500 }, (_, i) => mem(i, "长".repeat(80), "述".repeat(200)));
     const t0 = Date.now();
