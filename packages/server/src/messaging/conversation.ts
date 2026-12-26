@@ -3,13 +3,13 @@ import { dependenciesReady, managedBinding, readBotReply, remoteTarget, workOrde
 import { listRuntimes, remoteRuntimeVersion } from "../http/runtimes.ts";
 import { BOT_MENU, type CommandBody, goalReport, runtimeDefaultModel, WORK_ORDER_TERMINAL, type BotCard, type BotEvent, type BotView,
   type Dot, type GoalScope, type Request, type WorkOrder } from "@opendots/contracts";
-import { createHash, randomBytes } from "node:crypto";
+import { hash as cryptoHash, randomBytes } from "node:crypto";
 import { noSecrets, remoteQuestion, sensitiveAnswer, pages as splitPages } from "./render.ts";
 import { HttpError } from "../http/errors.ts";
 import { remoteCancellation } from "../managed-context/cancel.ts";
 import { dispatchSteps, remoteStepAttempt, remoteSteps, stepWritable } from "../managed-context/steps.ts";
 import { executionState, recoveryPending, reviewProof, shortCode as code, initOrderSources, recordOrderSources, orderSource, questionPhase } from "../console/order-summary.ts";
-import { currentOrderView, dispatchBudgetAvailable, privateRuntime } from "../console/resources.ts";
+import { currentOrderView, dispatchBudgetAvailable, listBinding, listView, privateRuntime } from "../console/resources.ts";
 import type { Binding, BotDeps } from "./service.ts";
 import type { Proposal } from "../http/goal-preview.ts";
 
@@ -29,6 +29,7 @@ type Action = {
   answer?: boolean;
   run(ctx: Context, text: string): Promise<void> | void;
 };
+type ListEntry = { id: string; stamp: string; session: string; action: Action };
 type Selection = Action & { expires: number; thread: string; ids: string[]; buttons: boolean; valid: () => boolean };
 type Pending = NonNullable<BotView["verification"]> & {
   ctx: Context; valid(): boolean; body: CommandBody;
@@ -42,7 +43,8 @@ function deviceDecision(body: CommandBody): body is DeviceDecision {
     (body.type === "work_order.control" && body.payload.action === "confirm_step");
 }
 const ref = () => randomBytes(12).toString("base64url");
-const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
+const hash = (value: unknown) => cryptoHash("sha256", JSON.stringify(value), "hex");
+const LIST_READ_BATCH = 128;
 const expired = "操作已失效，请重新查询";
 const readyDot = (dot: Dot | null): dot is Dot => !!dot && !dot.rotating && !dot.compacting &&
   (dot.status === "idle" || dot.status === "running");
@@ -100,9 +102,9 @@ export class Conversation {
       this.audiences = previous.audiences;
     }
   }
-  private dot(id: string) {
+  private dot(id: string, view: Pick<BotDeps["store"], "get"> = this.deps.store) {
     if (!this.current() || !this.binding.allow.includes(id)) return null;
-    const d = this.deps.store.get("dots", id);
+    const d = view.get("dots", id);
     return d && !d.archivedAt ? d : null;
   }
   private safe(value: string) { return safeField([value], this.deps.redact); }
@@ -264,6 +266,9 @@ export class Conversation {
   }
   private list(ctx: Context, title: string, items: Action[], page = 0, valid: () => boolean = this.current) {
     if (!valid()) return this.say(ctx, expired);
+    return this.showListPage(ctx, title, items, page, valid);
+  }
+  private showListPage(ctx: Context, title: string, items: Action[], page: number, valid: () => boolean) {
     const actions = items.slice(page, page + 4);
     if (items.length > page + 4) actions.push({ label: "下一页", run: c => this.list(c, title, items, page + 4, valid) });
     this.say(ctx, title, actions.length ? ["按钮或 /do 引用三分钟内有效。"] : ["没有可用项。"], actions, valid);
@@ -631,22 +636,52 @@ export class Conversation {
     return !!(d && w.managed && managedBinding(this.deps.store, d, { workOrderId: w.id, revision: w.managed.revision }));
   }
   /** 同步读取列表时复用刚取出的根单。每次复核都重新查单和资源，绝不复用前一次的权限。 */
-  private listSession(w: WorkOrder) {
-    const dot = this.dot(w.dotId);
-    return dot && w.managed && managedBinding(currentOrderView(this.deps.store, w), dot,
+  private listSession(w: WorkOrder, view = listView(this.deps.store)) {
+    const dot = this.dot(w.dotId, view);
+    return dot && w.managed && listBinding(currentOrderView(view, w), dot,
       { workOrderId: w.id, revision: w.managed.revision })?.sessionId;
   }
-  private listEntry(w: WorkOrder, session: string) {
+  private listEntry(w: WorkOrder, session: string): ListEntry {
     // 翻页/按钮只保留标识和摘要，不为每张卡保留整批任务正文。
     const id = w.id, stamp = hash(w);
     const read = () => {
       const fresh = this.deps.store.get("workOrders", id);
       return fresh && this.listSession(fresh) === session && hash(fresh) === stamp ? fresh : null;
     };
-    return { valid: () => !!read(), action: { label: code(id) + " · " + w.title, run: (ctx: Context) => {
+    return { id, stamp, session, action: { label: code(id) + " · " + w.title, run: (ctx: Context) => {
       const fresh = read();
       return fresh ? this.status(ctx, fresh) : this.say(ctx, expired);
     } } };
+  }
+  private listValid(entries: readonly ListEntry[]) {
+    if (!this.current()) return false;
+    // 每轮从库中分块重读全部原候选。视图只在本次同步复核内共享资源，
+    // 不跨发送、翻页或下一次复核保留正文、资源或授权结果。
+    try {
+      const view = listView(this.deps.store);
+      for (let offset = 0; offset < entries.length; offset += LIST_READ_BATCH) {
+        const chunk = entries.slice(offset, offset + LIST_READ_BATCH);
+        const pending = new Map(chunk.map(entry => [entry.id, entry]));
+        if (pending.size !== chunk.length) return false;
+        const fresh = this.deps.store.find("workOrders", { id: [...pending.keys()] });
+        if (fresh.length !== pending.size) return false;
+        for (const w of fresh) {
+          const entry = pending.get(w.id);
+          if (!entry || this.listSession(w, view) !== entry.session || hash(w) !== entry.stamp) return false;
+          pending.delete(w.id);
+        }
+        if (pending.size) return false;
+      }
+      return this.current();
+    } catch {
+      return false;
+    }
+  }
+  private listTasks(ctx: Context, entries: ListEntry[]) {
+    // 首屏直接使用本次同步遍历刚验过的条目。发送前后、按钮和后续翻页仍独立重读。
+    // 在此建立回调，避免保留原任务正文或资源视图。
+    return this.showListPage(ctx, "选择任务，查看后再操作", entries.map(entry => entry.action), 0,
+      () => this.listValid(entries));
   }
   private guard(w: WorkOrder) {
     const stamp = hash(w);
@@ -922,7 +957,8 @@ export class Conversation {
   // help can narrow it further. Inbound actions always perform their own checks.
   menu(thread?: string) {
     if (!this.current() || !this.binding.account) return {};
-    const dots = this.binding.allow.map(id => this.dot(id)).filter((d): d is Dot => !!d);
+    const view = listView(this.deps.store);
+    const dots = this.binding.allow.map(id => this.dot(id, view)).filter((d): d is Dot => !!d);
     const available = dots.filter(readyDot);
     // 平台菜单各话题共用，取已选话题和新会话默认值的交集。/help 只核对当前话题。
     const selected = thread === undefined ? [...new Set([this.binding.defaultDot, ...this.chosen.values()])] :
@@ -931,7 +967,8 @@ export class Conversation {
       d.status === "idle" && d.brain.kind === "api" && d.model));
     const specialist = available.some(d => d.role === "specialist");
     const orders = this.deps.store.find("workOrders", { dotId: this.binding.allow, "managed.revision": { gte: 1 } })
-      .filter(w => !w.managed?.supersededBy && this.listSession(w));
+      .filter(w => !w.managed?.supersededBy && this.listSession(w, view));
+    const orderIds = new Set(orders.map(w => w.id));
     const active = orders.filter(w => !WORK_ORDER_TERMINAL.includes(w.status));
     const ready = active.filter(w => {
       const m = w.managed!;
@@ -939,7 +976,7 @@ export class Conversation {
         available.some(d => d.id === w.dotId);
     });
     const askable = (w: WorkOrder) => {
-      const d = this.dot(w.dotId);
+      const d = this.dot(w.dotId, view);
       return d?.brain.kind === "api" && !!d.model;
     };
     const allowed: Record<keyof typeof BOT_MENU, boolean> = {
@@ -948,7 +985,7 @@ export class Conversation {
       new: specialist && selected.every(id => available.some(d => d.id === id)) &&
         available.some(d => d.id === this.binding.defaultDot),
       plan: !!this.deps.plan && chief && specialist, tasks: !!dots.length, status: !!dots.length,
-      evidence: !!orders.length, open: !!orders.length, goal: orders.some(w => w.managed!.members?.every(id => orders.some(o => o.id === id))),
+      evidence: !!orders.length, open: !!orders.length, goal: orders.some(w => w.managed!.members?.every(id => orderIds.has(id))),
       ask: ready.some(askable), reply: orders.some(askable),
       pause: active.some(w => !w.managed!.paused),
       resume: active.some(w => w.managed!.paused && !w.managed!.blockedBy && !this.execution(w).uncertain),
@@ -1013,19 +1050,22 @@ export class Conversation {
     // Filter authorized Dot candidates in SQL; keep the original readable check,
     // global ordering and all-candidate guards for cross-page invalidation.
     const sessions = new Map<string, string>();
-    const orders = this.deps.store.find("workOrders", { dotId: this.binding.allow, "managed.revision": { gte: 1 } }, { orderBy: "updatedAt", desc: true })
-      .filter(w => {
-        const session = this.listSession(w);
-        if (!session) return false;
-        sessions.set(w.id, session);
-        return true;
-      });
+    const orders = (() => {
+      const view = listView(this.deps.store);
+      return this.deps.store.find("workOrders", { dotId: this.binding.allow, "managed.revision": { gte: 1 } }, { orderBy: "updatedAt", desc: true })
+        .filter(w => {
+          const session = this.listSession(w, view);
+          if (!session) return false;
+          sessions.set(w.id, session);
+          return true;
+        });
+    })();
     const matches = orders.filter(w => id ? w.id === id || code(w.id) === id.toUpperCase() : quoted && w.id === quoted.target);
     if (matches.length !== 1 || cmd === "tasks") {
       const visible = orders.filter(w => !w.managed?.supersededBy &&
         (cmd !== "tasks" || !arg || w.title.includes(arg) || code(w.id).includes(arg.toUpperCase())));
       const entries = visible.map(w => this.listEntry(w, sessions.get(w.id)!));
-      return this.list(ctx, "选择任务，查看后再操作", entries.map(e => e.action), 0, () => entries.every(e => e.valid()));
+      return this.listTasks(ctx, entries);
     }
     const w = matches[0]!;
     if (quoted && (quoted.target !== w.id || quoted.revision !== w.managed!.revision))

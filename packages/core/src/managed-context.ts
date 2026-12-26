@@ -63,7 +63,7 @@ export function remoteTarget(view: Pick<StateView, "get">, scope: ManagedOrder["
   return remoteTargetVersion(machine, project, ws);
 }
 
-function localBinding(view: Pick<StateView, "get">, dot: Dot, address: ManagedAddress): ManagedBinding | null {
+function localBinding(view: Pick<StateView, "get">, dot: Dot, address: ManagedAddress, digest: typeof sha256Hex): ManagedBinding | null {
   const order = view.get("workOrders", address.workOrderId);
   const managed = order?.managed;
   if (!order || !managed || order.dotId !== dot.id || dot.archivedAt || managed.revision !== address.revision) return null;
@@ -87,22 +87,24 @@ function localBinding(view: Pick<StateView, "get">, dot: Dot, address: ManagedAd
   if (managed.remoteTarget && managed.remoteTarget !== remoteTarget(view, scope)) return null;
   // 资料没有跨任务的资源身份。项目资料可跨同项目的工作区，工作会话不能。
   const resource = scope.kind === "materials" ? order.id : scope.kind === "project" ? scope.projectId : machineId;
-  const scopeId = sha256Hex(JSON.stringify([scope.kind, resource, machineId, machine?.identity, machine?.hostKeys]));
+  const scopeId = digest(JSON.stringify([scope.kind, resource, machineId, machine?.identity, machine?.hostKeys]));
   const generation = dot.contextGeneration ?? 1;
   const key = [dot.id, generation, goalId, order.id, managed.revision, scopeId, scope.kind === "project" ? scope.workspaceId : null];
   if (address.audience !== undefined) {
     if (!/^(?:bot|console):[a-f0-9]{64}$/.test(address.audience)) return null;
     key.push(address.audience);
   }
-  const sessionId = "managed:" + sha256Hex(JSON.stringify(key));
+  const sessionId = "managed:" + digest(JSON.stringify(key));
   if (address.sessionId !== undefined && address.sessionId !== sessionId) return null;
   return { dotId: dot.id, goalId, workOrderId: order.id, revision: managed.revision, scopeId, generation, sessionId,
     ...(address.audience ? { audience: address.audience } : {}) };
 }
 
-/** Check every referenced source on each read, including after restart or reauthorization. */
-export function managedBinding(view: Pick<StateView, "get">, dot: Dot, address: ManagedAddress): ManagedBinding | null {
-  const binding = localBinding(view, dot, address);
+/** Check every referenced source on each read, including after restart or reauthorization.
+ * Server list reads can supply the native equivalent of UTF-8 SHA-256 hex. */
+export function managedBinding(view: Pick<StateView, "get">, dot: Dot, address: ManagedAddress,
+  digest: typeof sha256Hex = sha256Hex): ManagedBinding | null {
+  const binding = localBinding(view, dot, address, digest);
   if (!binding) return null;
   const pending = [binding];
   const seen = new Set<string>();
@@ -130,7 +132,7 @@ export function managedBinding(view: Pick<StateView, "get">, dot: Dot, address: 
       }
       const owner = view.get("dots", source.dotId);
       const upstream = owner && localBinding(view, owner, { workOrderId: source.id, revision: input.revision,
-        sessionId: input.sourceSessionId });
+        sessionId: input.sourceSessionId }, digest);
       if (!upstream) return null;
       pending.push(upstream);
     }

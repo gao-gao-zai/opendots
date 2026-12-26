@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { unresolvedCost } from "@opendots/core";
-import { AGENT_HOLDS_SLOT, type WorkOrder } from "@opendots/contracts";
+import { AGENT_HOLDS_SLOT, type AgentTurn, type WorkOrder } from "@opendots/contracts";
 import { unconfirmedOnMachine } from "../remote/workspace-machine.ts";
 import type { Db } from "../db/database.ts";
 import type { ReadStore } from "../types.ts";
@@ -18,8 +18,11 @@ export function recordOrderSources(db: Db, ids: string[], channel: "telegram" | 
 }
 export function orderSource(db: Db, id: string) {
   const source = db.get<{ channel: string }>("SELECT channel FROM remote_order_sources WHERE work_order_id=?", id);
-  return source?.channel === "telegram" ? "Telegram 本人私聊" : source?.channel === "qq" ? "QQ 本人私聊" :
-    source?.channel === "console" ? "私网浏览器" : "主控或未记录的入口";
+  return orderSourceLabel(source?.channel);
+}
+export function orderSourceLabel(channel?: string) {
+  return channel === "telegram" ? "Telegram 本人私聊" : channel === "qq" ? "QQ 本人私聊" :
+    channel === "console" ? "私网浏览器" : "主控或未记录的入口";
 }
 export function questionPhase(store: ReadStore, id: string, session: string) {
   const turn = store.get("dotTurns", "managed:" + id);
@@ -45,11 +48,11 @@ export function reviewProof(store: ReadStore, order: WorkOrder) {
   return { turn, check: turn && turn.checkRunId && store.get("checkRuns", turn.checkRunId) };
 }
 
-export function executionState(store: ReadStore, w: WorkOrder, machine: string) {
+export function executionState(store: ReadStore, w: WorkOrder, machine: string, knownTurns?: readonly AgentTurn[]) {
   const m = w.managed!;
   const agent = m.agentId ? store.get("agents", m.agentId) : null;
   const current = agent && agent.workOrderId === w.id && agent.dotId === w.dotId ? agent : null;
-  const turns = store.find("agentTurns", { workOrderId: w.id });
+  const turns = knownTurns ?? store.find("agentTurns", { workOrderId: w.id });
   const processes = current ? store.find("processes", { agentId: current.id }) : [];
   const pending = recoveryPending(w);
   const reviewPending = !!current && (current.status === "queued" || current.status === "limited" ||

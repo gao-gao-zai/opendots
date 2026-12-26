@@ -58,7 +58,7 @@ export function whereSql(spec: TableSpec, where: Where<unknown> | Record<string,
   return { sql: clauses.length ? ` WHERE ${clauses.join(" AND ")}` : "", params };
 }
 
-export function orderSql(spec: TableSpec, opts: FindOptions<unknown> | undefined): SqlPart {
+export function orderSql(spec: TableSpec, opts: FindOptions<Record<string, unknown>> | undefined): SqlPart {
   const dir = opts?.desc ? "DESC" : "ASC";
   const by = opts?.orderBy as string | undefined;
   const order = by ? ` ORDER BY ${fieldExpr(spec, by)} ${dir}, ${spec.keyExpr} ${dir}` : ` ORDER BY ${spec.keyExpr} ${dir}`;
@@ -66,9 +66,23 @@ export function orderSql(spec: TableSpec, opts: FindOptions<unknown> | undefined
   return { sql: `${order} LIMIT ?`, params: [Math.max(0, Math.floor(opts.limit))] };
 }
 
-export function findSql(spec: TableSpec, where: Record<string, unknown>, opts?: FindOptions<unknown>): SqlPart {
-  const w = whereSql(spec, where);
+export function findSql(spec: TableSpec, where: Record<string, unknown>, opts?: FindOptions<Record<string, unknown>>): SqlPart {
   const o = orderSql(spec, opts);
+  // 私网/机器人列表：按 Dot 用 (dot_id, updated_at, work_order_id) 索引归并。
+  // 单个 IN 会让 SQLite 对带正文的整批结果另建排序表。只展开有界的常用形状，
+  // 保持一次查询、同一快照及全局排序/截断。空集、NULL 和大集合走通用查询。
+  if (spec.collection === "workOrders" && opts?.orderBy === "updatedAt" &&
+      Object.keys(where).length === 2 && isRange(where["managed.revision"]) &&
+      Array.isArray(where.dotId) && where.dotId.length > 0 && where.dotId.length <= 16 &&
+      where.dotId.every(id => typeof id === "string")) {
+    const parts = [...new Set(where.dotId)].map(dotId => whereSql(spec, { ...where, dotId }));
+    const select = `SELECT ${spec.select}, t.updated_at, t.work_order_id FROM ${spec.from}`;
+    return {
+      sql: parts.map(p => select + p.sql).join(" UNION ALL ") + o.sql,
+      params: [...parts.flatMap(p => p.params), ...o.params],
+    };
+  }
+  const w = whereSql(spec, where);
   return { sql: `SELECT ${spec.select} FROM ${spec.from}${w.sql}${o.sql}`, params: [...w.params, ...o.params] };
 }
 

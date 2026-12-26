@@ -16,8 +16,9 @@ import { noSecrets, remoteQuestion, sensitiveAnswer } from "../messaging/render.
 import { remoteCancellation } from "../managed-context/cancel.ts";
 import { remoteSteps, dispatchSteps, remoteStepAttempt, stepWritable } from "../managed-context/steps.ts";
 import { HttpError } from "../http/errors.ts";
-import { executionState, recoveryPending, reviewProof, shortCode, orderSource, recordOrderSources, initOrderSources, questionPhase } from "./order-summary.ts";
-import { currentOrderView, dispatchBudgetAvailable, fingerprint, inScope, resources, type Target } from "./resources.ts";
+import { executionState, recoveryPending, reviewProof, shortCode, recordOrderSources, initOrderSources, questionPhase } from "./order-summary.ts";
+import { dispatchBudgetAvailable, fingerprint, inScope, listScope, listView, resources, type Target } from "./resources.ts";
+import { listSummary } from "./list-summary.ts";
 
 export interface ConsoleDeps {
   db: Db; store: ReadStore; clock: Clock; vault: VaultManager; bus: CommandBus;
@@ -341,8 +342,8 @@ export class Access {
       t.scope.kind === "project" && !!t.scope.workspaceId &&
       ["workspace_write", "full_access"].includes(this.deps.store.get("dots", t.dotId)?.permissionCeiling ?? "");
   }
-  private ready(target: Target) {
-    const dot = this.deps.store.get("dots", target.dotId);
+  private ready(target: Target, view: Pick<ReadStore, "get"> = this.deps.store) {
+    const dot = view.get("dots", target.dotId);
     return target.ready && !!dot && !dot.rotating && !dot.compacting && (dot.status === "idle" || dot.status === "running");
   }
   private selectable(d: Device, target: Target) {
@@ -374,31 +375,36 @@ export class Access {
     this.clean();
     const { store, redact } = this.deps;
     const targets = this.targets(d);
+    const view = listView(store);
+    const match = listScope(view, targets);
     const permissions = this.deps.vault.mode() === "passphrase" ? d.permissions :
       d.permissions.filter(p => !["request", "write", "review", "verify"].includes(p));
     const preferenceLost = !!d.preferred && !targets.some(t => t.id === d.preferred && this.selectable(d, t));
     if (preferenceLost) delete d.preferred;
     // Narrow candidates before deserializing. Scope, source and device authorization
     // still run below on every row; merge all permitted Dots in one global order.
-    const orders = store.find("workOrders", { dotId: [...new Set(targets.map(t => t.dotId))], "managed.revision": { gte: 1 } },
+    const visible = store.find("workOrders", { dotId: [...new Set(targets.map(t => t.dotId))], "managed.revision": { gte: 1 } },
       { orderBy: "updatedAt", desc: true }).flatMap(w => {
       if (!w.managed) return [];
-      const t = inScope(currentOrderView(store, w), targets, w);
+      const t = match(w);
       if (!t) return [];
-      const m = w.managed;
-      const source = this.deps.db.get<{ label: string; device: string }>(
-        "SELECT label,device FROM console_audit WHERE operation='create' AND target=? AND outcome='accepted' ORDER BY seq DESC LIMIT 1", w.id);
-      const dot = store.get("dots", w.dotId);
+      return [{ w, t }];
+    });
+    const summary = listSummary(this.deps.db, visible.map(({ w }) => w.id));
+    const orders = visible.map(({ w, t }) => {
+      const m = w.managed!;
+      const source = summary.source(w.id);
+      const dot = view.get("dots", w.dotId);
       const steps = remoteSteps(w);
       const showSteps = !!steps?.length && d.permissions.includes("steps");
       const canDispatch = permissions.includes("request") && w.status === "working" && !m.paused && !!steps &&
         (w.plan.length ? showSteps : !m.agentId && m.criteria.every(c => c.status === "pending")) &&
         !!w.budget.costUsd && w.budget.costUsd <= d.maxUsd && dispatchBudgetAvailable(store, w);
       const choices = canDispatch && showSteps ? dispatchSteps(w) : [];
-      return [{
+      return {
         id: w.id, code: shortCode(w.id), title: redact(w.title), target: t.id, revision: m.revision, status: w.status, paused: m.paused,
         onController: !steps || (!!w.plan.length && !showSteps),
-        ownerReady: this.ready(t), canDispatch,
+        ownerReady: this.ready(t, view), canDispatch,
         lockedRules: m.criteria.some(c => c.rule?.checkName || c.rule?.applicableWhen),
         steps: showSteps ? w.plan.map(s => ({
           id: s.id, title: redact(s.title), status: s.status, kind: s.managed!.kind, dependsOn: s.dependsOn,
@@ -406,10 +412,10 @@ export class Access {
           turnId: s.managed?.proof?.turnId, proofHead: s.managed?.proof?.proofHead, checkRunId: s.managed?.proof?.checkRunId,
         })) : [],
         attempt: showSteps ? remoteStepAttempt(store, w) : null,
-        closed: WORK_ORDER_TERMINAL.includes(w.status), spent: workOrderCost(store, w.id), budget: w.budget.costUsd,
-        source: source ? redact(source.label) + " · " + source.device.slice(0, 8) : orderSource(this.deps.db, w.id),
+        closed: WORK_ORDER_TERMINAL.includes(w.status), spent: summary.hasCost(w.id) ? workOrderCost(store, w.id) : 0, budget: w.budget.costUsd,
+        source: source ? redact(source.label) + " · " + source.device.slice(0, 8) : summary.channel(w.id),
         canAsk: d.permissions.includes("ask") && dot?.brain.kind === "api" && !!dot.model,
-        ...executionState(store, w, t.machine),
+        ...executionState(store, w, t.machine, summary.hasTurns(w.id) ? undefined : []),
         accepted: !!m.accepted, blocked: !!m.blockedBy,
         ready: !m.blockedBy && dependenciesReady(store, m), reserve: m.goalBudgetUsd !== undefined, strict: !!m.strictBudget,
         criteria: m.criteria.map(c => ({ id: c.id, title: redact(c.title), status: c.status,
@@ -418,7 +424,7 @@ export class Access {
             source: c.source, reviewedAt: c.reviewedAt, commit: c.checkpointCommit, proofHead: c.proofHead,
             tree: c.checkTree, check: c.checkRunId,
           }) })),
-      }];
+      };
     });
     return {
       label: this.label, instance: this.instance, device: d.label, deviceId: d.id, at: Date.now(), expires: d.expires, maxUsd: d.maxUsd,

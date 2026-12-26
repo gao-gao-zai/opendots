@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { createHash } from "node:crypto";
-import { allRuntimes, fallbackCapabilities, goalBudgetProblem, goalCost, managedBinding, reachedUsd, unusableReason, workOrderCost } from "@opendots/core";
-import { builtinHostTaskProblem, effectiveNetwork, runtimeDefaultModel, supportedLevels, type AgentRuntime, type GoalScope, type WorkOrder } from "@opendots/contracts";
+import { createHash, hash } from "node:crypto";
+import { allRuntimes, fallbackCapabilities, goalBudgetProblem, goalCost, managedBinding, reachedUsd, unusableReason, workOrderCost, type Collection, type Entities } from "@opendots/core";
+import { builtinHostTaskProblem, effectiveNetwork, runtimeDefaultModel, supportedLevels, type AgentRuntime, type Dot, type GoalScope, type ManagedAddress, type WorkOrder } from "@opendots/contracts";
 import type { ReadStore } from "../types.ts";
 
 export const fingerprint = (data: unknown) => createHash("sha256").update(JSON.stringify(data)).digest("hex");
@@ -66,12 +66,49 @@ export function resources(store: ReadStore, now: string): Target[] {
   return out;
 }
 
-// 仅供同步列表遍历。根单必须来自刚完成的 find/get。其他来源、设备和资源照常逐项读库。
-// 不能把这个视图存进按钮回调，回调执行时必须重新读取当前任务单。
-export function currentOrderView(store: ReadStore, order: WorkOrder): Pick<ReadStore, "get"> {
+type ListView = Pick<ReadStore, "get">;
+
+// 只在一次同步遍历中复用共享资源。不能存进按钮或跨 await 使用。
+// 来源任务、执行记录与检查证据仍逐项读取。下一轮复核必须新建视图。
+export function listView(store: ListView): ListView {
+  const resources = new Map<string, Entities[Collection] | null>();
+  function get<C extends Collection>(collection: C, id: string): Entities[C] | null {
+    if (collection !== "dots" && collection !== "projects" && collection !== "workspaces" && collection !== "machines")
+      return store.get(collection, id);
+    const key = collection + ":" + id;
+    if (!resources.has(key)) resources.set(key, store.get(collection, id));
+    return resources.get(key) as Entities[C] | null;
+  }
+  return { get };
+}
+
+// 根单必须来自本轮刚完成的 find/get。
+export function currentOrderView(store: ListView, order: WorkOrder): ListView {
   const get = ((collection, id) => collection === "workOrders" && id === order.id
     ? order : store.get(collection, id)) as ReadStore["get"];
   return { get };
+}
+
+const nativeDigest = (text: string) => hash("sha256", text, "hex");
+export function listBinding(view: ListView, dot: Dot, address: ManagedAddress) {
+  return managedBinding(view, dot, address, nativeDigest);
+}
+
+/** 每份快照重新索引获准目标，保持 inScope 的首次命中顺序。 */
+export function listScope(view: ListView, targets: Target[]) {
+  const byScope = new Map<string, Target>();
+  const key = (dotId: string, scope: GoalScope) => dotId + ":" + fingerprint(scope);
+  for (const target of targets) {
+    const id = key(target.dotId, target.scope);
+    if (!byScope.has(id)) byScope.set(id, target);
+  }
+  return (w: WorkOrder) => {
+    const target = w.managed && byScope.get(key(w.dotId, w.managed.scope));
+    const dot = target && view.get("dots", w.dotId);
+    if (!dot || !w.managed || !listBinding(currentOrderView(view, w), dot,
+      { workOrderId: w.id, revision: w.managed.revision })) return undefined;
+    return target;
+  };
 }
 
 export function inScope(store: Pick<ReadStore, "get">, targets: Target[], w: WorkOrder) {

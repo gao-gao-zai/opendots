@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { afterEach, expect, it, vi } from "vitest";
-import { legacyView } from "@opendots/core";
+import { legacyView, managedBinding } from "@opendots/core";
 import type { WorkOrder } from "@opendots/contracts";
+import { inScope, listBinding, listScope, listView, resources } from "../console/resources.ts";
+import { fx } from "./fixtures.ts";
 import { listFixture } from "./list-testing.ts";
 import { TABLES } from "./tables.ts";
+import { findSql } from "./where.ts";
 
 const fixtures: ReturnType<typeof listFixture>[] = [];
 afterEach(() => { vi.restoreAllMocks(); fixtures.splice(0).forEach(f => f.close()); });
@@ -40,6 +43,24 @@ it("legacy index cannot inherit the owner projection or leak managed/linked reco
   expect(actual.items).toEqual(expected);
   expect(actual.items.some((w: { id: string }) => w.id === old.id || w.id === hidden.id)).toBe(false);
   expect(direct).not.toHaveBeenCalled();
+});
+
+it("merges indexed Dot scans before applying the global limit, including duplicate permissions", () => {
+  const f = setup();
+  const dotId = ["dot_1", "dot_2", "dot_1"];
+  const where = { dotId, "managed.revision": { gte: 1 } };
+  for (const desc of [true, false]) {
+    const opts = { orderBy: "updatedAt" as const, desc };
+    const expected = f.store.find("workOrders", {}, opts).filter(w => w.managed && dotId.includes(w.dotId));
+    expect(f.store.find("workOrders", where, opts)).toEqual(expected);
+    expect(f.store.find("workOrders", where, { ...opts, limit: 5 })).toEqual(expected.slice(0, 5));
+    expect(f.store.find("workOrders", { ...where, dotId: [] }, opts)).toEqual([]);
+    expect(f.store.find("workOrders", { ...where, dotId: [...dotId, ...Array<string>(16).fill("dot_1")] }, opts)).toEqual(expected);
+    const q = findSql(TABLES.workOrders, where, opts);
+    const plan = f.db.all<{ detail: string }>("EXPLAIN QUERY PLAN " + q.sql, ...q.params).map(r => r.detail);
+    expect(plan.filter(row => row.includes("work_orders_by_dot_updated"))).toHaveLength(2);
+    expect(plan.join(" ")).not.toContain("TEMP B-TREE");
+  }
 });
 
 it("private snapshots filter candidates before parsing, retain global tie order and revoke devices", async () => {
@@ -101,4 +122,87 @@ it("bot pages preserve global order and expire after a nonvisible candidate chan
   expect(refreshed.output.visible()).toBe(false);
   const empty = await bot.run("/tasks");
   expect(empty.output.card.buttons).toEqual([]);
+});
+
+it("checks every batch on both sides of delivery, including duplicate titles and a missing off-page order", async () => {
+  const f = listFixture({ orders: 600, bodyBytes: 64 });
+  fixtures.push(f);
+  const bot = f.bot(Array.from({ length: 8 }, (_, i) => "dot_" + i));
+  const expected = f.store.find("workOrders", { "managed.revision": { gte: 1 } }, { orderBy: "updatedAt", desc: true });
+  f.db.tx(() => { for (const w of expected) f.projector.upsert("workOrders", { ...w, title: "同名" }); });
+  const card = await bot.run("/tasks 同名");
+  expect(card.output.card.buttons.slice(0, 4).map(b => b.label.split(" · ").at(-1))).toEqual(Array(4).fill("同名"));
+  const find = vi.spyOn(f.store, "find");
+  const get = vi.spyOn(f.store, "get");
+  expect(card.output.visible()).toBe(true);
+  const batches = find.mock.calls.filter(([c]) => c === "workOrders").map(([, where]) => (where as { id: string[] }).id);
+  expect(batches.flat()).toEqual(expected.map(w => w.id));
+  expect(batches.every(batch => batch.length <= 128)).toBe(true);
+  expect(get.mock.calls.filter(([c]) => c === "dots")).toHaveLength(8);
+  f.db.run("DELETE FROM work_orders WHERE work_order_id=?", expected.at(-1)!.id);
+  expect(card.output.visible()).toBe(false);
+  const rejected = await bot.run("", { ref: card.output.card.buttons[0]!.ref, replyTo: card.message });
+  expect(rejected.output.card.title).toContain("失效");
+});
+
+it("checks input evidence and shared workspace again on every guard", async () => {
+  const f = setup();
+  const dot = fx.dot({ id: "dot_1", name: "离线负责人 1" });
+  const ws = fx.workspace();
+  f.projector.upsert("dots", dot);
+  f.projector.upsert("projects", fx.project());
+  f.projector.upsert("workspaces", ws);
+  const scope = { kind: "project", projectId: ws.projectId, workspaceId: ws.id } as const;
+  const w = f.store.get("workOrders", "wo_000001")!;
+  const criterion = { id: "proof", title: "交付", status: "passed" } as const;
+  const source = { ...w, title: "输入单", managed: { ...w.managed!, scope, criteria: [criterion] } };
+  f.projector.upsert("workOrders", source);
+  const b = managedBinding(f.store, dot, { workOrderId: source.id, revision: 1 })!;
+  const downstream = { ...w, id: "下游😀", title: "仅看下游", managed: { ...w.managed!, scope,
+    dependsOn: [source.id], inputs: [{ workOrderId: source.id, revision: 1, criterionId: criterion.id, summary: "交付记录",
+      scopeId: b.scopeId, generation: b.generation, sourceSessionId: b.sessionId, sharedAt: w.createdAt }] } };
+  f.projector.upsert("workOrders", downstream);
+  const address = { workOrderId: downstream.id, revision: 1 };
+  const binding = managedBinding(f.store, dot, address);
+  expect(binding).toBeTruthy();
+  expect(listBinding(listView(f.store), dot, address)).toEqual(binding);
+  const targets = resources(f.store, w.updatedAt);
+  const target = inScope(f.store, targets, downstream)!;
+  expect(target).toBeTruthy();
+  expect(listScope(listView(f.store), [...targets, { ...target, id: "later" }])(downstream)).toEqual(target);
+  const bot = f.bot([dot.id]);
+  const card = await bot.run("/tasks 仅看下游");
+  expect(card.output.card.buttons).toHaveLength(1);
+  expect(card.output.visible()).toBe(true);
+  f.projector.upsert("workOrders", { ...source, managed: { ...source.managed,
+    criteria: [{ ...criterion, evidenceClearedAt: w.createdAt }] } });
+  expect(card.output.visible()).toBe(false);
+  expect(listScope(listView(f.store), targets)(downstream)).toBeUndefined();
+  f.projector.upsert("workOrders", source);
+  const refreshed = await bot.run("/tasks 仅看下游");
+  expect(refreshed.output.visible()).toBe(true);
+  f.projector.upsert("workspaces", { ...ws, workOrderId: "taken" });
+  expect(refreshed.output.visible()).toBe(false);
+});
+
+it("invalidates a bot card after machine identity or Dot generation changes with the same order", async () => {
+  const f = setup();
+  const machine = fx.machine({ identity: { machineIdHash: "a".repeat(64), uid: 1000 },
+    hostKeys: ["SHA256:" + "A".repeat(43)] });
+  const dot = fx.dot({ allowHostAgents: true, hostMachineIds: [machine.id] });
+  f.projector.upsert("machines", machine);
+  f.projector.upsert("dots", dot);
+  const w = f.store.get("workOrders", "wo_000001")!;
+  f.projector.upsert("workOrders", { ...w, title: "远端任务", managed: { ...w.managed!,
+    scope: { kind: "host", machineId: machine.id } } });
+  const bot = f.bot([dot.id]);
+  const card = await bot.run("/tasks 远端任务");
+  expect(card.output.card.buttons).toHaveLength(1);
+  expect(card.output.visible()).toBe(true);
+  f.projector.upsert("machines", { ...machine, identity: { machineIdHash: "b".repeat(64), uid: 1000 } });
+  expect(card.output.visible()).toBe(false);
+  const refreshed = await bot.run("/tasks 远端任务");
+  expect(refreshed.output.visible()).toBe(true);
+  f.projector.upsert("dots", { ...dot, contextGeneration: 2 });
+  expect(refreshed.output.visible()).toBe(false);
 });
