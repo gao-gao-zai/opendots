@@ -86,7 +86,13 @@ export class SqliteStore implements ReadStore {
   find<C extends Collection>(c: C, where: Where<Entities[C]>, opts?: FindOptions<Entities[C]>): Entities[C][] {
     const spec = TABLES[c];
     const q = findSql(spec, where as Record<string, unknown>, opts as FindOptions<unknown> | undefined);
-    return this.db.all(q.sql, ...q.params).map((r) => spec.fromRow(r) as Entities[C]);
+    return this.db.all(q.sql, ...q.params).map((r) => {
+      const entity = spec.fromRow(r) as Entities[C];
+      // 机器人可用这次查询建立按钮。即便投影损坏也不能把另一张单的正文当成该主键的快照。
+      if (c === "workOrders" && (entity as Entities["workOrders"]).id !== r.work_order_id)
+        throw new Error("任务单投影主键与正文不一致");
+      return entity;
+    });
   }
 
   count<C extends Collection>(c: C, where: Where<Entities[C]>): number {

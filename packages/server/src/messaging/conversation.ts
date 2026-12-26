@@ -9,9 +9,10 @@ import { HttpError } from "../http/errors.ts";
 import { remoteCancellation } from "../managed-context/cancel.ts";
 import { dispatchSteps, remoteStepAttempt, remoteSteps, stepWritable } from "../managed-context/steps.ts";
 import { executionState, recoveryPending, reviewProof, shortCode as code, initOrderSources, recordOrderSources, orderSource, questionPhase } from "../console/order-summary.ts";
-import { currentOrderView, dispatchBudgetAvailable, listBinding, listView, privateRuntime } from "../console/resources.ts";
+import { currentOrderView, dispatchBudgetAvailable, listBinding, listBudget, listView, privateRuntime } from "../console/resources.ts";
 import type { Binding, BotDeps } from "./service.ts";
 import type { Proposal } from "../http/goal-preview.ts";
+import { listReadEpoch, sameListReadEpoch, type ListReadEpoch } from "../store/list-validation.ts";
 
 type Context = { e: BotEvent; key: string; follow?: boolean; question?: string };
 interface Output {
@@ -30,6 +31,10 @@ type Action = {
   run(ctx: Context, text: string): Promise<void> | void;
 };
 type ListEntry = { id: string; stamp: string; session: string; action: Action };
+type ListSnapshot = { epoch: ListReadEpoch; allow: string };
+type MenuView = { view: ReturnType<typeof listView>; withinBudget: ReturnType<typeof listBudget> };
+const sameListSnapshot = (before: ListSnapshot | undefined, after: ListSnapshot | undefined) =>
+  !!before && !!after && before.allow === after.allow && sameListReadEpoch(before.epoch, after.epoch);
 type Selection = Action & { expires: number; thread: string; ids: string[]; buttons: boolean; valid: () => boolean };
 type Pending = NonNullable<BotView["verification"]> & {
   ctx: Context; valid(): boolean; body: CommandBody;
@@ -475,13 +480,13 @@ export class Conversation {
     const state = executionState(store, w, machineId === null ? "local" : machineId ?? "");
     return { location, ...state, offline, uncertain: offline || state.needsCheck || state.costPending };
   }
-  private canReview(w: WorkOrder) {
+  private canReview(w: WorkOrder, view: ReturnType<typeof listView> = this.deps.store) {
     const m = w.managed!;
+    if (this.deps.vault.mode() !== "passphrase" || !readyDot(this.dot(w.dotId, view)) || w.status !== "working" ||
+        m.paused || m.blockedBy || !dependenciesReady(view, m) || !m.criteria.some(c => c.status === "pending")) return false;
     const state = this.execution(w);
-    return this.deps.vault.mode() === "passphrase" && readyDot(this.dot(w.dotId)) && w.status === "working" && !m.paused &&
-      !m.blockedBy && dependenciesReady(this.deps.store, m) && !state.uncertain && !state.reviewPending &&
-      remoteSteps(w) !== null && w.plan.every(s => s.status === "done" && s.managed?.proof?.revision === m.revision) &&
-      m.criteria.some(c => c.status === "pending");
+    return !state.uncertain && !state.reviewPending &&
+      remoteSteps(w) !== null && w.plan.every(s => s.status === "done" && s.managed?.proof?.revision === m.revision);
   }
   private stepAttempt(w: WorkOrder) {
     const m = w.managed!;
@@ -490,15 +495,16 @@ export class Conversation {
     const state = this.execution(w);
     return state.uncertain || state.reviewPending ? null : remoteStepAttempt(this.deps.store, w);
   }
-  private dispatchOptions(w: WorkOrder, reserveUsd?: number) {
+  private dispatchOptions(w: WorkOrder, reserveUsd?: number, menu?: MenuView) {
     const m = w.managed!;
     const { scope } = m;
     const { store, vault, clock } = this.deps;
-    if (!readyDot(this.dot(w.dotId)) || w.status !== "working" || m.paused || m.blockedBy ||
-        !dependenciesReady(store, m) || scope.kind === "materials" ||
-        (scope.kind === "project" && !scope.workspaceId) || !remoteSteps(w) || this.execution(w).uncertain ||
+    const view = menu?.view ?? store;
+    if (!readyDot(this.dot(w.dotId, view)) || w.status !== "working" || m.paused || m.blockedBy ||
+        scope.kind === "materials" || (scope.kind === "project" && !scope.workspaceId) || !remoteSteps(w) ||
         (w.plan.length ? !dispatchSteps(w).length : m.agentId || m.criteria.some(c => c.status !== "pending")) ||
-        !dispatchBudgetAvailable(store, w, reserveUsd)) return;
+        !dependenciesReady(view, m) || this.execution(w).uncertain ||
+        !(menu && reserveUsd === undefined ? menu.withinBudget(w) : dispatchBudgetAvailable(store, w, reserveUsd))) return;
     const machine = scope.kind === "host" ? scope.machineId : store.get("projects", scope.projectId)?.machineId;
     if (machine === undefined) return;
     const verify = vault.mode() === "passphrase";
@@ -635,7 +641,7 @@ export class Conversation {
     const d = this.dot(w.dotId);
     return !!(d && w.managed && managedBinding(this.deps.store, d, { workOrderId: w.id, revision: w.managed.revision }));
   }
-  /** 同步读取列表时复用刚取出的根单。每次复核都重新查单和资源，绝不复用前一次的权限。 */
+  /** 同步读取列表时复用刚取出的根单。需要完整复核时重新查单和资源。 */
   private listSession(w: WorkOrder, view = listView(this.deps.store)) {
     const dot = this.dot(w.dotId, view);
     return dot && w.managed && listBinding(currentOrderView(view, w), dot,
@@ -677,11 +683,34 @@ export class Conversation {
       return false;
     }
   }
-  private listTasks(ctx: Context, entries: ListEntry[]) {
-    // 首屏直接使用本次同步遍历刚验过的条目。发送前后、按钮和后续翻页仍独立重读。
-    // 在此建立回调，避免保留原任务正文或资源视图。
+  private listSnapshot(): ListSnapshot | undefined {
+    if (!this.current()) return;
+    const allow = JSON.stringify(this.binding.allow);
+    const epoch = listReadEpoch(this.deps.store, this.deps.db);
+    return epoch && this.current() && JSON.stringify(this.binding.allow) === allow ? { epoch, allow } : undefined;
+  }
+  private listTasks(ctx: Context, entries: ListEntry[], initial?: ListSnapshot) {
+    // The synchronous initial traversal already checked every entry. Only an
+    // unchanged, connection-owned epoch can carry that proof to another check.
+    // Keep the original full guard for writes, transactions, DDL, other stores,
+    // authorization edits or any unstable sample; a dirty token is not a veto.
+    const after = this.listSnapshot();
+    let snapshot = sameListSnapshot(initial, after) && new Set(entries.map(entry => entry.id)).size === entries.length ? after : undefined;
+    const valid = () => {
+      if (!this.current()) { snapshot = undefined; return false; }
+      const before = this.listSnapshot();
+      if (sameListSnapshot(snapshot, before) && sameListSnapshot(before, this.listSnapshot())) return true;
+      snapshot = undefined;
+      const result = this.listValid(entries);
+      const next = this.listSnapshot();
+      if (before && !sameListSnapshot(before, next)) return false;
+      if (result && before) snapshot = next;
+      return result;
+    };
+    // Closures retain only IDs, digests, labels and the epoch, never root bodies
+    // or resource views. Selection still reads and checks its chosen order.
     return this.showListPage(ctx, "选择任务，查看后再操作", entries.map(entry => entry.action), 0,
-      () => this.listValid(entries));
+      valid);
   }
   private guard(w: WorkOrder) {
     const stamp = hash(w);
@@ -957,7 +986,8 @@ export class Conversation {
   // help can narrow it further. Inbound actions always perform their own checks.
   menu(thread?: string) {
     if (!this.current() || !this.binding.account) return {};
-    const view = listView(this.deps.store);
+    const candidates = this.deps.store.find("workOrders", { dotId: this.binding.allow, "managed.revision": { gte: 1 } });
+    const view = listView(this.deps.store, candidates);
     const dots = this.binding.allow.map(id => this.dot(id, view)).filter((d): d is Dot => !!d);
     const available = dots.filter(readyDot);
     // 平台菜单各话题共用，取已选话题和新会话默认值的交集。/help 只核对当前话题。
@@ -966,13 +996,13 @@ export class Conversation {
     const chief = selected.every(id => available.some(d => d.id === id && d.role === "chief" &&
       d.status === "idle" && d.brain.kind === "api" && d.model));
     const specialist = available.some(d => d.role === "specialist");
-    const orders = this.deps.store.find("workOrders", { dotId: this.binding.allow, "managed.revision": { gte: 1 } })
-      .filter(w => !w.managed?.supersededBy && this.listSession(w, view));
+    const orders = candidates.filter(w => !w.managed?.supersededBy && this.listSession(w, view));
     const orderIds = new Set(orders.map(w => w.id));
+    const menu = { view, withinBudget: listBudget(this.deps.store) };
     const active = orders.filter(w => !WORK_ORDER_TERMINAL.includes(w.status));
     const ready = active.filter(w => {
       const m = w.managed!;
-      return !m.paused && !m.blockedBy && dependenciesReady(this.deps.store, m) &&
+      return !m.paused && !m.blockedBy && dependenciesReady(view, m) &&
         available.some(d => d.id === w.dotId);
     });
     const askable = (w: WorkOrder) => {
@@ -989,12 +1019,12 @@ export class Conversation {
       ask: ready.some(askable), reply: orders.some(askable),
       pause: active.some(w => !w.managed!.paused),
       resume: active.some(w => w.managed!.paused && !w.managed!.blockedBy && !this.execution(w).uncertain),
-      cancel: active.some(w => remoteCancellation(this.deps.store, w, o => this.readable(o))),
+      cancel: active.some(w => remoteCancellation(view, w, o => orderIds.has(o.id))),
       revise: active.some(w => this.canRevise(w)), inbox: this.deps.store.find("requests", { status: "pending" }).some(r => this.mayReadRequest(r)),
-      review: ready.some(w => this.canReview(w)),
+      review: ready.some(w => this.canReview(w, view)),
       step: ready.some(w => w.plan.length && this.stepAttempt(w)),
       accept: ready.some(w => !w.managed!.accepted && !w.managed!.agentId && w.managed!.criteria.every(c => c.status === "pending")),
-      dispatch: ready.some(w => this.dispatchOptions(w)),
+      dispatch: ready.some(w => this.dispatchOptions(w, undefined, menu)),
     };
     return Object.fromEntries(Object.entries(BOT_MENU).filter(([k]) => allowed[k as keyof typeof BOT_MENU]));
   }
@@ -1003,7 +1033,9 @@ export class Conversation {
     this.audiences.add(this.audience(e.thread));
     const ctx = { e, key };
     if (!this.chosen.has(e.thread)) this.chosen.set(e.thread, this.binding.defaultDot);
-    if (e.kind === "menu" && !Object.hasOwn(this.menu(e.thread), e.command))
+    // /tasks 只要求至少一个仍可读取的 Dot。不要为打开列表预演其余菜单的派发、恢复和验收。
+    if (e.kind === "menu" && !(e.command === "tasks" ? this.binding.allow.some(id => this.dot(id)) :
+      Object.hasOwn(this.menu(e.thread), e.command)))
       return this.say(ctx, "本话题当前不可用，请发送 /help");
     const text = e.kind === "callback" ? "/do " + e.ref : e.kind === "menu" ? "/" + e.command : e.text.trim();
     if (this.deps.redact(text) !== text || noSecrets.test(text)) return this.say(ctx, "请勿在聊天中发送密钥或口令");
@@ -1050,22 +1082,23 @@ export class Conversation {
     // Filter authorized Dot candidates in SQL; keep the original readable check,
     // global ordering and all-candidate guards for cross-page invalidation.
     const sessions = new Map<string, string>();
+    const initial = this.listSnapshot();
     const orders = (() => {
-      const view = listView(this.deps.store);
-      return this.deps.store.find("workOrders", { dotId: this.binding.allow, "managed.revision": { gte: 1 } }, { orderBy: "updatedAt", desc: true })
-        .filter(w => {
-          const session = this.listSession(w, view);
-          if (!session) return false;
-          sessions.set(w.id, session);
-          return true;
-        });
+      const candidates = this.deps.store.find("workOrders", { dotId: this.binding.allow, "managed.revision": { gte: 1 } }, { orderBy: "updatedAt", desc: true });
+      const view = listView(this.deps.store, candidates);
+      return candidates.filter(w => {
+        const session = this.listSession(w, view);
+        if (!session) return false;
+        sessions.set(w.id, session);
+        return true;
+      });
     })();
-    const matches = orders.filter(w => id ? w.id === id || code(w.id) === id.toUpperCase() : quoted && w.id === quoted.target);
-    if (matches.length !== 1 || cmd === "tasks") {
+    const matches = cmd === "tasks" ? [] : orders.filter(w => id ? w.id === id || code(w.id) === id.toUpperCase() : quoted && w.id === quoted.target);
+    if (matches.length !== 1) {
       const visible = orders.filter(w => !w.managed?.supersededBy &&
         (cmd !== "tasks" || !arg || w.title.includes(arg) || code(w.id).includes(arg.toUpperCase())));
       const entries = visible.map(w => this.listEntry(w, sessions.get(w.id)!));
-      return this.listTasks(ctx, entries);
+      return this.listTasks(ctx, entries, initial);
     }
     const w = matches[0]!;
     if (quoted && (quoted.target !== w.id || quoted.revision !== w.managed!.revision))

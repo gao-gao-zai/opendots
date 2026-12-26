@@ -40,7 +40,7 @@ export function hasManagedTurn(store: Pick<StateView, "find">, dotId: string): b
   return store.find("dotTurns", { dotId, endedAt: null }).some(t => t.sessionId.startsWith("managed:"));
 }
 
-export function dependenciesReady(d: StateView, m: ManagedOrder): boolean {
+export function dependenciesReady(d: Pick<StateView, "get">, m: ManagedOrder): boolean {
   if (evidenceCleared(m, id => d.get("workOrders", id)?.managed)) return false;
   return m.dependsOn.every(id => {
     const upstream = d.get("workOrders", id);
@@ -108,6 +108,10 @@ export function managedBinding(view: Pick<StateView, "get">, dot: Dot, address: 
   if (!binding) return null;
   const pending = [binding];
   const seen = new Set<string>();
+  // Several branches may share an ancestor. Reuse its validated local binding
+  // only for the very same snapshot in this walk. Each edge still needs its
+  // own revision, session, criterion and execution proof.
+  const sources = new Map<ManagedOrder, ManagedBinding>();
   while (pending.length) {
     const current = pending.pop()!;
     if (seen.has(current.workOrderId)) continue;
@@ -120,7 +124,6 @@ export function managedBinding(view: Pick<StateView, "get">, dot: Dot, address: 
       const source = view.get("workOrders", input.workOrderId);
       const m = source?.managed;
       if (!source || !m || source.status !== "completed" || m.goalId !== binding.goalId ||
-          evidenceCleared(m, id => view.get("workOrders", id)?.managed) ||
           m.blockedBy || m.changedHead || m.supersededBy || m.paused || !m.criteria.every(satisfied)) return null;
       const proof = m.criteria.find(c => c.id === input.criterionId);
       if (!proof || proof.turnId !== input.turnId || proof.checkRunId !== input.checkRunId ||
@@ -130,10 +133,17 @@ export function managedBinding(view: Pick<StateView, "get">, dot: Dot, address: 
         const agent = agentId && view.get("agents", agentId);
         if (!agent || !executionProofCurrent(view, source.id, agent, proof)) return null;
       }
+      const prior = sources.get(m);
+      if (prior && prior.workOrderId === source.id && prior.dotId === source.dotId) {
+        if (prior.revision !== input.revision || prior.sessionId !== input.sourceSessionId) return null;
+        continue;
+      }
+      if (evidenceCleared(m, id => view.get("workOrders", id)?.managed)) return null;
       const owner = view.get("dots", source.dotId);
       const upstream = owner && localBinding(view, owner, { workOrderId: source.id, revision: input.revision,
         sessionId: input.sourceSessionId }, digest);
       if (!upstream) return null;
+      sources.set(m, upstream);
       pending.push(upstream);
     }
   }

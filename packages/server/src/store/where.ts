@@ -83,7 +83,8 @@ export function findSql(spec: TableSpec, where: Record<string, unknown>, opts?: 
     };
   }
   const w = whereSql(spec, where);
-  return { sql: `SELECT ${spec.select} FROM ${spec.from}${w.sql}${o.sql}`, params: [...w.params, ...o.params] };
+  const key = spec.collection === "workOrders" ? ", t.work_order_id" : "";
+  return { sql: `SELECT ${spec.select}${key} FROM ${spec.from}${w.sql}${o.sql}`, params: [...w.params, ...o.params] };
 }
 
 /** 和 findSql 同样的条件，只数个数（不读 payload）。 */

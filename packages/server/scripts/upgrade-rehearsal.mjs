@@ -85,12 +85,12 @@ try {
       assert.equal(rebuildProjections(db), 7);
       assert.equal(ensureProjections(db), false);
       const store = new SqliteStore(db);
-      verify(db, store, 25);
+      verify(db, store, 26);
       assert.equal(store.get("workOrders", "wo_1").managed, undefined);
       assert.ok(legacyWork(store, "dot_1").length >= 3);
       const indexes = db.all("PRAGMA index_list(work_orders)").map((row) => row.name);
-      for (const index of ["work_orders_by_updated", "work_orders_by_dot_updated"]) assert.ok(indexes.includes(index));
-      console.log("PASS schema 25, projection rebuild", round);
+      for (const index of ["work_orders_by_updated", "work_orders_by_dot_updated", "work_orders_by_goal"]) assert.ok(indexes.includes(index));
+      console.log("PASS schema 26, projection rebuild", round);
     } finally { db.close(); }
   }
   assert.throws(() => openOld(current), /数据库比程序新/);
@@ -101,7 +101,7 @@ try {
     verify(rollback, new OldStore(rollback), 18);
   } finally { rollback.close(); }
   assert.ok(readFileSync(original).equals(readFileSync(backup)));
-  console.log("PASS 18 → 25, old app refused migrated database, restored 18, effects unchanged");
+  console.log("PASS 18 → 26, old app refused migrated database, restored 18, effects unchanged");
 } finally {
   rmSync(dir, { recursive: true, force: true });
 }

@@ -17,7 +17,7 @@ import { remoteCancellation } from "../managed-context/cancel.ts";
 import { remoteSteps, dispatchSteps, remoteStepAttempt, stepWritable } from "../managed-context/steps.ts";
 import { HttpError } from "../http/errors.ts";
 import { executionState, recoveryPending, reviewProof, shortCode, recordOrderSources, initOrderSources, questionPhase } from "./order-summary.ts";
-import { dispatchBudgetAvailable, fingerprint, inScope, listScope, listView, resources, type Target } from "./resources.ts";
+import { dispatchBudgetAvailable, fingerprint, inScope, listBudget, listScope, listView, resources, type Target } from "./resources.ts";
 import { listSummary } from "./list-summary.ts";
 
 export interface ConsoleDeps {
@@ -375,22 +375,24 @@ export class Access {
     this.clean();
     const { store, redact } = this.deps;
     const targets = this.targets(d);
-    const view = listView(store);
-    const match = listScope(view, targets);
     const permissions = this.deps.vault.mode() === "passphrase" ? d.permissions :
       d.permissions.filter(p => !["request", "write", "review", "verify"].includes(p));
     const preferenceLost = !!d.preferred && !targets.some(t => t.id === d.preferred && this.selectable(d, t));
     if (preferenceLost) delete d.preferred;
     // Narrow candidates before deserializing. Scope, source and device authorization
     // still run below on every row; merge all permitted Dots in one global order.
-    const visible = store.find("workOrders", { dotId: [...new Set(targets.map(t => t.dotId))], "managed.revision": { gte: 1 } },
-      { orderBy: "updatedAt", desc: true }).flatMap(w => {
+    const candidates = store.find("workOrders", { dotId: [...new Set(targets.map(t => t.dotId))], "managed.revision": { gte: 1 } },
+      { orderBy: "updatedAt", desc: true });
+    const view = listView(store, candidates);
+    const match = listScope(view, targets);
+    const visible = candidates.flatMap(w => {
       if (!w.managed) return [];
       const t = match(w);
       if (!t) return [];
       return [{ w, t }];
     });
     const summary = listSummary(this.deps.db, visible.map(({ w }) => w.id));
+    const withinBudget = listBudget(store);
     const orders = visible.map(({ w, t }) => {
       const m = w.managed!;
       const source = summary.source(w.id);
@@ -399,7 +401,7 @@ export class Access {
       const showSteps = !!steps?.length && d.permissions.includes("steps");
       const canDispatch = permissions.includes("request") && w.status === "working" && !m.paused && !!steps &&
         (w.plan.length ? showSteps : !m.agentId && m.criteria.every(c => c.status === "pending")) &&
-        !!w.budget.costUsd && w.budget.costUsd <= d.maxUsd && dispatchBudgetAvailable(store, w);
+        !!w.budget.costUsd && w.budget.costUsd <= d.maxUsd && withinBudget(w);
       const choices = canDispatch && showSteps ? dispatchSteps(w) : [];
       return {
         id: w.id, code: shortCode(w.id), title: redact(w.title), target: t.id, revision: m.revision, status: w.status, paused: m.paused,
@@ -417,7 +419,7 @@ export class Access {
         canAsk: d.permissions.includes("ask") && dot?.brain.kind === "api" && !!dot.model,
         ...executionState(store, w, t.machine, summary.hasTurns(w.id) ? undefined : []),
         accepted: !!m.accepted, blocked: !!m.blockedBy,
-        ready: !m.blockedBy && dependenciesReady(store, m), reserve: m.goalBudgetUsd !== undefined, strict: !!m.strictBudget,
+        ready: !m.blockedBy && dependenciesReady(view, m), reserve: m.goalBudgetUsd !== undefined, strict: !!m.strictBudget,
         criteria: m.criteria.map(c => ({ id: c.id, title: redact(c.title), status: c.status,
           ...(c.evidenceClearedAt ? { evidence: "证据已清除，当前无法复核" } : {
             evidence: c.evidence && redact(c.evidence).slice(0, 500),

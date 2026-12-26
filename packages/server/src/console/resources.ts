@@ -10,14 +10,34 @@ export type Target = {
   machine: string; ready: boolean; runtimes: { id: string; name: string }[];
 };
 
+type GoalTotals = Pick<ReturnType<typeof goalCost>, "totalUsd" | "reservedUsd" | "unresolved">;
+
 // 选择金额前只判断是否还有可用预算，不向设备披露同一目标下其他任务的用量。
-export function dispatchBudgetAvailable(store: ReadStore, order: WorkOrder, reserveUsd?: number) {
+function previewBudget(store: ReadStore, order: WorkOrder, goals?: Map<string, GoalTotals>) {
   const limit = order.managed?.goalBudgetUsd;
   if (order.budget.reached || order.managed?.strictBudget) return false;
-  if (limit === undefined || reserveUsd !== undefined) return !goalBudgetProblem(store, order, reserveUsd);
-  const ledger = goalCost(store, order);
-  return !ledger.unresolved && !reachedUsd(ledger.totalUsd + ledger.reservedUsd, limit) &&
+  if (!order.managed || (limit === undefined && order.budget.costUsd === null)) return true;
+  const id = order.managed.goalId;
+  let ledger = goals?.get(id);
+  if (!ledger) {
+    // 仍从完整历史核算。pending 是单张任务的明细，不能在同一目标的任务间复用。
+    const { totalUsd, reservedUsd, unresolved } = goalCost(store, order);
+    ledger = { totalUsd, reservedUsd, unresolved };
+    goals?.set(id, ledger);
+  }
+  return !ledger.unresolved && (limit === undefined || !reachedUsd(ledger.totalUsd + ledger.reservedUsd, limit)) &&
     (order.budget.costUsd === null || !reachedUsd(workOrderCost(store, order.id), order.budget.costUsd));
+}
+
+// 生命周期仅限同步列表；提交和选择预留金额时重新核算。
+export function listBudget(store: ReadStore) {
+  const goals = new Map<string, GoalTotals>();
+  return (order: WorkOrder) => previewBudget(store, order, goals);
+}
+
+export function dispatchBudgetAvailable(store: ReadStore, order: WorkOrder, reserveUsd?: number) {
+  if (reserveUsd === undefined) return previewBudget(store, order);
+  return !order.budget.reached && !goalBudgetProblem(store, order, reserveUsd);
 }
 
 // 私用入口只提供可断网的执行器。已知停用、缺失、登录失败及不支持电脑任务的候选不能进入菜单。
@@ -68,13 +88,12 @@ export function resources(store: ReadStore, now: string): Target[] {
 
 type ListView = Pick<ReadStore, "get">;
 
-// 只在一次同步遍历中复用共享资源。不能存进按钮或跨 await 使用。
-// 来源任务、执行记录与检查证据仍逐项读取。下一轮复核必须新建视图。
-export function listView(store: ListView): ListView {
+// 同一来源可能出现在多条输入链、执行凭据或就绪检查里。只在本轮同步遍历
+// 复用读到的事实（含缺失），仍逐边检查权限和证据。不得跨 await 或存进按钮。
+export function listView(store: ListView, candidates?: readonly WorkOrder[]): ListView {
   const resources = new Map<string, Entities[Collection] | null>();
+  if (candidates) for (const w of candidates) resources.set("workOrders:" + w.id, w);
   function get<C extends Collection>(collection: C, id: string): Entities[C] | null {
-    if (collection !== "dots" && collection !== "projects" && collection !== "workspaces" && collection !== "machines")
-      return store.get(collection, id);
     const key = collection + ":" + id;
     if (!resources.has(key)) resources.set(key, store.get(collection, id));
     return resources.get(key) as Entities[C] | null;

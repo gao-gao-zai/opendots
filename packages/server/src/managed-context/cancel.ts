@@ -4,7 +4,7 @@ import type { ReadStore } from "../types.ts";
 
 // Remote confirmations display one task. Fail closed if validating the version
 // vector would require an invisible member or stopping any other task.
-export function remoteCancellation(store: ReadStore, target: WorkOrder, visible: (o: WorkOrder) => boolean):
+export function remoteCancellation(store: Pick<ReadStore, "get">, target: WorkOrder, visible: (o: WorkOrder) => boolean):
   CommandOf<"work_order.control"> | null {
   const m = target.managed;
   if (!m?.members?.includes(target.id) || m.supersededBy) return null;

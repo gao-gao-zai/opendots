@@ -15,7 +15,7 @@ const { values } = parseArgs({ options: {
   orders: { type: "string", default: "10000" }, rounds: { type: "string", default: "7" },
   "body-bytes": { type: "string", default: "4096" }, "authorized-dots": { type: "string", default: "2" },
   "production-only": { type: "boolean" }, profile: { type: "boolean" },
-  "with-history": { type: "boolean" },
+  "with-history": { type: "boolean" }, delivery: { type: "boolean" },
 } });
 const orders = Number(values.orders), rounds = Number(values.rounds), bodyBytes = Number(values["body-bytes"]);
 const dots = Number(values["authorized-dots"]);
@@ -81,6 +81,55 @@ const expectedIndex = (await http("?managed=1")).value.items.map(({ id, title, c
 const recent = find("workOrders", {}, { orderBy: "updatedAt", desc: true })
   .filter(w => !!w.managed && allowed.includes(w.dotId)).map(({ id, title }) => ({ id, title }));
 const expectedIds = recent.map(w => w.id);
+// Run separately so the original two-check benchmark keeps its original meaning.
+// Replay a private menu event, queue and adapter guards, a receipt write, the
+// post-send guard and the actual registered callbacks. No message leaves this process.
+async function delivery() {
+  f.db.exec(`CREATE TABLE bot_receipts(key TEXT PRIMARY KEY, epoch TEXT NOT NULL, thread TEXT NOT NULL,
+    at INTEGER NOT NULL, state TEXT NOT NULL, message TEXT, ref TEXT, target TEXT, revision INTEGER)`);
+  const rows = [];
+  for (let i = 0; i <= rounds; i++) {
+    global.gc?.();
+    const { conversation, binding } = f.bot([...allowed]);
+    binding.platform = "qq";
+    const phases = {}, base = { thread: "", account: "owner", at: Date.now() };
+    let output;
+    conversation.onSend = (_event, _key, card) => { output = card; };
+    async function time(name, run) {
+      const before = parsed, at = performance.now();
+      await run();
+      phases[name] = { ms: ms(performance.now() - at), parsed: parsed - before };
+    }
+    const key = "menu-" + i;
+    f.db.run("INSERT INTO bot_receipts(key,epoch,thread,at,state) VALUES(?,?,'',?,'unknown')", key, binding.epoch, base.at);
+    await time("create", () => conversation.run({ ...base, kind: "menu", eventId: key, command: "tasks" }, key));
+    const first = output;
+    assert.deepEqual(first.card.buttons.slice(0, 4).map(b => b.label.split(" · ").at(-1)), recent.slice(0, 4).map(w => w.title));
+    await time("queue", () => assert(first.visible()));
+    await time("adapter", () => assert(first.visible()));
+    await time("receipt", () => assert.equal(f.db.run(
+      "UPDATE bot_receipts SET state='sent', message='first' WHERE key=?", key).changes, 1));
+    await time("post", () => assert(first.visible()));
+    first.register(["first"], true);
+    const next = first.card.buttons.find(button => button.label === "下一页");
+    const click = (ref, replyTo) => conversation.run({ ...base, kind: "callback", eventId: ref, replyTo, ref }, ref);
+    await time("page", () => click(next.ref, "first"));
+    const second = output;
+    assert.deepEqual(second.card.buttons.slice(0, 4).map(b => b.label.split(" · ").at(-1)), recent.slice(4, 8).map(w => w.title));
+    assert(second.visible());
+    second.register(["second"], true);
+    await time("select", () => click(second.card.buttons[0].ref, "second"));
+    assert.equal(output.target, recent[4].id);
+    assert(output.visible());
+    // A write to a dependency table (even a no-op) must exercise the full recheck.
+    f.db.run("UPDATE work_orders SET status=status WHERE work_order_id=?", recent.at(-1).id);
+    await time("changed", () => assert(first.visible()));
+    await time("stableAgain", () => assert(first.visible()));
+    console.error(i ? "sample" : "warmup", i, JSON.stringify(phases));
+    if (i) rows.push(phases);
+  }
+  return rows;
+}
 const indexCase = async () => {
   f.store.workOrderIndex = baseline ? undefined : index;
   const result = await http("?managed=1&view=index");
@@ -171,6 +220,12 @@ async function sample(name, run, warm = false) {
   }
 }
 try {
+  if (values.delivery) {
+    const samples = await delivery();
+    console.log(JSON.stringify({ node: process.version, orders, bodyBytesPerField: bodyBytes, authorizedDots: dots,
+      expectedPrivateRows: expectedIds.length, rounds, samples,
+      coverage: "Offline menu and callbacks; three guard checks and one local receipt update. No network or transport. Page and select time only callback handling. changed uses a no-op work-order write." }, null, 2));
+  } else {
   const modes = values["production-only"] ? [false] : [true, false];
   for (const mode of modes) {
     baseline = mode;
@@ -199,6 +254,7 @@ try {
     coverage: "SQLite -> production in-process Hono/Access/Conversation -> JSON. One creation audit row per completed order. Bot includes two visible() guard validations. No model or transport.",
     limitations: "No network/auth middleware/browser paint or active executor histories. SQL json_extract still inspects JSON. Eight authorized Dots exercise the worst case with no authorization pruning. Heap delta is not peak RSS.",
     profile: values.profile ? await profileReads() : undefined, results }, null, 2));
+  }
 } finally {
   TABLES.workOrders.fromRow = parse;
   f.close();

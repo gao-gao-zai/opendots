@@ -107,7 +107,8 @@ it("bot pages preserve global order and expire after a nonvisible candidate chan
   const first = await bot.run("/tasks");
   const parse = vi.spyOn(TABLES.workOrders, "fromRow");
   expect(first.output.visible()).toBe(true);
-  expect(parse).toHaveBeenCalledTimes(expected.length);
+  expect(first.output.visible()).toBe(true);
+  expect(parse).not.toHaveBeenCalled();
   parse.mockRestore();
   expect(first.output.card.buttons.slice(0, 4).map(b => b.label.split(" · ").at(-1))).toEqual(expected.slice(0, 4).map(w => w.title));
   const next = first.output.card.buttons.find(b => b.label === "下一页")!;
@@ -124,7 +125,7 @@ it("bot pages preserve global order and expire after a nonvisible candidate chan
   expect(empty.output.card.buttons).toEqual([]);
 });
 
-it("checks every batch on both sides of delivery, including duplicate titles and a missing off-page order", async () => {
+it("uses stable list epochs and checks every batch after writes, including duplicate titles and a missing off-page order", async () => {
   const f = listFixture({ orders: 600, bodyBytes: 64 });
   fixtures.push(f);
   const bot = f.bot(Array.from({ length: 8 }, (_, i) => "dot_" + i));
@@ -135,12 +136,31 @@ it("checks every batch on both sides of delivery, including duplicate titles and
   const find = vi.spyOn(f.store, "find");
   const get = vi.spyOn(f.store, "get");
   expect(card.output.visible()).toBe(true);
+  expect(find).not.toHaveBeenCalled();
+  // A monitored write outside this card must fall back to the exact original
+  // all-candidate guard, rather than treating a dirty epoch as invalidation.
+  const unrelated = f.store.find("workOrders", {}).find(w => !w.managed)!;
+  f.projector.upsert("workOrders", { ...unrelated, description: "unrelated write before send" });
+  find.mockClear();
+  get.mockClear();
+  expect(card.output.visible()).toBe(true);
   const batches = find.mock.calls.filter(([c]) => c === "workOrders").map(([, where]) => (where as { id: string[] }).id);
   expect(batches.flat()).toEqual(expected.map(w => w.id));
   expect(batches.every(batch => batch.length <= 128)).toBe(true);
   expect(get.mock.calls.filter(([c]) => c === "dots")).toHaveLength(8);
+  find.mockClear();
+  get.mockClear();
+  expect(card.output.visible()).toBe(true);
+  expect(find).not.toHaveBeenCalled();
+  expect(get).not.toHaveBeenCalled();
+  f.projector.upsert("workOrders", { ...unrelated, description: "unrelated write after send" });
+  expect(card.output.visible()).toBe(true);
+  expect(find.mock.calls.filter(([c]) => c === "workOrders").flatMap(([, where]) => (where as { id: string[] }).id))
+    .toEqual(expected.map(w => w.id));
+  find.mockClear();
   f.db.run("DELETE FROM work_orders WHERE work_order_id=?", expected.at(-1)!.id);
   expect(card.output.visible()).toBe(false);
+  expect(find).toHaveBeenCalled();
   const rejected = await bot.run("", { ref: card.output.card.buttons[0]!.ref, replyTo: card.message });
   expect(rejected.output.card.title).toContain("失效");
 });
@@ -166,6 +186,13 @@ it("checks input evidence and shared workspace again on every guard", async () =
   const binding = managedBinding(f.store, dot, address);
   expect(binding).toBeTruthy();
   expect(listBinding(listView(f.store), dot, address)).toEqual(binding);
+  const input = downstream.managed.inputs[0]!;
+  // Two branches can share a source, but no edge can borrow the other's proof.
+  for (const invalid of [{ revision: 2 }, { sourceSessionId: "managed:stale" }, { criterionId: "other" },
+    { checkRunId: "check-other" }, { summaryClearedAt: w.createdAt }]) {
+    const duplicate = { ...downstream, managed: { ...downstream.managed, inputs: [input, { ...input, ...invalid }] } };
+    expect(listBinding(listView(f.store, [source, duplicate]), dot, address)).toBeNull();
+  }
   const targets = resources(f.store, w.updatedAt);
   const target = inScope(f.store, targets, downstream)!;
   expect(target).toBeTruthy();
