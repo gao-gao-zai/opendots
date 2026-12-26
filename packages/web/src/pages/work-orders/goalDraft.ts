@@ -46,9 +46,10 @@ export function candidateProblem(dot: Dot, scope: GoalScope, d: Directory, mode:
   return goalCandidateProblem(dot, scope, d.runtimes, mode);
 }
 
-export function resourceOrigin(d: Directory, items: readonly { dotId: string }[], drafts: readonly ItemDraft[] = []): GoalOrigin | undefined {
+export function resourceOrigin(d: Directory, items: readonly { dotId: string }[], drafts: readonly ItemDraft[] = [],
+  byChief = false): GoalOrigin | undefined {
   const ids = new Set(items.map(item => item.dotId));
-  const source = d.dots.find(x => (ids.size === 1 ? ids.has(x.id) : x.role === "chief") &&
+  const source = d.dots.find(x => (!byChief && ids.size === 1 ? ids.has(x.id) : x.role === "chief") &&
     !x.archivedAt && !x.rotating && !x.compacting && ["idle", "running"].includes(x.status));
   const manualItems = items.flatMap((item, i) => drafts[i]?.dotId === item.dotId ? [i] : []);
   if (source) return { dotId: source.id, sessionId: source.currentSessionId, resourceGeneration: source.contextGeneration ?? 1,

@@ -116,6 +116,22 @@ describe("职责建档与范围推荐", () => {
     expect(resourceOrigin(mixed, resolved.items, drafts)).toMatchObject({ dotId: "chief", manualItems: [1] });
   });
 
+  it("任务列表采用总 Dot 建议后手选范围，一次建齐也可明确选择总 Dot 协调，失效时不能静默换人", () => {
+    const chief = dot({ id: "chief", role: "chief", contextGeneration: 5 });
+    const directory = { ...d, dots: [...d.dots, chief] };
+    const drafts = proposalItems({ title: "目标", questions: [], items: [
+      { title: "一", description: "修复", criteria: ["回归"], dependsOn: [], scope: null, dotId: first.id },
+      { title: "二", description: "说明", criteria: ["手册"], dependsOn: [0], scope: null, dotId: second.id },
+    ] }, "", null).map((item, i) => ({ ...item, scope: project, dotId: i ? second.id : first.id }));
+    const resolved = goalPreview(directory, "目标", drafts)!;
+    expect(resourceOrigin(directory, resolved.items, drafts, true)).toMatchObject({
+      dotId: chief.id, resourceGeneration: 5, manualItems: [0, 1] });
+    const single = resolved.items.slice(0, 1);
+    expect(resourceOrigin(directory, single, drafts, true)?.dotId).toBe(chief.id);
+    expect(resourceOrigin(directory, single, drafts)?.dotId).toBe(first.id);
+    expect(resourceOrigin({ ...d, dots: [...d.dots, { ...chief, rotating: true }] }, single, drafts, true)).toBeUndefined();
+  });
+
   it("模型提案不能暗选资源或替代用户指定，明确后仍可调整", () => {
     const input = { title: "目标", questions: [], items: [{ title: "甲", description: "内容", criteria: ["结果"], dependsOn: [], scope: project, dotId: second.id }] };
     const drafts = proposalItems(input, first.id, null);

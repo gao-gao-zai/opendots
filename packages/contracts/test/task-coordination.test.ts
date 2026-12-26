@@ -2,7 +2,7 @@
 import { expect, it } from "vitest";
 import { WorkOrder, type AgentTurn, type CheckRun } from "../src/entities.ts";
 import type { ManagedOrder } from "../src/goals.ts";
-import { StepPlanProposal, stepPlanProblem, taskCoordination } from "../src/task-coordination.ts";
+import { StepPlanProposal, stepPlanProblem, taskCoordination, taskDiagnosis, retestProposal } from "../src/task-coordination.ts";
 
 const managed = (patch: Partial<ManagedOrder> = {}): ManagedOrder => ({ goalId: "g", goalTitle: "修复与说明", revision: 1,
   scope: { kind: "project", projectId: "p", workspaceId: "ws" }, members: ["a", "b", "c"],
@@ -133,7 +133,8 @@ it("失败、冲突、暂停、未知及迟到组合产生可审核待办，绝�
   const d = taskCoordination([a, order("b"), order("c")], { workOrderId: "a", turn, run })!.rows[0]!.diagnosis;
   expect(d.signals).toEqual(expect.arrayContaining(["failed", "conflict", "paused", "unknown"]));
   expect(d.execution?.checks).toEqual([{ number: 1, status: "failed", exitCode: 1 }]);
-  expect(d.actions.map(x => x.kind)).toEqual(expect.arrayContaining(["inspect", "reconcile", "retest", "resume"]));
+  expect(d.actions.map(x => x.kind)).toEqual(expect.arrayContaining(["inspect", "reconcile", "resume"]));
+  expect(d.actions.some(x => x.kind === "retest")).toBe(false);
   expect(d.actions.every(x => x.approval === "owner_review")).toBe(true);
   expect(d.uncertainties.join()).toMatch(/根因尚未定位/);
   expect(JSON.stringify(d)).not.toContain("private-");
@@ -143,8 +144,7 @@ it("失败、冲突、暂停、未知及迟到组合产生可审核待办，绝�
   expect(late.execution).toBeUndefined();
 });
 
-it("重验草案保留全部验收，失败项定向复验，未知轮次、专用分工和版本变化不产生可采用草案", async () => {
-  const { retestProposal } = await import("../src/task-coordination.ts");
+it("重验草案保留全部验收，失败项定向复验，未知轮次、专用分工和版本变化不产生可采用草案", () => {
   const a = order("a", { managed: managed({ criteria: [
     { id: "c1", title: "已通过", status: "passed", source: "owner", evidence: "proof", reviewedAt: "now" },
     { id: "c2", title: "失败", status: "failed" },
@@ -174,5 +174,24 @@ it("完成状态与旧通过记录不能盖过当前关联失败轮次，独立�
   expect(report.delivered).toBe(0);
   expect(report.rows[1]!.dependencies[0]!.ready).toBe(false);
   expect(report.rows[0]!.diagnosis.signals).toContain("failed");
-  expect(report.rows[0]!.diagnosis.actions.some(a => a.kind === "handoff")).toBe(false);
+  expect(report.rows[0]!.diagnosis.actions.some(a => a.kind === "handoff" || a.kind === "retest")).toBe(false);
+  expect(report.rows[0]!.diagnosis.uncertainties.join()).toContain("另建关联目标");
+  expect(retestProposal(a, { workOrderId: "a", turn })).toBeNull();
+});
+
+it("旧验收已通过但新执行或检查点收尾失败，活跃单重验覆盖原项且不改变原证据", () => {
+  const a = order("a", { managed: managed({ agentId: "ag", criteria: [
+    { id: "c1", title: "回归", status: "passed", source: "owner", reviewedAt: "now", evidence: "原依据" },
+    { id: "c2", title: "说明", status: "na", source: "owner", reviewedAt: "now", evidence: "原依据" },
+  ] }) });
+  const before = JSON.stringify(a);
+  for (const state of [{ status: "failed" }, { status: "completed", checkpointError: "failed" }]) {
+    const turn = { id: "t", workOrderId: "a", agentId: "ag", ...state, report: null } as AgentTurn;
+    const evidence = { workOrderId: "a", turn };
+    const d = taskDiagnosis(a, evidence);
+    expect(d.signals).not.toContain("review");
+    expect(d.actions.find(x => x.kind === "retest")?.criteria).toEqual([1, 2]);
+    expect(retestProposal(a, evidence)?.steps[1]?.criteria).toEqual([1, 2]);
+    expect(JSON.stringify(a)).toBe(before);
+  }
 });

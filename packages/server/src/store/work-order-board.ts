@@ -49,6 +49,10 @@ export function isBoardSetup(db: Db, before: number, after: number | undefined) 
 }
 function ensureBoardTracker(db: Db) {
   if (instances.has(db) && db.get("SELECT 1 FROM sqlite_temp_master WHERE type='table' AND name='opendots_board_clock'")) return;
+  // Match the previous browser search even for non-ASCII titles. SQLite's
+  // built-in lower() only folds ASCII. Register once per connection.
+  if (!instances.has(db)) db.raw.function("opendots_board_lower", { deterministic: true, directOnly: true },
+    value => typeof value === "string" ? value.toLowerCase() : "");
   // Connection-local only: no migration or main-database writes. Unrelated audit,
   // session and heartbeat writes never change these task revision counters.
   const before = db.get<{ schema_version: number }>("PRAGMA temp.schema_version")!.schema_version;
@@ -99,12 +103,12 @@ function read(db: Db, input: WorkOrderBoardInput): WorkOrderBoardPage {
     clauses.push(`(t.status NOT IN ${done} OR COALESCE(json_extract(t.payload_json, '$.closedAt'), t.updated_at) >= ?)`);
     params.push(new Date(Date.parse(asOf) - days * 86_400_000).toISOString());
   }
-  const search = input.search.trim();
+  const search = input.search.trim().toLowerCase();
   if (search) {
     const numeric = /^#?[1-9]\d*$/.test(search) && Number.isSafeInteger(Number(search.replace(/^#/, ""))) ? Number(search.replace(/^#/, "")) : null;
-    clauses.push("(instr(lower(COALESCE(json_extract(t.payload_json, '$.title'),'')), lower(?)) > 0 OR " +
-      "instr(lower(COALESCE(json_extract(t.payload_json, '$.managed.goalTitle'),'')), lower(?)) > 0 OR " +
-      "instr(lower(t.work_order_id), lower(?)) > 0" + (numeric !== null ?
+    clauses.push("(instr(opendots_board_lower(COALESCE(json_extract(t.payload_json, '$.title'),'')), ?) > 0 OR " +
+      "instr(opendots_board_lower(COALESCE(json_extract(t.payload_json, '$.managed.goalTitle'),'')), ?) > 0 OR " +
+      "instr(opendots_board_lower(t.work_order_id), ?) > 0" + (numeric !== null ?
         " OR t.work_order_id = (SELECT work_order_id FROM (SELECT work_order_id, row_number() OVER (ORDER BY created_at, work_order_id) AS n FROM work_orders) WHERE n = ?)" : "") + ")");
     params.push(search, search, search); if (numeric !== null) params.push(numeric);
   }

@@ -65,6 +65,21 @@ describe("主控轻量看板在 SQLite 的边界", () => {
     f.db.run("UPDATE work_orders SET payload_json=json_set(payload_json,'$.title','当前负责人变化') WHERE work_order_id='wo_000001'");
     expect((await f.owner.request("/api/v1/work-orders?managed=1&view=board&dotId=dot_1&limit=1&cursor=" + first.nextCursor)).status).toBe(409);
   });
+  it("主控标题与目标搜索沿用 Unicode 大小写语义，翻页和全量计数一致", async () => {
+    const f = setup(0);
+    const managed = { goalId: "g", goalTitle: "ÄNDERUNG 目标", revision: 1, scope: { kind: "materials" as const },
+      criteria: [{ id: "c", title: "验收", status: "pending" as const }], dependsOn: [], paused: false, history: [] };
+    f.projector.upsert("workOrders", fx.workOrder({ id: "one", status: "working", title: "Änderung 任务" }));
+    f.projector.upsert("workOrders", fx.workOrder({ id: "two", status: "working", title: "Задача", managed }));
+    f.projector.upsert("workOrders", fx.workOrder({ id: "other", status: "working", title: "Anderung" }));
+    const q = "&limit=1&q=" + encodeURIComponent("änderung");
+    const first = await board(f, q);
+    expect(first.nextCursor).toBeTruthy();
+    const next = await board(f, q + "&cursor=" + first.nextCursor);
+    for (const page of [first, next]) expect(page).toMatchObject({ total: 2, counts: { working: 2, all: 2 } });
+    expect([...first.items, ...next.items].map(item => item.id).sort()).toEqual(["one", "two"]);
+    expect((await board(f, "&q=" + encodeURIComponent("задача"))).items.map(item => item.id)).toEqual(["two"]);
+  });
   it("按全局编号或目标标题搜索，计数随来源/负责人过滤且不受页大小影响", async () => {
     const f = setup();
     const numbered = await board(f, "&q=%234");

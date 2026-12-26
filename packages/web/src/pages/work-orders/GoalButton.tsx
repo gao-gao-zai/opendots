@@ -187,8 +187,11 @@ export function GoalEditor({ owner, scope, close, origin, request = "", onSaved 
   const resolved = selected.length ? goalPreview(d, title, selected) : null;
   const transfer = !!origin && !!owner && resolved?.items.some(item => item.dotId !== owner);
   const chief = d.dots.find(x => x.role === "chief" && !x.archivedAt && !x.rotating && ["idle", "running"].includes(x.status));
-  const resourceEntry = !origin && (!!scope || !!partition.deferred.length);
-  const coordinator = resourceEntry && resolved ? resourceOrigin(d, resolved.items, selected) : undefined;
+  const [requestChief, setRequestChief] = useState(false);
+  const listEntry = !origin && !scope;
+  const byChief = listEntry && requestChief;
+  const resourceEntry = !origin && (!!scope || !!partition.deferred.length || byChief);
+  const coordinator = resourceEntry && resolved ? resourceOrigin(d, resolved.items, selected, byChief) : undefined;
   const source = origin && transfer && chief ? { ...origin, transfer: {
     chiefId: chief.id, generation: chief.contextGeneration ?? 1, confirmed: true as const,
   } } : origin ?? coordinator;
@@ -259,6 +262,7 @@ export function GoalEditor({ owner, scope, close, origin, request = "", onSaved 
             setQuestions(globalProposalQuestions(p));
             setClarified(null);
             setDraftGeneration(n => n + 1);
+            if (listEntry) setRequestChief(true);
             setItems(proposalItems(p, owner, proposalScope));
           }} />
         )}
@@ -303,7 +307,11 @@ export function GoalEditor({ owner, scope, close, origin, request = "", onSaved 
         </div>
         {questions.length > 0 && <FormRows><PickRow label="我已逐项核对上述疑问，并在对应交付项中说明需要的答案"
           checked={!pendingQuestions} onChange={on => setClarified(on ? answers : null)} /></FormRows>}
-        {resourceEntry && resolved && !coordinator && <p role="alert">跨负责人协调需要可用的总 Dot。可先登记同一负责人能办理的交付项。</p>}
+        {listEntry && <FormRows><PickRow label="由总 Dot 协调此目标，任务仍由各自的专业 Dot 办理"
+          checked={requestChief} onChange={setRequestChief} /></FormRows>}
+        {resourceEntry && resolved && !coordinator && <p role="alert">{byChief
+          ? "总 Dot 当前不可用。请恢复后再确认，或取消由总 Dot 协调。"
+          : "跨负责人协调需要可用的总 Dot。可先登记同一负责人能办理的交付项。"}</p>}
         {!!partition.deferred.length && !chief && <p role="status">分项先办后的接续需要可用的总 Dot。草稿保持待安排，请先配置协调者或补齐所有交付项。</p>}
         {transfer && <p className="notice">{chief ? "需要由总 Dot「" + chief.name + "」协调。请核对各项可共享的内容。" :
           "没有可用的总 Dot。可先移除跨职责交付项，仅登记当前负责人能办的工作，其他事项待安排。"}</p>}

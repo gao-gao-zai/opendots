@@ -39,7 +39,7 @@ export const StepPlanDraft = z.strictObject({
 });
 export type StepPlanDraft = z.infer<typeof StepPlanDraft>;
 
-export function stepPlanProblem(order: WorkOrder, proposal: StepPlanProposal): string | null {
+function stepPlanUnavailable(order: WorkOrder): string | null {
   const m = order.managed;
   if (!m || m.supersededBy || ["completed", "failed", "rejected", "canceled"].includes(order.status)) return "任务已结束或改派";
   if (m.changedHead || m.blockedBy) return "任务产物或前置材料已变化，请先核对并修订";
@@ -47,6 +47,13 @@ export function stepPlanProblem(order: WorkOrder, proposal: StepPlanProposal): s
   if (order.plan.some(s => s.status === "in_progress")) return "请先停止并核实正在执行的步骤";
   if (m.workflowTurnsUsed || order.executionPolicy.strategy === "workflow") return "专用分工必须沿用专用审批，不能改为通用步骤";
   if (m.scope.kind === "materials" || (m.scope.kind === "project" && !m.scope.workspaceId)) return "执行步骤需要固定工作区或电脑";
+  return null;
+}
+
+export function stepPlanProblem(order: WorkOrder, proposal: StepPlanProposal): string | null {
+  const unavailable = stepPlanUnavailable(order);
+  if (unavailable) return unavailable;
+  const m = order.managed!;
   if (m.scope.kind !== "project" && proposal.steps.some(s => s.kind === "review")) return "独立审查需要固定项目工作区";
   if (proposal.steps.some(s => s.criteria.some(i => i > m.criteria.length))) return "建议引用了本单不存在的验收项";
   const covered = new Set(proposal.steps.flatMap(s => s.criteria));
@@ -282,18 +289,26 @@ export function taskDiagnosis(order: WorkOrder, evidence?: CoordinationEvidence,
     }
     if (t.checkRunId && !r) uncertainties.push("尚未取得本轮匹配的平台检查，不能判断通过");
     if (r) facts.push(`关联平台检查 ${r.id} · ${r.status} · ${r.results.filter(c => c.status === "passed").length}/${r.results.length} 子项通过`);
-    if (t.status === "completed" && !failed) add("review");
+    if (t.status === "completed" && !signals.includes("failed")) add("review");
   }
   if (readyForHandoff && !signals.some(s => ["failed", "conflict", "paused", "unknown", "stale"].includes(s)) && !blockers.length) add("handoff");
   const recheckCriteria = m.criteria.flatMap((c, i) => c.status === "failed" || c.status === "pending" ||
     c.evidenceClearedAt || signals.includes("conflict") || signals.includes("stale") ? [i + 1] : []);
+  // A failed execution or incomplete checkpoint can invalidate old passes
+  // without identifying a single affected criterion. Never silently reuse them.
+  if (!recheckCriteria.length && signals.includes("failed"))
+    recheckCriteria.push(...m.criteria.map((_, i) => i + 1));
   const actions: CoordinationDiagnosis["actions"] = [];
   const action = (kind: CoordinationDiagnosis["actions"][number]["kind"], title: string, reason: string, criteria = recheckCriteria) =>
     actions.push({ kind, title, reason, criteria, approval: "owner_review" });
   if (signals.includes("unknown") || signals.includes("stale")) action("reconcile", "核对原轮次与当前版本", "来源或结果未核实；禁止重发或沿用旧批准");
   if (signals.includes("failed")) {
     action("inspect", "查看失败检查与原始依据", "区分执行失败、检查失败和验收失败，先取得能区分原因的事实");
-    action("retest", "预览最小修订与重验", "保留全部原要求，复验失败、未检查项及受影响依赖；新增轮次仍须确认");
+    const reason = stepPlanUnavailable(order);
+    if (reason) uncertainties.push(reason === "任务已结束或改派"
+      ? "任务已结束或改派，请查看接替任务或另建关联目标，不能原地重验" : reason);
+    else if (recheckCriteria.length && !signals.includes("unknown") && !signals.includes("stale"))
+      action("retest", "预览最小修订与重验", "保留全部原要求，复验失败、未检查项及受影响依赖。新增轮次仍须确认");
   } else if (signals.includes("review") || recheckCriteria.length) action("verify", "逐项核对本版交付", "执行完成不能代替验收；未检查项仍待验");
   if (m.paused) action("resume", "核对暂停后的接续条件", "先核对在途动作和当前授权；恢复不增加付费许可");
   if (signals.includes("handoff")) action("handoff", "为下游确认最小交接", "只分享本人预览并批准的验收摘要，不复制原始报告", []);
