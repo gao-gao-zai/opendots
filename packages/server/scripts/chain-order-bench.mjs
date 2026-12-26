@@ -313,6 +313,10 @@ try {
     const text = await measure("consoleDecode", () => response.text());
     const value = await measure("consoleParse", () => JSON.parse(text));
     assertRows(value, expectedIds);
+    const first = await measure("consoleFirstPage", async () =>
+      (await device.snapshot({ offset: 0, query: "", filter: "all" })).json());
+    assert.deepEqual(first.orders, value.orders.slice(0, 40));
+    assert.equal(first.page.more, expectedIds.length > 40);
     const bot = pressure.bot(allowed);
     const { output } = await measure("botTasks", () => bot.run("/tasks"));
     assert.deepEqual(output.card.buttons.slice(0, 4).map(b => b.label.split(" · ").at(-1)),

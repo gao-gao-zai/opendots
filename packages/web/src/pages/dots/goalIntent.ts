@@ -1,11 +1,26 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { configTargetClarification, dependentOrderIds, evidenceCleared, requestedConfigChange, type WorkOrder } from "@opendots/contracts";
+import { configTargetClarification, dependentOrderIds, evidenceCleared, managedStopIntent, requestedConfigChange, type WorkOrder } from "@opendots/contracts";
 
 export type GoalIntent =
   | { action: "pause" | "resume" | "cancel"; whole: boolean }
   | { action: "revise" | "reassign" | "extend" | "create"; text: string }
   | { action: "clarify"; message?: string }
   | { action: "config" | "query" | "chat" };
+
+/** The safety decision is separate from approval of a revision, reassignment or addition. */
+export function goalFollowUp(raw: string) {
+  const intent = goalIntent(raw);
+  const stop = managedStopIntent(raw);
+  if (stop.kind === "pause") return { intent: { action: "pause", whole: stop.whole } as GoalIntent, stop };
+  if (stop.kind === "clarify" && intent.action !== "cancel") return { intent: { action: "clarify" } as GoalIntent, stop: null };
+  if (stop.kind === "change") {
+    const next: GoalIntent = (intent.action === "chat" || intent.action === "clarify") &&
+      (stop.reason === "restriction" || stop.reason === "addition") ?
+      { action: stop.reason === "addition" ? "extend" : "revise", text: raw.trim() } : intent;
+    if (["revise", "reassign", "extend"].includes(next.action)) return { intent: next, stop };
+  }
+  return { intent, stop: null };
+}
 
 // Only recognize complete, unambiguous instructions. This is a local preview,
 // never a command, approval, or instruction to the ordinary Dot runtime.

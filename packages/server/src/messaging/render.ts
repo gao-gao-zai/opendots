@@ -41,27 +41,53 @@ export function previews(card: BotCard) {
 
 export const qqEscape = (s: string) => s.replace(/[\\\x60*_{}[\]()<>#+.!|~-]/g, "\\$&");
 
-// Recognize closed fenced blocks only. No user HTML, link targets, inline
-// Markdown, arbitrary language attributes or projected tool calls.
+// Only complete inline emphasis/code and closed fenced blocks become entities.
+// HTML, links, mentions and arbitrary attributes remain escaped literal text.
+// Preview frames stay plain text until a complete sanitized field is available.
 export function render(text: string, heading: string) {
   const entities = [{ type: "bold", offset: 0, length: heading.length }];
   const fences = /^\x60{3}([\w+-]{0,24})[ \t]{0,8}\n([\s\S]*?)^\x60{3}[ \t]{0,8}(?=\n|$)/gm;
   let plain = heading;
   let markdown = qqEscape(heading);
   let last = heading.length;
+  const prose = (source: string) => {
+    // Any remaining fence is incomplete or unsupported. Keep that suffix
+    // entirely literal, including emphasis-looking text inside it.
+    const fence = source.search(/^\x60{3}/m);
+    const complete = fence < 0 ? source : source.slice(0, fence);
+    const inline = /\*\*([^*\n]+)\*\*|(?<!\*)\*([^*\n]+)\*(?!\*)|\x60([^\x60\n]+)\x60/g;
+    let offset = 0;
+    for (const match of complete.matchAll(inline)) {
+      // An escaped delimiter is data. Do not invent formatting from it.
+      if (match.index && source[match.index - 1] === "\\") continue;
+      const prefix = source.slice(offset, match.index);
+      plain += prefix;
+      markdown += qqEscape(prefix);
+      const value = match[1] ?? match[2] ?? match[3]!;
+      const type = match[1] !== undefined ? "bold" : match[2] !== undefined ? "italic" : "code";
+      entities.push({ type, offset: plain.length, length: value.length });
+      plain += value;
+      markdown += type === "code" ? "\x60" + value + "\x60" :
+        (type === "bold" ? "**" : "*") + qqEscape(value) + (type === "bold" ? "**" : "*");
+      offset = match.index + match[0].length;
+    }
+    const tail = source.slice(offset);
+    plain += tail;
+    markdown += qqEscape(tail);
+  };
   for (const match of text.matchAll(fences)) {
     const code = match[2];
     if (match.index < last || !code || code.includes("\x60\x60\x60")) continue;
     const prefix = text.slice(last, match.index);
-    plain += prefix;
+    prose(prefix);
     const source = code.slice(0, -1);
     if (source.length) entities.push({ type: "pre", offset: plain.length, length: source.length });
     plain += source;
-    markdown += qqEscape(prefix) + match[0];
+    markdown += match[0];
     last = match.index + match[0].length;
   }
-  const tail = text.slice(last);
-  return { plain: plain + tail, entities, markdown: markdown + qqEscape(tail) };
+  prose(text.slice(last));
+  return { plain, entities, markdown };
 }
 
 // Preserve fenced code across pages without counting synthetic delimiters as

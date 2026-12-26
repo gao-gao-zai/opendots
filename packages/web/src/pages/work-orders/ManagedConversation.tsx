@@ -2,7 +2,9 @@
 import { useEffect, useState } from "react";
 import { useWorkOrders } from "../../api/queries.ts";
 import { LazyGoalAction } from "../dots/LazyGoalAction.tsx";
-import { goalIntent, goalVersion, type GoalIntent } from "../dots/goalIntent.ts";
+import { goalFollowUp, goalVersion } from "../dots/goalIntent.ts";
+import type { GoalRequest } from "../dots/GoalAction.tsx";
+import { useGoalStop } from "../dots/useGoalStop.ts";
 import { useQuery } from "@tanstack/react-query";
 import type { ManagedMemoryAction, Dot, ManagedContextView, ManagedOrder } from "@opendots/contracts";
 import { useCommand } from "../../api/commands.ts";
@@ -30,7 +32,7 @@ export function ManagedConversation({ dot, workOrderId, m, ready, initialText, o
   const orders = useWorkOrders({}, open);
   const group = (orders.data?.items ?? []).filter(o => o.managed?.goalId === m.goalId && !o.managed.supersededBy);
   const current = group.find(o => o.id === workOrderId && o.managed!.revision === m.revision);
-  const [request, setRequest] = useState<{ text: string; intent: GoalIntent; version: string; complete: () => void } | null>(null);
+  const [request, setRequest] = useState<(GoalRequest & { complete: () => void }) | null>(null);
   const [notice, setNotice] = useState("");
   const [search, setSearch] = useState("");
   const [removeId, setRemoveId] = useState<{ id: string; version: number } | null>(null);
@@ -39,6 +41,7 @@ export function ManagedConversation({ dot, workOrderId, m, ready, initialText, o
   const address = { workOrderId, revision: m.revision };
   const path = "/dots/" + encodeURIComponent(dot.id);
   const generation = dot.contextGeneration ?? 1;
+  const stop = useGoalStop(JSON.stringify([dot.id, dot.currentSessionId, generation, workOrderId]));
   const context = useQuery({
     queryKey: ["managed-context", dot.id, generation, workOrderId, m.revision],
     queryFn: async () => {
@@ -77,7 +80,26 @@ export function ManagedConversation({ dot, workOrderId, m, ready, initialText, o
   const send = useCommand((text: string) => ({ method: "POST", path: path + "/messages", body: { text, managed: target } }), { reuseUnknownReceipt: true, onSuccess: reload });
   const followUp = async (text: string, complete: () => void) => {
     setNotice("");
-    const intent = goalIntent(text);
+    const follow = goalFollowUp(text);
+    const { intent } = follow;
+    if (follow.stop && current && !orders.error) {
+      setRequest(null);
+      setNotice("正在提交停止指令，尚未取得平台回执。");
+      try {
+        const result = await stop.pause(current, group, follow.stop.whole);
+        if (intent.action === "pause") {
+          complete();
+          onSent?.();
+          setNotice(result.message);
+        } else {
+          setNotice("");
+          setRequest({ text, intent, version: goalVersion(group), pausedRevision: result.revision, complete });
+        }
+      } catch {
+        setNotice("停止指令尚未确认。未发送模型消息或提交修订；请在原任务重试以核对原回执。");
+      }
+      return PREVIEW_ONLY;
+    }
     if (intent.action === "clarify" && intent.message) {
       setNotice(intent.message);
       return PREVIEW_ONLY;
@@ -108,9 +130,14 @@ export function ManagedConversation({ dot, workOrderId, m, ready, initialText, o
     {open && <div className="fold-body goal-summary">
       <p>仅展示当前授权范围内最近 100 条已送达消息和 100 条记忆。修订或变更授权后会切换会话。</p>
       <label>搜索本范围记忆 <input type="search" maxLength={256} value={search} onChange={e => setSearch(e.target.value)} /></label>
-      <ErrorBox error={context.error ?? memory.error} />
+      <ErrorBox error={context.error ?? stop.error ?? memory.error} />
       {context.isPending && <Loading />}
       {notice && <p role="status">{notice}</p>}
+      {current && (!current.managed!.paused || stop.isError) && <Button disabled={stop.isPending} onClick={() => {
+        setNotice("正在提交停止指令，尚未取得平台回执。");
+        void stop.pause(current, group).then(result => setNotice(result.message), () =>
+          setNotice("停止指令尚未确认，请在原任务重试并核对原回执。"));
+      }}>{stop.isError ? "核对原停止回执" : "暂停本项任务"}</Button>}
       {request && current && <LazyGoalAction request={request} origin={{ dotId: dot.id, sessionId: dot.currentSessionId }}
         current={current} orders={group} close={() => setRequest(null)}
         done={message => { request.complete(); setRequest(null); setNotice(message); }} />}
@@ -123,9 +150,9 @@ export function ManagedConversation({ dot, workOrderId, m, ready, initialText, o
             if (submitted !== undefined && drafts.get(v.sessionId) !== submitted) return;
             if (value) drafts.set(v.sessionId, value);
             else drafts.delete(v.sessionId);
-          }} placeholder="仅发给本项负责人" pending={send.isPending}
+          }} placeholder="仅发给本项负责人" pending={send.isPending || stop.isPending}
           disabledReason={dot.status === "paused" ? "负责人已暂停" : null} error={send.error}
-          hint="调用 API 大脑可能产生费用。发消息不会授权派发。" onSend={followUp} /> :
+          hint="明确停止或收紧要求会先经平台暂停；其他消息调用 API 大脑可能产生费用，不会授权派发。" onSend={followUp} /> :
           <p>{ready ? "本版隔离会话仅支持 API 大脑。" : "当前任务暂不可发送消息。"}</p>}
         <Button viewOnly size="sm" disabled={context.isFetching} onClick={reload}>刷新会话</Button>
         {ready && dot.brain.kind === "api" && <a href={links.settings("config-changes", workOrderId)}>

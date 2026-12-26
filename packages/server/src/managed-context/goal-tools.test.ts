@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { expect, it } from "vitest";
+import { decodeStepDraft } from "@opendots/contracts";
 import { managedTools } from "../config-changes/tools.ts";
 import { fx } from "../store/fixtures.ts";
 import { withGoalTools } from "./goal-tools.ts";
@@ -44,4 +45,31 @@ it("拒绝远程、旧会话、其他任务、跨版和执行中途发生的撤�
     { ...order, managed: { ...order.managed!, paused: true } }]) expect(invoke("goal_evidence", {})).toContain("不符");
   current = { ...order, managed: { ...order.managed!, agentId: "new" } };
   expect(invoke("step_submit", { criterion: 1, summary: "复现记录" })).toContain("不符");
+});
+
+it("结构化步骤建议只覆盖本单原验收，拒绝越界字段、循环、无资格范围及运行中的替换", () => {
+  const planned = fx.workOrder({ ...order, plan: [], managed: { ...order.managed!,
+    scope: { kind: "project", projectId: "one", workspaceId: "fixed" },
+    criteria: [{ id: "c1", title: "复现与回归", status: "pending" }], agentId: undefined } });
+  let current = planned;
+  const { tools, invoke } = withGoalTools(managedTools(dl), dl, () => current);
+  const proposal = { reason: "先复现再修复，保留禁止发布", steps: [
+    { title: "复现与修复", kind: "execute", dependsOn: [], criteria: [1], expectedEvidence: "失败复现及同版本回归", writeArea: "仅许可的项目文件" },
+    { title: "独立审查", kind: "review", dependsOn: [0], criteria: [1], expectedEvidence: "原始产物与独立核对" },
+  ] };
+  expect(tools.map(t => t.name)).toContain("step_plan");
+  const before = JSON.stringify(planned);
+  expect(decodeStepDraft(invoke("step_plan", proposal))).toMatchObject({ kind: "opendots.step-plan.v1", ...binding, proposal });
+  expect(JSON.stringify(planned)).toBe(before);
+  for (const bad of [{ ...proposal, model: "paid" }, { ...proposal, steps: [{ ...proposal.steps[0], dependsOn: [0] }] },
+    { ...proposal, steps: [{ ...proposal.steps[0], criteria: [2] }] }, { ...proposal, budgetUsd: 20 }])
+    expect(decodeStepDraft(invoke("step_plan", bad))).toBeNull();
+  current = { ...planned, plan: order.plan };
+  expect(decodeStepDraft(invoke("step_plan", proposal))).toBeNull();
+  current = { ...planned, managed: { ...planned.managed!, revision: 2 } };
+  expect(decodeStepDraft(invoke("step_plan", proposal))).toBeNull();
+  for (const m of [{ ...planned.managed!, scope: { kind: "materials" as const } }, { ...planned.managed!, workflowTurnsUsed: 3 }]) {
+    const restricted = withGoalTools(managedTools(dl), dl, () => ({ ...planned, managed: m }));
+    expect(restricted.tools.map(t => t.name)).not.toContain("step_plan");
+  }
 });

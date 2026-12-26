@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { useState } from "react";
-import type { ManagedOrder, WorkOrderDetail } from "@opendots/contracts";
+import type { ManagedOrder, StepPlanDraft, WorkOrderDetail } from "@opendots/contracts";
 import { selectChecks, evidenceCleared, OrderControl, OrderDispatch, OrderReview, runtimeDefaultModel, satisfied } from "@opendots/contracts";
 import { PlanFields, PlanSummary, type PlanDraft } from "./ManagedPlan.tsx";
 import { useCommand } from "../../api/commands.ts";
@@ -25,6 +25,8 @@ import { useWorkflow } from "../../api/workflows.ts";
 import { useDirectory } from "./GoalButton.tsx";
 import { candidateProblem, executionTarget, executors, lines, scopeLabel, type Directory } from "./goalDraft.ts";
 import { DayTime, DotChip } from "./WorkOrderBits.tsx";
+import { CoordinationPanel } from "./CoordinationPanel.tsx";
+import { StepSuggestion, stepSuggestionDescription } from "./StepSuggestion.tsx";
 
 type Criterion = ManagedOrder["criteria"][number];
 type Props = { wo: WorkOrderDetail; m: ManagedOrder };
@@ -193,13 +195,15 @@ function Dispatch({ wo, m, d, step }: Props & { d: Directory; step?: WorkOrderDe
   </details>;
 }
 
-export function Revise({ wo, m, initialDescription, onSaved }: Props & { initialDescription?: string; onSaved?: () => void }) {
-  const [description, setDescription] = useState(initialDescription ?? wo.description);
+export function Revise({ wo, m, initialDescription, suggestion, blockedReason, onSaved }: Props & {
+  initialDescription?: string; suggestion?: StepPlanDraft; blockedReason?: string | null; onSaved?: () => void;
+}) {
+  const [description, setDescription] = useState(initialDescription ?? (suggestion ? stepSuggestionDescription(wo, suggestion) : wo.description));
   const workflowId = wo.executionPolicy.strategy === "workflow" ? wo.executionPolicy.workflowId : null;
   const workflow = useWorkflow(workflowId).data;
   const [reuse, setReuse] = useState(false);
   const [plan, setPlan] = useState<PlanDraft>(() => ({
-    steps: wo.plan.map(s => ({ title: s.title, kind: s.managed?.kind ?? "execute",
+    steps: suggestion ? suggestion.proposal.steps.map(s => ({ title: s.title, kind: s.kind, dependsOn: s.dependsOn })) : wo.plan.map(s => ({ title: s.title, kind: s.managed?.kind ?? "execute",
       dependsOn: s.dependsOn.map(id => wo.plan.findIndex(p => p.id === id)) })),
     criterionRules: m.criteria.map(c => c.rule ?? {}),
   }));
@@ -211,7 +215,7 @@ export function Revise({ wo, m, initialDescription, onSaved }: Props & { initial
   const keep = canReuse && reuse;
   const parsed = OrderControl.safeParse({ workOrderId: wo.id, revision: m.revision, action: "revise", description, criteria: lines(text), ...plan,
     ...(workflowId && (keep ? { reuseWorkflowId: workflowId } : { retireWorkflowId: workflowId })) });
-  return <details className="fold" open={initialDescription !== undefined}>
+  return <details className="fold" open={initialDescription !== undefined || !!suggestion}>
     <summary>修订或重做</summary>
     <div className="fold-body">
       <FormRows>
@@ -224,10 +228,13 @@ export function Revise({ wo, m, initialDescription, onSaved }: Props & { initial
         {canReuse && <PickRow label="仅改验收清单，重新核实原分工产物并逐项重验，不新增执行" checked={reuse} onChange={setReuse} />}
       </FormRows>
       {!!m.workflowTurnsUsed && !keep && <p>已占用 {m.workflowTurnsUsed} 次专用操作。请留空通用步骤。重做需另行批准设计、实现与验证各一次。</p>}
-      <Button disabled={!parsed.success} onClick={() => setOpen(true)}>核对改动</Button>
+      {suggestion && <p>已载入负责人建议，原要求和证据规则保留。你可逐项编辑。保存只修订计划，之后仍需重新接单并逐步确认。</p>}
+      {blockedReason && <p role="alert">{blockedReason}</p>}
+      {!parsed.success && suggestion && <p role="alert">请核对要求、步骤和清单长度；当前草案尚不能保存。</p>}
+      <Button disabled={!parsed.success || !!blockedReason} onClick={() => setOpen(true)}>核对改动</Button>
       <ConfirmDialog open={open} title="确认修订" confirmLabel="保存新版本" confirmVariant="primary"
-        pending={action.isPending} error={action.error} onCancel={() => setOpen(false)} onConfirm={() => {
-          if (!parsed.success) return;
+        confirmDisabled={!parsed.success || !!blockedReason} pending={action.isPending} error={action.error} onCancel={() => setOpen(false)} onConfirm={() => {
+          if (!parsed.success || blockedReason) return;
           const { workOrderId: _id, ...body } = parsed.data;
           action.send(body);
         }}>
@@ -236,6 +243,7 @@ export function Revise({ wo, m, initialDescription, onSaved }: Props & { initial
         <strong>第 {m.revision + 1} 版</strong>
         <p className="msg-text">{description}{"\n"}{text}</p>
         <PlanSummary {...plan} />
+        {blockedReason && <p role="alert">{blockedReason}</p>}
         <p>{keep ? "保留原分工、授权材料与客观产物。清空人工判定，重新逐项验收。无法核实时停止修订。" :
           "保留原记录，清空接单确认与获准摘要，重新逐项验收。不会自动重派。"}</p>
         {workflowId && !keep && <p>本版将停止使用原分工。原费用和占用次数保留，没有新的付费授权。</p>}
@@ -359,6 +367,8 @@ export function ManagedPanel({ wo, m, compact = false }: Props & { compact?: boo
     {active && m.paused && <p>已阻止新执行。请在 Agent 时间线确认停止结果，恢复不会自动重派。</p>}
     <ErrorBox error={control.error ?? d.error ?? orders.error} />
     <p>{scopeLabel(d, m.scope)}</p>
+    {!compact && <CoordinationPanel orders={siblings.length ? siblings : [wo]} disconnected={disconnected || !!orders.error}
+      evidence={{ workOrderId: wo.id, turn: attempt.turn, run: attempt.run }} />}
     {machineProblem && <p className="notice" role="status">{machineProblem}。断线期间请先核对停止回执。</p>}
     {!compact && !disconnected && <ManagedSettlement key={wo.id + ":" + m.revision} wo={wo} m={m} d={d} evidenceUnavailable={cleared} />}
     {cleared && <p role="alert">本单或前置交付的依据已清除，当前无法复核。原判定仅供查阅，不能用于新的验收、共享或合并。</p>}
@@ -411,10 +421,14 @@ export function ManagedPanel({ wo, m, compact = false }: Props & { compact?: boo
           <WorkflowProposal wo={wo} m={m} d={d} />}
       </>}
       {active && !pendingRecovery && !disconnected && <Revise key={"Revise:" + version} wo={wo} m={m} />}
+      {active && !pendingRecovery && owner && !disconnected && <StepSuggestion key={"StepSuggestion:" + version}
+        order={wo} dot={owner} conversationId={"managed-conversation-" + wo.id}
+        renderDraft={(draft, blocked, done, messageId) => <Revise key={messageId} wo={wo} m={m} suggestion={draft} blockedReason={blocked} onSaved={done} />} />}
       {active && !disconnected && m.paused && m.members?.includes(wo.id) && !d.error && !d.pending && (
         <Reassign key={"Reassign:" + version} d={d} currentId={wo.dotId} workOrderId={wo.id} revision={m.revision} />
       )}
-      {owner && !d.error && <ManagedConversation key={"ManagedConversation:" + version} dot={owner} workOrderId={wo.id} m={m} ready={ready} />}
+      {/* Keep pending manual previews mounted across revisions; the conversation rechecks its actual binding. */}
+      {owner && !d.error && <div id={"managed-conversation-" + wo.id}><ManagedConversation key={"ManagedConversation:" + wo.id + ":" + (owner.contextGeneration ?? 1)} dot={owner} workOrderId={wo.id} m={m} ready={ready} /></div>}
       {m.history.map((h) => <details className="fold" key={h.revision}>
         <summary>历史 · 第 {h.revision} 版 · <DayTime iso={h.changedAt} /></summary>
         <div className="fold-body goal-summary">

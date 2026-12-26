@@ -10,6 +10,7 @@ import { Conversation } from "./conversation.ts";
 import { qq } from "./qq.ts";
 import { telegram } from "./telegram.ts";
 import type { Endpoint, Transport } from "./transport.ts";
+import { StatusOutbox, statusAnchor, statusEvent, type StatusReference } from "./outbox.ts";
 
 export interface BotDeps {
   db: Db;
@@ -59,10 +60,11 @@ export function createMessaging(deps: BotDeps) {
         );
         CREATE INDEX IF NOT EXISTS bot_card ON bot_receipts(epoch,message);
         CREATE INDEX IF NOT EXISTS bot_expiry ON bot_receipts(at);`);
+      const outbox = new StatusOutbox(db);
       for (const platform of BotPlatform.options) {
         const row = db.get<{ config: string }>("SELECT config FROM private_bots WHERE platform=?", platform);
         const cfg: Binding = row ? JSON.parse(row.config) : blank(platform);
-        const bot = new Bot(deps, cfg);
+        const bot = new Bot(deps, cfg, outbox);
         bots.set(platform, bot);
         if (cfg.enabled) bot.connect();
       }
@@ -94,10 +96,12 @@ class Bot {
   private conversation?: Conversation;
   private changing = false;
   private delivery?: BotView["delivery"];
+  private outbox: StatusOutbox;
 
-  constructor(deps: BotDeps, cfg: Binding) {
+  constructor(deps: BotDeps, cfg: Binding, outbox: StatusOutbox) {
     this.deps = deps;
     this.cfg = cfg;
+    this.outbox = outbox;
   }
   dispatchVerification() { return this.conversation?.dispatchVerification(); }
   isAudienceCurrent(dotId: string, audience: string) {
@@ -128,6 +132,7 @@ class Bot {
     this.status = "已停用";
   }
   private reset(next: Binding) {
+    this.outbox.invalidate(this.cfg.epoch);
     this.stop();
     this.cfg = { ...next, epoch: randomUUID(), since: Date.now() };
     this.persist();
@@ -197,7 +202,10 @@ class Bot {
   }
 
   // 保持平台连接和绑定。旧队列、在途重试及规划共用旧信号，迟到的回执不能重新注册按钮。
-  invalidateContent() {
+  invalidateContent(restore = false) {
+    // Explicit content clearing invalidates even references. A normal process
+    // restart alone may recover only records that never began a network call.
+    if (!restore) this.outbox.invalidate(this.cfg.epoch);
     const transport = this.transport;
     if (!transport) return;
     this.content?.abort();
@@ -207,6 +215,19 @@ class Bot {
     const current = () => !signal.aborted && open();
     let queue = Promise.resolve();
     const chat = this.conversation = new Conversation(this.deps, this.cfg, current, () => this.persist(), signal, this.conversation);
+    const referenceFor = (event: BotEvent, key: string, target?: string, revision?: number): StatusReference | undefined => {
+      if (!current() || event.account !== this.cfg.account || !target || !revision) return;
+      const state = chat.progress(target);
+      if (!state || state.revision !== revision) return;
+      return { key, epoch: this.cfg.epoch, ...statusAnchor(event), target, revision, session: state.session,
+        expires: Math.min(event.at + 300_000, Date.now() + 180_000) };
+    };
+    const recoverable = (r: StatusReference) => {
+      if (!current() || r.epoch !== this.cfg.epoch || r.account !== this.cfg.account ||
+          Date.now() >= r.expires || r.eventAt + 300_000 <= Date.now() ||
+          r.eventAt > Date.now() + 30_000 || r.eventAt + 999 < this.cfg.since) return;
+      return chat.recoveryStatus(r.target, r.revision, r.session);
+    };
     type Progress = NonNullable<ReturnType<Conversation["progress"]>>;
     type Watch = { slot: string; question?: string; initial: Progress; event: BotEvent; message: string; key: string; sequence: number; expires: number };
     const watches = new Map<string, Watch>();
@@ -237,6 +258,8 @@ class Bot {
             if (!edit && !next.waiting && !next.terminal) continue;
             const visible = () => changed(watch)?.stamp === next.stamp;
             const key = hash([watch.key, "progress", String(++watch.sequence)]);
+            const ref = referenceFor(watch.event, key, next.id, next.revision);
+            const persisted = !!ref && this.outbox.enqueue(ref);
             db.run("INSERT INTO bot_receipts(key,epoch,thread,at,state,target,revision) VALUES(?,?,?,?,'unknown',?,?)",
               key, this.cfg.epoch, watch.event.thread, Date.now(), next.id, next.revision);
             // 只允许同一观察、版本和授权内的终态接替已经开始的 QQ 进度流。
@@ -244,7 +267,11 @@ class Bot {
               const latest = changed(watch);
               return latest?.terminal ? latest.card : undefined;
             };
-            const sent = await transport.send(watch.event, next.card, signal, edit ? watch.message : undefined, visible, latestFinal);
+            if (persisted && !this.outbox.begin(key)) continue;
+            let sent;
+            try { sent = await transport.send(watch.event, next.card, signal, edit ? watch.message : undefined, visible, latestFinal); }
+            catch (error) { if (persisted) this.outbox.settle(key, "unknown"); throw error; }
+            if (persisted) this.outbox.settle(key, sent.state);
             if (!current()) return;
             this.delivery = sent.state;
             db.run("UPDATE bot_receipts SET state=?,message=?,ref=? WHERE key=?", sent.state,
@@ -265,9 +292,20 @@ class Bot {
     };
     signal.addEventListener("abort", () => { clearTimeout(timer); watches.clear(); }, { once: true });
     chat.onSend = (event, key, output) => {
+      // Persist only the narrow status reference before joining the send queue.
+      // The ordinary response still uses its original in-memory visibility guard.
+      const ref = output.visible() ? referenceFor(event, key, output.target, output.revision) : undefined;
+      const persisted = !!ref && this.outbox.enqueue(ref);
       queue = queue.then(async () => {
-        if (!current() || !output.visible()) return;
-        const result = await transport.send(event, output.card, signal, output.edit, output.visible);
+        if (!current() || !output.visible()) {
+          if (persisted) this.outbox.expire(key);
+          return;
+        }
+        if (persisted && !this.outbox.begin(key)) return;
+        let result;
+        try { result = await transport.send(event, output.card, signal, output.edit, output.visible); }
+        catch (error) { if (persisted) this.outbox.settle(key, "unknown"); throw error; }
+        if (persisted) this.outbox.settle(key, result.state);
         if (!current()) return;
         this.delivery = result.state;
         const mid = result.state === "sent" ? result.id : null;
@@ -292,6 +330,24 @@ class Bot {
         schedule();
       }).catch(() => { if (current()) this.delivery = "unknown"; });
     };
+    if (restore) for (const ref of this.outbox.pending(this.cfg.epoch)) {
+      queue = queue.then(async () => {
+        const card = recoverable(ref);
+        if (!card) { this.outbox.expire(ref.key); return; }
+        // Recovery deliberately neither edits an old message nor recreates its
+        // buttons, questions, commands, watches or original response body.
+        if (!this.outbox.begin(ref.key)) return;
+        try {
+          const sent = await transport.send(statusEvent(ref), card, signal, undefined,
+            () => JSON.stringify(recoverable(ref)) === JSON.stringify(card));
+          this.outbox.settle(ref.key, sent.state);
+          if (!current()) return;
+          this.delivery = sent.state;
+          db.run("UPDATE bot_receipts SET state=?,message=?,ref=NULL,target=?,revision=? WHERE key=?",
+            sent.state, sent.state === "sent" ? sent.id : null, ref.target, ref.revision, ref.key);
+        } catch { this.outbox.settle(ref.key, "unknown"); if (current()) this.delivery = "unknown"; }
+      }).catch(() => { this.outbox.expire(ref.key); if (current()) this.delivery = "unknown"; });
+    }
   }
 
   connect() {
@@ -306,7 +362,7 @@ class Bot {
     const transport: Transport = c.platform === "telegram" ? telegram(c, token, c.account) : qq(c, token);
     this.status = "正在连接";
     this.transport = transport;
-    this.invalidateContent();
+    this.invalidateContent(true);
     let ordered = Promise.resolve();
     const fresh = (event: BotEvent) => event.eventId.trim().length > 0 && Number.isFinite(event.at) &&
       Date.now() - event.at <= 300_000 && event.at <= Date.now() + 30_000 && event.at + 999 >= c.since;

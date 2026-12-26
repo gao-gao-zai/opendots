@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import type { Delivery, WorkOrder } from "@opendots/contracts";
+import { StepPlanProposal, stepPlanProblem, type Delivery, type WorkOrder } from "@opendots/contracts";
 import { z } from "zod";
 import type { managedTools } from "../config-changes/tools.ts";
 
@@ -31,6 +31,11 @@ export function withGoalTools(base: ReturnType<typeof managedTools>, dl: Deliver
     tool("goal_evidence", "查看本版各项验收状态、来源和可核对的证据编号。", empty),
     tool("goal_propose", "仅按用户要求草拟本单变更和原因，保留原有禁止事项，不执行。", change),
   ];
+  // No separate planning turn. The owner explicitly asks through the existing conversation.
+  const canPlan = snapshot.m.scope.kind === "host" ||
+    (snapshot.m.scope.kind === "project" && !!snapshot.m.scope.workspaceId);
+  if (canPlan && !snapshot.m.workflowTurnsUsed && snapshot.o.executionPolicy.strategy !== "workflow")
+    tools.push(tool("step_plan", "按本人当前要求建议本单可核对的步骤。criteria 使用验收项从1开始的序号，覆盖全部原验收项；依赖只能指向更早步骤。写明预期证据、必要的共享接口和预计写入区。独立审查只读且位于执行之后。不选择模型、执行器、账号、权限或费用；未派发、未授权、未验收。", StepPlanProposal));
   const activeStep = (o: WorkOrder) => o.plan.find(s => s.managed && s.status === "in_progress" &&
     o.managed?.agentId && s.agentIds[0] === o.managed.agentId);
   const step = activeStep(snapshot.o);
@@ -47,6 +52,13 @@ export function withGoalTools(base: ReturnType<typeof managedTools>, dl: Deliver
       if (!fresh) return denied;
       const { o, m } = fresh;
       const heading = [m.goalTitle, o.title, o.id, "第 " + m.revision + " 版"].join(" · ");
+      if (name === "step_plan") {
+        const p = StepPlanProposal.safeParse(args);
+        if (!p.success || !canPlan || stepPlanProblem(o, p.data)) return denied;
+        return JSON.stringify({ kind: "opendots.step-plan.v1", workOrderId: b!.workOrderId,
+          revision: b!.revision, dotId: b!.dotId, goalId: b!.goalId, sessionId: b!.sessionId,
+          generation: b!.generation, scopeId: b!.scopeId, proposal: p.data });
+      }
       if (name === "goal_current" && empty.safeParse(args).success) {
         return [heading, "仅限本单 · " + JSON.stringify(m.scope),
           ...o.plan.map(s => "步骤 " + s.id + " · " + s.title + " · " + s.status),

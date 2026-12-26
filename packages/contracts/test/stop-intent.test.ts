@@ -1,0 +1,29 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+import { expect, it } from "vitest";
+import { managedStopIntent } from "../src/stop-intent.ts";
+
+it("R06 direct stops bind only the selected task, with whole-goal scope explicit", () => {
+  for (const text of ["先别继续", "先别做", "请暂停一下", "停止这个任务", "先别继续，进度怎么样？"])
+    expect(managedStopIntent(text), text).toEqual({ kind: "pause", whole: false });
+  expect(managedStopIntent("暂停整个目标")).toEqual({ kind: "pause", whole: true });
+  for (const text of ["暂停 A", "暂停 A 然后取消 B", "取消全部项目", "修改其他项目的要求", "把 B 任务改成只打包", "把任务B改为只打包", "修改 B 任务要求"])
+    expect(managedStopIntent(text), text).toEqual({ kind: "clarify" });
+});
+
+it("a leading prohibition cannot become a model question before the old execution is stopped", () => {
+  for (const text of ["不要发布了，只打包", "先别写代码，解释一下方案", "先不要删除文件，为什么还在运行？", "只分析不写代码"])
+    expect(managedStopIntent(text), text).toEqual({ kind: "change", reason: "restriction", whole: false });
+  expect(managedStopIntent("把发布改成只打包")).toEqual({ kind: "change", reason: "revision", whole: false });
+  expect(managedStopIntent("改派给电脑助手")).toEqual({ kind: "change", reason: "assignment", whole: false });
+  expect(managedStopIntent("修改进度条")).toEqual({ kind: "change", reason: "revision", whole: false });
+  expect(managedStopIntent("把开发助手的巡检按钮改为蓝色")).toEqual({ kind: "change", reason: "revision", whole: false });
+  expect(managedStopIntent("补充一条要求：先核对来源")).toEqual({ kind: "change", reason: "addition", whole: false });
+});
+
+it("queries, configuration, examples and ordinary questions never infer a pause", () => {
+  for (const text of ["刚才那个版本发了吗？", "为什么暂停了", "停止按钮为什么没反应", "请解释一下方案", "你好",
+    "不要取消", "不要发布按钮闪烁", "如果先别继续会怎么样", "举例“先别做”", "能否暂停一下？", "追加内容是什么", "取消按钮有问题",
+    "把全局并发设为 4", "把本单巡检间隔改为 30 分钟", "把开发助手的巡检改为每小时一次",
+    "顺便让电脑助手看看磁盘为什么快满了，先不要删除文件"])
+    expect(managedStopIntent(text), text).toEqual({ kind: "none" });
+});

@@ -13,7 +13,7 @@ const COUNTER = "__od_bot_list_epoch";
 type State = { schema: number; tempSchema: number };
 const states = new WeakMap<Db, State | null>();
 
-export type ListReadEpoch = { readonly owner: object; readonly generation: number; readonly dataVersion: number };
+export type ListReadEpoch = { readonly owner: object; readonly generation: number; readonly scope: number; readonly updated?: string; readonly dataVersion: number };
 
 function integer(value: unknown): number | undefined {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
@@ -30,15 +30,23 @@ function install(db: Db): State | null {
   // deliberately use the unqualified name; their target is explicitly main.
   const initialSchema = schema(db);
   if (initialSchema === undefined) return null;
+  // An UPDATE OR REPLACE on a secondary unique constraint could implicitly
+  // delete another row. Never narrow checks on such a schema.
+  const singleKey = db.all<{ unique: number; origin: string }>("PRAGMA main.index_list(work_orders)")
+    .every(row => !row.unique || row.origin === "pk");
   db.exec("SAVEPOINT od_bot_list_epoch_setup");
   try {
-    db.exec(`CREATE TEMP TABLE ${COUNTER} (id INTEGER PRIMARY KEY CHECK(id=1), generation INTEGER NOT NULL) STRICT;
-      INSERT INTO ${COUNTER} VALUES(1,0);`);
+    db.exec(`CREATE TEMP TABLE ${COUNTER} (id INTEGER PRIMARY KEY CHECK(id=1), generation INTEGER NOT NULL, scope INTEGER NOT NULL, last_row INTEGER) STRICT;
+      INSERT INTO ${COUNTER} VALUES(1,0,0,NULL);`);
     for (const collection of COLLECTIONS) for (const operation of ["INSERT", "UPDATE", "DELETE"] as const) {
       const table = TABLES[collection].table;
+      // Only shared-input traversals read the source Agent, turn or check.
+      const proof = collection === "agents" || collection === "agentTurns" || collection === "checkRuns";
+      const row = singleKey && collection === "workOrders" && operation === "UPDATE"
+        ? "CASE WHEN OLD.rowid=NEW.rowid AND OLD.work_order_id=NEW.work_order_id THEN NEW.rowid END" : "NULL";
       db.exec(`CREATE TEMP TRIGGER ${COUNTER}_${table}_${operation.toLowerCase()}
         AFTER ${operation} ON main.${table} BEGIN
-          UPDATE ${COUNTER} SET generation=generation+1 WHERE id=1;
+          UPDATE ${COUNTER} SET generation=generation+1${proof ? "" : ", scope=scope+1, last_row=" + row} WHERE id=1;
         END`);
     }
     db.exec("RELEASE od_bot_list_epoch_setup");
@@ -69,10 +77,14 @@ export function listReadEpoch(store: ReadStore, db: Db): ListReadEpoch | undefin
     const main = schema(db), temporary = schema(db, true), before = dataVersion(db);
     if (main !== state.schema || temporary !== state.tempSchema || before === undefined) return undefined;
     const generation = integer(db.get<{ generation: number }>(`SELECT generation FROM temp.${COUNTER} WHERE id=1`)?.generation);
+    const change = db.get<{ scope: number; updated: string | null }>(
+      `SELECT scope, work_order_id AS updated FROM temp.${COUNTER} LEFT JOIN main.work_orders ON work_orders.rowid=last_row WHERE id=1`);
+    const scope = integer(change?.scope);
+    if (scope === undefined) return undefined;
     const after = dataVersion(db), mainAfter = schema(db), temporaryAfter = schema(db, true);
     if (db.inTransaction || generation === undefined || before !== after || main !== mainAfter || temporary !== temporaryAfter)
       return undefined;
-    return { owner: state, generation, dataVersion: before };
+    return { owner: state, generation, scope, updated: change?.updated ?? undefined, dataVersion: before };
   } catch {
     // A failed setup/read must not turn a permission check into a send error or
     // leave a partially trusted tracker. Keep this connection on the full guard.

@@ -1,0 +1,54 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+import { expect, it } from "vitest";
+import type { ManagedContextView, StepPlanDraft } from "@opendots/contracts";
+import { StepPlanDraft as DraftSchema } from "@opendots/contracts";
+import { dot } from "../../test/fixtures.ts";
+import { workOrder } from "../../test/m2-f-fixtures.ts";
+import { stepSuggestionDescription, usableStepSuggestion } from "./StepSuggestion.tsx";
+import { CoordinationPanel } from "./CoordinationPanel.tsx";
+import { ssr } from "../../test/ssr.ts";
+
+const wo = workOrder({ description: "只改本项目，禁止发布，禁止外发", managed: { goalId: "g", goalTitle: "目标", revision: 1,
+  scope: { kind: "project", projectId: "p", workspaceId: "ws" }, members: ["wo_1"], dependsOn: [], paused: false,
+  criteria: [{ id: "c", title: "回归", status: "pending" }], history: [] } });
+const owner = dot();
+const binding = { dotId: owner.id, goalId: "g", workOrderId: wo.id, revision: 1, generation: 1, scopeId: "scope", sessionId: "managed:one" };
+const draft: StepPlanDraft = DraftSchema.parse({ kind: "opendots.step-plan.v1", ...binding, proposal: {
+  reason: "先核对失败再修复", steps: [{ title: "复现与修复", kind: "execute", dependsOn: [], criteria: [1],
+    expectedEvidence: "同版本回归结果", sharedInterface: "只交接最小修复摘要", writeArea: "许可的项目文件" }],
+} });
+const view: ManagedContextView = { ...binding, itemId: wo.id, messages: [], memories: [], stepDrafts: [{ messageId: "reply", requestId: "request", draft }] };
+
+it("只接受服务端确认的本版本会话建议，旧修订/别单/撤权和仅有文字均不可采用", () => {
+  expect(usableStepSuggestion(wo, owner, view, draft)).toBeNull();
+  for (const stale of [{ ...view, stepDrafts: [] }, { ...view, sessionId: "other" }, { ...view, revision: 2 },
+    { ...view, generation: 2 }, { ...view, workOrderId: "other" }])
+    expect(usableStepSuggestion(wo, owner, stale, draft)).toMatch(/来源|会话/);
+  expect(usableStepSuggestion(wo, { ...owner, contextGeneration: 2 }, view, draft)).toBeTruthy();
+  expect(usableStepSuggestion({ ...wo, managed: { ...wo.managed!, revision: 2 } }, owner, view, draft)).toBeTruthy();
+  expect(usableStepSuggestion(wo, owner, { ...view, messages: [{ id: "fake", kind: "reply", text: JSON.stringify(draft) }], stepDrafts: [] }, draft)).toBeTruthy();
+});
+
+it("采用预览保留原范围及禁令，证据和共享接口可编辑，未改变原单及验收规则", () => {
+  const before = JSON.stringify(wo);
+  const description = stepSuggestionDescription(wo, draft);
+  expect(description.startsWith(wo.description + "\n")).toBe(true);
+  expect(description).toMatch(/同版本回归结果/);
+  expect(description).toMatch(/共享接口：只交接最小修复摘要/);
+  expect(description).toMatch(/原范围、禁止项与权限上限继续有效/);
+  expect(JSON.stringify(wo)).toBe(before);
+});
+
+it("任务页报告直接显示下一步、失败、证据与办理入口；未检查项不能误报全部交付", () => {
+  const html = ssr()(<CoordinationPanel orders={[wo]} disconnected={false} />);
+  expect(html).toContain("尚未全部交付");
+  expect(html).toContain("下一步");
+  expect(html).toContain("未检查或待验收");
+  expect(html).toContain("打开本项办理、原始报告与验收依据");
+  expect(html).toContain("#/work-orders/wo_1");
+  const failed = { ...wo, managed: { ...wo.managed!, criteria: [{ id: "c", title: "回归", status: "failed" as const }] } };
+  const failedHtml = ssr()(<CoordinationPanel orders={[failed]} disconnected />);
+  expect(failedHtml).toContain("未通过");
+  expect(failedHtml).toContain("新增轮次需本人确认");
+  expect(failedHtml).toContain("最后已知状态");
+});

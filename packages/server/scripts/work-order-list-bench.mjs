@@ -121,7 +121,7 @@ async function delivery() {
     await time("select", () => click(second.card.buttons[0].ref, "second"));
     assert.equal(output.target, recent[4].id);
     assert(output.visible());
-    // A write to a dependency table (even a no-op) must exercise the full recheck.
+    // Even a no-op write must recheck the affected member before reuse.
     f.db.run("UPDATE work_orders SET status=status WHERE work_order_id=?", recent.at(-1).id);
     await time("changed", () => assert(first.visible()));
     await time("stableAgain", () => assert(first.visible()));

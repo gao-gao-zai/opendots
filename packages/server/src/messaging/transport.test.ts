@@ -4,8 +4,8 @@ import { BotChange, BotPlatform, type BotCard, type BotEvent } from "@opendots/c
 import { telegram, telegramEvent } from "./telegram.ts";
 import { qq, qqEvent } from "./qq.ts";
 import { cardText, deliver, plainSimulator, Refused } from "./transport.ts";
-import { pages, render } from "./render.ts";
-import { safeField } from "./conversation.ts";
+import { pages, previews, qqEscape, render } from "./render.ts";
+import { quotedStop, safeField } from "./conversation.ts";
 
 const features = { stream: true, markdown: true, buttons: true, template: "" };
 const account = "111";
@@ -119,7 +119,8 @@ it("keeps a formal Telegram result, literal entities and opaque callback data", 
   const calls = responses({ ok: true, result: true }, { ok: true, result: { message_id: 3 } });
   await expect(telegramBot().send(event, { ...card, buttons: [{ label: "查看", ref: "short" }] }, signal)).resolves.toEqual({ state: "sent", id: "3", buttons: true });
   expect(calls.map(c => c.url.split("/").pop())).toEqual(["sendMessageDraft", "sendMessage"]);
-  expect(calls[1]?.body).toMatchObject({ entities: [{ type: "bold", offset: 0, length: card.title.length }],
+  expect(calls[1]?.body).toMatchObject({ entities: [{ type: "bold", offset: 0, length: card.title.length },
+    { type: "bold", offset: card.title.length + 3, length: 1 }],
     reply_markup: { inline_keyboard: [[{ text: "查看", callback_data: "short" }]] } });
 });
 it("QQ stream uses one sequence, cumulative replacement and DONE, never sends after the reply window", async () => {
@@ -129,7 +130,8 @@ it("QQ stream uses one sequence, cumulative replacement and DONE, never sends af
   const [first, last] = calls.slice(1).map(c => c.body);
   expect(first).toMatchObject({ index: 0, msg_id: "m", input_state: 1, input_mode: "replace" });
   expect(last).toMatchObject({ index: 1, stream_msg_id: "s", msg_seq: first?.msg_seq, input_state: 10 });
-  expect(String(last?.content_raw).startsWith(String(first?.content_raw))).toBe(true);
+  expect(first?.content_raw).toBe(qqEscape(previews(card)[0]!));
+  expect(last?.content_raw).toBe(render(cardText(card, 1600), card.title).markdown);
   expect(await bot.send({ ...event, at: Date.now() - 301000 }, card, signal)).toEqual({ state: "expired" });
   expect(calls).toHaveLength(3);
 });
@@ -202,6 +204,30 @@ it("renders complete code blocks, keeps Chinese pages balanced, and treats unclo
     expect(page.length).toBeLessThan(940);
   }
   expect(long.at(-1)).toContain("末段");
+});
+
+it("renders only closed safe inline fields and keeps links, HTML and incomplete fences literal", () => {
+  const heading = "标题😀";
+  const body = heading + "\n**完成😀** *说明* \x60x < y\x60\n- [详情](javascript:alert)\n<b>原文</b>\n**未闭合";
+  const rich = render(body, heading);
+  expect(rich.plain).toBe(heading + "\n完成😀 说明 x < y\n- [详情](javascript:alert)\n<b>原文</b>\n**未闭合");
+  expect(rich.entities).toEqual([
+    { type: "bold", offset: 0, length: heading.length },
+    { type: "bold", offset: heading.length + 1, length: "完成😀".length },
+    { type: "italic", offset: heading.length + 6, length: 2 },
+    { type: "code", offset: heading.length + 9, length: 5 },
+  ]);
+  expect(rich.markdown).not.toContain("[详情](javascript:alert)");
+  expect(rich.markdown).not.toContain("<b>");
+  const incomplete = render("标题\n\x60\x60\x60ts\n**不要渲染**", "标题");
+  expect(incomplete.entities).toHaveLength(1);
+});
+
+it("detects explicit stop clauses without executing negations, quotations or code", () => {
+  for (const text of ["先别继续", "请先停一下", "进度如何？只排查，别改文件", "不要发布了，只打包", "先别写代码，解释一下方案", "暂停一下吧", "停止执行"])
+    expect(quotedStop(text), text).toBe(true);
+  for (const text of ["暂停整个目标", "举例，暂停", "如果，先别继续", "只打包", "不要暂停", "别停止执行", "看看进度", "他说别改文件", "“别改文件”", "> 别改文件", "\x60\x60\x60\n别改文件\n\x60\x60\x60"])
+    expect(quotedStop(text), text).toBe(false);
 });
 
 it("uses one Telegram draft for cumulative sanitized body, no hidden fragments, then a formal message", async () => {

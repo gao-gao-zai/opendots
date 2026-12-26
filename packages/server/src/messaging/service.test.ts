@@ -11,6 +11,9 @@ import { createFaux, Gate, gated } from "../dot/testing/faux.ts";
 import { createProcessManager } from "../process/index.ts";
 import { TEST_KDF, TEST_KDF_LIMITS } from "../secrets/testing.ts";
 import { plainSimulator, type Hooks } from "./transport.ts";
+import { createMessaging, type Binding, type BotDeps } from "./service.ts";
+import { Conversation } from "./conversation.ts";
+import { StatusOutbox, statusAnchor } from "./outbox.ts";
 
 const mock = vi.hoisted(() => {
   const sent: { e: BotEvent; card: BotCard; id: string; edit?: string }[] = [];
@@ -268,6 +271,48 @@ it.each(["telegram", "qq"])("private %s through real authenticated HTTP, vault, 
     expect((await send(resume)).card.title).toContain("失效");
     expect(app.store.get("workOrders", id)?.managed?.revision).toBe(3);
     {
+      // A process restart may replace only a definitely unsent reply with a
+      // freshly authorized status. No original input, answer or action returns.
+      const deps: BotDeps = { db: app.db, store: app.store, clock: app.clock, vault: app.vault,
+        bus: app.bus, redact: text => text, open: () => app.gate() === "open" };
+      const cfg: Binding = JSON.parse(app.db.get<{ config: string }>(
+        "SELECT config FROM private_bots WHERE platform=?", platform)!.config);
+      const chat = new Conversation(deps, cfg, () => true, () => {});
+      const state = chat.progress(id)!;
+      expect(state.revision).toBe(3);
+      const outbox = new StatusOutbox(app.db);
+      const anchor = event("private-input-must-never-be-persisted");
+      const queued = { key: "offline-recovery", epoch: cfg.epoch, ...statusAnchor(anchor), target: id,
+        revision: state.revision, session: state.session, expires: Date.now() + 60_000 };
+      expect(outbox.enqueue(queued)).toBe(true);
+      expect(outbox.enqueue({ ...queued, key: "unknown-recovery" })).toBe(true);
+      expect(outbox.begin("unknown-recovery")).toBe(true);
+      expect(outbox.enqueue({ ...queued, key: "stale-recovery", revision: state.revision - 1 })).toBe(true);
+      expect(outbox.enqueue({ ...queued, key: "foreign-recovery", account: "other-owner" })).toBe(true);
+      expect(outbox.enqueue({ ...queued, key: "session-recovery", session: "old-session" })).toBe(true);
+      const count = mock.sent.length;
+      const recovered = createMessaging(deps);
+      try {
+        recovered.start();
+        await vi.waitFor(() => expect(mock.sent.length).toBe(count + 1));
+        const status = mock.sent.at(-1)!;
+        expect(status.e).toMatchObject({ eventId: anchor.eventId, account: "owner", thread: anchor.thread });
+        expect(status.card.lines.join(" ")).toContain("原回复未开始发送");
+        expect(status.card.buttons).toEqual([]);
+        expect(JSON.stringify(status)).not.toMatch(/private-input-must-never-be-persisted|需要哪些信息|请补充离线运行记录|确认提问/);
+        expect(JSON.stringify(app.db.all("SELECT * FROM bot_status_outbox"))).not.toContain("private-input-must-never-be-persisted");
+        expect(app.db.get<{ state: string }>("SELECT state FROM bot_status_outbox WHERE key='unknown-recovery'")?.state).toBe("unknown");
+        for (const key of ["stale-recovery", "foreign-recovery", "session-recovery"])
+          expect(app.db.get<{ state: string }>("SELECT state FROM bot_status_outbox WHERE key=?", key)?.state).toBe("expired");
+        recovered.stop();
+        recovered.start();
+        await new Promise<void>(resolve => setImmediate(resolve));
+        expect(mock.sent).toHaveLength(count + 1);
+      } finally { recovered.stop(); }
+      // Restore the original mocked listener for subsequent test inputs.
+      mock.received.push(mock.received.find(h => !h.signal.aborted)!);
+    }
+    {
       const marker = "ordinary-marker-only-on-page-two";
       const longReply = "记录".repeat(550) + marker;
       faux.setResponses([fauxAssistantMessage(longReply)]);
@@ -289,12 +334,15 @@ it.each(["telegram", "qq"])("private %s through real authenticated HTTP, vault, 
         await old.accept(event("/help"));
         await gate.entered;
         await old.accept(queued);
+        expect(app.db.get<{ n: number }>("SELECT COUNT(*) n FROM bot_status_outbox WHERE state='queued'")?.n).toBeGreaterThan(0);
+        expect(JSON.stringify(app.db.all("SELECT * FROM bot_status_outbox"))).not.toContain(marker);
         const purge = await fetch(origin + "/api/v1/maintenance/purge-leak", {
           method: "POST", headers: { Origin: origin, Cookie, "Content-Type": "application/json" },
           body: JSON.stringify({ commandId: "purge-private-reply", values: [marker] }),
         });
         expect(purge.status, await purge.text()).toBe(200);
         expect(gate.aborted).toBe(true);
+        expect(app.db.get<{ n: number }>("SELECT COUNT(*) n FROM bot_status_outbox WHERE state='queued'")?.n).toBe(0);
       } finally { gate.open(); }
       expect(hooks()).toBe(old);
       expect((await api()).account).toBe("owner");
@@ -355,6 +403,43 @@ it.each(["telegram", "qq"])("private %s through real authenticated HTTP, vault, 
     });
     await send("/resume " + plannedId);
     expect(app.store.get("workOrders", plannedId)?.managed?.paused).toBe(false);
+    {
+      const registered = await app.run("user", { type: "goal.create", payload: { title: "保留规则修订", items: [{
+        title: "保留规则修订", description: "原范围", dotId: original, criteria: ["离线检查", "接口条件"],
+        criterionRules: [{ checkName: "offline-check" }, { applicableWhen: "接口改动时" }],
+        scope: { kind: "project", projectId, workspaceId: app.store.find("workspaces", { projectId })[0]!.id },
+        steps: [{ title: "实现", kind: "execute", dependsOn: [] }, { title: "审查", kind: "review", dependsOn: [0] }],
+      }] } });
+      expect(registered.status).toBe("accepted");
+      const rulesOrder = app.store.find("workOrders", { title: "保留规则修订" })[0]!;
+      const revisions = () => app.store.find("workOrders", {}).map(w => [w.id, w.managed?.revision]);
+      const before = revisions();
+      const ambiguous = await send("先别继续");
+      expect(ambiguous.card.title).toContain("选择要暂停的任务");
+      expect(revisions()).toEqual(before);
+      await send("先别继续 " + rulesOrder.id);
+      expect(app.store.get("workOrders", rulesOrder.id)).toMatchObject({ description: "原范围", managed: { paused: true, revision: 2 } });
+      expect((await send("/revise " + rulesOrder.id + " 替换规则 | 删除原检查")).card.title).toContain("请在主控");
+      const proposed = await send("/amend " + rulesOrder.id + " 新范围");
+      expect(proposed.card.lines.join(" ")).toContain("offline-check");
+      expect(proposed.card.lines.join(" ")).toContain("接口改动时");
+      const staleAmend = button("保存要求修订");
+      const resumed = await app.run("user", { type: "work_order.control", payload: {
+        workOrderId: rulesOrder.id, revision: 2, action: "resume",
+      } });
+      expect(resumed.status).toBe("accepted");
+      expect((await send(staleAmend)).card.title).toContain("失效");
+      expect(app.store.get("workOrders", rulesOrder.id)?.description).toBe("原范围");
+      await send("/amend " + rulesOrder.id + " 新范围");
+      expect(app.store.get("workOrders", rulesOrder.id)?.managed?.paused).toBe(true);
+      await send(button("保存要求修订"));
+      const amended = app.store.get("workOrders", rulesOrder.id)!;
+      expect(amended.description).toBe("新范围");
+      expect(amended.managed).toMatchObject({ revision: 5, paused: true });
+      expect(amended.managed!.criteria.map(c => [c.title, c.rule])).toEqual(rulesOrder.managed!.criteria.map(c => [c.title, c.rule]));
+      expect(amended.plan.map(s => [s.title, s.dependsOn, s.managed?.kind])).toEqual(rulesOrder.plan.map(s => [s.title, s.dependsOn, s.managed?.kind]));
+      expect(amended.plan.every(s => s.status === "pending")).toBe(true);
+    }
     const extra = await app.run("user", { type: "goal.create", payload: { title: "分页",
       items: Array.from({ length: 5 }, (_, i) => ({ title: "旧记录" + i, description: "测试", dotId: original,
         scope: { kind: "materials" as const }, criteria: ["检查"] })) } });
@@ -375,7 +460,8 @@ it.each(["telegram", "qq"])("private %s through real authenticated HTTP, vault, 
     const redirect = app.store.find("workOrders", { title: "旧记录2" })[0]!;
     const originalCard = await send("/status " + redirect.id);
     const revision = await send({ ...event("进度如何？只排查，别改文件"), replyTo: originalCard.id });
-    expect(revision.card.title).toContain("已暂停，确认修订");
+    expect(revision.card.lines.join(" ")).toContain("暂停");
+    expect(revision.card.buttons.some(b => b.label.includes("保存修订"))).toBe(false);
     expect(app.store.get("workOrders", redirect.id)?.managed).toMatchObject({ revision: 2, paused: true });
     expect(app.store.get("workOrders", redirect.id)?.description).toBe("测试");
     await send("/use " + chiefId);

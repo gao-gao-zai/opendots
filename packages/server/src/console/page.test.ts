@@ -18,8 +18,12 @@ const sample={label:"主控",instance:"one",device:"离线页",deviceId:"dev",ma
 const sent=[],preferences=[],receipts=[];
 let disconnected=false,receiptState="accepted";
 window.fetch=async(path,options)=>{
-  if(disconnected&&path==="/snapshot")throw Error("模拟主控断线");
-  if(path==="/snapshot")return Response.json(sample);
+  if(disconnected&&path==="/orders")throw Error("模拟主控断线");
+  if(path==="/orders"){
+    const page=JSON.parse(options.body);
+    if(sample.page&&page.offset!==sample.page.offset)throw Error("错误的翻页位置");
+    return Response.json(sample);
+  }
   if(path==="/preference"){
     const payload=JSON.parse(options.body);preferences.push(payload);sample.preferred=payload.target;
     return Response.json({saved:true});
@@ -41,6 +45,13 @@ const exercise = `
   const assert=(value,why)=>{if(!value)throw Error(why)};
   const find=label=>Array.from(document.querySelectorAll("#orders button")).find(b=>b.textContent===label);
   await sync();
+  sample.page={size:40,offset:0,more:true};await sync();
+  assert(!el("pager").hidden&&el("prev").disabled&&!el("next").disabled,"first page buttons");
+  sample.page={size:40,offset:40,more:false};await el("next").onclick();
+  assert(el("next").disabled&&!el("prev").disabled&&el("count").textContent.includes("第 2 页"),"next page");
+  sample.page.offset=0;await el("prev").onclick();
+  assert(el("pager").hidden,"last page");
+  delete sample.page;
   const details=document.querySelector("#orders details");
   details.open=true;
   const ask=find("任务问答");

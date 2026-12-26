@@ -347,3 +347,21 @@ it("rechecks after QQ awaits authorization and does not send a changed card", as
   expect(calls).toHaveLength(1);
   expect(calls[0]).toContain("/app/getAppAccessToken");
 });
+
+it("narrows a single stable member update only, never multiple writes or a replacement", async () => {
+  const f = setup();
+  const bot = f.bot(["dot_1", "dot_2"]);
+  const card = await bot.run("/tasks");
+  const order = f.store.get("workOrders", "wo_000001")!;
+  const parse = vi.spyOn(TABLES.workOrders, "fromRow");
+  f.projector.upsert("workOrders", order);
+  expect(card.output.visible()).toBe(true);
+  expect(parse).toHaveBeenCalledTimes(1);
+  parse.mockClear();
+  f.projector.upsert("workOrders", order);
+  f.projector.upsert("workOrders", order);
+  expect(card.output.visible()).toBe(true);
+  expect(parse.mock.calls.length).toBeGreaterThan(1);
+  f.db.run("UPDATE OR REPLACE work_orders SET work_order_id=? WHERE work_order_id=?", "wo_000002", order.id);
+  expect(card.output.visible()).toBe(false);
+});

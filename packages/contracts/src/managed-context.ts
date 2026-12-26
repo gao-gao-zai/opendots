@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { z } from "zod";
+import type { StepPlanDraft } from "./task-coordination.ts";
 
 const id = z.string().min(1).max(256);
 export const ManagedAddress = z.strictObject({ workOrderId: id, revision: z.number().int().positive(), sessionId: id.optional(), audience: z.string().regex(/^(?:bot|console):[a-f0-9]{64}$/).optional() });
@@ -47,6 +48,8 @@ export interface OwnerMemory extends ManagedMemory {
 export interface OwnerMemoryPage { items: OwnerMemory[]; more: boolean }
 export interface ManagedContextView extends ManagedBinding {
   itemId: string;
+  /** Local owner only; authenticated tool output, never inferred from arbitrary message text. */
+  stepDrafts?: { messageId: string; requestId: string; draft: StepPlanDraft }[];
   messages: { id: string; kind: "user" | "report" | "summary" | "reply" | "wake"; text: string; requestState?: "queued" | "started" | "unknown" | "skipped" }[];
   memories: ManagedMemory[];
 }

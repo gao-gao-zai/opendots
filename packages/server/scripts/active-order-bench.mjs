@@ -152,10 +152,10 @@ function pair() {
   const token = f.access.claim(joined.secret);
   assert(token);
   const app = restrictedApp(origin, f.access);
-  return () => app.request(origin + "/snapshot", { method: "POST", headers: {
+  return page => app.request(origin + (page ? "/orders" : "/snapshot"), { method: "POST", headers: {
     host: new URL(origin).host, origin, "x-od-console": "1", "content-type": "application/json",
     cookie: "__Host-od-console=" + token,
-  }, body: "{}" });
+  }, body: JSON.stringify(page ?? {}) });
 }
 
 function assertRows(value, ordered) {
@@ -267,6 +267,11 @@ async function runSample(snapshot, ordered, label) {
   assert.equal(output.card.buttons.length, 5, "first page must contain four tasks and next-page button");
   phases.botAssertMs = performance.now() - start;
   const elapsedMs = performance.now() - wholeStart;
+  start = performance.now();
+  const first = await (await snapshot({ offset: 0, query: "", filter: "all" })).json();
+  phases.firstPageMs = performance.now() - start;
+  assert.deepEqual(first.orders, value.orders.slice(0, 40));
+  assert.equal(first.page.more, ordered.length > 40);
   const sample = { phases: Object.fromEntries(Object.entries(phases).map(([key, value]) => [key, ms(value)])),
     elapsedMs: ms(elapsedMs), consoleBytes: Buffer.byteLength(text), botBytes: Buffer.byteLength(botText),
     heapDelta: process.memoryUsage().heapUsed - heapBefore, rss: process.memoryUsage().rss };

@@ -53,9 +53,9 @@ export function listFixture({ orders = 96, bodyBytes = 4096, file = ":memory:" }
     access.approve({ action: "approve", id: pending.id, check: joined.check, permissions: [],
       targets: targets.map(t => t.id), hours: 1, maxUsd: 1 });
     const token = access.claim(joined.secret)!;
-    return { id: pending.id, token, snapshot: () => consoleApp.request(origin + "/snapshot", {
+    return { id: pending.id, token, snapshot: (page?: object) => consoleApp.request(origin + (page ? "/orders" : "/snapshot"), {
       method: "POST", headers: { host: new URL(origin).host, origin, "x-od-console": "1",
-        "content-type": "application/json", cookie: "__Host-od-console=" + token }, body: "{}",
+        "content-type": "application/json", cookie: "__Host-od-console=" + token }, body: JSON.stringify(page ?? {}),
     }) };
   }
   function bot(allow: string[]) {

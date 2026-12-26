@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { randomUUID } from "node:crypto";
-import { WORK_ORDER_OPEN, type ManagedAddress, type ManagedBinding, type ManagedContextView, type ManagedMemory, type ManagedMemoryAction, type MemoryShareDraft, type OwnerMemory, type OwnerMemoryPage } from "@opendots/contracts";
+import { decodeStepDraft, stepDraftMatches, stepPlanProblem, WORK_ORDER_OPEN, type Delivery, type ManagedAddress, type ManagedBinding, type ManagedContextView, type ManagedMemory, type ManagedMemoryAction, type MemoryShareDraft, type OwnerMemory, type OwnerMemoryPage } from "@opendots/contracts";
 import { managedBinding, sha256Hex } from "@opendots/core";
 import type { Db } from "../db/database.ts";
 import { HttpError } from "../http/errors.ts";
@@ -17,6 +17,8 @@ export class ManagedContexts {
   // Only pending preview fingerprints live in memory. Confirming consumes the token,
   // so replaying a revoked copy requires a fresh preview, including after restart.
   private readonly previews = new Map<string, string>();
+  // Concrete tool-name marker, never supplied by model prose. Loss on restart is fail-closed.
+  private readonly stepDraftSources = new Map<string, string>();
   private readonly db: Db;
   private readonly store: ReadStore;
   private readonly redact: (text: string) => string;
@@ -169,6 +171,15 @@ export class ManagedContexts {
       b.dotId, b.generation, b.sessionId, b.scopeId, b.dotId, resourceAudience(b), id, id, ...(indexed ? [ftsQuery(terms)] : []));
   }
 
+  markStepDraft(request: Delivery, text: string): void {
+    const b = request.managed;
+    const draft = decodeStepDraft(text);
+    if (!b || b.audience || request.kind !== "user_message" || request.userInputSource !== "user" ||
+        !draft || !stepDraftMatches(draft, b)) return;
+    if (this.stepDraftSources.size >= 256) this.stepDraftSources.delete(this.stepDraftSources.keys().next().value!);
+    this.stepDraftSources.set(request.id, sha256Hex(text));
+  }
+
   read(dotId: string, address: ManagedAddress, q = "", beforeId?: string): ManagedContextView {
     const b = this.binding(dotId, address);
     const terms = searchTerms(q);
@@ -194,7 +205,23 @@ export class ManagedContexts {
         ...(row.kind === "user_message" && { requestState: requestState(row.id) }),
         kind: row.kind === "user_message" ? "user" : row.attrs.reply_to ? "reply" : row.source === "agent" ? "report" : "wake",
       }));
-    return { ...b, itemId: b.workOrderId, memories, messages };
+    const stepDrafts: NonNullable<ManagedContextView["stepDrafts"]> = [];
+    if (!beforeId && !b.audience) for (const row of rows.slice(Math.max(0, end - 100), end)) {
+      const requestId = row.attrs.reply_to;
+      if (!requestId || row.source !== "platform" || row.kind !== "platform_notice" || row.status !== "delivered" ||
+          row.managed?.sessionId !== b.sessionId || this.stepDraftSources.get(requestId) !== sha256Hex(row.text)) continue;
+      const request = this.store.get("deliveries", requestId);
+      const turn = this.store.get("dotTurns", "managed:" + requestId);
+      if (!request?.managed || request.status !== "delivered" || request.kind !== "user_message" ||
+          request.userInputSource !== "user" || request.dotId !== b.dotId || request.sessionId !== b.sessionId ||
+          !turn?.endedAt || turn.errorKind || turn.toolCalls !== 1 || turn.modelRequests !== 1 ||
+          turn.dotId !== b.dotId || turn.sessionId !== b.sessionId || turn.purpose !== "batch") continue;
+      const draft = decodeStepDraft(row.text);
+      const order = this.store.get("workOrders", b.workOrderId);
+      if (draft && order && stepDraftMatches(draft, b) && stepDraftMatches(draft, request.managed) && !stepPlanProblem(order, draft.proposal))
+        stepDrafts.push({ messageId: row.id, requestId, draft });
+    }
+    return { ...b, itemId: b.workOrderId, memories, messages, ...(!beforeId && !b.audience && { stepDrafts }) };
   }
 
   change(dotId: string, address: ManagedAddress, commandId: string, action: ManagedMemoryAction): { id: string } {

@@ -1254,6 +1254,33 @@ describe("独立的私网控制台", () => {
     } finally { close(); }
   });
 
+  it("只改描述沿用验收规则和步骤，旧版本、无修订或步骤权限均拒绝", async () => {
+    const env = await setup();
+    const { store, post, pair, close, projector } = env;
+    try {
+      const { w, target } = await localTask(env, true);
+      const phone = await pair(["control", "revise", "steps"], target);
+      const send = (cookie: string, action: object) => post("/act", { id: randomUUID(), action: { id: w.id, ...action } }, cookie);
+      const amend = { op: "amend", revision: 2, description: "只改本次核对范围" };
+      expect((await send(phone.cookie, { ...amend, revision: 1 })).status).toBe(403);
+      expect(await (await send(phone.cookie, { op: "pause", revision: 1 })).json()).toMatchObject({ state: "accepted" });
+      const paused = store.get("workOrders", w.id)!;
+      const rules = paused.managed!.criteria.map(item => ({ ...item, rule: { applicableWhen: "涉及测试" } }));
+      projector.upsert("workOrders", { ...paused, managed: { ...paused.managed!, criteria: rules } });
+      for (const permission of ["revise", "steps"] as const) {
+        const limited = await pair([permission], target);
+        expect((await send(limited.cookie, amend)).status).toBe(403);
+      }
+      expect((await send(phone.cookie, { ...amend, criteria: ["绕过"] })).status).toBe(400);
+      expect(await (await send(phone.cookie, amend)).json()).toMatchObject({ state: "accepted" });
+      expect((await send(phone.cookie, amend)).status).toBe(403);
+      const after = store.get("workOrders", w.id)!;
+      expect(after).toMatchObject({ description: amend.description, managed: { paused: true, revision: 3 },
+        plan: [{ id: "s1" }, { id: "s2", dependsOn: ["s1"] }] });
+      expect(after.managed!.criteria.map(c => c.rule)).toEqual(rules.map(c => c.rule));
+    } finally { close(); }
+  });
+
   it("多步骤任务不提供通用派发申请，修订不能清空步骤", async () => {
     const env = await setup();
     const { store, post, access, close } = env;

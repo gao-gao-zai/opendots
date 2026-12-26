@@ -1,0 +1,52 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+import { configTargetClarification, requestedConfigChange } from "./config-changes.ts";
+
+export type ManagedStopIntent =
+  | { kind: "pause"; whole: boolean }
+  | { kind: "change"; reason: "restriction" | "revision" | "assignment" | "addition"; whole: false }
+  | { kind: "clarify" }
+  | { kind: "none" };
+
+/** A conservative local safety decision, never an authorization or a resource resolver.
+ * The caller must already have one exact task. An uncertain reference cannot select one. */
+export function managedStopIntent(raw: string): ManagedStopIntent {
+  if (configTargetClarification(raw) || requestedConfigChange(raw)) return { kind: "none" };
+  const text = raw.trim().replace(/[。！!]+$/u, "").replace(/^(?:请|麻烦)(?:帮我)?\s*/u, "");
+  if (!text || /[「」“”"'‘’\x60]|例如|示例|举例|引用|假设|如果|假如|能否|可否|能不能|是否/u.test(text)) return { kind: "none" };
+  if (/^(?:顺便|另外)(?:让|请|找).{1,30}(?:助手|Dot)|^(?:追加|顺便|另外).*(?:另一个|其他|新的)(?:任务|项目|目标)/iu.test(text))
+    return { kind: "none" };
+  const first = text.split(/[，,。；;\n]/u)[0]!.trim();
+  const pause = /^(?:先)?(?:别继续|别再继续|别做|暂停|停下|停止)(?:一下)?\s*(整个目标|全部任务|这个目标|该目标|这项任务|当前任务|这个任务|这项|本单|任务)?(?:吧|了)?$/u.exec(first);
+  if (pause) return { kind: "pause", whole: /目标|全部/.test(pause[1] ?? "") };
+  // A leading restriction remains a stop request even when followed by a question.
+  // Match complete actions, so “不要发布按钮闪烁” cannot stop an unrelated task.
+  if (/^(?:先|暂时)?(?:不要|别|不得|禁止|不再|暂不)(?:再)?(?:发布|发版|上线|部署|写代码|写入|写文件|修改代码|修改文件|改代码|改文件|删除文件|删除|外发|发送|合并|覆盖|提交|推送|执行|运行|继续|操作|动手|联网|调用)(?:了|本单|这项任务|当前任务|这个任务)?(?:吧)?$/u.test(first) ||
+      /^(?:先)?(?:只|仅)(?:做)?(?:分析|研究|只读分析|读代码|打包)(?:就好|即可)?$/u.test(first) ||
+      /^(?:只|仅)(?:分析|研究)[，,\s]*不(?:写代码|修改文件|执行)$/u.test(text))
+    return { kind: "change", reason: "restriction", whole: false };
+  // An explicit other resource, multi-target command or new goal cannot select a task.
+  // A complete leading stop above can still protect the selected task before a follow-up question.
+  if (/(?:其他|其它|另一个|别的|所有|全部)(?:项目|目标|助手|机器|设备)|跨(?:项目|目标|任务)|新建目标|然后|同时|以及/u.test(text))
+    return { kind: "clarify" };
+  if (/(?:巡检(?:间隔)?|全局(?:Agent)?并发(?:上限)?|maxConcurrentAgents)\s*(?:改为|改成|设为|设置为|调整为)/iu.test(text))
+    return { kind: "clarify" };
+  if (/[?？]|为什么|为何|怎么|如何|什么|哪些|到哪|在哪|[吗么][呢吧]?$|告诉我|解释|说明一下|不要取消|别取消|别暂停|不要暂停/u.test(text) ||
+      /^(?:暂停|停止|取消)(?:按钮|流程|状态|功能|入口|文案|事件|图标)/u.test(text) ||
+      /^(?:查看|查询|看一下)?(?:当前|这个|本单|这项任务)?(?:进度|进展|状态|计划)$/u.test(text) ||
+      /^(?:补充|追加|更新)(?:一条|一下)?(?:进度说明|状态说明|展示名称|显示名称)/u.test(text)) return { kind: "none" };
+  const revision = /^(?:(?:把|将)([^，,。]{1,60}?))?(改为|改成|修改(?:为)?|修订(?:为)?|调整(?:为)?|改派(?:给)?|换人|转交(?:给)?)[：:\s]*(.+)$/u.exec(text);
+  if (revision) {
+    const subject = revision[1] ?? "";
+    if (/(?:项目|目标|任务|助手|设备|机器)(?:的(?:要求|计划))?$|^(?:项目|目标|任务|设备|机器).+/u.test(subject) &&
+        !/^(?:本单|本项|这项任务|当前任务|这个任务|本单要求|当前要求|任务要求|这个目标|当前目标)$/u.test(subject))
+      return { kind: "clarify" };
+    if (!subject && /^(?:修改|修订|调整|改派|转交)/u.test(revision[2]!) &&
+        /^(?:[^，,。]{1,30}(?:项目|目标|任务)|(?:项目|目标|任务)\s*[A-Za-z0-9_-]+)/u.test(revision[3]!.trim()) &&
+        !/^(?:本单|本项|这项任务|当前任务|这个任务|任务要求)/u.test(revision[3]!.trim())) return { kind: "clarify" };
+    return { kind: "change", reason: /改派|换人|转交/u.test(revision[2]!) ? "assignment" : "revision", whole: false };
+  }
+  if (/^(?:追加(?:一项|一条|要求|限制)?|再加(?:一项|一条)?|加一项|补充(?:一条|要求|限制)?|顺便)[：:\s]*.+$/su.test(text))
+    return { kind: "change", reason: "addition", whole: false };
+  if (/^(?:先)?(?:暂停|停止|别继续|别做|取消)/u.test(text)) return { kind: "clarify" };
+  return { kind: "none" };
+}

@@ -13,6 +13,7 @@ import type { HttpAppDeps } from "../http/deps.ts";
 import { badRequest, HttpError, STATUS_BY_CODE } from "../http/errors.ts";
 import { Access, Intent, Thread, type ConsoleDeps } from "./access.ts";
 import { Confirmation, Enrollment } from "./passkey.ts";
+import { WindowRequest } from "./order-window.ts";
 import { HTML, JS, CSS } from "./page.ts";
 
 const WAIT = "__Host-od-console-pair";
@@ -76,6 +77,10 @@ export function restrictedApp(origin: string, access: Access) {
     return c.json({ pending: false });
   });
   app.post("/snapshot", c => c.json(access.snapshot(auth(c))));
+  app.post("/orders", async c => {
+    const device = auth(c);
+    return c.json(access.snapshot(device, await parse(c, WindowRequest)));
+  });
   app.post("/preference", async c => {
     const device = auth(c);
     const { target } = await parse(c, z.strictObject({ target: z.string().regex(/^[a-f0-9]{64}$/).nullable() }));

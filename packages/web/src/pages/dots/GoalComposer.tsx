@@ -9,7 +9,8 @@ import { GoalEditor, useDirectory } from "../work-orders/GoalButton.tsx";
 import { scopeLabel } from "../work-orders/goalDraft.ts";
 import type { GoalRequest } from "./GoalAction.tsx";
 import { LazyGoalAction } from "./LazyGoalAction.tsx";
-import { goalDraftKey, goalIntent, goalVersion, type GoalIntent } from "./goalIntent.ts";
+import { goalDraftKey, goalFollowUp, goalIntent, goalVersion, type GoalIntent } from "./goalIntent.ts";
+import { useGoalStop } from "./useGoalStop.ts";
 
 function Scope({ order }: { order: WorkOrder }) {
   const d = useDirectory();
@@ -31,6 +32,7 @@ export function GoalComposer({ dot, pending, error, send, disabledReason }: {
   const current = options.find(o => o.id === selected);
   const group = current ? managed.filter(o => o.managed!.goalId === current.managed!.goalId) : [];
   const origin = { dotId: dot.id, sessionId: dot.currentSessionId };
+  const stop = useGoalStop(JSON.stringify([dot.id, dot.currentSessionId, dot.contextGeneration ?? 1]));
   const draftKey = goalDraftKey(dot.id, dot.currentSessionId, dot.contextGeneration ?? 1, newTask ? "new" : selected, current);
   const open = (intent: GoalIntent, text = "", complete?: () => void) => {
     setNotice(null);
@@ -41,13 +43,43 @@ export function GoalComposer({ dot, pending, error, send, disabledReason }: {
     setRequest(null);
   };
   const done = (message: string, id?: string) => { request?.complete?.(); setRequest(null); setNotice({ message, id }); };
+  const pause = async (target: typeof current, complete?: () => void) => {
+    if (!target) return;
+    setRequest(null);
+    setNotice({ message: "正在提交停止指令，尚未取得平台回执。", id: target.id });
+    try {
+      const result = await stop.pause(target, managed.filter(o => o.managed!.goalId === target.managed!.goalId));
+      complete?.();
+      setNotice({ message: result.message, id: target.id });
+    } catch {
+      setNotice({ message: "停止指令尚未确认。请保留原任务并重试，原命令编号会复用；也可到任务详情核对。", id: target.id });
+    }
+  };
   const onSend = async (text: string, complete: () => void) => {
     if (newTask) {
       open({ action: "create", text: text.trim() }, text, complete);
       return PREVIEW_ONLY;
     }
-    const intent = goalIntent(text, selected ? "existing" : "new");
+    const followUp = selected ? goalFollowUp(text) : null;
+    const intent = followUp?.intent ?? goalIntent(text, "new");
     if (!selected && intent.action === "chat") return send(text);
+    if (current && followUp?.stop) {
+      setRequest(null);
+      setNotice({ message: "正在提交停止指令，尚未取得平台回执。", id: current.id });
+      try {
+        const result = await stop.pause(current, group, followUp.stop.whole);
+        if (intent.action === "pause") {
+          complete();
+          setNotice({ message: result.message, id: current.id });
+        } else {
+          setNotice(null);
+          setRequest({ intent, text, version: goalVersion(group), pausedRevision: result.revision, complete });
+        }
+      } catch {
+        setNotice({ message: "停止指令尚未确认。尚未提交修订或发送模型消息；请在原任务重试以核对原回执。", id: current.id });
+      }
+      return PREVIEW_ONLY;
+    }
     if (intent.action === "query") {
       const target = options[0];
       if (orders.isPending || orders.error) {
@@ -88,12 +120,13 @@ export function GoalComposer({ dot, pending, error, send, disabledReason }: {
       placeholder={newTask ? "描述受管任务，发送后先核对范围和负责人" :
         current ? "查询进度、先别继续、恢复、取消、修改、改派或追加" : "给 " + dot.name + " 发消息、查进度或描述新任务"}
       disabledReason={disabledReason ?? (selected && !current ? "原任务已变化，请重新选择" : null)}
-      onSend={onSend} pending={pending} error={error ?? orders.error}
+      onSend={onSend} pending={pending || stop.isPending} error={error ?? stop.error ?? orders.error}
       controls={<>
         <select aria-label="继续原任务" value={newTask ? "new" : selected} style={{ maxWidth: "48%", minWidth: 0 }}
-          disabled={pending || !!disabledReason}
+          disabled={pending || stop.isPending || !!disabledReason}
           onChange={e => {
             const create = e.target.value === "new";
+            stop.reset();
             setNewTask(create);
             setSelected(create ? "" : e.target.value);
             setChoose(null);
@@ -108,8 +141,8 @@ export function GoalComposer({ dot, pending, error, send, disabledReason }: {
         {current && <>
           <Button viewOnly size="sm" onClick={() => open({ action: "query" })}>计划</Button>
           <Button size="sm" onClick={() => open({ action: "extend", text: "" })}>追加</Button>
-          {!current.managed!.paused && !WORK_ORDER_TERMINAL.includes(current.status) &&
-            <Button size="sm" onClick={() => open({ action: "pause", whole: false })}>暂停</Button>}
+          {(!current.managed!.paused || stop.isError) && !WORK_ORDER_TERMINAL.includes(current.status) &&
+            <Button size="sm" disabled={stop.isPending} onClick={() => void pause(current)}>{stop.isError ? "核对原停止回执" : "暂停"}</Button>}
         </>}
       </>}
       hint={notice ? <span role="status">{notice.message} {notice.id && <a className="link" href={links.workOrder(notice.id)}>查看任务</a>}
@@ -117,13 +150,13 @@ export function GoalComposer({ dot, pending, error, send, disabledReason }: {
           const target = options.find(o => o.id === event.target.value);
           const text = drafts.get(draftKey);
           if (!target || !text) return;
-          const scope = managed.filter(o => o.managed!.goalId === target.managed!.goalId);
+          drafts.set(goalDraftKey(dot.id, dot.currentSessionId, dot.contextGeneration ?? 1, target.id, target), text);
+          drafts.delete(draftKey);
           setSelected(target.id);
-          setNotice(null);
+          setNotice({ message: "已选中本次任务。请再次发送原指令；明确停止会直接经平台生效。", id: target.id });
           setChoose(null);
-          setRequest({ intent: goalIntent(text), text, version: goalVersion(scope), complete: choose.complete, fromChat: true });
         }}>
-          <option value="">选择并核对，不直接执行</option>
+          <option value="">先选择对应任务</option>
           {options.map(o => <option key={o.id} value={o.id}>{o.managed!.goalTitle} · {o.title} · {o.id}</option>)}
         </select>}
       </span>

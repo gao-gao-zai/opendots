@@ -29,11 +29,13 @@ export const HTML = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-
 <button id="ask">确认提问</button></div>
 <button id="dismiss">关闭问答</button></section>
 <div id="dotControls"></div><div id="inbox"></div><h2 id="count" aria-live="polite">可见任务</h2>
-<label>查找任务<input id="search" type="search" placeholder="私聊短号、任务、负责人或执行机" autocomplete="off"></label>
+<label>查找任务<input id="search" type="search" maxlength="256" placeholder="私聊短号、任务、负责人或执行机" autocomplete="off"></label>
 <label>显示范围<select id="filter">
 <option value="all">全部任务</option><option value="active">未结束</option>
 <option value="paused">已暂停</option><option value="check">执行或费用待核对</option>
 </select></label><button id="reset" hidden>清除筛选</button>
+<nav aria-label="任务翻页" id="pager" hidden>
+<button id="prev">上一页</button> <button id="next">下一页</button></nav>
 <p id="empty" hidden></p><div id="orders"></div></fieldset></main></body></html>`;
 
 export const CSS = `
@@ -57,6 +59,7 @@ const text=(id,t)=>{el(id).textContent=t};
 const ui=(tag,t,parent)=>{const n=document.createElement(tag);n.textContent=t;parent.append(n);return n};
 const setNotice=t=>text("notice",t);
 let online=false,busy=false,seq=0,last=null,instance=null,deviceId=null,topic=null,threadSeq=0,expiry;
+let windowInfo=null,offset=0,refreshFilter;
 let targetView="",threadView="",reading=0,currentTarget="",preferred="";
 const pendingViews=new Map(),orderViews=new Map();
 function lock(){el("console").disabled=busy||!online}
@@ -85,7 +88,7 @@ function pairing(){
   comparison="";verificationView="";el("verification").replaceChildren();
   currentTarget="";preferred="";text("selection","");text("preferred","");
   targetView="";pendingViews.clear();el("inbox").replaceChildren();el("dotControls").replaceChildren();dotView="";
-  orderViews.clear();resetFilters();
+  orderViews.clear();windowInfo=null;clearTimeout(refreshFilter);resetFilters();
   ++seq;clearTimeout(expiry);deviceId=null;closeThread();clearDraft();el("target").replaceChildren();
   online=false;lock();el("console").hidden=true;el("orders").replaceChildren();el("join").hidden=false;
   el("check").hidden=true;
@@ -285,6 +288,11 @@ function card(w,d){
     else if(!w.blocked&&target.ready&&!w.needsCheck&&!w.costPending)button(p,"恢复",()=>{if(confirm("重新检查授权后恢复此版本？"))return act("resume")});
     button(p,"取消任务",()=>{if(confirm("将停止此任务，已发生的费用和改动无法撤回。继续？"))return act("cancel")});
   }
+  if(w.canAmend&&target.ready&&w.paused&&!w.closed)button(p,"只改任务要求",()=>{
+    const description=prompt("请填写完整的新要求。保留原验收条件、检查规则和全部步骤。")?.trim();
+    if(description&&confirm(w.title+" · 第 "+w.revision+" 版。新要求："+description+"。保存后仍暂停，执行进度和验收结论将重置。确认修改？"))
+      return act("amend",{description});
+  });
   if(!w.onController&&!w.lockedRules&&!w.recoveryPending&&w.paused&&target.ready&&d.permissions.includes("revise"))button(p,"修改计划",()=>{
     const description=prompt("新的任务要求");if(!description)return;
     const criteria=prompt("新的验收条件，用 | 分隔",w.criteria.map(c=>c.title).join("|"));
@@ -309,15 +317,28 @@ function filterOrders(){
     view.element.hidden=!show;
     if(show)visible++;
   }
-  const count="可见任务 · "+visible+" / "+orderViews.size;
+  const start=windowInfo?.offset||0,more=!!windowInfo?.more;
+  const count=start||more?"可见任务 · 第 "+(1+Math.floor(start/windowInfo.size))+" 页 · 本页 "+visible+" 项":"可见任务 · "+visible;
   if(el("count").textContent!==count)text("count",count);
+  el("pager").hidden=!start&&!more;el("prev").disabled=!start;el("next").disabled=!more;
   el("reset").hidden=!query&&filter==="all";
   el("empty").hidden=!!visible;
-  if(!visible)text("empty",orderViews.size?"没有符合条件的任务，请检查短号或筛选范围。":"当前授权范围内没有任务。");
+  if(!visible)text("empty",start?"此页已无任务，请返回上一页。":query||filter!=="all"?"没有符合条件的任务，请检查短号或筛选范围。":"当前授权范围内没有任务。");
 }
-function resetFilters(){el("search").value="";el("filter").value="all";filterOrders()}
-el("search").oninput=el("filter").onchange=filterOrders;
-el("reset").onclick=()=>{resetFilters();el("search").focus()};
+function resetFilters(){offset=0;el("search").value="";el("filter").value="all";filterOrders()}
+function applyFilters(){
+  offset=0;filterOrders();clearTimeout(refreshFilter);
+  refreshFilter=setTimeout(()=>{if(deviceId&&!busy)sync()},300);
+}
+el("search").oninput=el("filter").onchange=applyFilters;
+el("reset").onclick=()=>{resetFilters();applyFilters();el("search").focus()};
+function turnPage(step){
+  if(!windowInfo||busy)return;
+  offset=Math.max(0,windowInfo.offset+step*windowInfo.size);
+  return sync();
+}
+el("prev").onclick=()=>turnPage(-1);
+el("next").onclick=()=>turnPage(1);
 function syncOrders(d){
   const list=el("orders"),focused=document.activeElement,order=focused?.closest("[data-order]")?.dataset.order;
   const targets=new Map(d.targets.map(t=>[t.id,t]));
@@ -421,9 +442,10 @@ el("saveTarget").onclick=guard(()=>savePreference(currentTarget));
 el("forgetTarget").onclick=guard(()=>savePreference(null));
 el("useTarget").onclick=()=>{if(preferred)selectTarget(preferred)};
 async function sync(){
+  clearTimeout(refreshFilter);
   const ticket=++seq;
   try{
-    const d=await api("/snapshot");
+    const d=await api("/orders",{offset,query:el("search").value,filter:el("filter").value,thread:topic||undefined});
     if(seq!==ticket)return;
     if(instance&&instance!==d.instance){closeThread();clearDraft();if(ids().length)setNotice("主控入口已重启。原操作请在主控核查，不能据此认定已停止。")}
     const first=instance!==d.instance||deviceId!==d.deviceId;
@@ -460,9 +482,10 @@ async function sync(){
     if(!d.canPlan)el("proposal").replaceChildren();
     el("new").hidden=el("registration").hidden&&!d.canPlan;
     syncVerification(d);syncInbox(d);syncDotControls(d);
+    windowInfo=d.page;
     syncOrders(d);
     if(topic){
-      const w=d.orders.find(w=>w.id===topic.id&&w.target===topic.target&&w.revision===topic.revision);
+      const w=(d.pinned?[...d.orders,d.pinned]:d.orders).find(w=>w.id===topic.id&&w.target===topic.target&&w.revision===topic.revision);
       if(w&&d.permissions.includes("ask"))showThread(w,d);
       else{closeThread();setNotice("任务版本或授权已变化，请重新选择。")}
     }

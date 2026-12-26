@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { revokeDeliveryAccess } from "./managed-delivery.ts";
+import { goalHandlers } from "./goals.ts";
 import { dependenciesReady, hasManagedTurn, managedBinding } from "../managed-context.ts";
 // Dot 的命令（2.3、3.2、3.7、3.8）。
 import {
@@ -12,6 +13,7 @@ import {
   patrolIntervalProblem,
   toolCheckAckable,
   toolCheckProblemText,
+  managedStopIntent,
   type Dot,
   type DotBrain,
   type DotPauseReason,
@@ -714,12 +716,25 @@ export const dotHandlers: H = {
       const managed = managedBinding(d, dot, p.managed);
       if (!managed) reject("forbidden", "受管会话无效或授权已变更");
       const order = d.get("workOrders", managed.workOrderId)!;
+      if (p.text.length > 24000 || !p.text.trim()) reject("bad_request", "消息为空或过长");
+      const stop = managedStopIntent(p.text);
+      if (stop.kind !== "none") {
+        // A question-only remote audience cannot acquire control authority by wording a message as a stop.
+        if (managed.audience || channel || stop.kind === "clarify" || stop.kind === "change" && stop.reason === "addition" || stop.whole)
+          reject("bad_request", "未发送模型消息，也未改变任务。请在本人主控选择对应任务，使用暂停按钮或明确单项改口；整个目标请核对全部成员后停止。");
+        if (order.managed?.paused) reject("conflict", "任务已暂停，未重复发送停止指令。请核对原回执。");
+        goalHandlers["work_order.control"](d, { ...cmd, body: {
+          type: "work_order.control", payload: { workOrderId: order.id, revision: managed.revision, action: "pause" },
+        } });
+        d.result = { ...(d.result as Record<string, unknown>), stoppedBeforeMessage: true,
+          message: "停止指令已生效，已阻止新执行并请求停止在途动作。未发送模型消息；修订或改派仍需本人核对，执行是否停妥需核对原回执。" };
+        return;
+      }
       if (dot.brain.kind !== "api" || !dot.model) reject("invalid_state", "当前大脑无法隔离原生线程。请使用 API 大脑。");
       if (!order.managed || !dependenciesReady(d, order.managed)) reject("invalid_state", "前置交付尚未通过验收");
       if (!WORK_ORDER_OPEN.includes(order.status) || order.managed.paused || d.platformState("paused") ||
           !["idle", "running"].includes(dot.status) || dot.rotating || dot.compacting ||
           capStatus(d, dot.id, Date.parse(d.now))) reject("invalid_state", "受管会话当前不可运行，请检查状态和预算");
-      if (p.text.length > 24000 || !p.text.trim()) reject("bad_request", "消息为空或过长");
       const dl = deliver(d, { dotId: dot.id, managed, kind: "user_message", source: "user", text: p.text });
       d.result = { deliveryId: dl.id, sessionId: managed.sessionId };
       return;

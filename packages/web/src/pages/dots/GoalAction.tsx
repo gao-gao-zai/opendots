@@ -17,7 +17,7 @@ import { scopeLabel } from "../work-orders/goalDraft.ts";
 import { GoalTransfer } from "./GoalTransfer.tsx";
 import { controlPreview, goalVersion, samePauseTarget, statusAnswer, type GoalIntent } from "./goalIntent.ts";
 
-export type GoalRequest = { intent: GoalIntent; text: string; version: string; complete?: () => void; fromChat?: boolean };
+export type GoalRequest = { intent: GoalIntent; text: string; version: string; pausedRevision?: number; complete?: () => void; fromChat?: boolean };
 const labels = { pause: "暂停", resume: "恢复", cancel: "取消", extend: "追加任务", reassign: "改派",
   revise: "修订要求", query: "查看进度", clarify: "核对意图", chat: "隔离追问", config: "核对配置要求", create: "新建目标" };
 
@@ -51,7 +51,7 @@ export function GoalAction({ request, origin, orders, current, close, done }: {
       revisions: report!.rows.map(row => ({ workOrderId: row.id, revision: row.revision })),
     }),
   });
-  const [frozenAt, setFrozenAt] = useState<number | null>(null);
+  const [frozenAt, setFrozenAt] = useState<number | null>(request.pausedRevision ?? null);
   const versionChanged = frozenAt === null ? request.version !== goalVersion(orders) :
     !m.paused || m.revision !== frozenAt;
   const active = !WORK_ORDER_TERMINAL.includes(current.status);
@@ -81,6 +81,7 @@ export function GoalAction({ request, origin, orders, current, close, done }: {
     <h2>{labels[intent.action]} · {whole ? "整个目标" : current.title}</h2>
     <p>{m.goalTitle} · {m.goalId} · 协调者 {d.dots.find(x => x.id === m.coordination?.coordinatorId)?.name ?? "未登记"}</p>
     {request.text && <p className="msg-text">本次输入 · {request.text}</p>}
+    {request.pausedRevision !== undefined && <p role="status">停止指令已生效，已冻结旧动作并请求停止在途执行。下方修订、改派或追加仍需本人批准；执行是否停妥请核对原回执。</p>}
     <ErrorBox error={submit.error ?? d.error ?? detail.error} />
     {report && intent.action === "query" && <p role="status">{statusAnswer(orders, request.text)} 仅查阅本机已有记录，未调用模型或启动任务。</p>}
     {!report ? <p role="alert">计划不完整，请刷新后核对全部交付项。</p> :
@@ -138,7 +139,7 @@ export function GoalAction({ request, origin, orders, current, close, done }: {
       </>}
     </>)}
     <div className="dialog-actions"><Button autoFocus viewOnly disabled={submit.isPending} onClick={close}>
-      {intent.action === "extend" ? "不转交，保留原计划" : "关闭"}
+      {request.pausedRevision !== undefined ? "关闭，保持暂停" : intent.action === "extend" ? "不转交，保留原计划" : "关闭"}
     </Button></div>
   </dialog>;
 }

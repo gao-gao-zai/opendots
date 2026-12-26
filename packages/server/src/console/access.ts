@@ -13,11 +13,13 @@ import type { Db } from "../db/database.ts";
 import type { VaultManager } from "../secrets/manager.ts";
 import type { CommandBus } from "../bus/command-bus.ts";
 import { noSecrets, remoteQuestion, sensitiveAnswer } from "../messaging/render.ts";
+import { canRemoteAmend, remoteAmendPayload } from "../managed-context/remote-revision.ts";
 import { remoteCancellation } from "../managed-context/cancel.ts";
 import { remoteSteps, dispatchSteps, remoteStepAttempt, stepWritable } from "../managed-context/steps.ts";
 import { HttpError } from "../http/errors.ts";
 import { executionState, recoveryPending, reviewProof, shortCode, recordOrderSources, initOrderSources, questionPhase } from "./order-summary.ts";
-import { dispatchBudgetAvailable, fingerprint, inScope, listBudget, listScope, listView, resources, type Target } from "./resources.ts";
+import { dispatchBudgetAvailable, fingerprint, inScope, listBudget, listView, resources, type Target } from "./resources.ts";
+import { matchesWindow, orderBatches, PAGE_SIZE, type OrderBatch, type WindowRequest } from "./order-window.ts";
 import { listSummary } from "./list-summary.ts";
 
 export interface ConsoleDeps {
@@ -44,6 +46,7 @@ export const Intent = z.discriminatedUnion("op", [
   z.strictObject({ op: z.literal("create"), target: uid, title: body.max(140), description: body, criteria, budget: z.number().min(.01) }),
   z.strictObject({ op: z.enum(["pause", "resume", "cancel"]), ...address }),
   z.strictObject({ op: z.literal("accept"), target: uid, ...address }),
+  z.strictObject({ op: z.literal("amend"), ...address, description: body }),
   z.strictObject({ op: z.literal("revise"), ...address, description: body, criteria }),
   z.strictObject({ op: z.literal("request"), ...address, stepId: uid.optional(), runtime: uid, preset: z.enum(["read_only", "workspace_write"]).optional(), reserveUsd: z.number().positive().max(10000).optional() }),
   z.strictObject({ op: z.literal("review"), ...address, criterionId: uid, status: z.enum(["passed", "failed"]), evidence: body.max(500) }),
@@ -370,7 +373,7 @@ export class Access {
     return { id, ticket: fingerprint([this.ticketKey, d.id, dot, held]), choice: resume ? "resume" as const : "pause" as const,
       label: this.deps.redact(dot.name) };
   }
-  snapshot(d: Device) {
+  snapshot(d: Device, page?: WindowRequest) {
     if (!this.live(d)) deny();
     this.clean();
     const { store, redact } = this.deps;
@@ -379,55 +382,72 @@ export class Access {
       d.permissions.filter(p => !["request", "write", "review", "verify"].includes(p));
     const preferenceLost = !!d.preferred && !targets.some(t => t.id === d.preferred && this.selectable(d, t));
     if (preferenceLost) delete d.preferred;
-    // Narrow candidates before deserializing. Scope, source and device authorization
-    // still run below on every row; merge all permitted Dots in one global order.
-    const candidates = store.find("workOrders", { dotId: [...new Set(targets.map(t => t.dotId))], "managed.revision": { gte: 1 } },
-      { orderBy: "updatedAt", desc: true });
-    const view = listView(store, candidates);
-    const match = listScope(view, targets);
-    const visible = candidates.flatMap(w => {
-      if (!w.managed) return [];
-      const t = match(w);
-      if (!t) return [];
-      return [{ w, t }];
-    });
-    const summary = listSummary(this.deps.db, visible.map(({ w }) => w.id));
     const withinBudget = listBudget(store);
-    const orders = visible.map(({ w, t }) => {
-      const m = w.managed!;
-      const source = summary.source(w.id);
-      const dot = view.get("dots", w.dotId);
-      const steps = remoteSteps(w);
-      const showSteps = !!steps?.length && d.permissions.includes("steps");
-      const canDispatch = permissions.includes("request") && w.status === "working" && !m.paused && !!steps &&
-        (w.plan.length ? showSteps : !m.agentId && m.criteria.every(c => c.status === "pending")) &&
-        !!w.budget.costUsd && w.budget.costUsd <= d.maxUsd && withinBudget(w);
-      const choices = canDispatch && showSteps ? dispatchSteps(w) : [];
-      return {
-        id: w.id, code: shortCode(w.id), title: redact(w.title), target: t.id, revision: m.revision, status: w.status, paused: m.paused,
-        onController: !steps || (!!w.plan.length && !showSteps),
-        ownerReady: this.ready(t, view), canDispatch,
-        lockedRules: m.criteria.some(c => c.rule?.checkName || c.rule?.applicableWhen),
-        steps: showSteps ? w.plan.map(s => ({
-          id: s.id, title: redact(s.title), status: s.status, kind: s.managed!.kind, dependsOn: s.dependsOn,
-          dispatch: choices.includes(s), write: choices.includes(s) && stepWritable(w, s.id),
-          turnId: s.managed?.proof?.turnId, proofHead: s.managed?.proof?.proofHead, checkRunId: s.managed?.proof?.checkRunId,
-        })) : [],
-        attempt: showSteps ? remoteStepAttempt(store, w) : null,
-        closed: WORK_ORDER_TERMINAL.includes(w.status), spent: summary.hasCost(w.id) ? workOrderCost(store, w.id) : 0, budget: w.budget.costUsd,
-        source: source ? redact(source.label) + " · " + source.device.slice(0, 8) : summary.channel(w.id),
-        canAsk: d.permissions.includes("ask") && dot?.brain.kind === "api" && !!dot.model,
-        ...executionState(store, w, t.machine, summary.hasTurns(w.id) ? undefined : []),
-        accepted: !!m.accepted, blocked: !!m.blockedBy,
-        ready: !m.blockedBy && dependenciesReady(view, m), reserve: m.goalBudgetUsd !== undefined, strict: !!m.strictBudget,
-        criteria: m.criteria.map(c => ({ id: c.id, title: redact(c.title), status: c.status,
-          ...(c.evidenceClearedAt ? { evidence: "证据已清除，当前无法复核" } : {
-            evidence: c.evidence && redact(c.evidence).slice(0, 500),
-            source: c.source, reviewedAt: c.reviewedAt, commit: c.checkpointCommit, proofHead: c.proofHead,
-            tree: c.checkTree, check: c.checkRunId,
-          }) })),
-      };
-    });
+    const labels = new Map(targets.map(t => [t.id, redact(this.targetLabel(t, d))]));
+    const makeRows = ({ visible, view }: OrderBatch) => {
+      const summary = listSummary(this.deps.db, visible.map(({ w }) => w.id));
+      return visible.map(({ w, t }) => {
+        const m = w.managed!;
+        const source = summary.source(w.id);
+        const dot = view.get("dots", w.dotId);
+        const steps = remoteSteps(w);
+        const showSteps = !!steps?.length && d.permissions.includes("steps");
+        const canDispatch = permissions.includes("request") && w.status === "working" && !m.paused && !!steps &&
+          (w.plan.length ? showSteps : !m.agentId && m.criteria.every(c => c.status === "pending")) &&
+          !!w.budget.costUsd && w.budget.costUsd <= d.maxUsd && withinBudget(w);
+        const choices = canDispatch && showSteps ? dispatchSteps(w) : [];
+        return {
+          id: w.id, code: shortCode(w.id), title: redact(w.title), target: t.id, revision: m.revision, status: w.status, paused: m.paused,
+          onController: !steps || (!!w.plan.length && !showSteps),
+          ownerReady: this.ready(t, view), canDispatch,
+          canAmend: m.paused && permissions.includes("revise") && (!w.plan.length || showSteps) && canRemoteAmend(w),
+          lockedRules: m.criteria.some(c => c.rule?.checkName || c.rule?.applicableWhen),
+          steps: showSteps ? w.plan.map(s => ({
+            id: s.id, title: redact(s.title), status: s.status, kind: s.managed!.kind, dependsOn: s.dependsOn,
+            dispatch: choices.includes(s), write: choices.includes(s) && stepWritable(w, s.id),
+            turnId: s.managed?.proof?.turnId, proofHead: s.managed?.proof?.proofHead, checkRunId: s.managed?.proof?.checkRunId,
+          })) : [],
+          attempt: showSteps ? remoteStepAttempt(store, w) : null,
+          closed: WORK_ORDER_TERMINAL.includes(w.status), spent: summary.hasCost(w.id) ? workOrderCost(store, w.id) : 0, budget: w.budget.costUsd,
+          source: source ? redact(source.label) + " · " + source.device.slice(0, 8) : summary.channel(w.id),
+          canAsk: d.permissions.includes("ask") && dot?.brain.kind === "api" && !!dot.model,
+          ...executionState(store, w, t.machine, summary.hasTurns(w.id) ? undefined : []),
+          accepted: !!m.accepted, blocked: !!m.blockedBy,
+          ready: !m.blockedBy && dependenciesReady(view, m), reserve: m.goalBudgetUsd !== undefined, strict: !!m.strictBudget,
+          criteria: m.criteria.map(c => ({ id: c.id, title: redact(c.title), status: c.status,
+            ...(c.evidenceClearedAt ? { evidence: "证据已清除，当前无法复核" } : {
+              evidence: c.evidence && redact(c.evidence).slice(0, 500),
+              source: c.source, reviewedAt: c.reviewedAt, commit: c.checkpointCommit, proofHead: c.proofHead,
+              tree: c.checkTree, check: c.checkRunId,
+            }) })),
+        };
+      });
+    };
+    const orders: ReturnType<typeof makeRows> = [];
+    let skip = page?.offset ?? 0;
+    let more = false;
+    batches: for (const batch of orderBatches(store, targets, !!page)) {
+      const rows = makeRows(batch);
+      for (const [i, row] of rows.entries()) {
+        if (page) {
+          const target = batch.visible[i]!.t;
+          if (!matchesWindow(page, row, target, labels.get(target.id)!)) continue;
+          if (skip) { skip--; continue; }
+          if (orders.length === PAGE_SIZE) { more = true; break batches; }
+        }
+        orders.push(row);
+      }
+    }
+    // A conversation can stay open while the current page changes. Its address
+    // only locates the row. Recheck the session and scope before returning it.
+    const thread = page?.thread;
+    let pinned: (typeof orders)[number] | undefined;
+    if (thread && permissions.includes("ask") && !orders.some(o => o.id === thread.id)) {
+      const w = store.get("workOrders", thread.id);
+      const t = w?.id === thread.id && w.managed?.revision === thread.revision && inScope(store, targets, w);
+      if (t && t.id === thread.target) pinned = makeRows({ visible: [{ w, t }], view: listView(store, [w]) })[0];
+    }
+    if (!this.live(d)) deny();
     return {
       label: this.label, instance: this.instance, device: d.label, deviceId: d.id, at: Date.now(), expires: d.expires, maxUsd: d.maxUsd,
       passkey: permissions.includes("verify") ? {
@@ -442,7 +462,8 @@ export class Access {
       canPlan: !!d.chief && d.chief === this.chief()?.key,
       preferred: d.preferred ?? null, preferenceLost,
       dotControls: [...new Set(targets.map(t => t.dotId))].flatMap(id => this.dotControl(d, id) ?? []),
-      permissions, orders, targets: targets.map(t => ({ id: t.id, label: redact(this.targetLabel(t, d)), ready: t.ready,
+      permissions, orders, ...(page && { page: { offset: page.offset, size: PAGE_SIZE, more }, pinned }),
+      targets: targets.map(t => ({ id: t.id, label: labels.get(t.id)!, ready: t.ready,
         dotStatus: store.get("dots", t.dotId)?.status, selectable: this.selectable(d, t),
         canWrite: permissions.includes("write") && this.canWrite(d, t), runtimes: permissions.includes("request") ? t.runtimes.map(r => ({ id: r.id, name: redact(r.name) })) : [] })),
     };
@@ -505,12 +526,12 @@ export class Access {
         return { body, order, target, stamp: card.ticket };
       }
       const reviewing = action.op === "review" || action.op === "confirmStep";
-      const permission = reviewing ? "review" : action.op === "request" || action.op === "revise" || action.op === "accept" || action.op === "ask" ? action.op : "control";
+      const permission = reviewing ? "review" : action.op === "amend" ? "revise" : action.op === "request" || action.op === "revise" || action.op === "accept" || action.op === "ask" ? action.op : "control";
       if (!d.permissions.includes(permission)) deny();
       if (!reviewing && action.op !== "pause" && action.op !== "cancel" &&
         (!target.ready || !order.budget.costUsd || order.budget.reached || workOrderCost(this.deps.store, order.id) >= order.budget.costUsd || order.budget.costUsd > d.maxUsd)) deny("机器未就绪或预算不符");
       const steps = remoteSteps(order);
-      if ((action.op === "request" || action.op === "revise" || reviewing) && (!steps || (steps.length && !d.permissions.includes("steps"))))
+      if ((action.op === "request" || action.op === "revise" || action.op === "amend" || reviewing) && (!steps || (steps.length && !d.permissions.includes("steps"))))
         deny("请在主控逐步核对计划、修订和派发");
       if (action.op === "revise" && (recoveryPending(order) || order.managed.criteria.some(c => c.rule?.checkName || c.rule?.applicableWhen)))
         deny("请先在主控核实原轮次和验收规则");
@@ -561,6 +582,10 @@ export class Access {
         const cancel = remoteCancellation(this.deps.store, order, o => !!inScope(this.deps.store, targets, o));
         if (!cancel) deny("任务涉及其他权限或依赖，请回主控核对取消范围");
         body = cancel;
+      } else if (action.op === "amend") {
+        const payload = remoteAmendPayload(order, action.description);
+        if (!payload) deny("请先暂停并核实任务，填写不同的新要求。验收规则和步骤仍由主控维护。");
+        body = { type: "work_order.control", payload };
       } else if (action.op === "revise") {
         if (!order.managed.paused) deny("请先暂停任务");
         body = { type: "work_order.control", payload: { ...address, action: "revise", description: action.description,

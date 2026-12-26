@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { dependenciesReady, managedBinding, readBotReply, remoteTarget, workOrderCost } from "@opendots/core";
 import { listRuntimes, remoteRuntimeVersion } from "../http/runtimes.ts";
-import { BOT_MENU, type CommandBody, goalReport, runtimeDefaultModel, WORK_ORDER_TERMINAL, type BotCard, type BotEvent, type BotView,
+import { BOT_MENU, managedStopIntent, type CommandBody, goalReport, runtimeDefaultModel, WORK_ORDER_TERMINAL, type BotCard, type BotEvent, type BotView,
   type Dot, type GoalScope, type Request, type WorkOrder } from "@opendots/contracts";
 import { hash as cryptoHash, randomBytes } from "node:crypto";
 import { noSecrets, remoteQuestion, sensitiveAnswer, pages as splitPages } from "./render.ts";
@@ -12,7 +12,9 @@ import { executionState, recoveryPending, reviewProof, shortCode as code, initOr
 import { currentOrderView, dispatchBudgetAvailable, listBinding, listBudget, listView, privateRuntime } from "../console/resources.ts";
 import type { Binding, BotDeps } from "./service.ts";
 import type { Proposal } from "../http/goal-preview.ts";
+import { targetedOrders } from "./targeted-orders.ts";
 import { listReadEpoch, sameListReadEpoch, type ListReadEpoch } from "../store/list-validation.ts";
+import { canRemoteAmend, remoteAmendPayload } from "../managed-context/remote-revision.ts";
 
 type Context = { e: BotEvent; key: string; follow?: boolean; question?: string };
 interface Output {
@@ -30,7 +32,7 @@ type Action = {
   answer?: boolean;
   run(ctx: Context, text: string): Promise<void> | void;
 };
-type ListEntry = { id: string; stamp: string; session: string; action: Action };
+type ListEntry = { id: string; shared: boolean; stamp: string; session: string; action: Action };
 type ListSnapshot = { epoch: ListReadEpoch; allow: string };
 type MenuView = { view: ReturnType<typeof listView>; withinBudget: ReturnType<typeof listBudget> };
 const sameListSnapshot = (before: ListSnapshot | undefined, after: ListSnapshot | undefined) =>
@@ -65,7 +67,12 @@ function quotedQuery(text: string) {
 }
 
 // 引用分步任务或受限任务的卡片时，只识别明确停写分句。普通步骤的修订另走 /revise。
-function quotedStop(text: string) {
+export function quotedStop(text: string) {
+  if (/[「」“”"'‘’\x60]|例如|示例|举例|引用|假设|如果|假如/u.test(text)) return false;
+  const intent = managedStopIntent(text);
+  if (intent.kind === "pause") return !intent.whole;
+  if (intent.kind === "change" && intent.reason === "restriction" &&
+      /^(?:请|麻烦)?(?:帮我)?\s*(?:先|暂时)?(?:不要|别|不得|禁止|不再|暂不)/u.test(text.trim())) return true;
   const stop = /^(?:暂停(?:一下)?|停一下|停下|停写|停止(?:写入|执行)?)(?:吧)?$/u;
   const hold = /^(?:别|不要)(?:再)?(?:继续|(?:改|改动|改写|修改)(?:文件|代码)?|写入)(?:吧)?$/u;
   return text.split(/[，,。！!；;\n]|(?<=[？?])/u).some(part => {
@@ -517,6 +524,33 @@ export class Conversation {
     return remoteSteps(w) !== null && !recoveryPending(w) &&
       !w.managed!.criteria.some(c => c.rule?.checkName || c.rule?.applicableWhen);
   }
+  private async amend(ctx: Context, w: WorkOrder, description: string): Promise<void> {
+    const text = description.trim();
+    if (!text || text.length > 12000 || text === w.description.trim())
+      return this.say(ctx, "请填写不同的新要求，原验收规则与步骤会全部保留");
+    if (!canRemoteAmend(w)) return this.say(ctx, "请先在主控核对原轮次或专用工作流，再修订");
+    const valid = this.guard(w);
+    const m = w.managed!;
+    if (!m.paused) {
+      const result = await this.deps.bus.submitGuarded({ actor: "user", commandId: "cmd:bot:" + ctx.key,
+        issuedAt: this.deps.clock.now(), body: { type: "work_order.control",
+          payload: { workOrderId: w.id, revision: m.revision, action: "pause" } } }, valid);
+      if (!this.current()) return;
+      const paused = this.deps.store.get("workOrders", w.id);
+      if (result.status !== "accepted" || !paused?.managed?.paused || paused.managed.revision !== m.revision + 1)
+        return this.say(ctx, "未能确认已暂停，请重新查看进度");
+      return this.amend(ctx, paused, text);
+    }
+    const payload = remoteAmendPayload(w, text);
+    if (!payload) return this.say(ctx, "无法完整保留原规则，请在主控核对");
+    this.say(ctx, "已暂停，仅修改要求 " + code(w.id), [
+      "原要求 · " + w.description, "新要求 · " + payload.description,
+      "保留全部验收项、指定检查、适用条件、步骤和依赖。原执行与验收记录需按新版重新办理，保存后仍暂停。",
+      ...m.criteria.map(c => [c.id, c.title, c.rule?.checkName && "指定检查 · " + c.rule.checkName,
+        c.rule?.applicableWhen && "适用条件 · " + c.rule.applicableWhen].filter(Boolean).join(" · ")),
+      ...w.plan.map(s => [s.id, s.title, s.dependsOn.length ? "依赖 " + s.dependsOn.join("、") : ""].filter(Boolean).join(" · ")),
+    ], [{ label: "保存要求修订", run: c => this.execute(c, { type: "work_order.control", payload }, valid) }], valid, w);
+  }
   private status(ctx: Context, w: WorkOrder, prefix = "任务", evidence = false, edit?: string) {
     const m = w.managed;
     const dot = this.dot(w.dotId);
@@ -571,6 +605,7 @@ export class Conversation {
         else actions.push({ label: w.plan.length ? "选择执行步骤" : "选择执行器", run: c => this.dispatch(c, w) });
       }
       if (this.canRevise(w)) lines.push("修改 /revise " + key + " 新需求 | 验收条件");
+      if (canRemoteAmend(w)) lines.push("仅改要求并保留规则 /amend " + key + " 新需求");
       if (remoteCancellation(this.deps.store, w, o => this.readable(o))) lines.push("取消 /cancel " + key);
       if (!m.paused && dot.brain.kind === "api" && dot.model) {
         lines.push("提问 /ask " + key + " 问题", "查看私聊回复 /reply " + key);
@@ -617,6 +652,19 @@ export class Conversation {
       lines, buttons: [] };
     return { id, revision: m.revision, session: binding.sessionId, card, terminal, waiting, stamp: hash(card) };
   }
+  // A persisted reference can only recover this fixed vocabulary. It cannot
+  // recreate model replies, user text, evidence, actions or a previous closure.
+  recoveryStatus(id: string, revision: number, session: string): BotCard | undefined {
+    const state = this.progress(id);
+    if (!state || state.revision !== revision || state.session !== session) return;
+    const w = this.deps.store.get("workOrders", id);
+    if (!w?.managed) return;
+    const lines = ["原回复未开始发送，已重新核对当前任务状态。",
+      state.terminal ? w.status : w.managed.paused ? "暂停" : state.waiting ? "等待本人处理" : "任务仍未结束",
+      "验收通过 " + w.managed.criteria.filter(c => c.status === "passed").length + "/" + w.managed.criteria.length,
+      "原内容和操作未恢复，请发送 /status " + code(id) + " 查看当前详情。"];
+    return { title: "任务 " + code(id) + " · 版本 " + revision, lines, buttons: [] };
+  }
   // 仅投递原话题最新一轮。生成阶段只显示状态，结束后整段脱敏，长回复沿用查询分页。
   replyProgress(id: string, thread: string, question: string) {
     const state = this.progress(id);
@@ -654,7 +702,7 @@ export class Conversation {
       const fresh = this.deps.store.get("workOrders", id);
       return fresh && this.listSession(fresh) === session && hash(fresh) === stamp ? fresh : null;
     };
-    return { id, stamp, session, action: { label: code(id) + " · " + w.title, run: (ctx: Context) => {
+    return { id, shared: !!w.managed?.inputs?.length, stamp, session, action: { label: code(id) + " · " + w.title, run: (ctx: Context) => {
       const fresh = read();
       return fresh ? this.status(ctx, fresh) : this.say(ctx, expired);
     } } };
@@ -691,17 +739,28 @@ export class Conversation {
   }
   private listTasks(ctx: Context, entries: ListEntry[], initial?: ListSnapshot) {
     // The synchronous initial traversal already checked every entry. Only an
-    // unchanged, connection-owned epoch can carry that proof to another check.
-    // Keep the original full guard for writes, transactions, DDL, other stores,
-    // authorization edits or any unstable sample; a dirty token is not a veto.
+    // stable, connection-owned epoch can carry that proof to another check.
+    // Only input edges read other orders and execution proofs. Keep the
+    // original full guard for shared inputs, resource changes and uncertain reads.
+    const independent = entries.every(entry => !entry.shared);
     const after = this.listSnapshot();
     let snapshot = sameListSnapshot(initial, after) && new Set(entries.map(entry => entry.id)).size === entries.length ? after : undefined;
     const valid = () => {
       if (!this.current()) { snapshot = undefined; return false; }
       const before = this.listSnapshot();
       if (sameListSnapshot(snapshot, before) && sameListSnapshot(before, this.listSnapshot())) return true;
+      let check = entries;
+      if (independent && snapshot && before && snapshot.allow === before.allow &&
+          snapshot.epoch.owner === before.epoch.owner && snapshot.epoch.dataVersion === before.epoch.dataVersion) {
+        const delta = before.epoch.scope - snapshot.epoch.scope;
+        if (!delta && sameListSnapshot(before, this.listSnapshot())) return true;
+        if (delta === 1 && before.epoch.updated) {
+          const match = entries.find(entry => entry.id === before.epoch.updated);
+          if (match) check = [match];
+        }
+      }
       snapshot = undefined;
-      const result = this.listValid(entries);
+      const result = this.listValid(check);
       const next = this.listSnapshot();
       if (before && !sameListSnapshot(before, next)) return false;
       if (result && before) snapshot = next;
@@ -1026,7 +1085,8 @@ export class Conversation {
       accept: ready.some(w => !w.managed!.accepted && !w.managed!.agentId && w.managed!.criteria.every(c => c.status === "pending")),
       dispatch: ready.some(w => this.dispatchOptions(w, undefined, menu)),
     };
-    return Object.fromEntries(Object.entries(BOT_MENU).filter(([k]) => allowed[k as keyof typeof BOT_MENU]));
+    return { ...Object.fromEntries(Object.entries(BOT_MENU).filter(([k]) => allowed[k as keyof typeof BOT_MENU])),
+      ...(active.some(canRemoteAmend) ? { amend: "仅修改要求，保留全部验收规则与步骤" } : {}) };
   }
   async run(e: BotEvent, key: string) {
     if (!this.current() || !this.binding.account || e.account !== this.binding.account) return;
@@ -1042,7 +1102,7 @@ export class Conversation {
     const match = /^\/(\w+)(?:\s+([\s\S]*))?$/.exec(text);
     const cmd = match?.[1] ?? "";
     const arg = match?.[2]?.trim() ?? "";
-    const [id = "", ...args] = arg.split(/\s+/);
+    let [id = "", ...args] = arg.split(/\s+/);
     if (cmd === "do") {
       const a = this.choices.get(id);
       if (!a || a.thread !== e.thread || a.expires <= Date.now() || !a.valid() ||
@@ -1073,17 +1133,31 @@ export class Conversation {
       if (!arg) this.chosen.set(e.thread, this.binding.defaultDot);
       return this.begin(ctx, arg);
     }
-    if (text.startsWith("/") && !["tasks", "status", "evidence", "open", "pause", "resume", "cancel", "revise", "dispatch", "ask", "reply", "review", "step", "goal", "accept"].includes(cmd)) {
+    if (text.startsWith("/") && !["tasks", "status", "evidence", "open", "pause", "resume", "cancel", "revise", "amend", "dispatch", "ask", "reply", "review", "step", "goal", "accept"].includes(cmd)) {
       const options = Object.keys(this.menu(e.thread)).filter(k => k.startsWith(cmd));
       return this.say(ctx, "未执行，请选择完整命令", options.length ? options.map(k => "/" + k) : ["/help"]);
     }
-    const pause = /^(暂停|停一下|暂停一下)[。！! ]*$/.test(text);
+    // A natural-language stop is control, never a new goal or an implicit
+    // description revision. Resolve only an explicit ID, verified card or a
+    // single eligible task; multiple candidates require a deliberate choice.
+    const stopId = !cmd && /^(?:([A-Fa-f0-9]{8}|wo[:_][\w:-]+)\s+([\s\S]+)|([\s\S]+?)\s+([A-Fa-f0-9]{8}|wo[:_][\w:-]+))[。！! ]*$/.exec(text);
+    const stopText = stopId ? stopId[2] ?? stopId[3]! : text;
+    const pause = !cmd && quotedStop(stopText);
+    if (pause && stopId) id = stopId[1] ?? stopId[4]!;
     if (!cmd && !quoted && !pause) return this.begin(ctx, text);
     // Filter authorized Dot candidates in SQL; keep the original readable check,
     // global ordering and all-candidate guards for cross-page invalidation.
     const sessions = new Map<string, string>();
     const initial = this.listSnapshot();
     const orders = (() => {
+      // An exact identifier may also collide with a short code. Check every
+      // matching candidate; keep the original list on ambiguity or no match.
+      const address = cmd !== "tasks" && (id || (quoted && quoted.target));
+      if (address) {
+        const narrowed = targetedOrders(this.deps.store, this.binding.allow, address, !!id);
+        const direct = narrowed.filter(w => this.listSession(w));
+        if (direct.length === 1) return direct;
+      }
       const candidates = this.deps.store.find("workOrders", { dotId: this.binding.allow, "managed.revision": { gte: 1 } }, { orderBy: "updatedAt", desc: true });
       const view = listView(this.deps.store, candidates);
       return candidates.filter(w => {
@@ -1093,6 +1167,13 @@ export class Conversation {
         return true;
       });
     })();
+    if (pause && !id && !quoted) {
+      const eligible = orders.filter(w => !w.managed!.supersededBy && !w.managed!.paused && !WORK_ORDER_TERMINAL.includes(w.status));
+      if (eligible.length === 1) return this.control(ctx, eligible[0]!, "pause", "");
+      return this.list(ctx, "选择要暂停的任务，不会自动选择最近一项", eligible.map(w => ({
+        label: code(w.id) + " · " + w.title, run: c => this.control(c, w, "pause", ""),
+      })), 0, () => eligible.every(w => this.guard(w)()));
+    }
     const matches = cmd === "tasks" ? [] : orders.filter(w => id ? w.id === id || code(w.id) === id.toUpperCase() : quoted && w.id === quoted.target);
     if (matches.length !== 1) {
       const visible = orders.filter(w => !w.managed?.supersededBy &&
@@ -1103,6 +1184,10 @@ export class Conversation {
     const w = matches[0]!;
     if (quoted && (quoted.target !== w.id || quoted.revision !== w.managed!.revision))
       return this.say(ctx, "引用或版本不一致，请重新查询 /status " + code(w.id));
+    if (pause) {
+      if (w.managed!.paused || WORK_ORDER_TERMINAL.includes(w.status)) return this.status(ctx, w);
+      return this.control(ctx, w, "pause", "");
+    }
     if (cmd === "open") return this.say(ctx, "定位任务 " + code(w.id), [w.title, "版本 " + w.managed!.revision + " · " + orderSource(this.deps.db, w.id), this.execution(w).location, "主控 → 任务单 · " + w.id,
       "已配对的私网浏览器可搜索短号 " + code(w.id) + "，核对名称和执行机后再操作。"], [], this.guard(w), w);
     const query = !cmd && quoted && quotedQuery(text);
@@ -1113,6 +1198,7 @@ export class Conversation {
     }
     if (cmd === "dispatch") return this.dispatch(ctx, w, args);
     if (cmd === "goal") return this.goal(ctx, w);
+    if (cmd === "amend") return this.amend(ctx, w, args.join(" "));
     if (cmd === "review") return this.review(ctx, w, args);
     if (cmd === "step") return this.step(ctx, w, args);
     if (cmd === "ask" && !args.length) return this.say(ctx, "请在编号后输入问题");
