@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { createHash, hash } from "node:crypto";
-import { allRuntimes, fallbackCapabilities, goalBudgetProblem, goalCost, managedBinding, reachedUsd, unusableReason, workOrderCost, type Collection, type Entities } from "@opendots/core";
+import { allRuntimes, fallbackCapabilities, goalBudgetProblem, goalCost, managedBinding, managedListReader, reachedUsd, unusableReason, workOrderCost, type Collection, type Entities } from "@opendots/core";
 import { builtinHostTaskProblem, effectiveNetwork, runtimeDefaultModel, supportedLevels, type AgentRuntime, type Dot, type GoalScope, type ManagedAddress, type WorkOrder } from "@opendots/contracts";
 import type { ReadStore } from "../types.ts";
 
@@ -86,23 +86,25 @@ export function resources(store: ReadStore, now: string): Target[] {
   return out;
 }
 
-type ListView = Pick<ReadStore, "get">;
+type ListView = Pick<ReadStore, "get"> & { bind?: ReturnType<typeof managedListReader> };
 
 // 同一来源可能出现在多条输入链、执行凭据或就绪检查里。只在本轮同步遍历
 // 复用读到的事实（含缺失），仍逐边检查权限和证据。不得跨 await 或存进按钮。
 export function listView(store: ListView, candidates?: readonly WorkOrder[]): ListView {
-  const resources = new Map<string, Entities[Collection] | null>();
-  if (candidates) for (const w of candidates) resources.set("workOrders:" + w.id, w);
+  const resources = new Map<Collection, Map<string, Entities[Collection] | null>>();
+  if (candidates) resources.set("workOrders", new Map(candidates.map(w => [w.id, w])));
   function get<C extends Collection>(collection: C, id: string): Entities[C] | null {
-    const key = collection + ":" + id;
-    if (!resources.has(key)) resources.set(key, store.get(collection, id));
-    return resources.get(key) as Entities[C] | null;
+    let rows = resources.get(collection);
+    if (!rows) resources.set(collection, rows = new Map());
+    if (!rows.has(id)) rows.set(id, store.get(collection, id));
+    return rows.get(id) as Entities[C] | null;
   }
-  return { get };
+  return candidates ? { get, bind: managedListReader({ get }, nativeDigest) } : { get };
 }
 
 // 根单必须来自本轮刚完成的 find/get。
 export function currentOrderView(store: ListView, order: WorkOrder): ListView {
+  if (store.bind && store.get("workOrders", order.id) === order) return store;
   const get = ((collection, id) => collection === "workOrders" && id === order.id
     ? order : store.get(collection, id)) as ReadStore["get"];
   return { get };
@@ -110,7 +112,7 @@ export function currentOrderView(store: ListView, order: WorkOrder): ListView {
 
 const nativeDigest = (text: string) => hash("sha256", text, "hex");
 export function listBinding(view: ListView, dot: Dot, address: ManagedAddress) {
-  return managedBinding(view, dot, address, nativeDigest);
+  return view.bind ? view.bind(dot, address) : managedBinding(view, dot, address, nativeDigest);
 }
 
 /** 每份快照重新索引获准目标，保持 inScope 的首次命中顺序。 */

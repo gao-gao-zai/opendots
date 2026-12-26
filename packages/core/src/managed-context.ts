@@ -104,20 +104,40 @@ function localBinding(view: Pick<StateView, "get">, dot: Dot, address: ManagedAd
  * Server list reads can supply the native equivalent of UTF-8 SHA-256 hex. */
 export function managedBinding(view: Pick<StateView, "get">, dot: Dot, address: ManagedAddress,
   digest: typeof sha256Hex = sha256Hex): ManagedBinding | null {
+  return walkBinding(view, dot, address, digest);
+}
+
+type ListChecks = {
+  sources: Map<ManagedOrder, ManagedBinding>;
+  edges: Map<ManagedOrder, { sessionId: string; parents: ManagedBinding[] }>;
+};
+
+/** One immutable, synchronous list traversal only. The caller must supply a
+ * snapshot view, discard this reader after traversal and never use it to act.
+ * Reuse verified edges, not reachability: the 16-node budget is per root. */
+export function managedListReader(view: Pick<StateView, "get">, digest: typeof sha256Hex) {
+  const checks: ListChecks = { sources: new Map(), edges: new Map() };
+  return (dot: Dot, address: ManagedAddress) => walkBinding(view, dot, address, digest, checks);
+}
+
+function walkBinding(view: Pick<StateView, "get">, dot: Dot, address: ManagedAddress,
+  digest: typeof sha256Hex, list?: ListChecks): ManagedBinding | null {
   const binding = localBinding(view, dot, address, digest);
   if (!binding) return null;
   const pending = [binding];
   const seen = new Set<string>();
-  // Several branches may share an ancestor. Reuse its validated local binding
-  // only for the very same snapshot in this walk. Each edge still needs its
-  // own revision, session, criterion and execution proof.
-  const sources = new Map<ManagedOrder, ManagedBinding>();
   while (pending.length) {
     const current = pending.pop()!;
     if (seen.has(current.workOrderId)) continue;
     seen.add(current.workOrderId);
     const managed = view.get("workOrders", current.workOrderId)?.managed;
     if (!managed || seen.size > 16) return null;
+    const checked = list?.edges.get(managed);
+    if (checked?.sessionId === current.sessionId) {
+      for (const parent of checked.parents) pending.push(parent);
+      continue;
+    }
+    const start = pending.length;
     for (const input of managed.inputs ?? []) {
       if (input.summaryClearedAt || input.generation !== current.generation || input.scopeId !== current.scopeId ||
           !managed.dependsOn.includes(input.workOrderId)) return null;
@@ -133,9 +153,11 @@ export function managedBinding(view: Pick<StateView, "get">, dot: Dot, address: 
         const agent = agentId && view.get("agents", agentId);
         if (!agent || !executionProofCurrent(view, source.id, agent, proof)) return null;
       }
-      const prior = sources.get(m);
+      // Even a known source must match this edge's proof and session.
+      const prior = list?.sources.get(m);
       if (prior && prior.workOrderId === source.id && prior.dotId === source.dotId) {
         if (prior.revision !== input.revision || prior.sessionId !== input.sourceSessionId) return null;
+        pending.push(prior);
         continue;
       }
       if (evidenceCleared(m, id => view.get("workOrders", id)?.managed)) return null;
@@ -143,9 +165,13 @@ export function managedBinding(view: Pick<StateView, "get">, dot: Dot, address: 
       const upstream = owner && localBinding(view, owner, { workOrderId: source.id, revision: input.revision,
         sessionId: input.sourceSessionId }, digest);
       if (!upstream) return null;
-      sources.set(m, upstream);
+      list?.sources.set(m, upstream);
       pending.push(upstream);
     }
+    // Only complete direct edge sets are reusable. The parent walk, including
+    // any missing or invalid ancestor, still runs for every root.
+    if (list && managed.inputs?.length)
+      list.edges.set(managed, { sessionId: current.sessionId, parents: pending.slice(start) });
   }
   return binding;
 }

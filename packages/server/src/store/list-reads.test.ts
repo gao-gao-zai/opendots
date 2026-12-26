@@ -212,6 +212,38 @@ it("checks input evidence and shared workspace again on every guard", async () =
   expect(refreshed.output.visible()).toBe(false);
 });
 
+it("counts every reachable order even after a shorter prefix and its inputs have already passed", () => {
+  const f = setup(), dot = fx.dot();
+  f.projector.upsert("dots", dot);
+  const project = fx.project();
+  f.projector.upsert("projects", project);
+  const scope = { kind: "project" as const, projectId: project.id };
+  const chain: WorkOrder[] = [];
+  const address = (w: WorkOrder) => ({ workOrderId: w.id, revision: 1 });
+  const seed = f.store.get("workOrders", "wo_000001")!;
+  for (let i = 0; i < 17; i++) {
+    const parent = chain.at(-1);
+    const b = parent && managedBinding(f.store, dot, address(parent))!;
+    const w: WorkOrder = { ...seed, id: "chain_" + i, dotId: dot.id, managed: {
+      ...seed.managed!, scope, criteria: [{ id: "proof", title: "检查", status: "passed" }],
+      dependsOn: parent ? [parent.id] : [], inputs: parent && b ? [{ workOrderId: parent.id,
+        criterionId: "proof", revision: 1, summary: "通过", sharedAt: seed.createdAt,
+        generation: b.generation, scopeId: b.scopeId, sourceSessionId: b.sessionId }] : [],
+    } };
+    f.projector.upsert("workOrders", w);
+    chain.push(w);
+  }
+  const view = listView(f.store, chain);
+  for (const w of chain.slice(0, 16)) expect(listBinding(view, dot, address(w))).toBeTruthy();
+  expect(listBinding(view, dot, address(chain[16]!))).toBeNull();
+  expect(listBinding(view, dot, address(chain[15]!))).toBeTruthy();
+  // Failing late in a walk must never validate the cached prefix.
+  const broken = chain.map((w, i) => i !== 1 ? w : { ...w, managed: { ...w.managed!,
+    inputs: w.managed!.inputs!.map(input => ({ ...input, sourceSessionId: "managed:stale" })) } });
+  const brokenView = listView(f.store, broken);
+  for (const i of [15, 14, 15]) expect(listBinding(brokenView, dot, address(broken[i]!))).toBeNull();
+});
+
 it("invalidates a bot card after machine identity or Dot generation changes with the same order", async () => {
   const f = setup();
   const machine = fx.machine({ identity: { machineIdHash: "a".repeat(64), uid: 1000 },
