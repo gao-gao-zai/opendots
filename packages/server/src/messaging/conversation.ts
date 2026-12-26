@@ -73,7 +73,7 @@ function privateStop(text: string, quoted: boolean): "pause" | "clarify" | "none
   const control = /暂停|停止|停下|停一下|停写|取消|(?:别|不要)(?:再)?(?:继续|改|修改|写|做|发布|执行)/u.test(text);
   if (intent.kind === "clarify") return quoted || control ? "clarify" : "none";
   if (intent.kind === "change" && intent.reason === "restriction" &&
-      /^(?:请|麻烦)?(?:帮我)?\s*(?:先|暂时)?(?:不要|别|不得|禁止|不再|暂不)/u.test(text.trim())) return "pause";
+      /^(?:请|麻烦)?(?:帮我)?\s*(?:先|暂时)?(?:不要|别|不得|禁止|不再|暂不|(?:只|仅)(?:分析|研究)[，,\s]*不(?:写代码|修改文件|执行)(?=$|[，,。！!；;\n]))/u.test(text.trim())) return "pause";
   // A reference must not implicitly authorize a revision (which itself pauses)
   // when a control phrase is quoted, hypothetical or explicitly negated.
   if (/[「」“”"'‘’\x60]|例如|示例|举例|引用|假设|如果|假如|是否|能否|可否|能不能|不要暂停|别暂停|别停止|不要停止/u.test(text))

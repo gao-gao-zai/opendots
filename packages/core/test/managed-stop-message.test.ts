@@ -15,7 +15,8 @@ function fixture() {
 }
 
 it("R06 old question clients cannot deliver an explicit stop/restriction to the model before pausing the exact task", () => {
-  for (const text of ["先别继续", "先别继续，是否已经发出？", "不要发布了，只打包", "先别写代码，解释一下方案", "先别写代码，解释一下 `build` 的结果", "把发布改成只打包", "改派给电脑助手"]) {
+  for (const text of ["先别继续", "先别继续，是否已经发出？", "先别继续，会影响其他项目吗？", "先别继续，“暂停其他任务”是什么意思？", "不要发布了，只打包", "先别写代码，解释一下方案", "先别写代码，解释一下 `build` 的结果",
+    "只分析不写代码，是否已经发出？", "仅研究不执行，能否解释一下？", "只分析，不修改文件，是否可行？", "把发布改成只打包", "改派给电脑助手"]) {
     const { s, a, b, send } = fixture();
     s.run("user", { type: "work_order.dispatch", payload: { workOrderId: a, revision: 1, runtimeId: "rt:codex", preset: "read_only" } });
     const agent = s.get("agents", s.get("workOrders", a).managed!.agentId!);

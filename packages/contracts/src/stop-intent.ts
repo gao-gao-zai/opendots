@@ -11,18 +11,27 @@ export type ManagedStopIntent =
  * The caller must already have one exact task. An uncertain reference cannot select one. */
 export function managedStopIntent(raw: string): ManagedStopIntent {
   const text = raw.trim().replace(/[。！!]+$/u, "").replace(/^(?:请|麻烦)(?:帮我)?\s*/u, "");
-  const first = text.split(/[，,。！!；;\n]/u)[0]!.trim();
-  // A second target cannot be resolved by picking a different clause.
-  if (/^(?:先|暂时)?(?:别|不要|暂停|停止|停下|停写|取消)/u.test(first) &&
-      /(?:其他|其它|另一个|别的|所有|全部)(?:项目|任务|目标|助手|机器|设备)|跨(?:项目|目标|任务)/u.test(text) &&
-      !/^(?:先)?(?:暂停|停止)全部任务(?:吧|了)?$/u.test(text)) return { kind: "clarify" };
+  const clauses = text.split(/[，,。！!；;\n]/u);
+  const first = clauses[0]!.trim();
+  // Only a competing instruction changes the scope of a complete first
+  // clause. A question about its impact on other projects cannot veto it.
+  const other = /(?:其他|其它|另一个|别的|所有|全部)(?:项目|任务|目标|助手|机器|设备)|跨(?:项目|目标|任务)/u;
+  const action = /^(?:(?:然后|还要|同时|也|再|请|麻烦|帮我|先|暂时|把|将)\s*)*(?:别|不要|不得|禁止|不再|暂不|只|仅|暂停|停止|停下|停写|取消|修改|改派|转交|恢复)/u;
+  const competing = (part: string) => {
+    const clause = part.trim();
+    if (!other.test(clause) || /[?？]$|(?:吗|么|呢)$|^(?:如果|假如|假设|引用|例如|示例|举例|是否|能否)/u.test(clause)) return false;
+    return action.test(clause) ||
+      /^(?:请)?(?:把|将)?(?:其他|其它|另一个|别的|所有|全部)(?:项目|任务|目标|助手|机器|设备).*(?:暂停|停止|取消|改派|恢复)/u.test(clause);
+  };
+  const otherFirst = other.test(first) && !/^(?:先)?(?:暂停|停止)全部任务(?:吧|了)?$/u.test(first);
+  if (action.test(first) && (otherFirst || clauses.slice(1).some(competing))) return { kind: "clarify" };
   const pause = /^(?:先)?(?:别继续|别再继续|别做|暂停|停下|停写|停一下|停止(?:写入|执行)?)(?:一下)?\s*(整个目标|全部任务|这个目标|该目标|这项任务|当前任务|这个任务|这项|本单|任务)?(?:吧|了)?$/u.exec(first);
   if (pause) return { kind: "pause", whole: /目标|全部/.test(pause[1] ?? "") };
   // A leading restriction remains a stop request even when followed by a question.
   // Match complete actions, so “不要发布按钮闪烁” cannot stop an unrelated task.
   if (/^(?:先|暂时)?(?:不要|别|不得|禁止|不再|暂不)(?:再)?(?:发布|发版|上线|部署|写代码|写入|写文件|修改代码|修改文件|改代码|改文件|删除文件|删除|外发|发送|合并|覆盖|提交|推送|执行|运行|继续|操作|动手|联网|调用)(?:了|本单|这项任务|当前任务|这个任务)?(?:吧)?$/u.test(first) ||
       /^(?:先)?(?:只|仅)(?:做)?(?:分析|研究|只读分析|读代码|打包)(?:就好|即可)?$/u.test(first) ||
-      /^(?:只|仅)(?:分析|研究)[，,\s]*不(?:写代码|修改文件|执行)$/u.test(text))
+      /^(?:先)?(?:只|仅)(?:分析|研究)\s*不(?:写代码|修改文件|执行)$/u.test(first))
     return { kind: "change", reason: "restriction", whole: false };
   // Uncertainty in a follow-up question cannot negate an unquoted first
   // instruction. Only infer less specific changes after these exclusions.
