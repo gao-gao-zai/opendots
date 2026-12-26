@@ -82,7 +82,7 @@ it("专业 Dot 用当前失败生成有来源的重验修订草案；诊断拒�
   let current = failed;
   const tools = withGoalTools(managedTools(dl), dl, () => current);
   const before = JSON.stringify(current);
-  expect(JSON.parse(tools.invoke("goal_diagnose", {})).actions.map((a: { kind: string }) => a.kind)).toContain("retest");
+  expect(tools.invoke("goal_diagnose", {})).toContain("预览最小修订与重验");
   expect(tools.invoke("goal_diagnose", {})).not.toContain("private-source");
   expect(tools.invoke("goal_diagnose", { workOrderId: "other" })).toContain("不符");
   expect(decodeStepDraft(tools.invoke("goal_retest", {}))).toMatchObject({ ...binding,

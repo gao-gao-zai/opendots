@@ -7,6 +7,7 @@ import type { DotRuntimeDeps } from "../dot/deps.ts";
 import { costOf } from "../dot/stream.ts";
 import type { ConfigChanges } from "../config-changes/service.ts";
 import { managedTools, maskReceiptIds } from "../config-changes/tools.ts";
+import { modelDiagnosis } from "./diagnosis.ts";
 import { withGoalTools } from "./goal-tools.ts";
 import type { ManagedContexts } from "./store.ts";
 
@@ -224,9 +225,7 @@ export class ManagedRuntime {
       } : { title: order.title, description: order.description, status: order.status,
         criteria: order.managed!.criteria.map(c => ({ title: c.title, status: c.status })),
         fieldGuide: base?.guidance,
-        diagnosis: diagnosis && { signals: diagnosis.signals, recheckCriteria: diagnosis.recheckCriteria,
-          execution: diagnosis.execution?.status, check: diagnosis.execution?.checkStatus,
-          actions: diagnosis.actions.map(a => a.kind), checks: diagnosis.execution?.checks.slice(0, 24) },
+        diagnosis: diagnosis && modelDiagnosis(diagnosis),
         executionScope: { kind: order.managed!.scope.kind,
           fixedWorkspace: order.managed!.scope.kind === "project" && !!order.managed!.scope.workspaceId,
           mode: "manual_confirmation", executors: "建议不选择执行器；本人派发时另行核对实际能力、权限及费用" },

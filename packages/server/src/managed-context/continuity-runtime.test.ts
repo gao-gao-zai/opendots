@@ -70,10 +70,11 @@ it("失败追问经实际受管轮次取得匹配平台诊断，工具反馈不�
     expect(h.inputs).toHaveLength(1);
     const view = h.contexts.read(h.dot.id, h.address);
     const reply = view.messages.find(m => m.kind === "reply")!;
-    const diagnosis = JSON.parse(reply.text);
-    expect(diagnosis.signals).toEqual(expect.arrayContaining(["failed", "conflict"]));
-    expect(diagnosis.execution).toMatchObject({ turnId: "failed-turn", checkRunId: "failed-check", checkStatus: "failed",
-      checks: [{ number: 1, status: "failed", exitCode: 1 }] });
+    expect(reply.text).toContain("Agent 自述完成与关联平台检查冲突");
+    expect(reply.text).toContain("本版关联轮次 failed-turn");
+    expect(reply.text).toContain("关联平台检查 failed-check · failed");
+    expect(reply.text).toContain("检查子项 1 · failed · 退出码 1");
+    expect(reply.text).toContain("待核实 · 根因尚未定位");
     expect(reply.text).not.toMatch(/raw-report|private-changes|private-issues|private-command|private-output|private-check-name/);
     expect(JSON.stringify(h.store.get("workOrders", h.order.id))).toBe(before);
     expect(h.store.find("agents", {})).toHaveLength(1);
@@ -85,7 +86,10 @@ it("失败追问经实际受管轮次取得匹配平台诊断，工具反馈不�
     expect(h.inputs).toHaveLength(2);
     const context = JSON.parse(h.inputs[1]!);
     const input = JSON.parse(context.messages.find((m: { role: string }) => m.role === "user").content[0].text);
-    expect(input.history.some((m: { text: string }) => m.text === reply.text || m.text.includes('"execution"'))).toBe(false);
+    expect(input.diagnosis).toMatchObject({ signals: expect.arrayContaining(["failed", "conflict"]),
+      check: "failed", checks: [{ number: 1, status: "failed", exitCode: 1 }] });
+    expect(h.inputs[1]).not.toMatch(/failed-turn|failed-check|private-output|raw-report-should-stay-at-source/);
+    expect(input.history.some((m: { text: string }) => m.text === reply.text || m.text.includes("关联平台检查 failed-check"))).toBe(false);
     expect(h.store.find("dotTurns", {}).every(t => t.modelRequests === 1)).toBe(true);
   } finally { await h.runtime.stop(); }
 });

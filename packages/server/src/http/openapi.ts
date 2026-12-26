@@ -58,6 +58,7 @@ import {
   type QueryParam,
 } from "./read-filters.ts";
 import { RUNTIME_ACTION_ROUTES, RUNTIME_COMMAND_ROUTES } from "./runtimes.ts";
+import { BoardResponse, boardPeriods, boardTabs } from "./work-order-board.ts";
 import { VAULT_ROUTE_DOCS } from "./vault.ts";
 import {
   DotHierarchySchema,
@@ -451,10 +452,15 @@ const READ_DOCS: Record<ReadPath, ReadDoc> = {
   "/dots/:id/deliveries": { summary: "投递", query: ["status", "kind", "agentId"], json: listOf(ref("Delivery")) },
   "/work-orders": {
     summary: "任务单",
-    description: "默认返回完整任务单。view=index 只返回 id、title、createdAt，供全局编号及标题链接使用；保持相同筛选、可见性、编号顺序及完整条数。",
-    query: WORK_ORDERS_QUERY,
+    description: "默认返回完整任务单。view=index 只返回 id、title、createdAt，供全局编号及标题链接使用；保持相同筛选、可见性、编号顺序及完整条数。仅主控本人可用 managed=1&view=board 分页读取看板。筛选或相关任务变化时，旧页返回 409，请重新读取第一页。",
+    query: [...WORK_ORDERS_QUERY, { name: "managed", values: ["1"], single: true, description: "仅主控，使用看板时必填" },
+      { name: "tab", values: boardTabs, single: true, description: "仅看板，默认全部" },
+      { name: "closed", values: boardPeriods, single: true, description: "仅看板，默认最近 7 天的结束项" },
+      { name: "q", description: "仅看板，标题、目标、编号或 #序号，最多 256 字符" },
+      { name: "limit", description: "仅看板，每页 1–100 项，默认 40 项" },
+      { name: "cursor", description: "仅看板，沿用当前筛选和上页返回的 nextCursor" }],
     json: { anyOf: [listOf(ref("WorkOrder")), listOf({ type: "object", additionalProperties: false, required: ["id", "title", "createdAt"],
-      properties: { id: { type: "string" }, title: { type: "string" }, createdAt: { type: "string" } } })] },
+      properties: { id: { type: "string" }, title: { type: "string" }, createdAt: { type: "string" } } }), z.toJSONSchema(BoardResponse, { target: "draft-7" })] },
   },
   "/work-orders/:id": {
     summary: "任务单详情：计划、结果、待决策问题、引用、转交的报告清单、停滞计数，加上名下的 Agent、信息搜集任务和相关的 Dot 消息",

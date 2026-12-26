@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { StepPlanProposal, stepPlanProblem, taskDiagnosis, retestProposal, type CoordinationEvidence, type Delivery, type WorkOrder } from "@opendots/contracts";
+import { describeDiagnosis } from "./diagnosis.ts";
 import { z } from "zod";
 import type { managedTools } from "../config-changes/tools.ts";
 
@@ -57,7 +58,7 @@ export function withGoalTools(base: ReturnType<typeof managedTools>, dl: Deliver
       const { o, m } = fresh;
       const heading = [m.goalTitle, o.title, o.id, "第 " + m.revision + " 版"].join(" · ");
       if (name === "goal_diagnose" && empty.safeParse(args).success)
-        return JSON.stringify(taskDiagnosis(o, options.evidence?.()));
+        return describeDiagnosis(taskDiagnosis(o, options.evidence?.()));
       if (name === "goal_retest" && empty.safeParse(args).success) {
         const proposal = retestProposal(o, options.evidence?.());
         if (!proposal) return "当前不能生成可采用重验草案。请先核对原执行、版本与来源，或沿用专用工作流审批。未修改或派发。";

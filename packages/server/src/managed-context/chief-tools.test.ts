@@ -61,9 +61,9 @@ it("总 Dot 诊断给出失败事实与下游接续，正文不外泄且不自�
   ] } });
   const before = JSON.stringify(store.find("workOrders", {}));
   const result = chiefActions(store, req).invoke("goal_diagnose", {});
-  const data = JSON.parse(result);
-  expect(data[0].diagnosis.signals).toContain("failed");
-  expect(data[0].affected).toMatchObject([{ item: 2, action: "先保留等待，修订或重验后重新确认交接" }]);
+  expect(result).toContain("有失败记录");
+  expect(result).toContain("涉及下游 · 第 2 项");
+  expect(result).toContain("先保留等待，修订或重验后重新确认交接");
   expect(result).not.toContain("private-original-report");
   expect(JSON.stringify(store.find("workOrders", {}))).toBe(before);
 });

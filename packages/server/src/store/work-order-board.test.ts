@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { BoardResponse } from "../http/work-order-board.ts";
 import { listReadEpoch } from "./list-validation.ts";
 import { listFixture } from "./list-testing.ts";
 import { fx } from "./fixtures.ts";
@@ -12,7 +13,7 @@ function setup(orders = 96) { const f = listFixture({ orders, bodyBytes: 65536 }
 async function board(f: ReturnType<typeof setup>, query = "") {
   const response = await f.owner.request("/api/v1/work-orders?managed=1&view=board" + query);
   expect(response.status).toBe(200);
-  return await response.json() as WorkOrderBoardPage;
+  return BoardResponse.parse(await response.json()) satisfies WorkOrderBoardPage;
 }
 
 describe("主控轻量看板在 SQLite 的边界", () => {

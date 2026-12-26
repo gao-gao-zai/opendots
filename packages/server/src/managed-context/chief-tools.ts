@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+import { describeDiagnosis, modelDiagnosis } from "./diagnosis.ts";
 import { z } from "zod";
 import { goalReport, taskCoordination, GoalControl, GoalConversation } from "@opendots/contracts";
 import { managedBinding } from "@opendots/core";
@@ -12,11 +13,6 @@ export const ChiefRequest = GoalControl.omit({ action: true }).extend({
 
 function stale(): never {
   throw new HttpError("conflict", "协调者、授权或任务状态已变化，请重新核对");
-}
-
-function modelDiagnosis(d: import("@opendots/contracts").CoordinationDiagnosis) {
-  return { signals: d.signals, recheckCriteria: d.recheckCriteria, execution: d.execution?.status,
-    check: d.execution?.checkStatus, checks: d.execution?.checks.slice(0, 24), actions: d.actions.map(a => a.kind) };
 }
 
 /** Owner-only, single-use toolset. No lookup by model-supplied IDs. No command sink. */
@@ -80,28 +76,28 @@ export function chiefActions(store: ReadStore, req: z.infer<typeof ChiefRequest>
       const { rows, state } = initial.report;
       const coordinated = initial.coordination;
       if (name === "goal_diagnose" && empty.safeParse(args).success)
-        return JSON.stringify(coordinated.rows.map((r, i) => {
+        return coordinated.rows.map((r, i) => {
           const affected = new Set([r.id]);
           for (const id of affected) for (const child of coordinated.rows)
             if (child.dependencies.some(d => d.id === id)) affected.add(child.id);
-          return { item: i + 1, diagnosis: r.diagnosis,
-            affected: coordinated.rows.flatMap((downstream, n) => downstream.id !== r.id && affected.has(downstream.id)
-              ? [{ item: n + 1, revision: downstream.revision, state: downstream.state,
-                action: r.state === "delivered" ? "在下游核对并确认允许分享的最小验收摘要" : "先保留等待，修订或重验后重新确认交接" }] : []),
-            boundary: "未创建任务、未分享正文、未授权派发；原费用和审批继续有效" };
-        }));
+          const downstream = coordinated.rows.flatMap((child, n) =>
+            child.id !== r.id && affected.has(child.id) ? ["第 " + (n + 1) + " 项（第 " + child.revision + " 版）"] : []);
+          return ["第 " + (i + 1) + " 项 · " + r.title, describeDiagnosis(r.diagnosis),
+            ...(downstream.length ? ["涉及下游 · " + downstream.join("、"), r.state === "delivered"
+              ? "在下游核对并确认允许分享的最小验收摘要" : "先保留等待，修订或重验后重新确认交接"] : [])].join("\n");
+        }).join("\n\n") + "\n未创建任务、分享正文或授权派发。";
       if (name === "goal_current" && empty.safeParse(args).success)
         return rows.map((r, i) => `${i + 1}. ${r.title} · 第 ${r.revision} 版 · ${r.status}\n` +
           coordinated.rows[i]!.dependencies.map(d => `前置${d.ready ? "已就绪" : "未就绪"} · ${d.title}`).join("\n") +
           `\n下一步 · ${coordinated.rows[i]!.next}`).join("\n");
       if (name === "goal_evidence" && empty.safeParse(args).success)
         return rows.map((r, i) => `${i + 1}. ${r.status} · 通过 ${r.passed}/${r.total} · 平台检查 ${r.checks} · 未通过 ${r.failed.length} · 待核对 ${r.unchecked.length}\n` +
-          coordinated.rows[i]!.reasons.join("\n") + "\n" + JSON.stringify(coordinated.rows[i]!.diagnosis)).join("\n");
+          describeDiagnosis(coordinated.rows[i]!.diagnosis)).join("\n");
       if (name === "goal_summary" && empty.safeParse(args).success)
-        return `${coordinated.status}。共 ${state.total} 项，可复核交付 ${coordinated.delivered}，失败 ${state.failed}，取消 ${state.canceled}，待核实 ${state.unconfirmed}。\n` +
+        return `${coordinated.status}。共 ${state.total} 项，可复核交付 ${coordinated.delivered}，失败 ${coordinated.rows.filter(r => r.state === "failed" || r.diagnosis.signals.includes("failed")).length}，取消 ${state.canceled}，待核实 ${state.unconfirmed}。\n` +
           coordinated.rows.map((r, i) => `${i + 1}. 第 ${r.revision} 版 · ${rows[i]!.status}\n` +
             `通过记录 · ${r.passed.join("、") || "暂无"}\n未通过 · ${r.failed.join("、") || "暂无"}\n未检查 · ${r.unchecked.join("、") || "暂无"}\n` +
-            r.reasons.join("\n") + `\n证据与接续 · ${JSON.stringify(r.diagnosis)}\n下一步 · ${r.next}`).join("\n") +
+            `证据与接续 · ${describeDiagnosis(r.diagnosis)}\n下一步 · ${r.next}`).join("\n") +
           (coordinated.conflicts.length ? "\n" + coordinated.conflicts.map(c => c.text).join("\n") : "");
       if (name === "goal_propose") {
         const p = change.parse(args);
