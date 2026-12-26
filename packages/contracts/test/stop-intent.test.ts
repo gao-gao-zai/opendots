@@ -25,9 +25,10 @@ it("keeps the complete lead instruction when a follow-up asks about another targ
   for (const lead of ["先别继续", "先别写代码", "只分析不写代码", "仅研究不执行", "禁止部署"]) {
     const original = managedStopIntent(lead);
     expect(["pause", "change"]).toContain(original.kind);
-    for (const follow of ["是否已经发出？", "会影响其他项目吗？", "其他任务暂停了吗？", "“暂停其他任务”是什么意思？", "假如其他任务停止呢？"])
+    for (const follow of ["是否已经发出？", "会影响其他项目吗？", "其他任务暂停了吗？", "“暂停其他任务”是什么意思？", "假如其他任务停止呢？",
+      "其他任务已经暂停", "其他项目尚未停止", "其他任务已暂停", "其他任务的暂停按钮坏了", "暂停其他任务的操作已经完成"])
       expect(managedStopIntent(lead + "，" + follow), lead + follow).toEqual(original);
-    for (const follow of ["暂停其他任务", "另一个项目也停止", "同时取消其他目标"])
+    for (const follow of ["暂停其他任务", "另一个项目也停止", "同时取消其他目标", "请把其他任务暂停", "其他任务都取消"])
       expect(managedStopIntent(lead + "，" + follow), lead + follow).toEqual({ kind: "clarify" });
   }
 });

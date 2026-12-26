@@ -7,6 +7,14 @@ export type ManagedStopIntent =
   | { kind: "clarify" }
   | { kind: "none" };
 
+// Require a complete imperative in either word order. Searching for a
+// control word anywhere in the clause would treat status reports as orders.
+const target = "(?:其他|其它|另一个|别的|所有|全部)(?:项目|任务|目标|助手|机器|设备)";
+const verb = "(?:暂停|停止|停下|停写|取消|修改|改派|转交|恢复|不要发布|别继续|别改文件)";
+const competing = new RegExp(
+  "^(?:然后|同时)?(?:请|麻烦)?(?:帮我)?(?:(?:也|再|先)?" + verb + "\\s*" + target +
+  "|(?:把|将)?" + target + "\\s*(?:也|都|再|先)?" + verb + ")(?:一下)?(?:吧)?$", "u");
+
 /** A conservative local safety decision, never an authorization or a resource resolver.
  * The caller must already have one exact task. An uncertain reference cannot select one. */
 export function managedStopIntent(raw: string): ManagedStopIntent {
@@ -16,15 +24,9 @@ export function managedStopIntent(raw: string): ManagedStopIntent {
   // Only a competing instruction changes the scope of a complete first
   // clause. A question about its impact on other projects cannot veto it.
   const other = /(?:其他|其它|另一个|别的|所有|全部)(?:项目|任务|目标|助手|机器|设备)|跨(?:项目|目标|任务)/u;
-  const action = /^(?:(?:然后|还要|同时|也|再|请|麻烦|帮我|先|暂时|把|将)\s*)*(?:别|不要|不得|禁止|不再|暂不|只|仅|暂停|停止|停下|停写|取消|修改|改派|转交|恢复)/u;
-  const competing = (part: string) => {
-    const clause = part.trim();
-    if (!other.test(clause) || /[?？]$|(?:吗|么|呢)$|^(?:如果|假如|假设|引用|例如|示例|举例|是否|能否)/u.test(clause)) return false;
-    return action.test(clause) ||
-      /^(?:请)?(?:把|将)?(?:其他|其它|另一个|别的|所有|全部)(?:项目|任务|目标|助手|机器|设备).*(?:暂停|停止|取消|改派|恢复)/u.test(clause);
-  };
   const otherFirst = other.test(first) && !/^(?:先)?(?:暂停|停止)全部任务(?:吧|了)?$/u.test(first);
-  if (action.test(first) && (otherFirst || clauses.slice(1).some(competing))) return { kind: "clarify" };
+  if (/^(?:先|暂时)?(?:别|不要|不得|禁止|不再|暂不|只|仅|暂停|停止|停下|停写|取消)/u.test(first) &&
+      (otherFirst || clauses.slice(1).some(part => competing.test(part.trim())))) return { kind: "clarify" };
   const pause = /^(?:先)?(?:别继续|别再继续|别做|暂停|停下|停写|停一下|停止(?:写入|执行)?)(?:一下)?\s*(整个目标|全部任务|这个目标|该目标|这项任务|当前任务|这个任务|这项|本单|任务)?(?:吧|了)?$/u.exec(first);
   if (pause) return { kind: "pause", whole: /目标|全部/.test(pause[1] ?? "") };
   // A leading restriction remains a stop request even when followed by a question.
