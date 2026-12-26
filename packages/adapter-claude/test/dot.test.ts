@@ -863,6 +863,8 @@ describe("一次性摘要", () => {
 
   it("整体审查 M5W：不开会话的一次性摘要跑着时运行时取消（signal，Dot 暂停等）→ 马上 reject，令牌作废、短命 runner 结束", async () => {
     // 提示词发过去以后对方一直不回 result（模型请求还在跑）。
+    let promptPushed!: () => void;
+    const started = new Promise<void>((resolve) => { promptPushed = resolve; });
     const hang = (r: InProcessRunner, sim: CliSim) => {
       sim.silentInit = { tools: [], mcp: null };
       const orig = r.sdk.onQuery;
@@ -873,6 +875,7 @@ describe("一次性摘要", () => {
           prev?.(m);
           if (m.shouldQuery === false) return;
           q.emit({ type: "system", subtype: "init", tools: [], permissionMode: "dontAsk", mcp_servers: [] });
+          if (m.message.content === "p") promptPushed();
         };
       };
     };
@@ -882,7 +885,8 @@ describe("一次性摘要", () => {
     const done = x.driver.summarize!({ dotId: inp.dotId, sessionId: inp.sessionId, model: null, effort: null, dirs: inp.dirs }, { systemPrompt: "s", prompt: "p", model: null, effort: null, signal: ac.signal }).catch(
       (err: unknown) => err,
     );
-    for (let i = 0; i < 50 && !x.sims[0]?.q?.pushed.some((m) => m.message.content === "p"); i++) await new Promise((r) => setTimeout(r, 5));
+    // runner 创建后、SDK 建立 query 前读取 sim.q 会抛错。直接等假 SDK 收到真实提示词。
+    await Promise.race([started, done.then((error) => { throw error; })]);
     expect(x.sims[0]!.q.pushed.some((m) => m.message.content === "p")).toBe(true);
     expect(x.stats.released).toBe(0);
     ac.abort();
