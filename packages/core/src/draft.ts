@@ -3,6 +3,7 @@
 // 写入只记在草稿里：每个实体的最终快照变成一条事件，另外收集动作、要取消的动作和返回结果。
 // 决策函数是纯函数：时间和编号都从 ctx 来，不读时钟、不用随机数。
 import {
+  AGENT_RESUMABLE_IDLE,
   effectQueueKey,
   type EffectBody,
   type EffectRecord,
@@ -170,6 +171,21 @@ export class Draft implements StateView {
     for (const row of baseRows) if (!w.has(keyOf(c, row))) out.push(row);
     for (const row of w.values()) if (matches(row, where)) out.push(row);
     return sortAndLimit(out, opts, (e) => keyOf(c, e));
+  }
+
+  // The base view is immutable for one decision. Reapply this command's
+  // changes on every pass: an approval or a stop can drain or create mail.
+  private restingBase?: readonly Entities["agents"][];
+  pendingRestingAgents(): Entities["agents"][] {
+    const base = this.restingBase ??= this.base.pendingRestingAgents?.() ??
+      this.base.find("agents", { status: AGENT_RESUMABLE_IDLE });
+    const writes = this.writes.get("agents") as Map<string, Entities["agents"]> | undefined;
+    const pending = (a: Entities["agents"]) => AGENT_RESUMABLE_IDLE.includes(a.status) &&
+      (a.outbox.length > 0 || a.pendingAnswerRequestIds.length > 0);
+    if (!writes?.size) return base.filter(pending);
+    const rows = base.filter(a => !writes.has(a.id) && pending(a));
+    for (const a of writes.values()) if (pending(a)) rows.push(a);
+    return sortAndLimit(rows, undefined, a => a.id);
   }
 
   steeringAgents(): Entities["agents"][] {

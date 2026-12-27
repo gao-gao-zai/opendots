@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // SQLite 读模型（m1-spec 5.7）：实现 core 的 StateView（决策函数在 BEGIN IMMEDIATE 里读它）和 server 的 ReadStore。
 import {
+  AGENT_RESUMABLE_IDLE,
   DEFAULT_SETTINGS,
   Settings,
   type DotMessage,
@@ -87,6 +88,15 @@ export class SqliteStore implements ReadStore {
       row = this.db.get(`SELECT ${spec.select} FROM ${spec.from} WHERE t.${spec.pk[0]} = ?`, id);
     }
     return row ? (spec.fromRow(row) as Entities[C]) : null;
+  }
+
+  pendingRestingAgents(): Entities["agents"][] {
+    const spec = TABLES.agents;
+    return this.db.all(
+      `SELECT ${spec.select} FROM ${spec.from} WHERE t.status IN (SELECT value FROM json_each(?)) ` +
+      "AND (json_array_length(t.payload_json,'$.pendingAnswerRequestIds')>0 OR json_array_length(t.payload_json,'$.outbox')>0) ORDER BY t.agent_id",
+      JSON.stringify(AGENT_RESUMABLE_IDLE),
+    ).map(row => spec.fromRow(row) as Entities["agents"]);
   }
 
   pendingSteerIds(): string[] {

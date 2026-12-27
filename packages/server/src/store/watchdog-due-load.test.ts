@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { DEFAULT_SETTINGS } from "@opendots/contracts";
+import { AGENT_RESUMABLE_IDLE, DEFAULT_SETTINGS } from "@opendots/contracts";
 import { decide, Draft } from "@opendots/core";
 import { CommandBus } from "../bus/command-bus.ts";
 import { FakeSink } from "../executor/testing.ts";
@@ -182,6 +182,44 @@ describe("C62/C63 due requests and active agents", () => {
     expect(fires.filter(fire => fire.rule === "model_patrol").every(fire => Object.keys(fire.extra?.activity ?? {}).every(id => !id.startsWith("zz_new_")))).toBe(true);
     expect((await evaluateWatchdogAsync(f.store, config(), async () => {})).some(fire => fire.objectId.startsWith("zz_new_"))).toBe(true);
   });
+});
+
+it("resting mail is read once per decision, with new, changed and drained agents reapplied in ID order", () => {
+  const f = setup();
+  const context = { now, newId: (kind: string) => kind + "_id" };
+  const message = { id: "m", text: "continue", mode: "queue", from: "user", createdAt: now } as const;
+  f.db.tx(() => {
+    for (let i = 0; i < 256; i++) f.projector.upsert("agents", fx.agent({ id: "quiet_" + key(i), status: "completed" }));
+    AGENT_RESUMABLE_IDLE.forEach((status, i) => f.projector.upsert("agents", fx.agent({
+      id: "waiting_" + i, status, ...(i % 2 ? { pendingAnswerRequestIds: ["answer"] } : { outbox: [message] }),
+    })));
+    for (const status of ["running", "queued", "archived"] as const) {
+      f.projector.upsert("agents", fx.agent({ id: status, status, outbox: [message] }));
+    }
+  });
+  const read = vi.spyOn(f.store, "pendingRestingAgents"), parse = vi.spyOn(TABLES.agents, "fromRow");
+  const d = new Draft(f.store, context);
+  const ids = () => d.pendingRestingAgents().map(a => a.id);
+  expect(ids()).toEqual(["waiting_0", "waiting_1", "waiting_2", "waiting_3", "waiting_4"]);
+  expect(parse).toHaveBeenCalledTimes(5);
+  d.put("agents", { ...d.get("agents", "waiting_0")!, outbox: [] });
+  d.put("agents", { ...d.get("agents", "waiting_1")!, pendingAnswerRequestIds: [] });
+  d.put("agents", { ...d.get("agents", "waiting_2")!, status: "running" });
+  d.put("agents", { ...d.get("agents", "running")!, status: "completed" });
+  d.put("agents", fx.agent({ id: "added", status: "idle", archivePending: true, outbox: [message] }));
+  expect(ids()).toEqual(["added", "running", "waiting_3", "waiting_4"]);
+  d.put("agents", { ...d.get("agents", "quiet_00000")!, pendingAnswerRequestIds: ["new"] });
+  expect(d.pendingRestingAgents()).toEqual(d.find("agents", { status: AGENT_RESUMABLE_IDLE })
+    .filter(a => a.outbox.length || a.pendingAnswerRequestIds.length));
+  expect(read).toHaveBeenCalledTimes(1);
+  f.projector.upsert("agents", fx.agent({ id: "persisted", status: "completed", outbox: [message] }));
+  const next = new Draft(f.store, context);
+  const fallback = new Draft(new Proxy(f.store, {
+    get: (store, key) => key === "pendingRestingAgents" ? undefined : Reflect.get(store, key),
+  }), context);
+  expect(next.pendingRestingAgents()[0]?.id).toBe("persisted");
+  expect(next.pendingRestingAgents()).toEqual(fallback.pendingRestingAgents());
+  expect(read).toHaveBeenCalledTimes(2);
 });
 
 it("C63 steering index includes dirty starts and answers and drops stopped or drained agents", () => {

@@ -565,9 +565,6 @@ export function noSandboxRiskCleared(view: StateView, a: Agent): boolean {
     .some((r) => hasNoSandboxRisk(r) && r.status === "resolved" && (r.response as { decision?: unknown } | null)?.decision === "approve");
 }
 
-/** 排队判断（schedule.ts）会去接着发消息的那几种状态。 */
-const RESTING_WITH_WORK: Agent["status"][] = ["idle", "completed", "interrupted", "failed", "stopped"];
-
 function hasNoSandboxRisk(r: Request | null | undefined): boolean {
   return typeof (r?.data as { noSandboxRisk?: unknown } | null | undefined)?.noSandboxRisk === "string";
 }
@@ -586,7 +583,7 @@ function hasNoSandboxRisk(r: Request | null | undefined): boolean {
 export function holdNoSandboxSpawns(d: Draft): void {
   const candidates = [
     ...d.find("agents", { status: "queued" }),
-    ...d.find("agents", { status: RESTING_WITH_WORK }).filter((a) => a.outbox.length > 0 || a.pendingAnswerRequestIds.length > 0),
+    ...d.pendingRestingAgents(),
   ];
   for (const a of candidates) {
     if (a.archivePending) continue;
@@ -1176,7 +1173,7 @@ export function unapprovedSpawnRequest(d: Draft, agentId: string): Request | nul
 export function holdUnapprovedSpawns(d: Draft): void {
   const candidates = [
     ...d.find("agents", { status: "queued" }),
-    ...d.find("agents", { status: RESTING_WITH_WORK }).filter((a) => !a.archivePending && (a.outbox.length > 0 || a.pendingAnswerRequestIds.length > 0)),
+    ...d.pendingRestingAgents().filter(a => !a.archivePending),
   ];
   for (const a of candidates) {
     if (a.spawnApprovalRequestId && d.get("requests", a.spawnApprovalRequestId)?.status === "pending") continue;

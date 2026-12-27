@@ -185,9 +185,8 @@ function startAgents(d: Draft): void {
   }
   const memo = costMemo(d);
   const queued = d.find("agents", { status: "queued" }, { orderBy: "queuedAt" });
-  const resting = d
-    .find("agents", { status: ["idle", "completed", "interrupted", "failed", "stopped"] })
-    .filter((a) => hasSomethingToSend(a) && !a.archivePending)
+  const resting = d.pendingRestingAgents()
+    .filter(a => !a.archivePending)
     .sort((x, y) => (x.updatedAt < y.updatedAt ? -1 : x.updatedAt > y.updatedAt ? 1 : 0));
   for (const a0 of [...queued, ...resting]) {
     const a = d.get("agents", a0.id)!;
