@@ -97,6 +97,10 @@ function downgradeToM3(dataDir: string): void {
         }
       }
       // 在原库上撤销新结构。重跑 020 至 026 时应与真正的旧库一样。
+      // Remove the same-transaction summary projection before re-creating the M3 database.
+      for (const op of ["insert", "update", "delete"]) db.exec(`DROP TRIGGER summary_${op}`);
+      db.exec("DROP TABLE current_order_summaries");
+      db.exec("DROP VIEW current_order_fields");
       db.exec("DROP INDEX processes_by_agent");
       db.exec("DROP INDEX work_orders_by_goal");
       db.exec("DROP INDEX work_orders_by_dot_updated");

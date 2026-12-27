@@ -74,7 +74,14 @@ async function handle(req, res) {
   requests.push({ method: req.method, path, query: url.search });
   if (req.method === "GET") {
     if (path === "api/dots") { assert.equal(url.search, ""); return reply(res, { items: [dot], nextCursor: null }); }
-    if (path === "api/work-orders") { assert.equal(url.search, "?managed=1"); return reply(res, { items: [order], nextCursor: null }); }
+    if (path === "api/work-orders") {
+      assert.deepEqual([...url.searchParams].sort(), [
+        ["limit", "40"], ["managed", "1"], ["purpose", "config"], ["view", "summary"],
+      ]);
+      const { id, title, dotId, status, managed: { revision } } = order;
+      return reply(res, { items: [{ id, title, dotId, status, updatedAt: "2030-01-01T00:00:00Z", inboxGroup: null,
+        managed: { goalId: "goal:" + id, goalTitle: title, revision } }], total: 1, nextCursor: null });
+    }
     if (path === "api/work-orders/" + order.id) { assert.equal(url.search, "?managed=1"); return reply(res, order); }
     if (path === "api/config-changes") { assert.equal(url.search, ""); return reply(res, view()); }
     if (path.startsWith("api/config-changes/")) {

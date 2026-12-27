@@ -55,10 +55,25 @@ test("S11 owner draft survives crash, binds original session and exact vector, n
     expect((await post({ ...read, action: "delete" })).status).toBe(409);
     const remove = { ...read, version: updated.body.version, action: "delete" };
     expect((await post(remove)).status).toBe(200);
-    expect((await post(save)).status).toBe(200);
+    const copy = await post(save);
+    expect(copy.status).toBe(200);
+    const chief = sc.get("dots", sc.chiefDotId!);
+    const peer = await webClient(sc);
+    const extension = {
+      conversation: { dotId: chief.id, sessionId: chief.currentSessionId }, revisions,
+      consent: { chiefId: chief.id, generation: chief.contextGeneration ?? 1, confirmed: true },
+      ownerGeneration: sc.get("dots", item.dotId).contextGeneration ?? 1, item, dependsOn: [workOrderIds[1]],
+    };
+    const pathExtend = "/goals/" + encodeURIComponent(goalId) + "/extend";
+    const sent = await peer.post(pathExtend, extension);
+    expect(sent.status, JSON.stringify(sent.body)).toBe(200);
+    const check = { ...read, version: copy.body.version };
+    expect((await post(check)).body).toMatchObject({ draft, stale: true });
+    expect((await post({ ...save, version: check.version })).status).toBe(409);
+    expect((await peer.post(pathExtend, extension)).status).toBe(409);
     sc.app.db.run("UPDATE goal_receipts SET expires_ms=0 WHERE request_hash GLOB 'draft:*'");
     expect((await post({ action: "list" })).body).toEqual({ drafts: [] });
-    expect(sc.app.store.find("workOrders", {})).toHaveLength(2);
+    expect(sc.app.store.find("workOrders", {})).toHaveLength(3);
     expect(sc.model.requests).toHaveLength(0);
   } finally { await sc.close(); }
 });
