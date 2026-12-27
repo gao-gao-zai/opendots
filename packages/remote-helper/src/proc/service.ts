@@ -98,6 +98,8 @@ interface Run {
   settled: Promise<void>;
   /** 记录的写入排成一队，免得定期记后代和 forget 撞在一起。 */
   writes: Promise<void>;
+  /** 后代已用于进程树核对，但最近一次落盘尚未成功。 */
+  descendantsDirty: boolean;
 }
 
 const sleep = (ms: number): Promise<void> =>
@@ -785,10 +787,13 @@ export class ProcessService {
       state: "running",
       settled: Promise.resolve(),
       writes: Promise.resolve(),
+      descendantsDirty: false,
     };
     this.runs.set(processId, run);
     try {
-      await this.store.write(rec);
+      // 初始 running 记录也占据写队列，不能在更新的后代快照之后才完成 rename。
+      run.writes = this.store.write(rec);
+      await run.writes;
     } catch (e) {
       // 记录写不下去：不能让它没记录地跑着。杀不掉就留着那份只有标记的记录，下次清理按标记找
       const killed = await this.killer.kill(this.targetOf(rec, true), Date.now() + this.killWaitMs).catch(() => false);
@@ -920,12 +925,18 @@ export class ProcessService {
           .filter((d) => d.pid !== run.rec.pid)
           .slice(0, MAX_DESCENDANTS);
         const same = snap.length === run.rec.descendants.length && snap.every((d, i) => d.pid === run.rec.descendants[i]?.pid && d.startTicks === run.rec.descendants[i]?.startTicks);
-        if (same || run.state !== "running") continue;
-        if (snap.length === 0) continue; // 后代都没了：留着旧的，不缩（下次清理时按启动时间核对，不会误杀）
-        run.rec.descendants = snap;
+        if (run.state !== "running") continue;
+        // 快照为空时保留旧记录。写入失败时，即使后代没变也要重试。
+        if (!same && snap.length) {
+          run.rec.descendants = snap;
+          run.descendantsDirty = true;
+        }
+        if (!run.descendantsDirty) continue;
         run.writes = run.writes
           .then(async () => {
-            if (this.runs.get(run.rec.processId) === run) await this.store.write(run.rec);
+            if (this.runs.get(run.rec.processId) !== run) return;
+            await this.store.write(run.rec);
+            run.descendantsDirty = false;
           })
           .catch((e: unknown) => this.o.log(`记后代失败：${errText(e)}`));
         await run.writes;

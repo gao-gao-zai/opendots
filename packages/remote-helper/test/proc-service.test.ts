@@ -159,6 +159,67 @@ describe.runIf(isLinux)("proc.*（进程组方式）", () => {
     expect(alive(esc)).toBe(false);
   });
 
+  it("启动中的运行记录写完后才写后代快照，同一进程不会并发覆盖", async () => {
+    const t = await start({ process: { descendantIntervalMs: 60_000 } });
+    const id = procId();
+    const write = t.service.store.write.bind(t.service.store);
+    const release = Promise.withResolvers<void>();
+    let initial: RunRecord | undefined;
+    let writing = false, overlap = false;
+    t.service.store.write = async (rec) => {
+      if (rec.phase !== "running") return write(rec);
+      if (!initial) {
+        initial = rec;
+        const snapshot = structuredClone(rec);
+        writing = true;
+        await release.promise;
+        try { await write(snapshot); } finally { writing = false; }
+      } else {
+        overlap ||= writing;
+        await write(rec);
+      }
+    };
+    const spawning = spawnRemote(t.rpc, t.local.mux, {
+      processId: id, kind: "agent", ...sh("sleep 300 & echo $!; exec sleep 300"), cwd: "/", scratch: null,
+    });
+    let tracking: Promise<void> | undefined;
+    try {
+      await waitFor(async () => !!initial && (await procfs.list()).some(s => s.ppid === initial?.pid));
+      tracking = t.service.trackDescendants();
+      await waitFor(() => !!initial?.descendants.length);
+    } finally {
+      release.resolve();
+    }
+    const p = await spawning;
+    await tracking;
+    await waitFor(() => /^\d+\n$/.test(p.stdout()));
+    const child = reaper.add(Number(p.stdout().trim()));
+    expect(overlap).toBe(false);
+    const disk = runRecordSchema.parse(JSON.parse(readFileSync(t.service.store.file(id), "utf8")));
+    expect(disk.descendants).toContainEqual({ pid: child, startTicks: (await procfs.stat(child))?.startTicks });
+    await expect(t.rpc.request("proc.terminate", { processId: id })).resolves.toEqual({ exited: true });
+  });
+
+  it("写后代快照失败后，同一份快照仍会在下次巡检补写", async () => {
+    const t = await start({ process: { descendantIntervalMs: 60_000 } });
+    const id = procId();
+    const p = await spawnRemote(t.rpc, t.local.mux, {
+      processId: id, kind: "agent", ...sh("sleep 300 & echo $!; exec sleep 300"), cwd: "/", scratch: null,
+    });
+    await waitFor(() => /^\d+\n$/.test(p.stdout()));
+    const child = reaper.add(Number(p.stdout().trim()));
+    const read = () => runRecordSchema.parse(JSON.parse(readFileSync(t.service.store.file(id), "utf8")));
+    const write = vi.spyOn(t.service.store, "write").mockRejectedValueOnce(new Error("synthetic write failure"));
+    await t.service.trackDescendants();
+    expect(write).toHaveBeenCalledTimes(1);
+    expect(read().descendants).toEqual([]);
+    await t.service.trackDescendants();
+    expect(read().descendants).toContainEqual({ pid: child, startTicks: (await procfs.stat(child))?.startTicks });
+    await t.service.trackDescendants();
+    expect(write).toHaveBeenCalledTimes(2);
+    await expect(t.rpc.request("proc.terminate", { processId: id })).resolves.toEqual({ exited: true });
+  });
+
   it("进程组方式下定期把后代记进运行记录（清空了环境的也记下）", async () => {
     const t = await start();
     const id = procId();
