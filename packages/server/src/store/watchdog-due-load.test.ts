@@ -21,6 +21,43 @@ function setup() { const f = listFixture({ orders: 0 }); fixtures.push(f); retur
 const key = (i: number) => String(i).padStart(5, "0");
 
 describe("C62/C63 due requests and active agents", () => {
+  it("C62 到期稀疏时按索引筛选，跳过已处理与未到期的长历史，仍按请求主键和高水位返回", async () => {
+    const f = setup();
+    f.db.tx(() => {
+      for (let i = 0; i < 600; i++) f.projector.upsert("requests", fx.request({ id: "history_" + key(i),
+        ...(i % 2 ? { status: "resolved", createdAt: old, resolvedAt: now } : { createdAt: now }) }));
+    });
+    const pages = vi.spyOn(f.store, "watchdogRequestPage");
+    const legacy = { find: f.store.find.bind(f.store), get: f.store.get.bind(f.store), sum: f.store.sum.bind(f.store) };
+    for (const sparse of [false, true]) {
+      if (sparse) {
+        f.projector.upsert("requests", fx.request({ id: "c", createdAt: old }));
+        f.projector.upsert("requests", fx.request({ id: "a", createdAt: old }));
+        f.projector.upsert("requests", fx.request({ id: "b", kind: "agent_question", createdAt: old }));
+        f.projector.upsert("requests", fx.request({ id: "z", createdAt: old }));
+        const first = f.store.watchdogRequestPage("agent_approval", old, { throughId: "c", limit: 128 });
+        expect(first.items.map(r => r.id)).toEqual(["a", "c"]);
+        expect(first.done).toBe(true);
+      }
+      pages.mockClear();
+      expect(await evaluateWatchdogAsync(f.store, config())).toEqual(evaluateWatchdog(legacy, config()));
+      expect(pages).toHaveBeenCalledTimes(2);
+    }
+  });
+
+  it("C62 索引候选恰好占满一页时不能用日期顺序代替主键顺序", () => {
+    const f = setup();
+    for (const id of ["d", "b", "a"]) f.projector.upsert("requests", fx.request({ id, createdAt: old }));
+    f.projector.upsert("requests", fx.request({ id: "c", createdAt: now }));
+    const first = f.store.watchdogRequestPage("agent_approval", old, { throughId: "d", limit: 3 });
+    expect(first.done).toBe(false);
+    expect(first.items.map(r => r.id)).toEqual(["a", "b"]);
+    expect(first.afterId).toBe("c");
+    const last = f.store.watchdogRequestPage("agent_approval", old, { afterId: first.afterId, throughId: "d", limit: 3 });
+    expect(last.items.map(r => r.id)).toEqual(["d"]);
+    expect(last.done).toBe(true);
+  });
+
   it("大量到期审批、阻塞/异步问题和活跃Agent按原分组及主键顺序触发，页内不解析完整正文", async () => {
     const f = setup();
     f.db.tx(() => {

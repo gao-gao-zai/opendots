@@ -88,7 +88,23 @@ function pageResult<T>(rows: ({ cursor: string; id: string | null } & Record<str
 }
 export function readWatchdogRequestPage(db: Db, kind: "agent_approval" | "agent_question", createdThrough: string,
   options: WatchdogPageOptions): WatchdogPage<WatchdogRequest> {
-  const page = physicalPage("requests", "request_id", options);
+  let page = physicalPage("requests", "request_id", options);
+  // A long history usually has very few overdue requests. Probe one bounded
+  // index range before walking the entire primary key space. Do not filter by
+  // kind or high watermark until after LIMIT: either can exclude a large prefix.
+  if (options.afterId === undefined) {
+    const limit = Math.max(1, Math.min(128, Math.floor(options.limit)));
+    const due = db.all<{ id: string }>(
+      "SELECT request_id AS id FROM requests INDEXED BY requests_pending WHERE status='pending' AND created_at<=? LIMIT ?",
+      createdThrough, limit);
+    if (!due.length) return { items: [], afterId: undefined, done: true };
+    // A full probe is inconclusive. Keep the normal paginated path, including
+    // its yield points and the recheck of later pages after concurrent edits.
+    if (due.length < limit) page = {
+      sql: "WITH page AS MATERIALIZED (SELECT value AS request_id FROM json_each(?) WHERE value<=?) ",
+      params: [JSON.stringify(due.map(row => row.id)), options.throughId],
+    };
+  }
   const rows = db.all<{ cursor: string; id: string | null; createdAt: string; isBlocking: number }>(page.sql +
     "SELECT p.request_id AS cursor, r.request_id AS id, r.created_at AS createdAt, " +
     (kind === "agent_question" ? "COALESCE(json_extract(r.payload_json,'$.isBlocking'),0)" : "0") +
