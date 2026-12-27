@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { createHash, hkdfSync, randomBytes } from "node:crypto";
+import { manageDrafts } from "./goal-drafts.ts";
 import type { Db } from "../db/database.ts";
 import { defaultCipher, NONCE_BYTES } from "../secrets/crypto.ts";
 import { sessionHashOf } from "./auth.ts";
@@ -19,6 +20,10 @@ export class GoalReceipts {
     this.db = db;
     this.clock = clock;
     this.prune();
+  }
+
+  drafts(token: string, input: unknown, store: Parameters<typeof manageDrafts>[4]) {
+    return manageDrafts(this.db, this.clock.nowMs(), token, input, store);
   }
 
   prune() {

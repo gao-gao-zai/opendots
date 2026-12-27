@@ -54,6 +54,12 @@ const globalFields = {
   maxConcurrentHostAgents: {
     read: s => s.maxConcurrentHostAgents, patch: n => ({ maxConcurrentHostAgents: n }),
   },
+  "workspace.initTimeoutMin": {
+    read: s => s.workspace.initTimeoutMin, patch: n => ({ workspace: { initTimeoutMin: n } }),
+  },
+  "workspace.checkTimeoutMin": {
+    read: s => s.workspace.checkTimeoutMin, patch: n => ({ workspace: { checkTimeoutMin: n } }),
+  },
   "info.maxConcurrent": {
     read: s => s.info.maxConcurrent, patch: n => ({ info: { maxConcurrent: n } }),
   },
@@ -197,7 +203,7 @@ export class ConfigChanges {
     const ttl = cacheTtlMin(dot.model);
     return { version, settingsVersion, value, effective, model: dot.model, interval: settings.patrol.intervalMin,
       min: interval(g.field) ? PATROL_MIN_INTERVAL_MIN : g.field === "info.maxPages" ? 0 : 1,
-      max: dotOverride(g.field) && ttl !== null ? ttl - CACHE_TTL_MARGIN_MIN : null };
+      max: g.field.startsWith("workspace.") ? 1440 : dotOverride(g.field) && ttl !== null ? ttl - CACHE_TTL_MARGIN_MIN : null };
   }
 
   /** 全局巡检涉及其他继承者。配置改后改回也要重新预览，不能把对象清单发给本任务。 */
@@ -268,6 +274,10 @@ export class ConfigChanges {
     const s = this.snapshot(g);
     if (!this.compatible() || after === s.value || (after === null && !dotOverride(g.field)) ||
         (after !== null && ((!Number.isSafeInteger(after) && !(restoreOf && interval(g.field) && Number.isFinite(after))) || after < s.min))) return conflict();
+    if (g.field.startsWith("workspace.") && [s.value, after].some(n =>
+      n === null || !Number.isSafeInteger(n) || n < 1 || n > 1440)) {
+      throw new HttpError("bad_request", "为便于恢复，原值与新值都须为 1–1440 整数分钟。请在主控核对。");
+    }
     const effectiveAfter = after ?? s.interval;
     if (dotOverride(g.field)) {
       const problem = patrolIntervalProblem(effectiveAfter, s.model);

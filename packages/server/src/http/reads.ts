@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+import { memorySummary } from "../store/work-order-summary.ts";
+import { summaryRequest, goalRequest } from "./work-order-summary.ts";
 import { legacyView } from "@opendots/core";
 import { clientOf } from "./auth.ts";
 // 读接口（7.2，READ_ROUTES）：直接读读模型；列表返回 { items, nextCursor }。
@@ -331,6 +333,18 @@ function readHandlers(deps: HttpAppDeps, get: (path: string, h: (c: Context) => 
   get("/work-orders", (c) => {
     const { view, ...filters } = filterFrom(c, WORK_ORDERS_QUERY);
     const where = filters as Where<WorkOrder>;
+    if (view === "summary" || view === "goal") {
+      if (clientOf(c) || c.req.query("managed") !== "1") throw new HttpError("forbidden", "任务摘要仅供本人在主控查看");
+      c.header("Cache-Control", "no-store");
+      if (view === "summary") {
+        const input = summaryRequest(c, where);
+        return c.json(store.workOrderSummary ? store.workOrderSummary(input) : memorySummary(store.find("workOrders", where), input));
+      }
+      const goalId = goalRequest(c);
+      const rows = store.goalWorkOrders ? store.goalWorkOrders(goalId) : store.find("workOrders", {}).filter(w => w.managed?.goalId === goalId && !w.managed.supersededBy);
+      if (rows.length > 16) throw new HttpError("invalid_state", "目标成员超过16项，请先核对目标");
+      return c.json(list(rows));
+    }
     if (view === "board") {
       // Check the normalized view as well: spaces or trailing commas must not
       // reach an inherited owner projection through the legacy reader.

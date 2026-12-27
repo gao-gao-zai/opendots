@@ -15,8 +15,9 @@ import type { Proposal } from "../http/goal-preview.ts";
 import { taskWindow } from "./task-window.ts";
 import { targetedOrders } from "./targeted-orders.ts";
 import { listReadEpoch, sameListReadEpoch, type ListReadEpoch } from "../store/list-validation.ts";
-import { canRemoteAmend, remoteAmendPayload, remoteStructurePayload, structureSteps, structureCriteria, proposalQuestions, type RemoteStructure } from "../managed-context/remote-revision.ts";
+import { canRemoteAmend, remoteAmendPayload, remoteStructurePayload, structureSteps, structureCriteria, type RemoteStructure } from "../managed-context/remote-revision.ts";
 import { remoteGoalMembers } from "../managed-context/remote-goal.ts";
+import { remotePlan, selectRemotePlan, type PlanSelection } from "../managed-context/remote-plan.ts";
 
 type Context = { e: BotEvent; key: string; follow?: boolean; question?: string };
 interface Output {
@@ -192,7 +193,7 @@ export class Conversation {
       },
     });
   }
-  private async execute(ctx: Context, body: CommandBody, valid: () => boolean) {
+  private async execute(ctx: Context, body: CommandBody, valid: () => boolean, remaining?: string[], indices?: number[]) {
     if (!this.current() || !valid()) return this.say(ctx, expired);
     const result = await this.deps.bus.submitGuarded({ actor: "user", issuedAt: this.deps.clock.now(),
       commandId: "cmd:bot:" + this.audience(ctx.e.thread) + ":" + ctx.key, body }, () => this.current() && valid());
@@ -216,6 +217,12 @@ export class Conversation {
     const id = created?.[0] ??
       ("workOrderId" in body.payload ? body.payload.workOrderId : undefined);
     const order = typeof id === "string" ? this.deps.store.get("workOrders", id) : null;
+    if (order && created && remaining?.length && this.readable(order)) return this.say(ctx, "所选项已登记，其余仍待办", [
+      "原目标任一单号 · " + code(order.id),
+      ...created.map((id, i) => "已登记原第 " + ((indices?.[i] ?? i) + 1) + " 项 · " + code(id)),
+      "请在主控总 Dot 按此目标追加其余事项，重新核对原依赖。未登记项不会执行，也不会自动转发私聊原文。",
+      ...remaining,
+    ], [{ label: "查看已登记目标", run: c => this.goal(c, order) }], this.guard(order), order);
     if (order && this.dot(order.dotId)) return this.status({ ...ctx,
       follow: body.type === "goal.create" || body.type === "work_order.dispatch" }, order, "已生效");
     this.say(ctx, "本次决定已提交", ["发送 /inbox 查看其余待办。"]);
@@ -383,7 +390,7 @@ export class Conversation {
     const stamp = () => hash(this.binding.allow.map(id => {
       const dot = this.dot(id);
       return [id, dot?.contextGeneration, dot?.responsibility?.version, dot?.name, dot?.model, dot?.brain.kind,
-        readyDot(dot), dot?.role === "chief" && dot.status === "idle"];
+        dot?.currentSessionId, readyDot(dot), dot?.role === "chief" && dot.status === "idle"];
     }));
     const initial = stamp();
     const valid = () => this.current() && this.chosen.get(ctx.e.thread) === chief.id && stamp() === initial;
@@ -394,38 +401,60 @@ export class Conversation {
         // Keep receiving pause and revoke events while the model is working.
         void request(prompt, c.key, signal, valid, permitted).then(proposal => {
           if (!valid()) return;
-          const questions = proposalQuestions(proposal);
-          if (questions.length) return this.say(c, "请补充需求后重新 /plan", questions, [], valid);
           if (proposal.items.some(i => i.description.length + i.criteria.join("").length > 1000) ||
               noSecrets.test(JSON.stringify(proposal))) return this.say(c, "提案过长或含敏感内容，请在主控中分项规划");
-          this.assignPlan(c, proposal, valid);
+          this.assignPlan(c, proposal, valid, chief);
         }).catch(() => { if (valid()) this.say(c, "未得到可用提案，未建单或重试"); });
       },
     }], valid);
   }
-  private assignPlan(ctx: Context, proposal: Proposal, authorized: () => boolean) {
+  private assignPlan(ctx: Context, proposal: Proposal, authorized: () => boolean, chief: Dot) {
+    const plan = remotePlan(proposal);
     const selected: { dotId: string; scope: GoalScope; expectedRemoteTarget?: string; title: string; description: string; criteria: string[]; dependsOn: number[] }[] = [];
+    const selections: PlanSelection[] = [];
+    const globalAnswers: string[] = [];
+    let cursor = 0;
     let step = 0;
     const once = (n: number) => () => authorized() && n === step &&
       selected.every(i => remoteTarget(this.deps.store, i.scope) === i.expectedRemoteTarget);
     const next = (c: Context): void => {
-      const item = proposal.items[selected.length];
+      const item = proposal.items[cursor];
       const n = ++step;
       if (!item) {
-        const recap = selected.map((s, i) => (i + 1) + ". " + clip(s.title, 34) + " · " + this.dot(s.dotId)?.name);
-        this.say(c, "确认登记 · " + proposal.title, [...recap, "建单不派发，未设置预算。每单执行另行批准。"], [{
+        const reviewed = selectRemotePlan(plan, selections, globalAnswers);
+        if (!reviewed) return this.say(c, "尚无可登记的独立交付项", ["请补充问题后重新 /plan，未创建任务。"], [], once(n));
+        const recap = selected.map((s, i) => "原第 " + (selections[i]!.index + 1) + " 项 → 本批第 " + (i + 1) + " 项 · " + clip(s.title, 34) + " · " + this.dot(s.dotId)?.name);
+        const remaining = reviewed.remaining.map(i => (i.index + 1) + ". " + i.title + " · 原前置 " +
+          (i.dependsOn.map(n => n + 1).join("、") || "无") + "\n要求 · " + i.description + "\n验收 · " + i.criteria.join("；") +
+          (i.questions?.length ? "\n待确认 · " + i.questions.join("；") : ""));
+        const items = selected.map(({ dotId, scope, expectedRemoteTarget }, i) =>
+          ({ ...reviewed.items[i]!, dotId, scope, expectedRemoteTarget }));
+        this.say(c, "确认登记 · " + proposal.title, [...recap, "由原总 Dot 协调；建单不派发，未设置预算。每单执行另行批准。",
+          ...(remaining.length ? ["其余事项仍待办，登记后在主控按原目标追加并核对依赖。", ...remaining] : [])], [{
           label: "确认全部建单", run: event => this.execute(event,
-            { type: "goal.create", payload: { title: proposal.title, items: selected } }, once(n)),
+            { type: "goal.create", payload: { title: proposal.title, items, origin: {
+              dotId: chief.id, sessionId: chief.currentSessionId,
+              remotePlan: { channel: this.binding.platform, generation: chief.contextGeneration ?? 1, confirmed: true },
+              manualItems: items.map((_, i) => i),
+            } } }, once(n), remaining, selections.map(s => s.index)),
         }], once(n));
         return;
       }
-      const title = "第 " + (selected.length + 1) + "/" + proposal.items.length + " 项 · " + item.title;
+      const index = cursor;
+      const title = "第 " + (index + 1) + "/" + proposal.items.length + " 项 · " + item.title;
+      if (item.dependsOn.some(i => !selections.some(s => s.index === i))) {
+        return this.say(c, title, ["前置项尚未核对，当前项保留待办。", "原前置项 · " + item.dependsOn.map(i => i + 1).join("、")], [{
+          label: "保留待办，继续独立项", run: event => { cursor++; next(event); },
+        }], once(n));
+      }
       const candidates = this.binding.allow.map(id => this.dot(id)).filter((d): d is Dot =>
         readyDot(d) && d.role === "specialist");
       if (!candidates.length) return this.say(c, "没有可用的专业负责人，未建单");
       const lines = [item.description, "验收 · " + item.criteria.join("、"),
-        "前置项 · " + (item.dependsOn.map(i => i + 1).join("、") || "无")];
-      this.say(c, title, lines, [{ label: "选择负责人", run: event => {
+        "前置项 · " + (item.dependsOn.map(i => i + 1).join("、") || "无"),
+        ...(plan.globalQuestions ?? plan.questions).map((q, i) => "全局补充 · " + q + "：" + globalAnswers[i])];
+      const answers: string[] = [];
+      const choose = (event: Context): void => {
         const pick = ++step;
         this.list(event, title, candidates.map(d => ({
           label: (item.dotId === d.id ? "建议 · " : "") + d.name + " · " + code(d.id),
@@ -441,15 +470,41 @@ export class Conversation {
                 const check = () => once(review)() && matches();
                 this.say(confirm, title, [d.name, name, ...lines], [{ label: "确认此项", run: pickNext => {
                   selected.push({ ...item, scope, dotId: d.id, expectedRemoteTarget });
+                  selections.push({ index, answers }); cursor++;
                   next(pickNext);
                 } }], check);
               },
             })), 0, once(scopeStep));
           },
         })), 0, once(pick));
-      } }], once(n));
+      };
+      const clarify = (event: Context): void => {
+        const question = item.questions?.[answers.length];
+        if (!question) return choose(event);
+        const q = ++step;
+        this.say(event, title, [...lines, "待确认 · " + question], [{ label: "填写答案（引用后加答案）", answer: true,
+          run: (answer, text) => {
+            if (!once(q)() || !text.trim() || text.length > 1000 || sensitiveAnswer(text)) return this.say(answer, "答案无效，请重新 /plan");
+            answers.push(text.trim()); lines.push("本人补充 · " + question + "：" + text.trim()); clarify(answer);
+          } }, { label: "暂缓本项，继续独立项", run: skip => { cursor++; next(skip); } }], once(q));
+      };
+      this.say(c, title, lines, [{ label: "选择负责人", run: clarify }, {
+        label: "暂缓本项，继续独立项", run: event => { cursor++; next(event); },
+      }], once(n));
     };
-    next(ctx);
+    const global = plan.globalQuestions ?? plan.questions;
+    const clarifyGlobal = (c: Context): void => {
+      const question = global[globalAnswers.length];
+      if (!question) return next(c);
+      const n = ++step;
+      this.say(c, "全局问题 · " + proposal.title, [question, "影响全部交付项，回答后才可逐项核对；不再调用模型。"], [{
+        label: "填写答案（引用后加答案）", answer: true, run: (event, text) => {
+          if (!once(n)() || !text.trim() || text.length > 1000 || sensitiveAnswer(text)) return this.say(event, "答案无效，请重新 /plan");
+          globalAnswers.push(text.trim()); clarifyGlobal(event);
+        },
+      }], once(n));
+    };
+    clarifyGlobal(ctx);
   }
   private begin(ctx: Context, text: string, specialist?: string): void {
     const d = this.dot(specialist ?? this.chosen.get(ctx.e.thread) ?? this.binding.defaultDot);
@@ -613,7 +668,7 @@ export class Conversation {
         ["每行：执行或审查 | 标题 | 前置步骤序号（逗号分隔，无则 -）", "示例：执行 | 实现 | -", "审查 | 复核 | 1", "填写 保留 沿用全部步骤，填写 无 明确删除全部步骤。"],
         ["每行：验收标题 | 指定检查名（无则 -） | 适用条件（无则 -）", "示例：离线回归通过 | offline | 修改代码时", "填写 保留 沿用所有验收规则。删除或替换必需验收将作为本次明确修订留存。"],
       ];
-      const answer: Action = { label: "填写本步（/do 引用后加答案）", answer: true, run: (event, text) => {
+      const answer: Action = { label: "填写本步（引用后加答案）", answer: true, run: (event, text) => {
         if (!current(n)()) return this.say(event, expired);
         if (text.trim() !== "保留") {
           if (n === 0) { if (!text.trim() || text.length > 4000) return this.say(event, "要求最多 4000 字，请重新 /structure"); draft.description = text.trim(); }

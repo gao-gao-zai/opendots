@@ -19,6 +19,8 @@ import "./goals.css";
 import { PlanFields, PlanSummary } from "./ManagedPlan.tsx";
 import { LegacyWork } from "./LegacyWork.tsx";
 import { clarificationStamp, globalProposalQuestions, lines, needsClarification, partitionGoalItems, resourceOrigin, selectedGoalItems } from "./goalDraft.ts";
+import { ResumeDrafts } from "./GoalDrafts.tsx";
+import type { GoalFollowUp } from "@opendots/contracts";
 import { GoalContinuation } from "./GoalContinuation.tsx";
 import { ApiRequestError } from "../../api/client.ts";
 
@@ -169,8 +171,8 @@ function Proposal({ scope, onApply }: { scope: GoalScope | null; onApply: (p: Su
   </details>;
 }
 
-export function GoalEditor({ owner, scope, close, origin, request = "", onSaved }: {
-  owner: string; scope: GoalScope | null; close: () => void; origin?: GoalOrigin; request?: string; onSaved?: () => void;
+export function GoalEditor({ owner, scope, close, origin, request = "", onSaved, followUp }: {
+  owner: string; scope: GoalScope | null; close: () => void; origin?: GoalOrigin; followUp?: GoalFollowUp; request?: string; onSaved?: () => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const d = useDirectory();
@@ -196,7 +198,7 @@ export function GoalEditor({ owner, scope, close, origin, request = "", onSaved 
     chiefId: chief.id, generation: chief.contextGeneration ?? 1, confirmed: true as const,
   } } : origin ?? coordinator;
   const draft = !resolved || (transfer && !chief) || (resourceEntry && !coordinator) || (!!partition.deferred.length && !chief) ? null :
-    { ...resolved, ...(source && { origin: source }) };
+    { ...resolved, ...(source && { origin: source }), ...(followUp && { followUp }) };
   const budgetUsd = Number(budget);
   const registration = !budget.trim() ? draft : draft && Number.isFinite(budgetUsd) && budgetUsd > 0
     ? { ...draft, budgetUsd, strictBudget: strict } : null;
@@ -254,6 +256,7 @@ export function GoalEditor({ owner, scope, close, origin, request = "", onSaved 
   return (
     <dialog className="dialog goal-editor" ref={dialog} aria-label="新建目标" onCancel={(e) => { e.preventDefault(); if (!create.isPending) close(); }}>
       <h2>新建目标</h2>
+      {followUp && <p className="notice">关联已结束目标 {followUp.goalId}。仅保留来源链接，须重新填写要求并核对范围、负责人、预算与授权。</p>}
       <p className="muted">预览不派发任务。标题由各项共用，私有内容只填在对应的交付项。</p>
       {d.pending ? <Loading /> : d.error ? <ErrorBox error={d.error} /> : <>
         {d.dots.some((x) => x.role === "chief" && x.brain.kind === "api") && (
@@ -352,10 +355,11 @@ export function GoalEditor({ owner, scope, close, origin, request = "", onSaved 
   );
 }
 
-export function GoalButton({ owner = "", scope = null, origin }: { owner?: string; scope?: GoalScope | null; origin?: GoalOrigin }) {
+export function GoalButton({ owner = "", scope = null, origin, followUp }: { owner?: string; scope?: GoalScope | null; origin?: GoalOrigin; followUp?: GoalFollowUp }) {
   const [open, setOpen] = useState(false);
   return <>
-    <Button viewOnly onClick={() => setOpen(true)}>新建目标</Button>
-    {open && <GoalEditor key={JSON.stringify([owner, scope, origin])} owner={owner} origin={origin} scope={scope} close={() => setOpen(false)} />}
+    <Button viewOnly onClick={() => setOpen(true)}>{followUp ? "另建关联目标" : "新建目标"}</Button>
+    {!owner && !scope && !origin && !followUp && <ResumeDrafts />}
+    {open && <GoalEditor followUp={followUp} key={JSON.stringify([owner, scope, origin, followUp])} owner={owner} origin={origin} scope={scope} close={() => setOpen(false)} />}
   </>;
 }

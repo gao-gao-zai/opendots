@@ -29,7 +29,7 @@ export const DOTS_QUERY: readonly QueryParam[] = [
 ];
 
 export const WORK_ORDERS_QUERY: readonly QueryParam[] = [
-  { name: "view", values: ["index", "board"], single: true, description: "index 仅返回编号、标题和创建时间；board 仅主控可用，分页返回看板摘要与计数；省略时返回完整任务单" },
+  { name: "view", values: ["index", "board", "summary", "goal"], single: true, description: "index 仅返回编号、标题和创建时间；board 仅主控可用，分页返回看板摘要与计数；summary 为本人有界标量摘要；goal 为指定目标现行成员；省略时返回完整任务单" },
   { name: "dotId", description: "办理的专业 Dot" },
   { name: "status", values: WorkOrderStatus.options },
   { name: "issuerDotId", description: "下单的总 Dot" },

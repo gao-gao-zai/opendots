@@ -56,6 +56,16 @@ function profile(dot: Dot, index: number) {
 }
 
 export function registerGoalPreview(app: Hono, deps: HttpAppDeps) {
+  app.post(API_PREFIX + "/goals/drafts", async c => {
+    if (clientOf(c)) throw new HttpError("web_only", "需要主控网页");
+    const body = await readJsonObject(c);
+    const token = readSessionToken(c.req.header("cookie"));
+    const receipts = deps.goalPlanner?.receipts;
+    if (!token || !receipts || (deps.gate?.() ?? "open") !== "open" || !verifyWebSession(deps.sessions, deps.clock, token))
+      throw new HttpError("forbidden", "请核对主控会话");
+    c.header("Cache-Control", "no-store");
+    return c.json(receipts.drafts(token, body, deps.store));
+  });
   app.post(API_PREFIX + "/goals/preview", async c => {
     if (clientOf(c)) throw new HttpError("web_only", "需要主控网页");
     const parsed = input.extend({ receiptOnly: z.boolean().optional() }).safeParse(await readJsonObject(c));

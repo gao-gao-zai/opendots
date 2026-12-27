@@ -260,6 +260,10 @@ export const projectHandlers: H = {
       ],
       data: { commandConfigId: id, projectId: p.projectId, kind: p.kind, replaces: p.replaces, ...(runOn ? { runOn } : {}) },
     });
+    if (p.timeoutSec === undefined) {
+      if (p.kind === "init") d.scheduling["workspace.initTimeoutMin"] = settings.workspace.initTimeoutMin;
+      else d.scheduling["workspace.checkTimeoutMin"] = settings.workspace.checkTimeoutMin;
+    }
     const cfg: CommandConfig = {
       id,
       projectId: p.projectId,

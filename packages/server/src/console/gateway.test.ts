@@ -369,6 +369,7 @@ describe("独立的私网控制台", () => {
     try {
       store.permitCurrent = (command, id) => access.permitCurrent(command, id);
       projector.upsert("dots", fx.dot({ role: "chief", projectIds: [], name: "规划助手" }));
+      projector.upsert("dotSessions", fx.dotSession());
       const dot = store.find("dots", { name: "项目助手" })[0]!;
       projector.upsert("dots", { ...dot, projectIds: ["prj_1"], workflowPolicy: "off" });
       projector.upsert("projects", fx.project());
@@ -388,6 +389,10 @@ describe("独立的私网控制台", () => {
       expect(await (await send(register)).json()).toMatchObject({ state: "accepted" });
       const orders = store.find("workOrders", {});
       expect(orders).toHaveLength(2);
+      const chief = store.find("dots", { role: "chief" })[0]!;
+      expect(orders.every(w => w.managed?.coordination?.coordinatorId === chief.id)).toBe(true);
+      expect(orders[0]!.managed?.coordination?.remotePlan).toEqual({ channel: "console", generation: chief.contextGeneration ?? 1, confirmed: true });
+      expect(JSON.stringify(await (await post("/receipt", { id: proposal }, phone.cookie)).json())).not.toContain("sessionId");
       const [a, b] = orders.map(w => ({ op: "request", id: w.id, revision: 1, runtime: "rt:codex" }));
       for (const request of [a!, b!]) expect(await (await send(request)).json()).toEqual({ state: "pending" });
       const [first, unused] = access.info(origin).approvals;
@@ -410,6 +415,44 @@ describe("独立的私网控制台", () => {
       expect(store.find("workOrders", {})).toHaveLength(2);
       expect(store.effects({ type: ["agent.send"] })).toHaveLength(0);
       expect(inputs).toHaveLength(1);
+    } finally { close(); }
+  });
+
+  it("手机局部澄清只登记独立分支，原依赖与未登记清单保留；代次变化拒绝旧提案", async () => {
+    const { store, pair, action, projector, post, faux, close } = await setup();
+    try {
+      const chief = fx.dot({ role: "chief", projectIds: [], name: "规划助手" });
+      projector.upsert("dots", chief);
+      projector.upsert("dotSessions", fx.dotSession());
+      const phone = await pair(["plan", "create"]);
+      const item = { title: "需澄清", description: "只读核对", criteria: ["依据"], dependsOn: [], candidate: null };
+      const response = () => fauxAssistantMessage(JSON.stringify({ title: "局部先行", questions: [], items: [
+        { ...item, questions: ["哪台机器"] }, { ...item, title: "依赖项", dependsOn: [0] },
+        { ...item, title: "独立项" }, { ...item, title: "独立审查", dependsOn: [2] },
+      ] }));
+      faux.setResponses([response(), response()]);
+      const plan = async () => { const id = randomUUID(); expect((await post("/act", { id, action: {
+        op: "plan", prompt: "需要分项核对", target: action.target,
+      } }, phone.cookie)).status).toBe(200); return id; };
+      const proposal = await plan();
+      const send = (assignments: object[], id = proposal) => post("/act", { id: randomUUID(), action: {
+        op: "register", proposal: id, target: action.target, assignments,
+      } }, phone.cookie);
+      const assignment = (index: number) => ({ index, target: action.target, budget: 1 });
+      expect((await send([assignment(0)])).status).toBe(403);
+      expect((await send([assignment(1)])).status).toBe(403);
+      const result = await (await send([assignment(2), assignment(3)])).json();
+      expect(result).toMatchObject({ state: "accepted", remaining: [
+        { index: 0, title: "需澄清", questions: ["哪台机器"] }, { index: 1, title: "依赖项", dependsOn: [0] },
+      ] });
+      const orders = store.find("workOrders", {});
+      expect(orders.map(w => w.title).sort()).toEqual(["独立审查", "独立项"].sort());
+      expect(orders.find(w => w.title === "独立审查")!.managed!.dependsOn).toEqual([orders.find(w => w.title === "独立项")!.id]);
+      expect(store.find("agents", {})).toHaveLength(0);
+      const stale = await plan();
+      projector.upsert("dots", { ...store.get("dots", chief.id)!, contextGeneration: (chief.contextGeneration ?? 1) + 1 });
+      expect((await send([assignment(2)], stale)).status).toBe(403);
+      expect(store.find("workOrders", {})).toHaveLength(2);
     } finally { close(); }
   });
   it.each(["complete", "disconnect"] as const)("T30/T31/T35 同名远端唯一执行，手机回执丢失，电脑接续 · %s", async end => {
@@ -867,6 +910,7 @@ describe("独立的私网控制台", () => {
     const gate = new Gate();
     try {
       projector.upsert("dots", fx.dot({ role: "chief", projectIds: [], name: "规划助手" }));
+      projector.upsert("dotSessions", fx.dotSession());
       const { cookie } = await pair(["plan"]);
       const marker = "ordinary-marker-only-in-draft";
       const proposal = (description: string) => fauxAssistantMessage(JSON.stringify({
@@ -1107,6 +1151,7 @@ describe("独立的私网控制台", () => {
     const { store, access, post, action, pair, projector, inputs, faux, close } = await setup(0.027);
     try {
       projector.upsert("dots", fx.dot({ role: "chief", projectIds: [], name: "规划助手" }));
+      projector.upsert("dotSessions", fx.dotSession());
       const phone = await pair(["plan"]);
       const other = await pair(["create", "ask"]);
       const id = randomUUID();
@@ -1119,7 +1164,7 @@ describe("独立的私网控制台", () => {
       ] }));
       faux.setResponses([priced]);
       const result = await (await request(phone.cookie)).json();
-      expect(result).toEqual({ state: "accepted", draft: { target: plan.target, title: "计划", questions: ["如何核对？"],
+      expect(result).toEqual({ state: "accepted", draft: { target: plan.target, title: "计划", questions: ["如何核对？"], globalQuestions: ["如何核对？"],
         items: [{ title: "项目", description: "建议 隐藏", criteria: ["说明"], dependsOn: [] }] } });
       expect(await (await request(phone.cookie)).json()).toEqual(result);
       expect(await (await post("/receipt", { id }, phone.cookie)).json()).toEqual(result);
@@ -1136,6 +1181,7 @@ describe("独立的私网控制台", () => {
     const gate = new Gate();
     try {
       projector.upsert("dots", fx.dot({ role: "chief", projectIds: [], name: "规划助手" }));
+      projector.upsert("dotSessions", fx.dotSession());
       const a = store.find("dots", { name: "项目助手" })[0]!;
       const b = store.find("dots", { name: "不在许可中" })[0]!;
       const pause = (dot: typeof a) => projector.upsert("dots", { ...dot, status: "paused", pauseReason: "user" });
@@ -1200,6 +1246,7 @@ describe("独立的私网控制台", () => {
     const { store, pair, action, projector, post, faux, close } = await setup();
     try {
       projector.upsert("dots", fx.dot({ role: "chief", projectIds: [], name: "规划助手" }));
+      projector.upsert("dotSessions", fx.dotSession());
       const phone = await pair(["plan", "create"]);
       const other = await pair(["plan", "create"]);
       const proposal = randomUUID();

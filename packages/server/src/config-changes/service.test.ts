@@ -425,6 +425,7 @@ describe("配置差异与本人授权", () => {
   });
 
   for (const [field, before, after] of [
+    ["workspace.initTimeoutMin", 15, 20], ["workspace.checkTimeoutMin", 10, 12],
     ["maxConcurrentHostAgents", 1, 2], ["info.maxConcurrent", 3, 2],
     ["info.maxQueuedPerDot", 5, 7], ["patrol.intervalMin", 15, 20],
   ] as const) {
@@ -452,6 +453,8 @@ describe("配置差异与本人授权", () => {
       expect(await post({ ...approve(op), passphrase })).toBe(409);
       const expected = structuredClone(original);
       switch (field) {
+        case "workspace.initTimeoutMin": expected.workspace.initTimeoutMin = after; break;
+        case "workspace.checkTimeoutMin": expected.workspace.checkTimeoutMin = after; break;
         case "maxConcurrentHostAgents": expected.maxConcurrentHostAgents = after; break;
         case "info.maxConcurrent": expected.info.maxConcurrent = after; break;
         case "info.maxQueuedPerDot": expected.info.maxQueuedPerDot = after; break;
@@ -470,6 +473,33 @@ describe("配置差异与本人授权", () => {
       expect(store.settings()).toEqual(original);
       expect(JSON.stringify([inputs, service.view(), db.all("SELECT * FROM config_changes")]))
         .not.toMatch(/private-model|foreign-secret|private-vault-test-only/);
+    });
+  }
+
+  for (const kind of ["init", "check"] as const) {
+    it("S11 " + kind + " 默认超时只在新提议采用时核销，非整数原值或超限不得代改", async () => {
+      const { run, grant, post, latest, change, projector, service } = await setup();
+      const field = kind === "init" ? "workspace.initTimeoutMin" : "workspace.checkTimeoutMin";
+      const project = fx.project();
+      projector.upsert("projects", project);
+      const propose = (timeoutSec?: number) => change({ type: "command_config.propose", payload: {
+        projectId: project.id, kind, name: "noop", commandLine: "echo ok", timeoutSec, replaces: null,
+      } });
+      await change({ type: "settings.update", payload: { patch: { workspace: { [kind + "TimeoutMin"]: 1.5 } } } });
+      expect(await grant(field)).toBe(200);
+      await run({ field, value: 20 });
+      expect(service.view().operations).toHaveLength(0);
+      await change({ type: "settings.update", payload: { patch: { workspace: { [kind + "TimeoutMin"]: 11 } } } });
+      expect(await grant(field)).toBe(200);
+      await run({ field, value: 1441 });
+      expect(service.view().operations).toHaveLength(0);
+      await propose();
+      await run({ field, value: 1440 });
+      expect(await post({ ...approve(latest()), passphrase })).toBe(200);
+      await propose(240);
+      expect(latest().runtime).toBe("waiting");
+      await propose();
+      expect(latest().runtime).toBe("matched");
     });
   }
 

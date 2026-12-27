@@ -505,16 +505,58 @@ it.each(["telegram", "qq"])("private %s through real authenticated HTTP, vault, 
     await send(button("确认全部建单"));
     const planned = app.store.find("workOrders", {}).filter(o => o.managed?.goalTitle === "两项交付");
     expect(planned).toHaveLength(2);
+    expect(planned.every(o => o.managed?.coordination?.coordinatorId === chiefId)).toBe(true);
+    expect(planned[0]!.managed?.coordination?.remotePlan).toEqual({ channel: platform,
+      generation: app.store.get("dots", chiefId)!.contextGeneration ?? 1, confirmed: true });
     expect(planned.find(o => o.title === "写报告")!.managed!.dependsOn).toEqual([planned.find(o => o.title === "列清单")!.id]);
     const pendingId = planned.find(o => o.title === "写报告")!.id;
     const upstreamId = planned.find(o => o.title === "列清单")!.id;
+    // Both official private channels preserve deferred branches and reject old
+    // cards after the chief authorization generation changes.
+    faux.setResponses([fauxAssistantMessage(JSON.stringify({ title: "私聊独立分支", questions: [], items: [
+      { ...item, title: "需要澄清", questions: ["哪台机器"] },
+      { ...item, title: "等前置", dependsOn: [0] }, { ...item, title: "先做独立项" },
+    ] }))]);
+    await send("/plan 分项核对，独立先行"); await send(button("生成提案"));
+    await vi.waitFor(() => expect(replyFor()?.card.title).toContain("第 1/3 项"));
+    await send(button("暂缓本项"));
+    expect(replyFor().card.lines.join(" ")).toContain("前置项尚未核对");
+    await send(button("保留待办"));
+    await send(button("选择负责人")); await send(button(dots[0]!.name));
+    await send(button("资料任务")); await send(button("确认此项"));
+    expect(replyFor().card.lines.join(" ")).toContain("其余事项仍待办");
+    await send(button("确认全部建单"));
+    expect(replyFor().card.title).toContain("其余仍待办");
+    expect(replyFor().card.lines.join(" ")).toContain("原前置 1");
+    expect(app.store.find("workOrders", {}).filter(o => o.managed?.goalTitle === "私聊独立分支").map(o => o.title)).toEqual(["先做独立项"]);
+    expect(app.store.find("deliveries", { dotId: chiefId }).filter(d => !d.managed).every(d =>
+      !d.text.includes("哪台机器"))).toBe(true);
+    faux.setResponses([fauxAssistantMessage(JSON.stringify({ title: "私聊明确答案", questions: [], items: [
+      { ...item, description: "只读，禁止发布", questions: ["哪台机器"] },
+    ] }))]);
+    await send("/plan 明确单项问题"); await send(button("生成提案"));
+    await vi.waitFor(() => expect(replyFor()?.card.title).toContain("第 1/1 项"));
+    await send(button("选择负责人"));
+    await send((await plain("填写答案")) + " 服务器 A，只读");
+    await send(button(dots[0]!.name)); await send(button("资料任务")); await send(button("确认此项"));
+    await send(button("确认全部建单"));
+    expect(app.store.find("workOrders", {}).find(o => o.managed?.goalTitle === "私聊明确答案")?.description)
+      .toContain("只读，禁止发布\n\n本人补充（仅本项）：\n哪台机器：服务器 A，只读");
+    faux.setResponses([fauxAssistantMessage(JSON.stringify({ title: "失效私聊提案", questions: [], items: [item, item] }))]);
+    await send("/plan 旧卡检查"); await send(button("生成提案"));
+    await vi.waitFor(() => expect(replyFor()?.card.title).toContain("第 1/2 项"));
+    const staleSelection = button("选择负责人");
+    const currentChief = app.store.get("dots", chiefId)!;
+    new Projector(app.db).upsert("dots", { ...currentChief, contextGeneration: (currentChief.contextGeneration ?? 1) + 1 });
+    expect((await send(staleSelection)).card.title).toContain("失效");
+    expect(app.store.find("workOrders", {}).some(o => o.managed?.goalTitle === "失效私聊提案")).toBe(false);
     expect((await send("/cancel " + upstreamId)).card.title).toContain("回主控");
     expect(app.store.get("workOrders", upstreamId)?.status).toBe("working");
     expect(app.store.get("workOrders", pendingId)?.status).toBe("working");
     expect((await send("/status " + pendingId)).card.buttons.some(b => b.label.includes("接单"))).toBe(false);
     expect((await send("/accept " + pendingId)).card.buttons.some(b => b.label.includes("确认接单"))).toBe(false);
     expect(app.store.find("agents", {})).toHaveLength(0);
-    expect(inputs).toHaveLength(beforePlanning + 1);
+    expect(inputs).toHaveLength(beforePlanning + 4);
     {
       const passphrase = "offline verification for private challenge";
       await app.vault.enablePassphrase(passphrase);

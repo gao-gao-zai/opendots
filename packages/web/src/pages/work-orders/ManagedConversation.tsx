@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { useEffect, useState } from "react";
-import { useWorkOrders } from "../../api/queries.ts";
+import { useGoalWorkOrders } from "../../api/queries.ts";
 import { LazyGoalAction } from "../dots/LazyGoalAction.tsx";
 import { goalFollowUp, goalVersion } from "../dots/goalIntent.ts";
 import type { GoalRequest } from "../dots/GoalAction.tsx";
@@ -29,8 +29,8 @@ export function ManagedConversation({ dot, workOrderId, m, ready, initialText, o
   dot: Dot; workOrderId: string; m: ManagedOrder; ready: boolean; initialText?: string; onSent?: () => void;
 }) {
   const [open, setOpen] = useState(initialText !== undefined);
-  const orders = useWorkOrders({}, open);
-  const group = (orders.data?.items ?? []).filter(o => o.managed?.goalId === m.goalId && !o.managed.supersededBy);
+  const orders = useGoalWorkOrders(m.goalId, open);
+  const group = (orders.error ? [] : orders.data?.items ?? []).filter(o => o.managed?.goalId === m.goalId && !o.managed.supersededBy);
   const current = group.find(o => o.id === workOrderId && o.managed!.revision === m.revision);
   const [request, setRequest] = useState<(GoalRequest & { complete: () => void }) | null>(null);
   const [notice, setNotice] = useState("");

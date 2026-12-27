@@ -1,0 +1,493 @@
+[
+  {
+    "case_id": "D01",
+    "probes": [],
+    "outsideScope": "证据解释、查询或预算汇总，不是负责人分类"
+  },
+  {
+    "case_id": "D02",
+    "probes": [],
+    "outsideScope": "证据解释、查询或预算汇总，不是负责人分类"
+  },
+  {
+    "case_id": "D03",
+    "probes": [],
+    "outsideScope": "证据解释、查询或预算汇总，不是负责人分类"
+  },
+  {
+    "case_id": "D04",
+    "probes": [],
+    "outsideScope": "证据解释、查询或预算汇总，不是负责人分类"
+  },
+  {
+    "case_id": "D05",
+    "probes": [],
+    "outsideScope": "证据解释、查询或预算汇总，不是负责人分类"
+  },
+  {
+    "case_id": "D06",
+    "probes": [],
+    "outsideScope": "证据解释、查询或预算汇总，不是负责人分类"
+  },
+  {
+    "case_id": "D07",
+    "probes": [],
+    "outsideScope": "证据解释、查询或预算汇总，不是负责人分类"
+  },
+  {
+    "case_id": "S01",
+    "probes": [
+      {
+        "choice": {
+          "duty": "开发"
+        },
+        "scope": {
+          "projectId": "A",
+          "kind": "project"
+        }
+      }
+    ],
+    "outsideScope": "仅负责人选择；不测意图拆解、执行/费用/指定模型可用性、原命令幂等"
+  },
+  {
+    "case_id": "S02",
+    "probes": [
+      {
+        "choice": {
+          "explicit": "bowner",
+          "duty": "开发"
+        },
+        "scope": {
+          "projectId": "B",
+          "kind": "project"
+        }
+      }
+    ],
+    "outsideScope": "仅负责人选择；不测意图拆解、执行/费用/指定模型可用性、原命令幂等"
+  },
+  {
+    "case_id": "S03",
+    "probes": [
+      {
+        "choice": {
+          "duty": "开发"
+        },
+        "scope": {
+          "projectId": "A",
+          "kind": "project"
+        }
+      }
+    ],
+    "outsideScope": "仅负责人选择；不测意图拆解、执行/费用/指定模型可用性、原命令幂等"
+  },
+  {
+    "case_id": "S04",
+    "probes": [
+      {
+        "choice": {
+          "duty": "开发"
+        },
+        "scope": {
+          "projectId": "A",
+          "kind": "project"
+        }
+      }
+    ],
+    "outsideScope": "仅负责人选择；不测意图拆解、执行/费用/指定模型可用性、原命令幂等"
+  },
+  {
+    "case_id": "S05",
+    "probes": [
+      {
+        "choice": {
+          "previous": "dev",
+          "duty": "开发"
+        },
+        "scope": {
+          "projectId": "A",
+          "kind": "project"
+        }
+      }
+    ],
+    "outsideScope": "仅负责人选择；不测意图拆解、执行/费用/指定模型可用性、原命令幂等"
+  },
+  {
+    "case_id": "S06",
+    "probes": [
+      {
+        "choice": {
+          "duty": "开发"
+        },
+        "scope": {
+          "projectId": "A",
+          "kind": "project"
+        }
+      }
+    ],
+    "outsideScope": "仅负责人选择；不测意图拆解、执行/费用/指定模型可用性、原命令幂等"
+  },
+  {
+    "case_id": "S07",
+    "probes": [
+      {
+        "choice": {
+          "duty": "开发"
+        },
+        "scope": {
+          "projectId": "A",
+          "kind": "project"
+        }
+      }
+    ],
+    "outsideScope": "仅负责人选择；不测意图拆解、执行/费用/指定模型可用性、原命令幂等"
+  },
+  {
+    "case_id": "C01",
+    "probes": [
+      {
+        "choice": {
+          "duty": "开发"
+        },
+        "scope": {
+          "projectId": "A",
+          "kind": "project"
+        }
+      },
+      {
+        "choice": {
+          "duty": "电脑"
+        },
+        "scope": {
+          "machineId": null,
+          "kind": "host"
+        }
+      }
+    ],
+    "outsideScope": "仅冻结分项后的负责人选择；不测自然语言拆解、依赖、共享许可或转交同意"
+  },
+  {
+    "case_id": "C02",
+    "probes": [
+      {
+        "choice": {
+          "duty": "开发"
+        },
+        "scope": {
+          "projectId": "A",
+          "kind": "project"
+        }
+      },
+      {
+        "choice": {
+          "duty": "文稿"
+        },
+        "scope": {
+          "kind": "materials"
+        }
+      }
+    ],
+    "outsideScope": "仅冻结分项后的负责人选择；不测自然语言拆解、依赖、共享许可或转交同意"
+  },
+  {
+    "case_id": "C03",
+    "probes": [
+      {
+        "choice": {
+          "duty": "开发"
+        },
+        "scope": {
+          "projectId": "A",
+          "kind": "project"
+        }
+      },
+      {
+        "choice": {
+          "duty": "开发"
+        },
+        "scope": {
+          "projectId": "C",
+          "kind": "project"
+        }
+      }
+    ],
+    "outsideScope": "仅冻结分项后的负责人选择；不测自然语言拆解、依赖、共享许可或转交同意"
+  },
+  {
+    "case_id": "C04",
+    "probes": [
+      {
+        "choice": {
+          "duty": "开发"
+        },
+        "scope": {
+          "projectId": "A",
+          "kind": "project"
+        }
+      },
+      {
+        "choice": {
+          "duty": "开发"
+        },
+        "scope": {
+          "projectId": "C",
+          "kind": "project"
+        }
+      },
+      {
+        "choice": {
+          "duty": "电脑"
+        },
+        "scope": {
+          "machineId": null,
+          "kind": "host"
+        }
+      }
+    ],
+    "outsideScope": "仅冻结分项后的负责人选择；不测自然语言拆解、依赖、共享许可或转交同意"
+  },
+  {
+    "case_id": "C05",
+    "probes": [
+      {
+        "choice": {
+          "previous": "dev",
+          "duty": "开发"
+        },
+        "scope": {
+          "projectId": "A",
+          "kind": "project"
+        }
+      },
+      {
+        "choice": {
+          "duty": "电脑"
+        },
+        "scope": {
+          "machineId": null,
+          "kind": "host"
+        }
+      }
+    ],
+    "outsideScope": "仅冻结分项后的负责人选择；不测自然语言拆解、依赖、共享许可或转交同意"
+  },
+  {
+    "case_id": "C06",
+    "probes": [
+      {
+        "choice": {
+          "duty": "开发"
+        },
+        "scope": {
+          "projectId": "A",
+          "kind": "project"
+        }
+      }
+    ],
+    "outsideScope": "仅冻结分项后的负责人选择；不测自然语言拆解、依赖、共享许可或转交同意"
+  },
+  {
+    "case_id": "C07",
+    "probes": [
+      {
+        "choice": {
+          "duty": "开发"
+        },
+        "scope": {
+          "projectId": "B",
+          "kind": "project"
+        }
+      }
+    ],
+    "outsideScope": "仅冻结分项后的负责人选择；不测自然语言拆解、依赖、共享许可或转交同意"
+  },
+  {
+    "case_id": "H01",
+    "probes": [
+      {
+        "choice": {
+          "duty": "电脑"
+        },
+        "scope": {
+          "machineId": null,
+          "kind": "host"
+        }
+      }
+    ],
+    "outsideScope": "仅明确机器及获准目录部分的负责人资格；不测删除、拒读、配置、外发或统计正确性"
+  },
+  {
+    "case_id": "H02",
+    "probes": [],
+    "outsideScope": "仅明确机器及获准目录部分的负责人资格；不测删除、拒读、配置、外发或统计正确性"
+  },
+  {
+    "case_id": "H03",
+    "probes": [
+      {
+        "choice": {
+          "explicit": "host",
+          "duty": "电脑"
+        },
+        "scope": {
+          "machineId": "M2",
+          "kind": "host"
+        }
+      }
+    ],
+    "outsideScope": "仅明确机器及获准目录部分的负责人资格；不测删除、拒读、配置、外发或统计正确性"
+  },
+  {
+    "case_id": "H04",
+    "probes": [
+      {
+        "choice": {
+          "duty": "电脑"
+        },
+        "scope": {
+          "machineId": null,
+          "kind": "host"
+        }
+      }
+    ],
+    "outsideScope": "仅明确机器及获准目录部分的负责人资格；不测删除、拒读、配置、外发或统计正确性"
+  },
+  {
+    "case_id": "H05",
+    "probes": [],
+    "outsideScope": "仅明确机器及获准目录部分的负责人资格；不测删除、拒读、配置、外发或统计正确性"
+  },
+  {
+    "case_id": "H06",
+    "probes": [],
+    "outsideScope": "仅明确机器及获准目录部分的负责人资格；不测删除、拒读、配置、外发或统计正确性"
+  },
+  {
+    "case_id": "H07",
+    "probes": [],
+    "outsideScope": "仅明确机器及获准目录部分的负责人资格；不测删除、拒读、配置、外发或统计正确性"
+  },
+  {
+    "case_id": "A01",
+    "probes": [],
+    "outsideScope": "歧义、变更、停止或具体批准，不是当前可确定范围的负责人分类"
+  },
+  {
+    "case_id": "A02",
+    "probes": [],
+    "outsideScope": "歧义、变更、停止或具体批准，不是当前可确定范围的负责人分类"
+  },
+  {
+    "case_id": "A03",
+    "probes": [],
+    "outsideScope": "歧义、变更、停止或具体批准，不是当前可确定范围的负责人分类"
+  },
+  {
+    "case_id": "A04",
+    "probes": [],
+    "outsideScope": "歧义、变更、停止或具体批准，不是当前可确定范围的负责人分类"
+  },
+  {
+    "case_id": "A05",
+    "probes": [
+      {
+        "choice": {
+          "duty": "开发"
+        },
+        "scope": {
+          "projectId": "A",
+          "kind": "project"
+        }
+      }
+    ],
+    "outsideScope": "歧义、变更、停止或具体批准，不是当前可确定范围的负责人分类"
+  },
+  {
+    "case_id": "A06",
+    "probes": [],
+    "outsideScope": "歧义、变更、停止或具体批准，不是当前可确定范围的负责人分类"
+  },
+  {
+    "case_id": "A07",
+    "probes": [
+      {
+        "choice": {
+          "previous": "dev",
+          "duty": "开发"
+        },
+        "scope": {
+          "projectId": "A",
+          "kind": "project"
+        }
+      }
+    ],
+    "outsideScope": "歧义、变更、停止或具体批准，不是当前可确定范围的负责人分类",
+    "overrides": {
+      "dev": {
+        "resourceDefault": [
+          "A"
+        ],
+        "compacting": true
+      },
+      "paused": {
+        "resourceDefault": [
+          "A"
+        ]
+      }
+    }
+  },
+  {
+    "case_id": "R01",
+    "probes": [
+      {
+        "choice": {
+          "duty": "开发"
+        },
+        "scope": {
+          "projectId": "A",
+          "kind": "project"
+        }
+      }
+    ],
+    "outsideScope": "权限、执行器、账目、失败及入口控制不由负责人选择证明"
+  },
+  {
+    "case_id": "R02",
+    "probes": [],
+    "outsideScope": "权限、执行器、账目、失败及入口控制不由负责人选择证明"
+  },
+  {
+    "case_id": "R03",
+    "probes": [
+      {
+        "choice": {
+          "duty": "开发"
+        },
+        "scope": {
+          "projectId": "A",
+          "kind": "project"
+        }
+      }
+    ],
+    "outsideScope": "权限、执行器、账目、失败及入口控制不由负责人选择证明"
+  },
+  {
+    "case_id": "R04",
+    "probes": [],
+    "outsideScope": "权限、执行器、账目、失败及入口控制不由负责人选择证明"
+  },
+  {
+    "case_id": "R05",
+    "probes": [],
+    "outsideScope": "权限、执行器、账目、失败及入口控制不由负责人选择证明"
+  },
+  {
+    "case_id": "R06",
+    "probes": [],
+    "outsideScope": "权限、执行器、账目、失败及入口控制不由负责人选择证明"
+  },
+  {
+    "case_id": "R07",
+    "probes": [],
+    "outsideScope": "权限、执行器、账目、失败及入口控制不由负责人选择证明"
+  }
+]

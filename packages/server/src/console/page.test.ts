@@ -194,6 +194,34 @@ const exercise = `
   sample.orders[0].reviewPending=false;
   await sync();
   assert(find("验收通过")&&find("验收失败")&&!el("dotControls").children.length,"review controls or stale grant");
+  // Planning preserves item-local questions and reviews an independent branch
+  // without calling a model or changing the ordinary task controls.
+  choose("fixed");
+  el("planner").hidden=false;el("registration").hidden=false;
+  const planItem={description:"只读，不发布",criteria:["有依据"],dependsOn:[]};
+  const draft={title:"手机分项",target:el("target").value,globalQuestions:[],questions:["哪台机器"],items:[
+    {...planItem,title:"待确认",questions:["哪台机器"]},
+    {...planItem,title:"等前置",dependsOn:[0]}, {...planItem,title:"独立交付"}
+  ]};
+  showProposal(draft,"proposal-id");
+  const checks=Array.from(el("proposal").querySelectorAll('input[type="checkbox"]'));
+  const budgets=Array.from(el("proposal").querySelectorAll('input[type="number"]'));
+  const targets=Array.from(el("proposal").querySelectorAll("select"));
+  assert(checks.length===3&&!checks[0].checked&&checks[2].checked,"local question blocks independent work");
+  budgets[1].value="1";budgets[2].value="1";
+  targets[1].value="fixed";targets[2].value="fixed";
+  const register=Array.from(el("proposal").querySelectorAll("button")).find(b=>b.textContent.includes("登记所选"));
+  await register.onclick();
+  assert(el("notice").textContent.includes("前置项"),"missing prerequisite accepted");
+  checks[1].checked=false;
+  let planAction;send=async action=>{planAction=action};
+  await register.onclick();
+  assert(planAction.assignments.length===1&&planAction.assignments[0].index===2,"independent selection lost original index");
+  outcome({state:"accepted",order:"original-order",registered:[{index:2,order:"original-order"}],remaining:[
+    {...draft.items[0],index:0},{...draft.items[1],index:1}
+  ]},"register-id");
+  assert(el("proposal").innerText.includes("其余事项尚未登记")&&el("proposal").innerText.includes("原前置项 · 1")&&
+    el("proposal").innerText.includes("已登记原第 3 项"),"deferred branch or mapping lost");
   parent.document.body.dataset.verdict="pass";
 })().catch(e=>{parent.document.body.dataset.verdict=e.message});
 `;

@@ -7,6 +7,7 @@ import { HANDLERS } from "./handlers/index.ts";
 import { guardManagedCommand } from "./handlers/goals.ts";
 import { rememberStoppedTurns } from "./managed-repair.ts";
 import { schedule } from "./schedule.ts";
+import { reconcileTaskDuties } from "./task-duties.ts";
 import { queuePendingApprovalReviews } from "./approval-review.ts";
 import { callerDot } from "./handlers/helpers.ts";
 import { checkClientCommand } from "./handlers/api-token.ts";
@@ -161,6 +162,7 @@ export function decide(view: StateView, cmd: Command, ctx: DecideContext): Decid
   queuePendingApprovalReviews(d);
   // 每条命令之后都检查一遍排队的 Agent、存着的消息和待送答案（5.1）。
   schedule(d);
+  reconcileTaskDuties(d);
   // 结果可以是函数：等 schedule 跑完再取，返回的是排队判断之后的状态。
   if (typeof d.result === "function") d.result = (d.result as () => unknown)();
   if (d.eventCount === 0) throw new Error(`命令 ${cmd.body.type} 被接受但没有产生事件`);

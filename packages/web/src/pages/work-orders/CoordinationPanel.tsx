@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { taskCoordination, type CoordinationEvidence, type CoordinationRow, type WorkOrder } from "@opendots/contracts";
+import { taskCoordination, taskDuties, type CoordinationEvidence, type CoordinationRow, type WorkOrder } from "@opendots/contracts";
 import { links } from "../../lib/router.ts";
 import { Button } from "../../components/Button.tsx";
 
@@ -15,6 +15,7 @@ export function CoordinationPanel({ orders, evidence, disconnected, currentId, o
   onAction?: (row: CoordinationRow, kind: CoordinationRow["diagnosis"]["actions"][number]["kind"]) => void;
 }) {
   const report = taskCoordination(orders, evidence);
+  const followUp = taskDuties(orders, evidence);
   if (!report) return null;
   return <details className="fold" open={!report.complete || report.rows.some(row => row.state === "blocked" || row.state === "failed") || undefined}>
     <summary>协调与综合交付报告 · {report.delivered}/{report.total} 项可复核</summary>
@@ -24,6 +25,15 @@ export function CoordinationPanel({ orders, evidence, disconnected, currentId, o
       <p>结论来自当前版本、步骤核对和验收记录。依赖就绪仅表示前置条件满足，执行器、权限、账单与平台审批仍由原入口复核。</p>
       {!report.complete ? <p role="alert">请刷新完整目标目录；缺项时不显示就绪建议，也不判断全部完成。</p> : <>
         <p role="status">协调待办 · {report.rows.reduce((n, row) => n + row.diagnosis.actions.length, 0)} 项待本人核对。状态或版本变化后自动重新生成，不启动模型或付费轮次。</p>
+        <section className="card goal-summary" aria-label="持续协调职责队列">
+          <strong>持续协调 · {followUp.duties.filter(d => d.state === "actionable").length} 项可办理 · {followUp.duties.filter(d => d.state === "waiting").length} 项等待条件</strong>
+          <p>总 Dot 跟进先后和整体交付，专业 Dot 负责本单卡点与下一步。状态来自当前记录，刷新或重启后重新核对；不会启动模型或付费执行。</p>
+          <ul>{followUp.duties.map(duty => <li key={duty.id}>
+            <a className="link" href={links.workOrder(duty.workOrderId)}>{orders.find(o => o.id === duty.workOrderId)?.title} · 第 {duty.revision} 版</a>
+            <strong> · {duty.title}</strong><p>{duty.reason}</p><p>下次复查 · {duty.nextCheck}</p>
+            {!!duty.sourceIds.length && <p>相关前置项 · {duty.sourceIds.map(id => <a key={id} className="link" href={links.workOrder(id)}>{orders.find(o => o.id === id)?.title ?? "缺失项"} </a>)}</p>}
+          </li>)}</ul>
+        </section>
         {report.conflicts.map((conflict, i) => <p className="notice" role="status" key={i}>
           {conflict.ids.map(id => orders.find(o => o.id === id)?.title).join("、")} · {conflict.text}
         </p>)}

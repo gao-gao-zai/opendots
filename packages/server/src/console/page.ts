@@ -51,6 +51,7 @@ fieldset{border:0;margin:0;padding:0;min-width:0}button,input,select,textarea{fo
 button{background:#115e56;color:white;padding:9px 14px;cursor:pointer;margin:6px 6px 6px 0;min-height:44px}
 button:disabled{opacity:.5}label,summary{display:block;margin:8px 0;color:#284847;cursor:pointer;font-weight:600}
 input,select,textarea{display:block;width:100%;padding:10px;background:white;color:#192f31;font-weight:400}#notice{color:#854516}
+input[type=checkbox]{display:inline-block;width:auto;min-width:22px;min-height:22px;margin-left:10px;vertical-align:middle}
 ul{padding-left:20px}details[open]{padding-bottom:8px}summary:before{content:"＋ "}details[open]>summary:before{content:"− "}
 `;
 export const JS = `"use strict";
@@ -536,33 +537,48 @@ function showProposal(draft,proposal){
   el("new").querySelector("details").open=true;
   const p=el("proposal");p.replaceChildren();
   ui("h2",draft.title,p);ui("small","仅供规划，尚未建单。可补充需求后重新请求。",p);
-  for(const q of draft.questions)ui("p","待确认 · "+q,p);
+  const global=draft.globalQuestions||draft.questions;
+  const answerField=(q,parent)=>{const input=ui("textarea","",ui("label","待确认 · "+q,parent));input.maxLength=1000;input.rows=2;return input};
+  const globalAnswers=global.map(q=>answerField(q,p));
   const fields=[];
   draft.items.forEach((item,i)=>{
     ui("h3",(i+1)+" · "+item.title,p);ui("p",item.description,p);
     if(item.dependsOn.length)ui("p","依赖交付项 "+item.dependsOn.map(n=>n+1).join("、"),p);
     const list=ui("ul","",p);for(const c of item.criteria)ui("li",c,list);
-    if(!el("registration").hidden&&draft.items.length>1&&!draft.questions.length){
+    if(!el("registration").hidden){
+      const include=ui("input","",ui("label","登记本项（须同时选择前置项）",p));include.type="checkbox";include.checked=!(item.questions||[]).length&&!global.length;
+      const answers=(item.questions||[]).map(q=>answerField(q,p));
       const target=ui("select","",ui("label","负责人、范围和执行机",p));
       for(const t of el("target").options)if(!t.disabled)ui("option",t.textContent,target).value=t.value;
       const budget=ui("input","",ui("label","本项预算（美元）",p));
       budget.type="number";budget.step="0.01";budget.min="0.01";budget.max=el("budget").max;
-      fields.push({target,budget});
+      fields.push({index:i,include,answers,target,budget});
     }
-    if(!el("registration").hidden&&draft.items.length===1&&!draft.questions.length&&item.title.length<=140&&item.description.length<=4000&&item.criteria.length<=12&&item.criteria.every(c=>c.length<=600&&!c.includes("\\n"))&&item.criteria.join("\\n").length<=4000)
-      button(p,"填入单项草稿",()=>{el("name").value=item.title;el("description").value=item.description;el("criteria").value=item.criteria.join("\\n");el("budget").value="";el("name").focus()});
   });
-  if(fields.length)button(p,"核对并登记全部交付项",()=>{
-    if(fields.some(f=>!f.target.value||!f.budget.value||!f.budget.validity.valid))return setNotice("请逐项选择目标并填写预算。");
-    const assignments=fields.map(f=>({target:f.target.value,budget:Number(f.budget.value)}));
-    const review=fields.map((f,i)=>(i+1)+" · "+draft.items[i].title+" · "+f.target.selectedOptions[0].textContent+" · USD "+f.budget.value);
-    if(confirm(review.join("\\n")+"\\n确认按上述依赖登记全部交付项？不会派发执行器。"))
-      return send({op:"register",proposal,target:draft.target,assignments});
+  if(fields.length)button(p,"核对并登记所选交付项",()=>{
+    const selected=fields.filter(f=>f.include.checked),indices=selected.map(f=>f.index);
+    if(!selected.length||globalAnswers.some(a=>!a.value.trim())||selected.some(f=>!f.target.value||!f.budget.value||!f.budget.validity.valid||f.answers.some(a=>!a.value.trim())))return setNotice("请选择交付项，回答相关问题并填写预算。");
+    if(selected.some(f=>draft.items[f.index].dependsOn.some(i=>!indices.includes(i))))return setNotice("请同时核对全部前置项；未澄清的前置项仍会阻塞后续。");
+    const assignments=selected.map(f=>({index:f.index,answers:f.answers.map(a=>a.value.trim()),target:f.target.value,budget:Number(f.budget.value)}));
+    const review=selected.map(f=>(f.index+1)+" · "+draft.items[f.index].title+" · "+f.target.selectedOptions[0].textContent+" · USD "+f.budget.value+f.answers.map(a=>"\\n本人补充 · "+a.value.trim()).join(""));
+    if(confirm(review.join("\\n")+globalAnswers.map(a=>"\\n全局补充 · "+a.value.trim()).join("")+"\\n由原总 Dot 协调，只登记所选项。其余事项保留待办，请在主控按原目标追加并核对依赖。不会派发执行器。"))
+      return send({op:"register",proposal,target:draft.target,answers:globalAnswers.map(a=>a.value.trim()),assignments});
   });
 }
 function outcome(r,id){
   setNotice(({accepted:"主控已受理，请核对最新任务状态。",pending:"待本人独立验证，请在主控或已登记通行密钥的本设备核验。",planning:"总 Dot 正在规划，请稍后核对原回执。",rejected:"主控已拒绝，请重新核对权限和版本。",unknown:"尚未确认送达，请查询原回执，不要重复提交。"})[r.state]);
   if(r.draft)showProposal(r.draft,id);
+  if(r.remaining&&r.remaining.length){
+    const p=el("proposal");p.replaceChildren();ui("h2","其余事项尚未登记",p);
+    ui("p","请在主控总 Dot 打开原目标 "+(r.order||"")+"，按原依赖逐项追加。以下清单仅在当前回执保留，不会自动转发问答或执行。",p);
+    for(const item of r.registered||[])ui("p","已登记原第 "+(item.index+1)+" 项 · "+item.order,p);
+    for(const item of r.remaining){
+      ui("h3",(item.index+1)+" · "+item.title,p);ui("p",item.description,p);ui("p","验收 · "+item.criteria.join("；"),p);
+      ui("p","原前置项 · "+(item.dependsOn.map(i=>i+1).join("、")||"无"),p);
+      for(const q of item.questions||[])ui("p","待确认 · "+q,p);
+    }
+    el("new").querySelector("details").open=true;
+  }
   if(["accepted","rejected"].includes(r.state))discard(id)
 }
 async function send(action){
@@ -573,10 +589,10 @@ async function send(action){
   const source=deviceId;
   try{const r=await api("/act",{id,action});if(source!==deviceId)return;outcome(r,id);
   if(action.op==="ask"&&r.state==="accepted")el("question").value="";
-  if(action.op==="register"&&r.state==="accepted")clearDraft();
+  if(action.op==="register"&&r.state==="accepted"&&!r.remaining?.length)clearDraft();
   if((action.op==="create"||action.op==="register")&&r.state==="accepted"){
     for(const field of ["name","description","criteria","budget"])el(field).value="";
-    el("new").querySelector("details").open=false;
+    el("new").querySelector("details").open=!!r.remaining?.length;
   }}
   catch(e){if(e.status===401)pairing();else if(e.status&&e.status<500){discard(id);setNotice(e.message)}
     else outcome({state:"unknown"},id)}

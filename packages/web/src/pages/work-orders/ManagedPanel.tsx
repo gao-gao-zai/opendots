@@ -5,7 +5,7 @@ import { selectChecks, evidenceCleared, OrderControl, OrderDispatch, OrderReview
 import { PlanFields, PlanSummary, type PlanDraft } from "./ManagedPlan.tsx";
 import { useCommand } from "../../api/commands.ts";
 import { qk } from "../../api/keys.ts";
-import { useCommandConfigs, useWorkOrders } from "../../api/queries.ts";
+import { useCommandConfigs, useGoalWorkOrders } from "../../api/queries.ts";
 import { useServices } from "../../api/services.ts";
 import { Button } from "../../components/Button.tsx";
 import { ConfirmDialog } from "../../components/Dialog.tsx";
@@ -22,7 +22,7 @@ import { GoalControls, useGoalDisconnected } from "./GoalControls.tsx";
 import { ManagedConversation } from "./ManagedConversation.tsx";
 import { WorkOrderWorkflows } from "./WorkflowPanel.tsx";
 import { useWorkflow } from "../../api/workflows.ts";
-import { useDirectory } from "./GoalButton.tsx";
+import { GoalButton, useDirectory } from "./GoalButton.tsx";
 import { candidateProblem, executionTarget, executors, lines, scopeLabel, type Directory } from "./goalDraft.ts";
 import { DayTime, DotChip } from "./WorkOrderBits.tsx";
 import { CoordinationPanel } from "./CoordinationPanel.tsx";
@@ -333,7 +333,7 @@ export function ManagedPanel({ wo, m, compact = false }: Props & { compact?: boo
   const d = useDirectory();
   const disconnected = useGoalDisconnected();
   const machineProblem = !d.pending && !d.error && executionTarget(d, m.scope).blocked;
-  const orders = useWorkOrders({});
+  const orders = useGoalWorkOrders(m.goalId);
   const attempt = useAttemptEvidence(m, wo.id);
   const workflowId = wo.executionPolicy.strategy === "workflow" ? wo.executionPolicy.workflowId : null;
   const workflow = useWorkflow(workflowId);
@@ -341,7 +341,7 @@ export function ManagedPanel({ wo, m, compact = false }: Props & { compact?: boo
   const control = useManagedAction(wo, "control");
   const owner = d.dots.find((x) => x.id === wo.dotId);
   const active = !m.supersededBy && !WORK_ORDER_DONE.includes(wo.status);
-  const siblings = orders.data?.items.filter((x) => x.managed?.goalId === m.goalId && !x.managed.supersededBy) ?? [];
+  const siblings = orders.error ? [] : orders.data?.items.filter((x) => x.managed?.goalId === m.goalId && !x.managed.supersededBy) ?? [];
   const lookup = (id: string) => siblings.find(x => x.id === id)?.managed;
   const cleared = evidenceCleared(m, lookup);
   const waiting = m.dependsOn.filter((id) => !siblings.some((x) => x.id === id && x.status === "completed" && x.managed &&
@@ -349,12 +349,16 @@ export function ManagedPanel({ wo, m, compact = false }: Props & { compact?: boo
   const settled = m.criteria.filter((c) => c.status === "passed").length;
   const expired = !!m.accepted && (m.accepted.revision !== m.revision || (!!owner && m.accepted.generation !== (owner.contextGeneration ?? 1)));
   const pendingRecovery = !!m.recovery && !m.recovery.confirmedAt;
-  const ready = active && !pendingRecovery && !cleared && !disconnected && !m.paused && !m.blockedBy && !expired && !waiting.length && !orders.error;
+  const ready = active && !pendingRecovery && !cleared && !disconnected && !m.paused && !m.blockedBy && !expired && !waiting.length && !orders.isPending && !orders.error;
   const processing = ready && (!!m.accepted || !!m.agentId || m.criteria.some(c => c.status !== "pending"));
   const version = [wo.id, m.revision, owner?.contextGeneration ?? 1, cleared, m.agentId].join("/");
   return <section className="goal-summary">
     <h2>{m.goalTitle} · 第 {m.revision} 版</h2>
     {m.coordination?.origin && <a className="link" href={links.dot(m.coordination.origin.dotId, m.coordination.origin.sessionId)}>发起会话</a>}
+    {m.previousGoal && <a className="link" href={links.workOrder(m.previousGoal.workOrderId)}>查看关联的原目标</a>}
+    {!compact && !m.supersededBy && !disconnected && siblings.length === m.members?.length && siblings.length > 0 &&
+      siblings.every(x => WORK_ORDER_DONE.includes(x.status)) &&
+      <GoalButton followUp={{ goalId: m.goalId, revisions: siblings.map(x => ({ workOrderId: x.id, revision: x.managed!.revision })) }} />}
     {m.replaces && <a className="link" href={links.workOrder(m.replaces)}>查看被接替的原单</a>}
     {m.supersededBy ? <p className="notice">本单已改派，仅供查阅。<a href={links.workOrder(m.supersededBy)}>查看接替单</a></p> :
       <GoalControls m={m} items={siblings} compact={compact} />}
@@ -368,7 +372,7 @@ export function ManagedPanel({ wo, m, compact = false }: Props & { compact?: boo
     {active && m.paused && <p>已阻止新执行。请在 Agent 时间线确认停止结果，恢复不会自动重派。</p>}
     <ErrorBox error={control.error ?? d.error ?? orders.error} />
     <p>{scopeLabel(d, m.scope)}</p>
-    {!compact && <CoordinationPanel orders={siblings.length ? siblings : [wo]} disconnected={disconnected || !!orders.error}
+    {!compact && <CoordinationPanel orders={siblings.length ? siblings : [wo]} disconnected={disconnected || orders.isPending || !!orders.error}
       evidence={{ workOrderId: wo.id, turn: attempt.turn, run: attempt.run }} currentId={wo.id}
       onAction={(row: CoordinationRow, kind) => {
         if (row.id !== wo.id || row.revision !== m.revision || disconnected) return;

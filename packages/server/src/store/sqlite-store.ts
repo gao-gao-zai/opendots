@@ -18,6 +18,7 @@ import { SCAN_MAX, canUseFts, ftsQuery, memorySnippet, scanMemories, searchTerms
 import type { DotCommandRecord, MemorySearchOptions, MemorySearchResult, ReadStore, Receipt } from "../types.ts";
 import { TABLES } from "./tables.ts";
 import { countSql, findSql, sumSql, whereSql } from "./where.ts";
+import { readWorkOrderSummary, readGoalWorkOrders, type SummaryInput } from "./work-order-summary.ts";
 import { readWorkOrderBoard, type WorkOrderBoardInput } from "./work-order-board.ts";
 
 /** settings 表里的保留键（以 $ 开头，不属于 Settings）。 */
@@ -64,6 +65,7 @@ export class SqliteStore implements ReadStore {
 
   constructor(db: Db) {
     this.db = db;
+    db.raw.function("opendots_summary_lower", { deterministic: true, directOnly: true }, value => typeof value === "string" ? value.toLowerCase() : "");
   }
 
   get<C extends Collection>(c: C, id: string): Entities[C] | null {
@@ -108,6 +110,10 @@ export class SqliteStore implements ReadStore {
       "SELECT t.work_order_id AS id, json_extract(t.payload_json, '$.title') AS title, t.created_at AS createdAt " +
       `FROM work_orders t${q.sql} ORDER BY t.work_order_id`, ...q.params);
   }
+
+  workOrderSummary(input: SummaryInput) { return readWorkOrderSummary(this.db, input); }
+
+  goalWorkOrders(goalId: string) { return readGoalWorkOrders(this.db, goalId); }
 
   workOrderBoard(input: WorkOrderBoardInput) {
     return readWorkOrderBoard(this.db, input);

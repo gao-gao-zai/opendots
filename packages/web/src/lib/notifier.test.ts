@@ -8,6 +8,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { ServicesContext, type Services } from "../api/services.ts";
 import { applyCacheOps, planCacheOps } from "../api/cacheUpdates.ts";
+import { workOrderSummaryKey } from "../api/workOrderSummary.ts";
 import { InboxPage, managedRows } from "../pages/inbox/InboxPage.tsx";
 import { workOrder } from "../test/m2-f-fixtures.ts";
 import { qk } from "../api/keys.ts";
@@ -252,6 +253,13 @@ describe("通知器", () => {
     expect(managedRows(rows, item.dotId, "g")).toEqual([item]);
     expect(managedRows(rows, item.dotId, "g2")).toEqual([]);
     expect(qc.getQueryData(qk.workOrder(item.id))).toMatchObject(item);
+    // SSE invalidates the bounded inbox. Emulate its subsequent HTTP scalar response;
+    // an event alone must never materialize full bodies in the summary cache.
+    const summaryKey = workOrderSummaryKey({ purpose: "inbox", q: "", limit: 40 });
+    const scalarRows = rows.map(w => ({ id: w.id, title: w.title, dotId: w.dotId, status: w.status,
+      updatedAt: w.updatedAt, managed: { goalId: w.managed!.goalId, goalTitle: w.managed!.goalTitle,
+        revision: w.managed!.revision }, inboxGroup: "待接单" }));
+    qc.setQueryData(summaryKey, { items: scalarRows, total: scalarRows.length, nextCursor: null });
     const html = render();
     expect(html).toContain("当前 2 项");
     // The request also links to its parent. Count only rows in the managed inbox.

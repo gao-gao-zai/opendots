@@ -22,6 +22,40 @@ function fixture() {
   return { s, goalId, spec, pc, chief, dev, item, id, payload, extend, roster };
 }
 
+it("远端手动提案仅登记，由当前总 Dot 接续；来源代次或身份失效时拒绝", () => {
+  for (const channel of ["console", "telegram", "qq"] as const) {
+    const { s, chief, spec, dev, item } = fixture();
+    const chiefDot = s.get("dots", chief);
+    const origin = { dotId: chief, sessionId: chiefDot.currentSessionId, manualItems: [0, 1],
+      remotePlan: { channel, generation: chiefDot.contextGeneration ?? 1, confirmed: true as const } };
+    const create = { type: "goal.create" as const, payload: { title: "手机发起", items: [dev, item], origin } };
+    const command = channel === "console" ? "cmd:console:reviewed" : "cmd:bot:reviewed";
+    for (const invalid of [
+      { ...origin, remotePlan: { ...origin.remotePlan, generation: 0 } },
+      { ...origin, remotePlan: { channel, confirmed: true } },
+      { ...origin, remotePlan: { ...origin.remotePlan, generation: origin.remotePlan.generation + 1 } },
+      { ...origin, sessionId: "old-session" }, { ...origin, manualItems: [0] },
+      { ...origin, dotId: spec, sessionId: s.get("dots", spec).currentSessionId },
+      { ...origin, resourceGeneration: 1 },
+    ]) {
+      const parsed = CommandBody.safeParse({ ...create, payload: { ...create.payload, origin: invalid } });
+      expect(parsed.success && s.try("user", parsed.data, command).ok).toBe(false);
+    }
+    expect(s.try("dot", create, command).ok).toBe(false);
+    expect(s.try("user", create, channel === "console" ? "cmd:bot:wrong" : "cmd:console:wrong").ok).toBe(false);
+    expect(s.try("user", create).ok).toBe(false);
+    const before = deliveriesOf(s, chief);
+    const { workOrderIds } = s.run("user", create, command).result as { workOrderIds: string[] };
+    for (const id of workOrderIds) expect(s.get("workOrders", id).managed?.coordination).toEqual({
+      origin: { dotId: chief, sessionId: chiefDot.currentSessionId }, coordinatorId: chief,
+      remotePlan: origin.remotePlan, consents: [],
+    });
+    expect(deliveriesOf(s, chief)).toEqual(before);
+    expect(s.state.find("agents", {})).toHaveLength(0);
+    expect(JSON.stringify(s.get("workOrders", workOrderIds[1]!))).not.toContain(dev.description);
+  }
+});
+
 it("资源入口核对本人和协调者代次，随后按原单同意转交，禁止远程模拟来源", () => {
   const { s, spec, chief, dev, payload, extend } = fixture();
   const origin = { ...payload.conversation, resourceGeneration: 1 };

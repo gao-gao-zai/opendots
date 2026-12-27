@@ -341,3 +341,57 @@ export function retestProposal(order: WorkOrder, evidence?: CoordinationEvidence
     ] });
   return stepPlanProblem(order, p) ? null : p;
 }
+
+/** Current platform records are the durable cursor. Reading duties grants no authority. */
+export type CoordinationDuty = {
+  id: string; workOrderId: string; revision: number; dotId: string; coordinatorId?: string;
+  kind: "reconcile" | "diagnose" | "resume" | "wait" | "handoff" | "verify" | "continue";
+  state: "actionable" | "waiting"; title: string; reason: string; nextCheck: string;
+  sourceIds: string[]; approval: "owner_review";
+};
+
+/** Recomputed after reload, revision, evidence purge and upstream transitions.
+ * Never persist a stale model summary or copy an upstream report into a duty. */
+export function taskDuties(orders: readonly WorkOrder[], evidence?: CoordinationEvidence | readonly CoordinationEvidence[]) {
+  const report = taskCoordination(orders, evidence);
+  if (!report?.complete) return { complete: false as const, duties: [] as CoordinationDuty[], summary: "任务目录不完整，等待补读" };
+  const index = new Map(orders.map(order => [order.id, order]));
+  const duties: CoordinationDuty[] = [];
+  for (const row of report.rows) {
+    const order = index.get(row.id)!, m = order.managed!;
+    if (row.state === "delivered" || row.state === "canceled") continue;
+    const unavailable = row.dependencies.filter(parent => !parent.ready).map(parent => parent.id);
+    const signals = row.diagnosis.signals;
+    let kind: CoordinationDuty["kind"], title: string, nextCheck: string;
+    if (signals.includes("unknown") || signals.includes("stale")) {
+      kind = "reconcile"; title = "核实原轮次、版本与来源";
+      nextCheck = "原轮次结果已核实，或本人修订版本并重新确认来源后复查";
+    } else if (m.paused) {
+      kind = "resume"; title = "核对暂停原因与恢复条件";
+      nextCheck = "本人处理暂停或在途结果后复查；不会自动恢复或重发";
+    } else if (signals.includes("failed") || row.state === "failed" || (row.state === "blocked" && !unavailable.length)) {
+      kind = "diagnose"; title = "定位卡点并核对最小重验";
+      nextCheck = "失败依据、修订或同版本检查发生变化后复查；原因未明时保留待核实";
+    } else if (unavailable.length) {
+      kind = "wait"; title = "跟进未就绪的前置交付";
+      nextCheck = "任一相关前置任务的验收、失败、取消、版本或证据发生变化后复查";
+    } else if (m.dependsOn.length && m.inputs?.length !== m.dependsOn.length) {
+      kind = "handoff"; title = "确认已验收上游的最小交接";
+      nextCheck = "本人确认全部最小摘要及来源版本后复查；不会复制原始报告";
+    } else if (row.state === "running") {
+      kind = "wait"; title = "跟进执行回执与平台检查";
+      nextCheck = "原执行轮次或关联检查结束后复查；缺回执时先核实，不重发";
+    } else if (row.state === "review" || signals.includes("review")) {
+      kind = "verify"; title = "逐项核对本版产物与验收";
+      nextCheck = "本人验收、证据清除或产物版本变化后复查";
+    } else {
+      kind = "continue"; title = "准备本单下一项可核对工作";
+      nextCheck = "接单、步骤、授权或派发状态变化后复查；执行器与费用仍需本人确认";
+    }
+    duties.push({ id: row.id + ":" + row.revision + ":" + kind, workOrderId: row.id, revision: row.revision,
+      dotId: order.dotId, coordinatorId: m.coordination?.coordinatorId, kind,
+      state: kind === "wait" ? "waiting" : "actionable", title, reason: row.next, nextCheck,
+      sourceIds: unavailable.length ? unavailable : kind === "handoff" ? [...m.dependsOn] : [], approval: "owner_review" });
+  }
+  return { complete: true as const, duties, summary: report.status };
+}

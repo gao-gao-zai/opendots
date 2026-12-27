@@ -36,6 +36,7 @@ const KIND_ICON: Partial<Record<NotificationKind, IconName>> = {
   work_order_overdue: "clipboard",
   work_order_unaccepted: "clipboard",
   work_order_closed: "clipboard",
+  goal_follow_up: "clipboard",
   approval_waiting: "clock",
   question_waiting: "clock",
   usage_warning: "activity",

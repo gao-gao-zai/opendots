@@ -10,6 +10,7 @@ export const INFO_TASK_CONFIG_FIELDS = [
 export const ConfigField = z.enum([
   "patrolIntervalMin", "patrol.intervalMin", "maxConcurrentAgents", "maxConcurrentHostAgents",
   "info.maxConcurrent", "info.maxQueuedPerDot", ...INFO_TASK_CONFIG_FIELDS,
+  "workspace.initTimeoutMin", "workspace.checkTimeoutMin",
 ]);
 export type ConfigField = z.infer<typeof ConfigField>;
 
@@ -32,6 +33,14 @@ export const CONFIG_FIELDS = {
   maxConcurrentHostAgents: {
     label: "本机电脑任务并发上限", unit: "个",
     impact: "仅影响本机电脑任务的后续调度，仍受全局并发和写锁约束。调高可能增加费用和本机负载，不改变远端机器上限。",
+  },
+  "workspace.initTimeoutMin": {
+    label: "全局默认初始化超时", unit: "分钟",
+    impact: "只影响新提议且未指定超时的初始化命令（1–1440 分钟）。过短可能中断初始化，过长会占用资源。既有命令不变，不批准或执行命令。",
+  },
+  "workspace.checkTimeoutMin": {
+    label: "全局默认检查超时", unit: "分钟",
+    impact: "只影响新提议且未指定超时的检查命令（1–1440 分钟）。过短可能中断检查，过长会占用资源。既有命令不变，不批准或执行命令。",
   },
   "info.maxConcurrent": {
     label: "全局信息搜集并发上限", unit: "个",
@@ -142,6 +151,12 @@ export interface ConfigOperation extends ConfigGrant {
 
 /** 主控与隔离会话使用同一份核验说明，避免把登记或调度误报为任务已执行。 */
 export function configRuntimeMessage({ field, runtime }: Pick<ConfigOperation, "field" | "runtime">): string {
+  if (field === "workspace.initTimeoutMin" || field === "workspace.checkTimeoutMin") {
+    const subject = field === "workspace.initTimeoutMin" ? "新提议的初始化命令" : "新提议的检查命令";
+    if (runtime === "matched") return subject + "已采用新默认超时，不代表命令获批或执行";
+    if (runtime === "mismatch") return subject + "采用的默认值不一致，请核对或另行批准恢复";
+    return "等待未指定超时的新命令提议采用默认值";
+  }
   if (INFO_TASK_CONFIG_FIELDS.some(key => key === field)) {
     const subject = field === "info.maxPages" ? "新建联网搜集任务" : "新建信息搜集任务";
     if (runtime === "matched") return subject + "已采用新限额，尚不能据此判断是否执行";

@@ -216,7 +216,7 @@ function requireHandover(d: Draft, dotId: string, coordinated: boolean) {
 }
 
 export function putGoalItem(d: Draft, item: CommandOf<"goal.create">["payload"]["items"][number], id: string,
-  group: Pick<ManagedOrder, "goalId" | "goalTitle" | "members" | "coordination" | "goalBudgetUsd" | "strictBudget">,
+  group: Pick<ManagedOrder, "goalId" | "goalTitle" | "members" | "coordination" | "previousGoal" | "goalBudgetUsd" | "strictBudget">,
   dependsOn: string[]) {
   const dot = must(d, "dots", item.dotId, "Dot");
   requireRole(d, dot, "specialist");
@@ -353,7 +353,22 @@ function requireNamedCheck(d: Draft, m: ManagedOrder, proof: ReturnType<typeof f
 
 export const goalHandlers: H = {
   "goal.create"(d, cmd) {
-    const { items, title, routing } = cmd.body.payload;
+    const { items, title, routing, followUp } = cmd.body.payload;
+    let previousGoal: ManagedOrder["previousGoal"];
+    if (followUp) {
+      if (cmd.actor !== "user" || d.viaClient || /^cmd:(bot|console):/.test(cmd.commandId))
+        reject("forbidden", "仅本人主控可关联已结束目标");
+      const first = followUp.revisions[0]!;
+      const members = d.get("workOrders", first.workOrderId)?.managed?.members;
+      if (!members?.length || members.length !== followUp.revisions.length || members.some(id => {
+        const order = d.get("workOrders", id);
+        const m = order?.managed;
+        return !order || !m || !WORK_ORDER_TERMINAL.includes(order.status) || m.supersededBy ||
+          m.goalId !== followUp.goalId || JSON.stringify(m.members) !== JSON.stringify(members) ||
+          !followUp.revisions.some(r => r.workOrderId === id && r.revision === m.revision);
+      })) reject("conflict", "请核对原目标是否全部结束和版本是否一致");
+      previousGoal = { goalId: followUp.goalId, workOrderId: members[0]! };
+    }
     if (routing) {
       if (cmd.actor !== "user" || d.viaClient || /^cmd:(bot|console):/.test(cmd.commandId))
         reject("forbidden", "离线选人预演仅供本人在主控核对");
@@ -387,7 +402,7 @@ export const goalHandlers: H = {
     items.forEach((item, i) => {
       visit(i);
       putGoalItem(d, item, workOrderIds[i]!, {
-        goalId, goalTitle, members: workOrderIds, coordination,
+        goalId, goalTitle, members: workOrderIds, coordination, ...(previousGoal && { previousGoal }),
         goalBudgetUsd: cmd.body.payload.budgetUsd, strictBudget: cmd.body.payload.strictBudget,
       }, [...new Set(item.dependsOn)].map(j => workOrderIds[j]!));
     });
@@ -475,7 +490,7 @@ export const goalHandlers: H = {
       id, dotId: dot.id, title: checkTitle(item.title, "任务单"), description: item.description,
       status: "working", plan: executionPlan(item.steps, item.scope), origin: "user", createdAt: d.now, updatedAt: d.now,
       managed: { ...pinRemote(d, item.scope, item.expectedRemoteTarget), goalBudgetUsd: m.goalBudgetUsd, strictBudget: m.strictBudget, allowMerge: item.allowMerge,
-        goalId: m.goalId, goalTitle: m.goalTitle, members, replaces: wo.id, revision: 1, coordination, workflowTurnsUsed, repairUsed: m.repairUsed,
+        goalId: m.goalId, goalTitle: m.goalTitle, previousGoal: m.previousGoal, members, replaces: wo.id, revision: 1, coordination, workflowTurnsUsed, repairUsed: m.repairUsed,
         paused: false, history: [], scope: item.scope, criteria: criteriaFor(item.criteria, 1, item.criterionRules), dependsOn: m.dependsOn },
       acceptanceCriteria: item.criteria.join("\n"), executionPolicy: newExecutionPolicy(d, dot.id),
       budget: { costUsd: item.budgetUsd ?? null, warned: false, reached: false },

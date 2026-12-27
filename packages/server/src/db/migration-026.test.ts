@@ -31,9 +31,18 @@ it("从 025 升级后，按目标和 Agent 的生产查询保留完整历史并�
       store.find("processes", { agentId: "ag_1" }).map(p => p.id),
     ];
     expect(rows()).toEqual([["a", "c"], ["p1", "p2"]]);
-    expect(runMigrations(db)).toEqual(["026_active_order_indexes.sql"]);
+    expect(runMigrations(db)).toEqual(["026_active_order_indexes.sql", "027_order_summaries.sql"]);
     expect(runMigrations(db)).toEqual([]);
     expect(rows()).toEqual([["a", "c"], ["p1", "p2"]]);
+    // 027 backfills current rows only, with the same transaction boundary as the source order.
+    const summaries = () => db.all("SELECT work_order_id, goal_title FROM current_order_summaries ORDER BY work_order_id");
+    expect(summaries()).toEqual([{ work_order_id: "c", goal_title: managed.goalTitle }]);
+    expect(() => db.tx(() => {
+      projector.upsert("workOrders", fx.workOrder({ id: "c", managed: { ...managed, supersededBy: "a" } }));
+      expect(summaries()).toEqual([]);
+      throw new Error("rollback");
+    })).toThrow("rollback");
+    expect(summaries()).toEqual([{ work_order_id: "c", goal_title: managed.goalTitle }]);
     for (const [q, index] of [
       [findSql(TABLES.workOrders, { "managed.goalId": "g" }), "work_orders_by_goal"],
       [findSql(TABLES.processes, { agentId: "ag_1" }), "processes_by_agent"],

@@ -322,6 +322,7 @@ export const notificationKind: Record<NotificationKind, string> = {
   work_order_overdue: "任务单过了截止时间",
   work_order_unaccepted: "任务单一直没被接受",
   work_order_closed: "任务单已结束",
+  goal_follow_up: "目标接续待办",
   agent_update: "你直接管的 Agent 有新情况",
   dot_wake_limited: "Dot 之间可能在来回",
   info_mcp_changed: "MCP 工具变了，要你重新确认",

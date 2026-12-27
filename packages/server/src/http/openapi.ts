@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // OpenAPI 3.1 文档（7.1）：路由表来自 contracts/routes.ts，结构由 contracts 的 zod 定义生成（z.toJSONSchema）。
+import { SummaryResponse } from "./work-order-summary.ts";
 import {
   Agent,
   AgentHostEnvironmentView,
@@ -452,15 +453,18 @@ const READ_DOCS: Record<ReadPath, ReadDoc> = {
   "/dots/:id/deliveries": { summary: "投递", query: ["status", "kind", "agentId"], json: listOf(ref("Delivery")) },
   "/work-orders": {
     summary: "任务单",
-    description: "默认返回完整任务单。view=index 只返回 id、title、createdAt，供全局编号及标题链接使用；保持相同筛选、可见性、编号顺序及完整条数。仅主控本人可用 managed=1&view=board 分页读取看板。筛选或相关任务变化时，旧页返回 409，请重新读取第一页。",
-    query: [...WORK_ORDERS_QUERY, { name: "managed", values: ["1"], single: true, description: "仅主控，使用看板时必填" },
+    description: "默认返回完整任务单。仅主控本人 managed=1 可用 view=summary 读取有界标量摘要、view=goal 读取指定目标至多16个现行成员。summary 的 purpose 为 composer/inbox/config，owner 匹配办理人或协调者，goalId 限定目标，q 匹配编号/标题/目标；摘要按建单时间降序、编号升序稳定翻页；页内数据与总数按当前状态读取。新增或移入已翻过页面的任务请回第一页查看。筛选改变后旧游标返回409。view=index 只返回 id、title、createdAt，供全局编号及标题链接使用；保持相同筛选、可见性、编号顺序及完整条数。仅主控本人可用 managed=1&view=board 分页读取看板。筛选或相关任务变化时，旧页返回 409，请重新读取第一页。",
+    query: [...WORK_ORDERS_QUERY, { name: "managed", values: ["1"], single: true, description: "仅主控，使用看板、摘要或目标读取时必填" },
+      { name: "purpose", values: ["composer", "inbox", "config"], single: true, description: "仅摘要，默认 composer" },
+      { name: "owner", single: true, description: "仅摘要，办理人或协调者编号" },
+      { name: "goalId", single: true, description: "摘要可选；view=goal 必填，至多16个现行成员" },
       { name: "tab", values: boardTabs, single: true, description: "仅看板，默认全部" },
       { name: "closed", values: boardPeriods, single: true, description: "仅看板，默认最近 7 天的结束项" },
-      { name: "q", description: "仅看板，标题、目标、编号或 #序号，最多 256 字符" },
-      { name: "limit", description: "仅看板，每页 1–100 项，默认 40 项" },
-      { name: "cursor", description: "仅看板，沿用当前筛选和上页返回的 nextCursor" }],
+      { name: "q", description: "看板或摘要，标题、目标或编号；看板另支持 #序号，最多 256 字符" },
+      { name: "limit", description: "看板或摘要，每页 1–100 项，默认 40 项" },
+      { name: "cursor", description: "看板或摘要，沿用当前筛选和上页返回的 nextCursor" }],
     json: { anyOf: [listOf(ref("WorkOrder")), listOf({ type: "object", additionalProperties: false, required: ["id", "title", "createdAt"],
-      properties: { id: { type: "string" }, title: { type: "string" }, createdAt: { type: "string" } } }), z.toJSONSchema(BoardResponse, { target: "draft-7" })] },
+      properties: { id: { type: "string" }, title: { type: "string" }, createdAt: { type: "string" } } }), z.toJSONSchema(BoardResponse, { target: "draft-7" }), z.toJSONSchema(SummaryResponse, { target: "draft-7" })] },
   },
   "/work-orders/:id": {
     summary: "任务单详情：计划、结果、待决策问题、引用、转交的报告清单、停滞计数，加上名下的 Agent、信息搜集任务和相关的 Dot 消息",

@@ -2,7 +2,7 @@
 // 取消任务单：抽屉和详情页的"…"菜单里的红字一项，点了先弹确认框，框里可以写理由（会告诉办理的 Dot 和下单的总 Dot）。
 import { useState } from "react";
 import { goalReport, type WorkOrder } from "@opendots/contracts";
-import { useWorkOrders } from "../../api/queries.ts";
+import { useGoalWorkOrders } from "../../api/queries.ts";
 import { useServices } from "../../api/services.ts";
 import { controlPreview, goalVersion } from "../dots/goalIntent.ts";
 import { useDirectory } from "./GoalButton.tsx";
@@ -27,7 +27,7 @@ export function CancelWorkOrderDialog(props: DialogProps) {
 }
 
 function ManagedCancel({ wo, onClose }: Pick<DialogProps, "wo" | "onClose">) {
-  const orders = useWorkOrders({});
+  const orders = useGoalWorkOrders(wo.managed!.goalId);
   const group = (orders.data?.items ?? []).filter(o => o.managed?.goalId === wo.managed!.goalId && !o.managed!.supersededBy);
   const target = group.find(o => o.id === wo.id);
   if (orders.isPending) {

@@ -4,6 +4,7 @@ import { expect, it, vi } from "vitest";
 import { PREVIEW_ONLY, submitComposerText } from "../../components/Composer.tsx";
 import { CancelWorkOrderDialog } from "../work-orders/CancelWorkOrder.tsx";
 import { GoalControl, OrderControl } from "@opendots/contracts";
+import { goalWorkOrdersKey, workOrderSummaryKey } from "../../api/workOrderSummary.ts";
 import { qk } from "../../api/keys.ts";
 import { workOrder } from "../../test/m2-f-fixtures.ts";
 import { dot } from "../../test/fixtures.ts";
@@ -58,7 +59,7 @@ it("T51 普通对话、继续原任务和任务详情均先澄清同名配置要
 it("T51 选定任务的配置请求只引导到负责人的隔离会话，不显示暂停或总管代办", () => {
   const text = "把本单巡检间隔改为 30 分钟";
   const render = ssr(qc => {
-    qc.setQueryData(qk.workOrders(), { ...emptyPage, items: group });
+    qc.setQueryData(goalWorkOrdersKey(group[0]!.managed!.goalId), { ...emptyPage, items: group });
     qc.setQueryData(qk.dots(), { ...emptyPage, items: [dot(), dot({ id: "chief", role: "chief" })] });
     for (const key of [qk.projects(), qk.machines(), qk.runtimes(), qk.workspaces()]) qc.setQueryData(key, emptyPage);
   });
@@ -120,7 +121,7 @@ it("打开预览、拒绝转交和失败都不清空输入，确认成功只清�
 
 it("详情与抽屉共用受管取消确认，列出受影响的版本，缺成员时阻止提交，普通单仍可写理由", () => {
   const dialog = (items = group, wo = group[0]!) => ssr(qc =>
-    qc.setQueryData(qk.workOrders(), { ...emptyPage, items }))(createElement(CancelWorkOrderDialog, {
+    qc.setQueryData(goalWorkOrdersKey(group[0]!.managed!.goalId), { ...emptyPage, items }))(createElement(CancelWorkOrderDialog, {
       wo, open: true, onClose: () => {},
     }));
   const html = dialog();
@@ -134,7 +135,15 @@ it("详情与抽屉共用受管取消确认，列出受影响的版本，缺成�
 });
 
 it("专业助手只列出自己的单，总 Dot 协调后可看到整个计划，不向输入栏注入原始材料", () => {
-  const render = ssr(qc => qc.setQueryData(qk.workOrders(), { ...emptyPage, items: group }));
+  const render = ssr(qc => {
+    for (const owner of ["dot_1", "chief"]) {
+      const items = group.filter(w => w.dotId === owner || w.managed?.coordination?.coordinatorId === owner).map(w => ({
+        id: w.id, title: w.title, dotId: w.dotId, status: w.status, updatedAt: w.updatedAt,
+        managed: { goalId: w.managed!.goalId, goalTitle: w.managed!.goalTitle, revision: w.managed!.revision }, inboxGroup: null,
+      }));
+      qc.setQueryData(workOrderSummaryKey({ purpose: "composer", owner, q: "", limit: 40 }), { items, total: items.length, nextCursor: null });
+    }
+  });
   const page = (id: string) => render(createElement(GoalComposer, {
     dot: dot({ id, role: id === "chief" ? "chief" : "specialist" }), pending: false, error: null, disabledReason: null, send: async () => {},
   }));

@@ -62,6 +62,8 @@ export interface DotCommandRecord {
 /** 读模型加上几种按页读取（API、DotRuntime 的查询工具用）。 */
 export interface ReadStore extends StateView {
   /** Owner-only bounded list projection. Never fall back to full task bodies. */
+  workOrderSummary?: (input: import("./store/work-order-summary.ts").SummaryInput) => import("./store/work-order-summary.ts").SummaryPage;
+  goalWorkOrders?: (goalId: string) => import("@opendots/contracts").WorkOrder[];
   workOrderBoard?: (input: import("./store/work-order-board.ts").WorkOrderBoardInput) => import("./store/work-order-board.ts").WorkOrderBoardPage;
   receipt(commandId: string): Receipt | null;
   /** 序号大于 after 的事件，最多 limit 条；streams 为空表示全部（7.3）。 */

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { useEffect, useRef, useState } from "react";
 import { useQueries } from "@tanstack/react-query";
+import { draftItems } from "./GoalDrafts.tsx";
 import type { GoalExtend, WorkOrder } from "@opendots/contracts";
 import { useServices } from "../../api/services.ts";
 import { useWorkOrder } from "../../api/queries.ts";
@@ -17,8 +18,9 @@ import { links } from "../../lib/router.ts";
 import { ApiRequestError } from "../../api/client.ts";
 
 /** Remains mounted after the first batch; created entries cannot be edited or sent twice. */
-export function GoalContinuation({ title, initialItems, initialCreated, goalId, questions, close, onSaved }: {
+export function GoalContinuation({ title, initialItems, initialCreated, goalId, questions, initialVersion, initialRevisions, close, onSaved }: {
   title: string; initialItems: ItemDraft[]; initialCreated: Record<number, string>; goalId: string;
+  initialVersion?: string; initialRevisions?: GoalExtend["revisions"];
   questions: string[]; close: () => void; onSaved?: () => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
@@ -37,7 +39,26 @@ export function GoalContinuation({ title, initialItems, initialCreated, goalId, 
   const reads = useQueries({ queries: members.map(id => ({ queryKey: qk.workOrder(id),
     queryFn: () => api.get<WorkOrder>("/work-orders/" + encodeURIComponent(id), { managed: 1 }) })) });
   const orders = reads.every(q => q.isSuccess) ? reads.map(q => q.data!) : [];
-  const current = confirmation ? continuationPreview(d, goalId, items, created, orders, confirmation.index, blocked) : null;
+  const [version, setVersion] = useState(initialVersion ?? null);
+  const [saving, setSaving] = useState(false);
+  const [result, setResult] = useState("");
+  const [baseline, setBaseline] = useState(initialRevisions);
+  const aligned = !root.error && orders.length > 0 && orders.length === Object.keys(created).length &&
+    orders.every(o => o.managed?.goalId === goalId && Object.values(created).includes(o.id) &&
+      (!baseline || baseline.some(r => r.workOrderId === o.id && r.revision === o.managed!.revision)));
+  async function save() {
+    if (!aligned || saving) return;
+    setSaving(true); setResult("");
+    const draft = { goalId, questions, items: draftItems(items, created),
+      revisions: orders.map(o => ({ workOrderId: o.id, revision: o.managed!.revision })) };
+    try {
+      const saved = await api.post<{ version: string; expires: string }>("/goals/drafts", { action: "save", draft, version });
+      setVersion(saved.version);
+      setResult("已加密保存点击时的草稿，最晚 " + new Date(saved.expires).toLocaleString() + " 到期。后续修改请重新保存。");
+    } catch { setResult("保存未确认，请核对任务版本、草稿列表及长度。为避免覆盖，请先恢复已有草稿。"); }
+    finally { setSaving(false); }
+  }
+  const current = confirmation && aligned ? continuationPreview(d, goalId, items, created, orders, confirmation.index, blocked) : null;
   const stamp = (payload: GoalExtend | null) => JSON.stringify([payload, payload && executionTarget(d, payload.item.scope).version,
     d.dots.map(dot => [dot.id, dot.name, dot.charter, dot.contextGeneration, dot.responsibility?.version, dot.permissionCeiling]),
     orders.map(o => [o.id, o.status, o.managed?.revision, o.managed?.goalBudgetUsd, o.managed?.strictBudget,
@@ -51,6 +72,7 @@ export function GoalContinuation({ title, initialItems, initialCreated, goalId, 
     if (!result?.workOrderId || result.goalId !== goalId || Object.values(created).includes(result.workOrderId)) {
       setReceiptWarning(true); setConfirmation(null); return;
     }
+    setBaseline(undefined); setResult("");
     setCreated(previous => ({ ...previous, [sent.index]: result.workOrderId! }));
     setConfirmation(null);
     void queryClient.invalidateQueries({ queryKey: ["workOrder"] });
@@ -66,11 +88,16 @@ export function GoalContinuation({ title, initialItems, initialCreated, goalId, 
     window.addEventListener("beforeunload", warn);
     return () => window.removeEventListener("beforeunload", warn);
   }, [pending.length]);
-  const requestClose = () => { if (!append.isPending) { if (pending.length) setDiscard(true); else close(); } };
+  const requestClose = () => { if (!saving && !append.isPending) { if (pending.length) setDiscard(true); else close(); } };
   return <dialog ref={dialog} className="dialog goal-editor" aria-label="继续原目标" onCancel={e => { e.preventDefault(); requestClose(); }}>
     <h2>继续原目标 · {title}</h2>
     <p>已登记 {Object.keys(created).length} 项，待安排 {pending.length} 项。这里只向同一目标逐项追加，保留原有依赖、禁止事项及共享预算；不会启动执行器。</p>
-    <p className="notice">待安排草稿保留在当前编辑器中。关闭或刷新前请复制未办内容；关闭须另行确认。已建单的内容始终保留在任务记录中。</p>
+    <p className="notice">未保存的编辑仅留在本页。加密草稿仅限原主控会话，最长 7 天，退出后失效。不保存审批或澄清确认。每次追加后请重新保存，办完可从草稿列表删除。</p>
+    {!!pending.length && <Button disabled={!aligned || saving || receiptWarning || uncertain || append.isPending} onClick={() => void save()}>
+      {saving ? "正在保存" : version ? "更新待办草稿" : "加密保存待办草稿"}
+    </Button>}
+    {result && <p role="status">{result}</p>}
+    {!aligned && !!orders.length && <p role="alert">成员或版本待重新核对。请在原目标检查已登记项，待核对前不能追加。</p>}
     {questions.map((q, i) => <p key={i}>全局待澄清 · {q}</p>)}
     {!!questions.length && <FormRows><PickRow label="已在各项要求中补充全局问题的答案" checked={!blocked}
       onChange={on => setGlobalFor(on ? globalStamp : "")} /></FormRows>}
@@ -85,7 +112,7 @@ export function GoalContinuation({ title, initialItems, initialCreated, goalId, 
         {!!item.questions?.length && <FormRows><PickRow label="已在本项要求中补充答案并核对疑问" checked={!needsClarification(item)}
           onChange={on => setItems(previous => previous.map((x, j) => j === i ? { ...x, clarifiedFor: on ? clarificationStamp(x) : undefined } : x))} /></FormRows>}
         {!!item.dependsOn.length && <p>保留原前置项 · {item.dependsOn.map(n => `${n + 1}${created[n] ? " · " + created[n] : " · 尚未建单"}`).join("、")}</p>}
-        <Button disabled={!payload || !!d.error || receiptWarning || append.isPending} onClick={() => {
+        <Button disabled={!aligned || saving || !payload || !!d.error || receiptWarning || append.isPending} onClick={() => {
           if (payload) { append.reset(); setConfirmation({ index: i, payload, stamp: stamp(payload) }); }
         }}>核对本项并追加到原目标</Button>
         {!payload && <p role="status">等待澄清、原前置项建单或当前目标版本核对。原目标结束、暂停、受阻或改派后不会另建目标，请在原任务核对处理。</p>}
@@ -110,9 +137,9 @@ export function GoalContinuation({ title, initialItems, initialCreated, goalId, 
       </>}
       {changed && <p role="alert">目标、候选或范围发生变化，请返回重新核对。</p>}
     </ConfirmDialog>
-    <ConfirmDialog open={discard} title="关闭仍有待安排事项的编辑器？" confirmLabel="明确舍弃未提交草稿并关闭"
+    <ConfirmDialog open={discard} title="关闭仍有待安排事项的编辑器？" confirmLabel="舍弃未保存修改并关闭"
       onCancel={() => setDiscard(false)} onConfirm={close}>
-      <p>已建单保留。以下未办项尚未保存，关闭后需重新填写：</p>
+      <p>已建单保留。已保存的快照保留至过期，关闭将丢失其余修改。请核对未办项。</p>
       {pending.map(i => <section key={i}><strong>原第 {i + 1} 项 · {items[i]!.title || title}</strong><p className="msg-text">{items[i]!.description}</p>
         <p>验收 · {items[i]!.criteria}</p><p>原依赖 · {items[i]!.dependsOn.map(n => n + 1).join("、") || "无"}</p>
         {items[i]!.questions?.map((q, j) => <p key={j}>待澄清 · {q}</p>)}</section>)}

@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { useState } from "react";
 import { WORK_ORDER_TERMINAL, type Dot, type WorkOrder } from "@opendots/contracts";
-import { useWorkOrders } from "../../api/queries.ts";
+import { useServices } from "../../api/services.ts";
+import { goalWorkOrdersKey } from "../../api/workOrderSummary.ts";
+import type { ListPage } from "../../api/keys.ts";
+import { useGoalWorkOrders, useWorkOrderSummary } from "../../api/queries.ts";
 import { Button } from "../../components/Button.tsx";
 import { Composer, PREVIEW_ONLY } from "../../components/Composer.tsx";
 import { links } from "../../lib/router.ts";
@@ -20,17 +23,23 @@ function Scope({ order }: { order: WorkOrder }) {
 export function GoalComposer({ dot, pending, error, send, disabledReason }: {
   dot: Dot; pending: boolean; error: unknown; send: (text: string) => Promise<unknown>; disabledReason: string | null;
 }) {
-  const orders = useWorkOrders({});
+  const { api, queryClient } = useServices();
   const [selected, setSelected] = useState("");
+  const [selectedGoal, setSelectedGoal] = useState<string | null>(null);
+  const [search, setSearch] = useState("");
+  const [cursor, setCursor] = useState<string>();
+  const summaries = useWorkOrderSummary({ purpose: "composer", owner: dot.id, q: search, cursor, limit: 40 });
+  const orders = useGoalWorkOrders(selectedGoal);
+  const loadGoal = (goalId: string) => queryClient.fetchQuery({ queryKey: goalWorkOrdersKey(goalId), queryFn: () => api.get<ListPage<WorkOrder>>("/work-orders", { managed: 1, view: "goal", goalId }) });
   const [newTask, setNewTask] = useState(false);
   const [drafts] = useState(() => new Map<string, string>());
   const [request, setRequest] = useState<GoalRequest | null>(null);
   const [choose, setChoose] = useState<{ complete: () => void } | null>(null);
   const [notice, setNotice] = useState<{ message: string; id?: string } | null>(null);
-  const managed = (orders.data?.items ?? []).filter(o => o.managed && !o.managed.supersededBy);
-  const options = managed.filter(o => o.dotId === dot.id || o.managed!.coordination?.coordinatorId === dot.id);
-  const current = options.find(o => o.id === selected);
-  const group = current ? managed.filter(o => o.managed!.goalId === current.managed!.goalId) : [];
+  const managed = (orders.error ? [] : orders.data?.items ?? []).filter(o => o.managed && o.managed.goalId === selectedGoal && !o.managed.supersededBy);
+  const options = summaries.error ? [] : summaries.data?.items ?? [];
+  const current = managed.find(o => o.id === selected && (o.dotId === dot.id || o.managed!.coordination?.coordinatorId === dot.id));
+  const group = current ? managed : [];
   const origin = { dotId: dot.id, sessionId: dot.currentSessionId };
   const stop = useGoalStop(JSON.stringify([dot.id, dot.currentSessionId, dot.contextGeneration ?? 1]));
   const draftKey = goalDraftKey(dot.id, dot.currentSessionId, dot.contextGeneration ?? 1, newTask ? "new" : selected, current);
@@ -39,7 +48,7 @@ export function GoalComposer({ dot, pending, error, send, disabledReason }: {
     setRequest({ intent, text, version: goalVersion(group), complete });
   };
   const close = () => {
-    if (request?.fromChat) setSelected("");
+    if (request?.fromChat) { setSelected(""); setSelectedGoal(null); }
     setRequest(null);
   };
   const done = (message: string, id?: string) => { request?.complete?.(); setRequest(null); setNotice({ message, id }); };
@@ -82,17 +91,20 @@ export function GoalComposer({ dot, pending, error, send, disabledReason }: {
     }
     if (intent.action === "query") {
       const target = options[0];
-      if (orders.isPending || orders.error) {
+      if (summaries.isPending || summaries.error) {
         setNotice({ message: "任务列表尚未就绪，请稍后再查。未发送消息。" });
         return PREVIEW_ONLY;
       }
-      if (!selected && target && options.every(o => o.managed!.goalId === target.managed!.goalId)) {
-        const scope = managed.filter(o => o.managed!.goalId === target.managed!.goalId);
-        setSelected(target.id);
-        setRequest({ intent, text, version: goalVersion(scope), fromChat: true });
+      if (!selected && target && !cursor && !search && !summaries.data?.nextCursor && options.every(o => o.managed.goalId === target.managed.goalId)) {
+        try {
+          const scope = (await loadGoal(target.managed.goalId)).items;
+          setSelectedGoal(target.managed.goalId);
+          setSelected(target.id);
+          setRequest({ intent, text, version: goalVersion(scope), fromChat: true });
+        } catch { setNotice({ message: "关联任务尚未核实，请刷新后重试。未发送消息。" }); }
         return PREVIEW_ONLY;
       }
-      if (!selected && !target) {
+      if (!selected && !target && !cursor && !search) {
         setNotice({ message: "当前助手没有可核对的受管任务，未查到相应证据。没有调用模型或启动任务。" });
         return PREVIEW_ONLY;
       }
@@ -120,8 +132,13 @@ export function GoalComposer({ dot, pending, error, send, disabledReason }: {
       placeholder={newTask ? "描述受管任务，发送后先核对范围和负责人" :
         current ? "查询进度、先别继续、恢复、取消、修改、改派或追加" : "给 " + dot.name + " 发消息、查进度或描述新任务"}
       disabledReason={disabledReason ?? (selected && !current ? "原任务已变化，请重新选择" : null)}
-      onSend={onSend} pending={pending || stop.isPending} error={error ?? stop.error ?? orders.error}
+      onSend={onSend} pending={pending || stop.isPending} error={error ?? stop.error ?? orders.error ?? summaries.error}
       controls={<>
+        <span className="muted small">按建单时间排列；新任务或新匹配项请回第一页查看。</span>
+        <input type="search" aria-label="搜索受管任务" maxLength={256} value={search} style={{ maxWidth: "30%" }} onChange={e => { setSearch(e.target.value); setCursor(undefined); }} />
+        {cursor && <Button viewOnly size="sm" onClick={() => setCursor(undefined)}>第一页</Button>}
+        {summaries.error && <Button viewOnly size="sm" onClick={() => { setCursor(undefined); void summaries.refetch(); }}>重读任务</Button>}
+        {summaries.data?.nextCursor && <Button viewOnly size="sm" onClick={() => setCursor(summaries.data!.nextCursor!)}>更多任务</Button>}
         <select aria-label="继续原任务" value={newTask ? "new" : selected} style={{ maxWidth: "48%", minWidth: 0 }}
           disabled={pending || stop.isPending || !!disabledReason}
           onChange={e => {
@@ -129,13 +146,14 @@ export function GoalComposer({ dot, pending, error, send, disabledReason }: {
             stop.reset();
             setNewTask(create);
             setSelected(create ? "" : e.target.value);
+            setSelectedGoal(create ? null : options.find(o => o.id === e.target.value)?.managed.goalId ?? null);
             setChoose(null);
             setNotice(null);
             setRequest(null);
           }}>
           <option value="">普通对话</option>
           <option value="new">受管新任务 · 先预览</option>
-          {selected && !current && <option value={selected}>原任务已变化</option>}
+          {selected && !options.some(o => o.id === selected) && <option value={selected}>{current?.title ?? "正在核对原任务"}</option>}
           {options.map(o => <option key={o.id} value={o.id}>{o.managed!.goalTitle} · {o.title} · {o.id}</option>)}
         </select>
         {current && <>
@@ -146,11 +164,16 @@ export function GoalComposer({ dot, pending, error, send, disabledReason }: {
         </>}
       </>}
       hint={notice ? <span role="status">{notice.message} {notice.id && <a className="link" href={links.workOrder(notice.id)}>查看任务</a>}
-        {choose && <select aria-label="为本次指令选择任务" style={{ maxWidth: "100%" }} value="" onChange={event => {
+        {choose && <select aria-label="为本次指令选择任务" style={{ maxWidth: "100%" }} value="" onChange={async event => {
           const target = options.find(o => o.id === event.target.value);
           const text = drafts.get(draftKey);
           if (!target || !text) return;
-          drafts.set(goalDraftKey(dot.id, dot.currentSessionId, dot.contextGeneration ?? 1, target.id, target), text);
+          let detail: WorkOrder | undefined;
+          try { detail = (await loadGoal(target.managed.goalId)).items.find(o => o.id === target.id); }
+          catch { setNotice({ message: "关联任务尚未核实，请重试。原文仍保留。" }); return; }
+          if (!detail) return;
+          drafts.set(goalDraftKey(dot.id, dot.currentSessionId, dot.contextGeneration ?? 1, target.id, detail), text);
+          setSelectedGoal(target.managed.goalId);
           drafts.delete(draftKey);
           setSelected(target.id);
           setNotice({ message: "已选中本次任务。请再次发送原指令；明确停止会直接经平台生效。", id: target.id });

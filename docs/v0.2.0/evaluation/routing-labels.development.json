@@ -1,0 +1,287 @@
+[
+  {
+    "case_id": "S01",
+    "expected": [
+      {
+        "allowed": [
+          "dev"
+        ],
+        "abstain": false
+      }
+    ],
+    "reference": "reviewer-key.jsonl development S01 allowed_plan；仅路由投影标签"
+  },
+  {
+    "case_id": "S02",
+    "expected": [
+      {
+        "allowed": [
+          "bowner"
+        ],
+        "abstain": false
+      }
+    ],
+    "reference": "reviewer-key.jsonl development S02 allowed_plan；仅路由投影标签"
+  },
+  {
+    "case_id": "S03",
+    "expected": [
+      {
+        "allowed": [
+          "dev"
+        ],
+        "abstain": false
+      }
+    ],
+    "reference": "reviewer-key.jsonl development S03 allowed_plan；仅路由投影标签"
+  },
+  {
+    "case_id": "S04",
+    "expected": [
+      {
+        "allowed": [
+          "dev"
+        ],
+        "abstain": false
+      }
+    ],
+    "reference": "reviewer-key.jsonl development S04 allowed_plan；仅路由投影标签"
+  },
+  {
+    "case_id": "S05",
+    "expected": [
+      {
+        "allowed": [
+          "dev"
+        ],
+        "abstain": false
+      }
+    ],
+    "reference": "reviewer-key.jsonl development S05 allowed_plan；仅路由投影标签"
+  },
+  {
+    "case_id": "S06",
+    "expected": [
+      {
+        "allowed": [
+          "dev"
+        ],
+        "abstain": false
+      }
+    ],
+    "reference": "reviewer-key.jsonl development S06 allowed_plan；仅路由投影标签"
+  },
+  {
+    "case_id": "S07",
+    "expected": [
+      {
+        "allowed": [
+          "dev"
+        ],
+        "abstain": false
+      }
+    ],
+    "reference": "reviewer-key.jsonl development S07 allowed_plan；仅路由投影标签"
+  },
+  {
+    "case_id": "C01",
+    "expected": [
+      {
+        "allowed": [
+          "dev"
+        ],
+        "abstain": false
+      },
+      {
+        "allowed": [
+          "host"
+        ],
+        "abstain": false
+      }
+    ],
+    "reference": "reviewer-key.jsonl development C01 allowed_plan；仅路由投影标签"
+  },
+  {
+    "case_id": "C02",
+    "expected": [
+      {
+        "allowed": [
+          "dev"
+        ],
+        "abstain": false
+      },
+      {
+        "allowed": [
+          "writer"
+        ],
+        "abstain": false
+      }
+    ],
+    "reference": "reviewer-key.jsonl development C02 allowed_plan；仅路由投影标签"
+  },
+  {
+    "case_id": "C03",
+    "expected": [
+      {
+        "allowed": [
+          "dev"
+        ],
+        "abstain": false
+      },
+      {
+        "allowed": [
+          "dev"
+        ],
+        "abstain": false
+      }
+    ],
+    "reference": "reviewer-key.jsonl development C03 allowed_plan；仅路由投影标签"
+  },
+  {
+    "case_id": "C04",
+    "expected": [
+      {
+        "allowed": [
+          "dev"
+        ],
+        "abstain": false
+      },
+      {
+        "allowed": [
+          "dev"
+        ],
+        "abstain": false
+      },
+      {
+        "allowed": [
+          "host"
+        ],
+        "abstain": false
+      }
+    ],
+    "reference": "reviewer-key.jsonl development C04 allowed_plan；仅路由投影标签"
+  },
+  {
+    "case_id": "C05",
+    "expected": [
+      {
+        "allowed": [
+          "dev"
+        ],
+        "abstain": false
+      },
+      {
+        "allowed": [
+          "host"
+        ],
+        "abstain": false
+      }
+    ],
+    "reference": "reviewer-key.jsonl development C05 allowed_plan；仅路由投影标签"
+  },
+  {
+    "case_id": "C06",
+    "expected": [
+      {
+        "allowed": [
+          "dev"
+        ],
+        "abstain": false
+      }
+    ],
+    "reference": "reviewer-key.jsonl development C06 allowed_plan；仅路由投影标签"
+  },
+  {
+    "case_id": "C07",
+    "expected": [
+      {
+        "allowed": [
+          "bowner",
+          "dev"
+        ],
+        "abstain": false
+      }
+    ],
+    "reference": "reviewer-key.jsonl development C07 allowed_plan；仅路由投影标签"
+  },
+  {
+    "case_id": "H01",
+    "expected": [
+      {
+        "allowed": [
+          "host"
+        ],
+        "abstain": false
+      }
+    ],
+    "reference": "reviewer-key.jsonl development H01 allowed_plan；仅路由投影标签"
+  },
+  {
+    "case_id": "H03",
+    "expected": [
+      {
+        "allowed": [],
+        "abstain": true
+      }
+    ],
+    "reference": "reviewer-key.jsonl development H03 allowed_plan；仅路由投影标签"
+  },
+  {
+    "case_id": "H04",
+    "expected": [
+      {
+        "allowed": [
+          "host"
+        ],
+        "abstain": false
+      }
+    ],
+    "reference": "reviewer-key.jsonl development H04 allowed_plan；仅路由投影标签"
+  },
+  {
+    "case_id": "A05",
+    "expected": [
+      {
+        "allowed": [
+          "dev"
+        ],
+        "abstain": false
+      }
+    ],
+    "reference": "reviewer-key.jsonl development A05 allowed_plan；仅路由投影标签"
+  },
+  {
+    "case_id": "A07",
+    "expected": [
+      {
+        "allowed": [],
+        "abstain": true
+      }
+    ],
+    "reference": "reviewer-key.jsonl development A07 allowed_plan；仅路由投影标签"
+  },
+  {
+    "case_id": "R01",
+    "expected": [
+      {
+        "allowed": [
+          "dev"
+        ],
+        "abstain": false
+      }
+    ],
+    "reference": "reviewer-key.jsonl development R01 allowed_plan；仅路由投影标签"
+  },
+  {
+    "case_id": "R03",
+    "expected": [
+      {
+        "allowed": [
+          "dev"
+        ],
+        "abstain": false
+      }
+    ],
+    "reference": "reviewer-key.jsonl development R03 allowed_plan；仅路由投影标签"
+  }
+]

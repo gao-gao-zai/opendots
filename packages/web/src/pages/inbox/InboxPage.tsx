@@ -5,7 +5,7 @@ import { useState } from "react";
 import { WORK_ORDER_TERMINAL, type NotificationKind, type RequestKind, type WorkOrder } from "@opendots/contracts";
 import { links } from "../../lib/router.ts";
 import { useReadOnly } from "../../lib/readOnly.ts";
-import { useDots, useNotifications, useRequests, useWorkOrders } from "../../api/queries.ts";
+import { useDots, useNotifications, useRequests, useWorkOrderSummary } from "../../api/queries.ts";
 import { useMutation } from "@tanstack/react-query";
 import { commands } from "../../api/commands.ts";
 import { useServices } from "../../api/services.ts";
@@ -156,43 +156,46 @@ export function managedRows(items: readonly WorkOrder[], owner = "", goal = "") 
 // Managed orders deliberately do not publish their titles in the legacy notification feed.
 function ManagedInbox() {
   const locked = useReadOnly();
-  const orders = useWorkOrders({}, !locked);
   const dots = useDots();
   const [owner, setOwner] = useState("");
   const [goal, setGoal] = useState("");
-  const [limit, setLimit] = useState(10);
-  if (locked || orders.error || !orders.data) return null;
-  const all = managedRows(orders.data.items);
-  if (!all.length) return null;
-  const owners = [...new Set(all.map(w => w.dotId))];
-  const goals = new Map(all.filter(w => !owner || w.dotId === owner).map(w => [w.managed!.goalId, w.managed!.goalTitle]));
-  const selected = owner || goal ? managedRows(all, owner, goal) : all;
+  const [search, setSearch] = useState("");
+  const [cursor, setCursor] = useState<string>();
+  const orders = useWorkOrderSummary({ purpose: "inbox", dotId: owner || undefined, goalId: goal || undefined, q: search, cursor, limit: 40 }, !locked);
+  if (locked) return null;
+  const all = orders.error ? [] : orders.data?.items ?? [];
+  const owners = dots.data?.items ?? [];
+  const goals = new Map(all.map(w => [w.managed.goalId, w.managed.goalTitle]));
   return <>
     <div className="toolbar aw-toolbar">
-      <select aria-label="按任务负责人筛选" value={owner} onChange={e => { setOwner(e.target.value); setGoal(""); setLimit(10); }}>
+      <select aria-label="按任务负责人筛选" value={owner} onChange={e => { setOwner(e.target.value); setGoal(""); setCursor(undefined); }}>
         <option value="">全部负责人</option>
-        {owners.map(id => <option key={id} value={id}>{dots.data?.items.find(x => x.id === id)?.name ?? id}</option>)}
-        {owner && !owners.includes(owner) && <option value={owner}>该负责人已无待办</option>}
+        {owners.map(d => <option key={d.id} value={d.id}>{d.name}</option>)}
+        {owner && !owners.some(d => d.id === owner) && <option value={owner}>{owner}</option>}
       </select>
-      <select aria-label="按目标筛选" value={goal} onChange={e => { setGoal(e.target.value); setLimit(10); }}>
+      <select aria-label="按目标筛选" value={goal} onChange={e => { setGoal(e.target.value); setCursor(undefined); }}>
         <option value="">全部目标</option>
         {[...goals].map(([id, title]) => <option key={id} value={id}>{title} · {id.slice(-8)}</option>)}
-        {goal && !goals.has(goal) && <option value={goal}>该目标已无待办</option>}
+        {goal && !goals.has(goal) && <option value={goal}>{goal}</option>}
       </select>
-      <span role="status">当前 {selected.length} 项</span>
+      <input aria-label="搜索待办任务" type="search" maxLength={256} value={search} onChange={e => { setSearch(e.target.value); setCursor(undefined); }} />
+      <span role="status">当前 {orders.data?.total ?? 0} 项 · 本页 {all.length} 项</span>
+      <Button viewOnly size="sm" onClick={() => { setCursor(undefined); void orders.refetch(); }}>第一页</Button>
+      {orders.data?.nextCursor && <Button viewOnly size="sm" onClick={() => setCursor(orders.data!.nextCursor!)}>下一页待办</Button>}
     </div>
+    <p className="muted">按建单时间排列；新任务或新匹配项请回第一页查看。</p>
+    {orders.isPending && <Loading />}
+    {orders.error && <ErrorBox error={orders.error} />}
     {(["执行结果待核实", "待接单", "受阻任务", "最近交付结果"] as const).map(title => {
-    const group = selected.filter(w => managedGroup(w) === title);
-    return group.length > 0 && <Section key={title} title={title} count={group.length}
-      actions={<a className="link" href={links.workOrders()}>查看任务单</a>}>
-      <div className="stack">{group.slice(0, limit).map(w => <a key={w.id} className="link" href={links.workOrder(w.id)}>
-        {w.title} · 第 {w.managed!.revision} 版 · {title === "受阻任务" ? "需要核对" :
-          title === "执行结果待核实" ? "核对原轮次" : title === "待接单" ? "查看接单条件" :
-          w.status === "completed" ? "已验收" : w.status === "canceled" ? "已取消" : w.status === "rejected" ? "已拒绝" : "失败"}
-      </a>)}</div>
-      {group.length > limit && <Button size="sm" viewOnly onClick={() => setLimit(n => n + 20)}>显示更多 · 还有 {group.length - limit} 项</Button>}
-    </Section>;
-  })}</>;
+      const group = all.filter(w => w.inboxGroup === title);
+      return group.length > 0 && <Section key={title} title={title} count={group.length}
+        actions={<a className="link" href={links.workOrders()}>查看任务单</a>}>
+        <div className="stack">{group.map(w => <a key={w.id} className="link" href={links.workOrder(w.id)}>
+          {w.title} · 第 {w.managed.revision} 版 · {title === "受阻任务" ? "需要核对" : title === "执行结果待核实" ? "核对原轮次" : title === "待接单" ? "查看接单条件" : w.status === "completed" ? "已验收" : w.status === "canceled" ? "已取消" : w.status === "rejected" ? "已拒绝" : "失败"}
+        </a>)}</div>
+      </Section>;
+    })}
+  </>;
 }
 
 export function InboxPage() {

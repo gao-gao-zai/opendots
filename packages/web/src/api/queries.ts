@@ -43,6 +43,7 @@ import type { ApiClient } from "./client.ts";
 import { qk, settingsQuery } from "./keys.ts";
 import type { AgentListFilter, ListPage, MemoryListFilter, WorkOrderListFilter, WorkOrderIndexEntry } from "./keys.ts";
 import { useServices } from "./services.ts";
+import { workOrderSummaryKey, goalWorkOrdersKey, type WorkOrderSummaryQuery, type WorkOrderSummaryPage } from "./workOrderSummary.ts";
 import { workOrderBoardKey, type WorkOrderBoardPage, type WorkOrderBoardQuery } from "./workOrderBoard.ts";
 
 export type WorkspaceRow = Workspace & { diskUsageBytes?: number | null };
@@ -180,6 +181,16 @@ export function useWorkOrders(filter: WorkOrderListFilter, enabled = true) {
     queryFn: () => api.get<ListPage<WorkOrder>>("/work-orders", { ...filter, managed: 1 }),
     enabled,
   });
+}
+
+/** Each caller receives one scalar page; goal bodies are fetched only after selection. */
+export function useWorkOrderSummary(query: WorkOrderSummaryQuery, enabled = true) {
+  const { api } = useServices();
+  return useQuery({ queryKey: workOrderSummaryKey(query), queryFn: () => api.get<WorkOrderSummaryPage>("/work-orders", { ...query, managed: 1, view: "summary" }), enabled, retry: false });
+}
+export function useGoalWorkOrders(goalId: string | null, enabled = true) {
+  const { api } = useServices();
+  return useQuery({ queryKey: goalWorkOrdersKey(goalId ?? ""), queryFn: () => api.get<ListPage<WorkOrder>>("/work-orders", { managed: 1, view: "goal", goalId }), enabled: !!goalId && enabled, retry: false });
 }
 
 /** Owner board: one bounded page, never a full-body list or an auto-loaded feed. */

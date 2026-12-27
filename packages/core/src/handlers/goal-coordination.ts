@@ -44,10 +44,19 @@ function checkRecipients(d: Draft, items: CommandOf<"goal.create">["payload"]["i
 
 export function creationCoordination(d: Draft, p: CommandOf<"goal.create">["payload"], cmd: Command): GoalCoordination | undefined {
   if (!p.origin) return;
-  const { transfer, resourceGeneration, manualItems, ...origin } = p.origin;
+  const { transfer, resourceGeneration, manualItems, remotePlan, ...origin } = p.origin;
   const source = conversation(d, origin);
-  if (manualItems && (resourceGeneration === undefined || new Set(manualItems).size !== manualItems.length ||
+  if (manualItems && ((!remotePlan && resourceGeneration === undefined) || new Set(manualItems).size !== manualItems.length ||
       manualItems.some(i => i >= p.items.length))) reject("bad_request", "请核对资源入口手选的交付项");
+  if (remotePlan) {
+    const prefix = remotePlan.channel === "console" ? /^cmd:console:/ : /^cmd:bot:/;
+    if (d.viaClient || cmd.actor !== "user" || !prefix.test(cmd.commandId) || transfer || resourceGeneration !== undefined ||
+        manualItems?.length !== p.items.length) reject("forbidden", "远程提案须由原入口本人逐项核对");
+    available(d, source.id, remotePlan.generation);
+    requireRole(d, source, "chief");
+    checkRecipients(d, p.items, manualItems);
+    return { origin, coordinatorId: source.id, remotePlan, consents: [] };
+  }
   const crossRole = source.role === "specialist" && p.items.some(item => item.dotId !== source.id);
   if (resourceGeneration !== undefined) {
     requireLocal(d, cmd);
@@ -133,7 +142,7 @@ export const coordinationHandlers: Pick<HandlerMap, "goal.extend"> = {
       consents: [...prior.consents, { at: d.now, chiefId: chief.id, fromDotId: source.id, addedOrderId: id }] };
     const next = [...members, id];
     putGoalItem(d, p.item, id, {
-      goalId: first.goalId, goalTitle: first.goalTitle, goalBudgetUsd: first.goalBudgetUsd,
+      goalId: first.goalId, goalTitle: first.goalTitle, previousGoal: first.previousGoal, goalBudgetUsd: first.goalBudgetUsd,
       strictBudget: first.strictBudget, members: next, coordination,
     }, p.dependsOn);
     // Do not revise, interrupt or duplicate a sibling's existing execution.

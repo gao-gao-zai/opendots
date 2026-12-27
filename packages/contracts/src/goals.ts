@@ -42,7 +42,12 @@ const CriterionRule = z.strictObject({
 });
 export type CriterionRule = z.infer<typeof CriterionRule>;
 const criterionRules = z.array(CriterionRule).max(20).optional();
+export const GoalFollowUp = z.strictObject({
+  goalId: id, revisions: z.array(z.strictObject(address)).min(1).max(16),
+});
+export type GoalFollowUp = z.infer<typeof GoalFollowUp>;
 export const GoalCreate = z.strictObject({
+  followUp: GoalFollowUp.optional(),
   // 本人已核对的离线选人预演。仅添加一致性检查，不授予任何执行或审批权限。
   routing: z.strictObject({
     kind: z.literal("preview_read_only"), fingerprint: z.string().regex(/^[a-f0-9]{64}$/),
@@ -143,6 +148,7 @@ export const ManagedOrder = z.object({
     retryTurn: id.optional(), generation: revision.optional(),
   }).optional(),
   coordination: GoalCoordination.optional(),
+  previousGoal: z.strictObject({ goalId: id, workOrderId: id }).optional(),
   /** 建单时的 SSH 身份、项目与目录指纹。旧单缺失时仍核对接单凭据。 */
   remoteTarget: z.string().length(64).optional(),
   mergeVersion: z.int().nonnegative().optional(),

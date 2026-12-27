@@ -2,6 +2,7 @@
 import { createElement } from "react";
 import { describe, expect, it } from "vitest";
 import { Project, codexCapabilities, type GoalScope, type ManagedOrder, type PlanStep } from "@opendots/contracts";
+import { goalWorkOrdersKey } from "../../api/workOrderSummary.ts";
 import { qk } from "../../api/keys.ts";
 import { agentTurn, dot, runtime, workspace } from "../../test/fixtures.ts";
 import { workOrder } from "../../test/m2-f-fixtures.ts";
@@ -37,7 +38,7 @@ describe("职责建档与范围推荐", () => {
       qc.setQueryData(qk.machines(), emptyPage);
       qc.setQueryData(qk.runtimes(), { items: [{ ...rt, status: { ...rt.status, state: "ready", models: ["a", "b"],
         loginGeneration: "11111111-1111-4111-8111-111111111111", supportedLevels: ["workspace_write", "read_only"] } }] });
-      qc.setQueryData(qk.workOrders(), { items: [wo] });
+      qc.setQueryData(goalWorkOrdersKey(wo.managed!.goalId), { items: [wo], nextCursor: null });
     })(createElement(ManagedPanel, { wo, m }));
     expect(render("project_root")).not.toContain("申请双模型工作流");
     const html = render("worktree");
@@ -68,7 +69,7 @@ describe("职责建档与范围推荐", () => {
       { id: "s1", title: "复现", status: "pending", notes: null, dependsOn: [], agentIds: [], managed: { kind: "execute" } },
       { id: "s2", title: "核验", status: "pending", notes: null, dependsOn: ["s1"], agentIds: [], managed: { kind: "review" } },
     ] }), agents: [], infoTasks: [], dotMails: [] };
-    const html = ssr(qc => qc.setQueryData(qk.workOrders(), { items: [wo] }))(createElement(ManagedPanel, { wo, m }));
+    const html = ssr(qc => qc.setQueryData(goalWorkOrdersKey(wo.managed!.goalId), { items: [wo], nextCursor: null }))(createElement(ManagedPanel, { wo, m }));
     for (const text of ["独立只读审查", "等待核对 · 复现", "现场环境未授权", "修订后重验test:smoke", "退出码 2"]) expect(html).toContain(text);
   });
 
@@ -238,7 +239,7 @@ describe("职责建档与范围推荐", () => {
         qc.setQueryData(qk.workspaces(), { items: d.workspaces });
         qc.setQueryData(qk.machines(), emptyPage);
         qc.setQueryData(qk.runtimes(), emptyPage);
-        qc.setQueryData(qk.workOrders(), { items: [wo, prior] });
+        qc.setQueryData(goalWorkOrdersKey(wo.managed!.goalId), { items: [wo, prior], nextCursor: null });
       })(createElement(ManagedPanel, { wo, m: order }));
     };
     const pending = render(m);
@@ -264,7 +265,7 @@ describe("职责建档与范围推荐", () => {
         workOrderId: "wo_1", revision: 2, criterionId: "r2-c1", summary: "不能再显示的摘要",
         scopeId: "scope", generation: 1, sourceSessionId: "session", sharedAt: first.createdAt,
       }] } });
-    const render = (item: typeof prior) => ssr(qc => qc.setQueryData(qk.workOrders(), { items: [prior, downstream] }))(
+    const render = (item: typeof prior) => ssr(qc => qc.setQueryData(goalWorkOrdersKey(prior.managed!.goalId), { items: [prior, downstream], nextCursor: null }))(
       createElement(ManagedPanel, { wo: { ...item, agents: [], infoTasks: [], dotMails: [] }, m: item.managed! }));
     const source = render(prior);
     expect(source).toContain("已通过 · 资料来源");
@@ -298,7 +299,7 @@ describe("职责建档与范围推荐", () => {
       const wo = { ...workOrder({ managed: order }), agents: [], infoTasks: [], dotMails: [] };
       return ssr((qc) => {
         qc.setQueryData(qk.agentTurns("ag_1"), { items: [turn] });
-        qc.setQueryData(qk.workOrders(), { items: [wo] });
+        qc.setQueryData(goalWorkOrdersKey(wo.managed!.goalId), { items: [wo], nextCursor: null });
         qc.setQueryData(qk.checkRun("check-now"), {
           id: "check-now", turnId, agentId: "ag_1", workspaceId: "ws_1", status: "passed", completedAt: first.createdAt,
           tree: "tree-now", results: [{ name: "集成测试", status: "failed", exitCode: 17, outputTail: "断言失败" }],
@@ -334,7 +335,7 @@ describe("职责建档与范围推荐", () => {
       qc.setQueryData(qk.workspaces(), { items: d.workspaces });
       qc.setQueryData(qk.machines(), emptyPage);
       qc.setQueryData(qk.runtimes(), emptyPage);
-      qc.setQueryData(qk.workOrders(), { items: [wo] });
+      qc.setQueryData(goalWorkOrdersKey(wo.managed!.goalId), { items: [wo], nextCursor: null });
     });
     expect(matchesWorkOrderSearch(wo, 42, "目标")).toBe(true);
     expect(handoverWorkOrders(first.id, [wo])).toEqual([]);

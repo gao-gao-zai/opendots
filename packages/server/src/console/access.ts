@@ -13,7 +13,7 @@ import type { Db } from "../db/database.ts";
 import type { VaultManager } from "../secrets/manager.ts";
 import type { CommandBus } from "../bus/command-bus.ts";
 import { noSecrets, remoteQuestion, sensitiveAnswer } from "../messaging/render.ts";
-import { canRemoteAmend, remoteAmendPayload, RemoteStructure, remoteStructurePayload, proposalQuestions } from "../managed-context/remote-revision.ts";
+import { canRemoteAmend, remoteAmendPayload, RemoteStructure, remoteStructurePayload } from "../managed-context/remote-revision.ts";
 import { remoteGoalMembers } from "../managed-context/remote-goal.ts";
 import { remoteCancellation } from "../managed-context/cancel.ts";
 import { remoteSteps, dispatchSteps, remoteStepAttempt, stepWritable } from "../managed-context/steps.ts";
@@ -22,6 +22,7 @@ import { executionState, recoveryPending, reviewProof, shortCode, recordOrderSou
 import { dispatchBudgetAvailable, fingerprint, inScope, listBudget, listView, resources, type Target } from "./resources.ts";
 import { matchesWindow, orderBatches, PAGE_SIZE, type OrderBatch, type WindowRequest } from "./order-window.ts";
 import { listSummary } from "./list-summary.ts";
+import { remotePlan, selectRemotePlan, type RemotePlan } from "../managed-context/remote-plan.ts";
 
 export interface ConsoleDeps {
   db: Db; store: ReadStore; clock: Clock; vault: VaultManager; bus: CommandBus;
@@ -41,7 +42,9 @@ export const Intent = z.discriminatedUnion("op", [
   Thread.extend({ op: z.literal("ask"), text: body.max(1500) }),
   z.strictObject({ op: z.literal("plan"), target: uid, prompt: body }),
   z.strictObject({ op: z.literal("register"), proposal: z.uuid(), target: uid,
-    assignments: z.array(z.strictObject({ target: uid, budget: z.number().min(.01) })).min(2).max(16) }),
+    answers: z.array(body.max(1000)).max(8).optional(),
+    assignments: z.array(z.strictObject({ index: z.int().min(0).max(15).optional(),
+      answers: z.array(body.max(1000)).max(8).optional(), target: uid, budget: z.number().min(.01) })).min(1).max(16) }),
   z.strictObject({ op: z.literal("respond"), ...address, request: uid, ticket: uid,
     choice: z.enum(["approve", "reject", "answer"]), text: body.max(1500).optional() }),
   z.strictObject({ op: z.literal("create"), target: uid, title: body.max(140), description: body, criteria, budget: z.number().min(.01) }),
@@ -73,11 +76,10 @@ type Approval = {
   bot?: ReturnType<Messaging["dispatchVerifications"]>[number];
   body: CommandBody; valid(): boolean; target: Target; action: Decision; context: string;
 };
-type Draft = {
-  target: string; title: string; questions: string[];
-  items: Pick<Proposal["items"][number], "title" | "description" | "criteria" | "dependsOn">[];
-};
-type Result = { state: "accepted" | "pending" | "planning" | "rejected" | "unknown"; order?: string; draft?: Draft };
+type Draft = RemotePlan & { target: string };
+type Result = { state: "accepted" | "pending" | "planning" | "rejected" | "unknown"; order?: string; draft?: Draft;
+  registered?: { index: number; order: string }[];
+  remaining?: NonNullable<ReturnType<typeof selectRemotePlan>>["remaining"] };
 const anonymous = { id: "-", label: "未配对" };
 
 export class Access {
@@ -92,7 +94,8 @@ export class Access {
   private ticketKey = random();
   private content = new AbortController();
   private receipts = new Map<string, { digest: string; result: Result; dispatch?: string; inbox?: boolean; botAudience?: string; question?: string }>();
-  private drafts = new Map<string, { command: string; expires: number; draft: Draft; used?: boolean }>();
+  private drafts = new Map<string, { command: string; expires: number; draft: Draft;
+    origin: { dotId: string; sessionId: string | null; generation: number }; used?: boolean }>();
   constructor(deps: ConsoleDeps, label: string) {
     this.deps = deps;
     this.label = label;
@@ -257,8 +260,10 @@ export class Access {
   }
   private chief() {
     const dot = this.deps.store.find("dots", { role: "chief" }).find(t => !t.archivedAt);
-    if (!this.deps.plan || dot?.brain.kind !== "api" || !dot.model) return;
-    return { id: dot.id, key: fingerprint([dot.id, dot.contextGeneration, dot.model]) };
+    if (!this.deps.plan || dot?.brain.kind !== "api" || !dot.model || dot.rotating || dot.compacting ||
+        !["idle", "running"].includes(dot.status)) return;
+    return { id: dot.id, sessionId: dot.currentSessionId, generation: dot.contextGeneration ?? 1,
+      key: fingerprint([dot.id, dot.currentSessionId, dot.contextGeneration ?? 1, dot.model]) };
   }
   private audience(t: Target) {
     // 共享仅限本次入口内明确授权同一目标问答的设备。工单和修订由 managedBinding 继续隔离。
@@ -507,20 +512,28 @@ export class Access {
       const plan = this.drafts.get(d.id);
       if (!plan || plan.command !== "cmd:console:" + d.id + ":" + action.proposal || plan.expires <= Date.now() ||
           !d.permissions.includes("create") || !d.permissions.includes("plan") || !d.chief || d.chief !== this.chief()?.key ||
-          plan.draft.questions.length || plan.draft.items.length !== action.assignments.length ||
           plan.draft.target !== action.target) deny("提案已失效或仍有待确认问题");
       const original = targets.find(t => t.id === action.target);
       if (!original || !this.selectable(d, original)) deny();
       target = original;
-      const items = plan.draft.items.map((item, i) => {
-        const assignment = action.assignments[i]!;
+      const selection = action.assignments.map((assignment, i) => ({ ...assignment, index: assignment.index ?? i }));
+      if ([...(action.answers ?? []), ...selection.flatMap(s => s.answers ?? [])].some(answer =>
+        this.deps.redact(answer) !== answer || sensitiveAnswer(answer))) deny("请勿在澄清答案中填写密钥或验证口令");
+      const reviewed = selectRemotePlan(plan.draft, selection, action.answers);
+      if (!reviewed) deny("请回答所选项的问题，并连同全部前置项核对；其余事项保留待办");
+      const items = reviewed.items.map((item, i) => {
+        const assignment = selection[i]!;
         const t = targets.find(t => t.id === assignment.target);
         if (!t || !this.selectable(d, t) || assignment.budget > d.maxUsd) deny();
         const expectedRemoteTarget = remoteTarget(this.deps.store, t.scope);
         if (expectedRemoteTarget === null) deny();
         return { ...item, scope: t.scope, dotId: t.dotId, expectedRemoteTarget, budgetUsd: assignment.budget };
       });
-      body = { type: "goal.create", payload: { title: plan.draft.title, items } };
+      body = { type: "goal.create", payload: { title: plan.draft.title, items, origin: {
+        dotId: plan.origin.dotId, sessionId: plan.origin.sessionId,
+        remotePlan: { channel: "console", generation: plan.origin.generation, confirmed: true },
+        manualItems: items.map((_, i) => i),
+      } } };
     } else if (action.op === "create") {
       const t = targets.find(t => t.id === action.target);
       if (!t || !d.permissions.includes("create") || !this.selectable(d, t) || action.budget > d.maxUsd) deny();
@@ -656,9 +669,9 @@ export class Access {
     } catch { deny("总 Dot 未返回有效提案，请核对状态与用量。未创建任务。"); }
     if (!valid()) deny();
     // 不向浏览器转交模型指定的收件人、资源或任何授权信息。只短暂保留本设备最后一次提案。
-    const draft = { title: proposal.title, questions: proposalQuestions(proposal), target: target.id,
-      items: proposal.items.map(({ title, description, criteria, dependsOn }) => ({ title, description, criteria, dependsOn })) };
-    this.drafts.set(d.id, { command, draft, expires: Date.now() + 180_000 });
+    const draft = { ...remotePlan(proposal), target: target.id };
+    this.drafts.set(d.id, { command, draft, expires: Date.now() + 180_000,
+      origin: { dotId: chief.id, sessionId: chief.sessionId, generation: chief.generation } });
     this.audit(d, "plan", "accepted", command, target.id, target.machine);
     this.finish(command, { state: "accepted" });
     return { state: "accepted", draft };
@@ -741,7 +754,16 @@ export class Access {
         permit.dispatch = target.id;
       }
       if (action.op === "ask") this.receipts.get(command)!.question = target.id;
-      return await this.commit(d, command, body, action, target, valid);
+      const remaining = action.op === "register" ? selectRemotePlan(this.drafts.get(d.id)!.draft,
+        action.assignments.map((a, i) => ({ ...a, index: a.index ?? i })), action.answers)!.remaining : undefined;
+      const result = await this.commit(d, command, body, action, target, valid);
+      if (action.op === "register" && result.state === "accepted") {
+        const order = result.order && this.deps.store.get("workOrders", result.order);
+        const members = order && order.managed?.members;
+        const registered = action.assignments.flatMap((a, i) => members?.[i] ? [{ index: a.index ?? i, order: members[i]! }] : []);
+        return this.finish(command, { ...result, remaining, registered });
+      }
+      return result;
     } catch (e) {
       this.finish(command, { state: "rejected" });
       this.audit(d, action.op, e instanceof HttpError ? e.message : "拒绝", command);

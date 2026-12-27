@@ -75,6 +75,7 @@ export function withGoalTools(base: ReturnType<typeof managedTools>, dl: Deliver
       }
       if (name === "goal_current" && empty.safeParse(args).success) {
         return [heading, "仅限本单 · " + JSON.stringify(m.scope),
+          describeDiagnosis(taskDiagnosis(o, options.evidence?.())),
           ...o.plan.map(s => "步骤 " + s.id + " · " + s.title + " · " + s.status),
           ...m.criteria.map((c, i) => (i + 1) + ". " + c.title + " · " + verdict[c.status]),
         ].join("\n");

@@ -209,6 +209,7 @@ export const NotificationKind = z.enum([
   "restart_summary",
   "checkpoint_failed",
   "work_order_stalled",
+  "goal_follow_up",
   "work_order_overdue",
   "work_order_unaccepted",
   "work_order_closed",

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { useEffect, useRef, useState } from "react";
 import { CONFIG_FIELDS, type ConfigChange, ConfigField, type ConfigOperation, configRuntimeMessage, type ConfigView, WORK_ORDER_OPEN } from "@opendots/contracts";
-import { useDots, useWorkOrder, useWorkOrders } from "../../api/queries.ts";
+import { useDots, useWorkOrder, useWorkOrderSummary } from "../../api/queries.ts";
 import { useServices } from "../../api/services.ts";
 import { Button } from "../../components/Button.tsx";
 import { SelectField, TextField } from "../../components/fields.tsx";
@@ -69,15 +69,15 @@ function Changes({ initialOrder }: { initialOrder: string | null }) {
   const [lookup, typeId] = useState("");
   const [busy, lock] = useState(false);
   const writing = useRef(false);
-  const orders = useWorkOrders({});
+  const [search, setSearch] = useState("");
+  const [cursor, setCursor] = useState<string>();
+  const orders = useWorkOrderSummary({ purpose: "config", q: search, limit: 40, cursor });
   const current = useWorkOrder(orderId || null);
   const dots = useDots().data?.items ?? [];
   const name = (id: string) => dots.find(d => d.id === id)?.name ?? "专业 Dot";
-  const order = current.data;
+  const order = current.error ? undefined : current.data;
   const m = order?.managed;
-  const available = (orders.data?.items ?? []).filter(w => w.managed && !w.managed.paused && !w.managed.supersededBy &&
-    !w.managed.blockedBy && !w.managed.originPermits?.length &&
-    WORK_ORDER_OPEN.includes(w.status) && dots.some(d => d.id === w.dotId && d.brain.kind === "api" && d.model));
+  const available: Array<{ id: string; title: string; dotId: string }> = (orders.error ? [] : orders.data?.items ?? []).filter(w => dots.some(d => d.id === w.dotId && d.brain.kind === "api" && d.model));
   if (order && !available.some(w => w.id === order.id)) available.push(order);
   const allowed = !!view?.compatible && order && m && !m.paused && !m.supersededBy && !m.blockedBy && !m.originPermits?.length &&
     WORK_ORDER_OPEN.includes(order.status) && dots.some(d => d.id === order.dotId && d.brain.kind === "api" && d.model);
@@ -107,6 +107,11 @@ function Changes({ initialOrder }: { initialOrder: string | null }) {
       <p>先允许指定任务的 API 专业 Dot 在 15 分钟内查阅一个字段并提出修改。用同一浏览器回到本单的隔离会话说明要求，再到这里刷新、核对差异。只有你在提议有效期内批准后主控才会写入。</p>
       {error && <p role="alert">{error}</p>}
       {view && !view.compatible && <p role="alert">手册或配置契约不匹配，已停用代改。</p>}
+      <TextField label="搜索可用任务" value={search} onChange={value => { setSearch(value); setCursor(undefined); }} />
+      <p className="muted">按建单时间排列；新任务或新匹配项请回第一页查看。</p>
+      {orders.error && <p role="alert">任务摘要读取失败，请返回第一页重试。</p>}
+      <Button viewOnly size="sm" onClick={() => { setCursor(undefined); void orders.refetch(); }}>第一页</Button>
+      {orders.data?.nextCursor && <Button viewOnly size="sm" onClick={() => setCursor(orders.data!.nextCursor!)}>下一页任务</Button>}
       <SelectField label="受管任务" value={orderId} onChange={select} options={[
         { value: "", label: "选择一张可用的任务单" },
         ...available.map(w => ({ value: w.id, label: name(w.dotId) + " · " + w.title + " · " + w.id })),
