@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { deliverySummaryFingerprint, type Command, type CommandOf, type CoordinationEvidence, type WorkOrder } from "@opendots/contracts";
+import { deliverySummaryFingerprint, taskSourceFingerprint, type Command, type CommandOf, type CoordinationEvidence, type WorkOrder } from "@opendots/contracts";
 import type { Draft } from "../draft.ts";
 import { managedBinding } from "../managed-context.ts";
 import { must, reject } from "./helpers.ts";
@@ -57,7 +57,8 @@ export function revokeSummaryAccess(d: Draft, dotId: string) {
 }
 
 /** Reply insertion and summary/revocation checks share the command transaction. */
-export function summaryReplyCurrent(d: Draft, order: WorkOrder, version?: number, source?: string): boolean {
+export function summaryReplyCurrent(d: Draft, order: WorkOrder, version?: number, source?: string, taskSource?: string): boolean {
+  if (taskSource && taskSource !== taskSourceFingerprint(order, summarySourceEvidence(d, order))) return false;
   const m = order.managed;
   if (version === undefined) return true; // Older runtime never included this new summary.
   if (!m || (m.deliverySummaryVersion ?? 0) !== version) return false;
@@ -68,4 +69,12 @@ export function summaryReplyCurrent(d: Draft, order: WorkOrder, version?: number
     source === deliverySummaryFingerprint(order, summarySourceEvidence(d, order)) && binding && binding.sessionId === s.sourceSessionId &&
     binding.generation === s.sourceGeneration && chief && chief.role === "chief" && !chief.archivedAt && !chief.rotating &&
     !chief.compacting && chief.currentSessionId === s.coordinatorSessionId && (chief.contextGeneration ?? 1) === s.coordinatorGeneration);
+}
+
+
+/** Compare the exact model input again inside the revision transaction. */
+export function stepSourceFingerprint(d: Draft, order: WorkOrder) {
+  const s = order.managed?.deliverySummary;
+  const disclosed = s && summaryReplyCurrent(d, order, s.version, s.sourceFingerprint) ? s.summary : undefined;
+  return taskSourceFingerprint(order, summarySourceEvidence(d, order), disclosed);
 }

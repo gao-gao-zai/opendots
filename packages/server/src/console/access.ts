@@ -188,6 +188,12 @@ export class Access {
     this.content.abort();
     this.content = new AbortController();
     this.drafts.clear();
+    // Keep the command digest and outcome for idempotency, never a second copy of purged text.
+    for (const receipt of this.receipts.values()) {
+      delete receipt.pendingPlan;
+      const { state, order } = receipt.result;
+      receipt.result = order ? { state, order } : { state };
+    }
     this.continuationStore().invalidateAll();
     this.clean();
   }
@@ -787,6 +793,7 @@ export class Access {
         this.audit(d, action.op, "待本人验证", command, action.id, action.op === "dot" ? "" : target.machine, order?.managed?.revision);
         return this.finish(command, { state: "pending" });
       }
+      const proposal = action.op === "register" ? this.drafts.get(d.id)?.draft : undefined;
       if (action.op === "register") {
         // Reserve synchronously, before enqueue. Different command IDs cannot consume one proposal twice.
         const plan = this.drafts.get(d.id)!;
@@ -802,12 +809,12 @@ export class Access {
       const remaining = action.op === "register" ? selectRemotePlan(this.drafts.get(d.id)!.draft,
         action.assignments.map((a, i) => ({ ...a, index: a.index ?? i })), action.answers)!.remaining : undefined;
       const result = await this.commit(d, command, body, action, target, valid);
-      if (action.op === "register" && result.state === "accepted") {
+      if (action.op === "register" && result.state === "accepted" && proposal && !signal.aborted) {
         const order = result.order && this.deps.store.get("workOrders", result.order);
         const members = order && order.managed?.members;
         const registered = action.assignments.flatMap((a, i) => members?.[i] ? [{ index: a.index ?? i, order: members[i]! }] : []);
         if (remaining?.length) this.receipts.get(command)!.pendingPlan = {
-          plan: this.drafts.get(d.id)!.draft, registered, expires: Date.now() + 180_000 };
+          plan: proposal, registered, expires: Date.now() + 180_000 };
         return this.finish(command, { ...result, remaining, registered });
       }
       return result;

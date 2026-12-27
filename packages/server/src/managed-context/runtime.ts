@@ -157,7 +157,7 @@ export class ManagedRuntime {
     let requested = false;
     let toolCalls = 0;
     let reply: string | undefined;
-    let summaryVersion: number | undefined, summarySource: string | undefined;
+    let summaryVersion: number | undefined, summarySource: string | undefined, taskSource: string | undefined;
     let summaryCurrent = () => true;
     const record = (phase: "start" | "end", suppress = false): Command => ({
       actor: "runtime", issuedAt: clock.now(),
@@ -165,7 +165,7 @@ export class ManagedRuntime {
       body: { type: "dot.turn.record", payload: {
         dotId: b.dotId, sessionId: b.sessionId, dotTurnId, phase, managedDeliveryId: dl.id,
         purpose: "batch", ...(phase === "end" && summaryVersion !== undefined ? {
-          managedSummaryVersion: summaryVersion, managedSummarySource: summarySource,
+          managedTaskSource: taskSource, managedSummaryVersion: summaryVersion, managedSummarySource: summarySource,
         } : {}), inputTokens: usage?.input ?? null, outputTokens: usage?.output ?? null,
         cacheReadTokens: usage?.cacheRead ?? null, cacheWriteTokens: usage?.cacheWrite ?? null, costUsd,
         modelRequests: requested ? 1 : 0, toolCalls, contextTokens: null, contextWindow: null,
@@ -226,6 +226,8 @@ export class ManagedRuntime {
       };
       const initialSummaryCursor = summaryCursor();
       summaryCurrent = () => summaryCursor() === initialSummaryCursor;
+      // A same-revision check can commit ahead of an end command already in the FIFO.
+      taskSource = taskSourceFingerprint(order, currentCoordinationEvidence(store, order)) ?? undefined;
       summaryVersion = order.managed?.deliverySummaryVersion ?? 0;
       summarySource = currentDeliverySummary(store, order) ? deliverySummaryFingerprint(order, evidence()) ?? undefined : undefined;
       const active = this.active.get(dl.dotId);

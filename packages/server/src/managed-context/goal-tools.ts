@@ -68,14 +68,14 @@ export function withGoalTools(base: ReturnType<typeof managedTools>, dl: Deliver
         if (!proposal) return "当前不能生成可采用重验草案。请先核对原执行、版本与来源，或沿用专用工作流审批。未修改或派发。";
         return JSON.stringify({ kind: "opendots.step-plan.v1", workOrderId: b!.workOrderId,
           revision: b!.revision, dotId: b!.dotId, goalId: b!.goalId, sessionId: b!.sessionId,
-          generation: b!.generation, scopeId: b!.scopeId, sourceFingerprint: taskSourceFingerprint(o, options.evidence?.()), proposal });
+          generation: b!.generation, scopeId: b!.scopeId, sourceFingerprint: taskSourceFingerprint(o, options.evidence?.(), options.summary?.()), proposal });
       }
       if (name === "step_plan") {
         const p = StepPlanProposal.safeParse(args);
         if (!p.success || !canPlan || stepPlanProblem(o, p.data)) return denied;
         return JSON.stringify({ kind: "opendots.step-plan.v1", workOrderId: b!.workOrderId,
           revision: b!.revision, dotId: b!.dotId, goalId: b!.goalId, sessionId: b!.sessionId,
-          generation: b!.generation, scopeId: b!.scopeId, sourceFingerprint: taskSourceFingerprint(o, options.evidence?.()), proposal: p.data });
+          generation: b!.generation, scopeId: b!.scopeId, sourceFingerprint: taskSourceFingerprint(o, options.evidence?.(), options.summary?.()), proposal: p.data });
       }
       if (name === "goal_current" && empty.safeParse(args).success) {
         return [heading, "仅限本单 · " + JSON.stringify(m.scope),

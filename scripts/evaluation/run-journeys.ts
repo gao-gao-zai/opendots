@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { createHash } from "node:crypto";
-import { readFileSync, writeFileSync } from "node:fs";
+import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { journeySpecs, observeJourneys, type JourneyCategory } from "./journeys.ts";
 
@@ -19,11 +19,12 @@ export function loadDevelopmentInputs() {
   requireValue(env.t24_enabled === false, "T24 must remain disabled");
   requireValue(journeySpecs.every(spec => spec.sourceCaseIds.length && spec.sourceCaseIds.every(id => inputs.some(row => row.case_id === id))),
     "synthetic adapter references non-development input");
-  const sources = ["./journeys.ts", "./run-journeys.ts", "../../packages/web/src/pages/work-orders/goalDraft.ts",
-    "../../packages/contracts/src/task-coordination.ts", "../../packages/contracts/src/goals.ts", "../../packages/contracts/src/entities.ts",
-    "../../packages/contracts/src/goal-origin.ts", "../../packages/contracts/src/goal-routing.ts", "../../packages/contracts/src/levels.ts",
-    "../../packages/contracts/src/sha256.ts"]
-    .map(path => [path, readFileSync(new URL(path, import.meta.url), "utf8")]);
+  // Bind indirect contract imports, UI adapters and the dependency resolution used by the run.
+  const sources = ["./journeys.ts", "./run-journeys.ts", "../../pnpm-lock.yaml",
+    ...["../../packages/contracts/src/", "../../packages/web/src/pages/work-orders/"].flatMap(dir =>
+      readdirSync(new URL(dir, import.meta.url), { recursive: true })
+        .filter(file => /\.tsx?$/.test(file)).map(file => dir + file.replaceAll("\\", "/")))]
+    .sort().map(path => [path, readFileSync(new URL(path, import.meta.url), "utf8")]);
   return { inputs, hashes: { inputs: hash(inputs), environment: hash(env), adapters: hash(journeySpecs), implementation: hash(sources) } };
 }
 export function journeyPredictions() {

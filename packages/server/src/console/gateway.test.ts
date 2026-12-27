@@ -1672,3 +1672,16 @@ describe("独立的私网控制台", () => {
     } finally { close(); }
   });
 });
+
+it("C38 页面等待慢问答和规划覆盖服务端 60 秒窗口，普通查询仍在 15 秒结束", async () => {
+  const api = JS.slice(JS.indexOf("async function api("), JS.indexOf("function guard("));
+  const send = new Script(api + "\napi").runInNewContext({
+    deviceId: "offline", AbortSignal: { timeout: (ms: number) => ({ ms }) },
+    fetch: async (_path: string, opts: { signal: { ms: number } }) => {
+      if (opts.signal.ms <= 60_000) throw new Error("timeout");
+      return { ok: true, json: async () => ({ reply: "慢回答" }) };
+    },
+  }) as (path: string, body: object) => Promise<unknown>;
+  for (const op of ["chat", "plan"]) await expect(send("/act", { action: { op } })).resolves.toEqual({ reply: "慢回答" });
+  await expect(send("/snapshot", {})).rejects.toThrow("timeout");
+});

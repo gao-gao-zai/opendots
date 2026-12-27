@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { expect, it } from "vitest";
 import type { ManagedContextView, StepPlanDraft } from "@opendots/contracts";
-import { taskSourceFingerprint, StepPlanDraft as DraftSchema } from "@opendots/contracts";
+import { deliverySummaryFingerprint, taskSourceFingerprint, StepPlanDraft as DraftSchema } from "@opendots/contracts";
 import { dot } from "../../test/fixtures.ts";
 import { workOrder } from "../../test/m2-f-fixtures.ts";
 import { stepSuggestionDescription, usableStepSuggestion } from "./StepSuggestion.tsx";
@@ -73,4 +73,19 @@ it("C32 C33：同版本实际依据改变后旧重验建议不可采用，旧版
   const old = { ...draft, sourceFingerprint: undefined };
   const legacyView = { ...view, stepDrafts: [{ messageId: "legacy", requestId: "old", draft: old }] };
   expect(usableStepSuggestion(wo, owner, legacyView, old)).toMatch(/旧版/);
+});
+
+it("C31 C33 预览同时检查本版摘要与总 Dot 的当前授权，撤回后不再允许载入", () => {
+  const chief = dot({ id: "chief", role: "chief", currentSessionId: "chief-session" });
+  const base = { ...wo, managed: { ...wo.managed!, coordination: { origin: { dotId: chief.id, sessionId: chief.currentSessionId },
+    coordinatorId: chief.id, consents: [] }, criteria: wo.managed!.criteria.map(c => ({ ...c, source: "owner" as const, reviewedAt: "now", evidence: "依据" })) } };
+  const order = { ...base, managed: { ...base.managed, deliverySummaryVersion: 1, deliverySummary: {
+    version: 1, summary: "资料已备齐", approvedAt: "now", sourceFingerprint: deliverySummaryFingerprint(base)!,
+    sourceSessionId: binding.sessionId, sourceGeneration: 1, coordinatorId: chief.id, coordinatorSessionId: chief.currentSessionId, coordinatorGeneration: 1,
+  } } };
+  const suggestion = { ...draft, sourceFingerprint: taskSourceFingerprint(order, undefined, "资料已备齐")! };
+  const current = { ...view, stepDrafts: [{ ...view.stepDrafts![0]!, draft: suggestion }] };
+  expect(usableStepSuggestion(order, owner, current, suggestion, undefined, chief)).toBeNull();
+  expect(usableStepSuggestion(order, owner, current, suggestion, undefined, { ...chief, contextGeneration: 2 })).toBeTruthy();
+  expect(usableStepSuggestion({ ...base, managed: { ...base.managed, deliverySummaryVersion: 2 } }, owner, current, suggestion, undefined, chief)).toBeTruthy();
 });

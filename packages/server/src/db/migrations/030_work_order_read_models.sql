@@ -45,8 +45,9 @@ CREATE TABLE all_order_summaries (
 ) STRICT;
 INSERT INTO all_order_summaries SELECT * FROM all_order_fields;
 CREATE INDEX all_order_creation ON all_order_summaries(created_at, work_order_id);
-CREATE INDEX all_order_dot ON all_order_summaries(dot_id, current, status, updated_at DESC, work_order_id);
-CREATE INDEX all_order_issuer ON all_order_summaries(issuer_dot_id, current, status, updated_at DESC, work_order_id);
+-- Board ordering starts with a computed bucket. Avoid indexing every progress timestamp twice.
+CREATE INDEX all_order_dot ON all_order_summaries(dot_id, current, status);
+CREATE INDEX all_order_issuer ON all_order_summaries(issuer_dot_id, current, status);
 CREATE INDEX all_order_goal ON all_order_summaries(goal_id, current, work_order_id);
 
 -- Replace 027's delete/reinsert maintenance. The current-only projection is now

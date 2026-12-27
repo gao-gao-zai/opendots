@@ -260,3 +260,26 @@ it("C32 C33：同版本平台依据在模型请求中变化会丢弃迟到重验
     expect(h.store.find("agents", {})).toHaveLength(1);
   } finally { gate.open(); await h.runtime.stop(); }
 });
+
+it("C33 无摘要时同版本核验先于已生成的结束命令落库，丢弃旧答复但保留用量", async () => {
+  const h = setup();
+  try {
+    const submit = h.bus.submit.bind(h.bus);
+    let advanced = false;
+    h.bus.submit = cmd => {
+      if (!advanced && cmd.body.type === "dot.turn.record" && cmd.body.payload.managedReply) {
+        advanced = true;
+        const run = h.store.get("checkRuns", "failed-check")!;
+        h.projector.upsert("checkRuns", { ...run, results: [{ ...run.results[0]!, exitCode: 2 }] });
+      }
+      return submit(cmd);
+    };
+    h.faux.setResponses([fauxAssistantMessage("过时结论")]);
+    expect((await h.send("核对最新结果")).status).toBe("accepted");
+    await h.runtime.drain();
+    expect(advanced).toBe(true);
+    expect(h.store.find("dotTurns", {})).toMatchObject([{ modelRequests: 1 }]);
+    expect(h.contexts.read(h.dot.id, h.address).messages.some(m => m.kind === "reply")).toBe(false);
+    expect(h.errors).toEqual([]);
+  } finally { await h.runtime.stop(); }
+});

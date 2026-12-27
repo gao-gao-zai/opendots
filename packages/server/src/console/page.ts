@@ -79,7 +79,8 @@ function offline(){
 async function api(path,body={}){
   const headers={"Content-Type":"application/json","X-OD-Console":"1"};
   if(deviceId)headers["X-OD-Device"]=deviceId;
-  const r=await fetch(path,{method:"POST",headers,body:JSON.stringify(body),signal:AbortSignal.timeout(15000),cache:"no-store",redirect:"error"});
+  const model=path==="/act"&&(body.action?.op==="chat"||body.action?.op==="plan");
+  const r=await fetch(path,{method:"POST",headers,body:JSON.stringify(body),signal:AbortSignal.timeout(model?70000:15000),cache:"no-store",redirect:"error"});
   const data=await r.json().catch(()=>({}));
   if(!r.ok){const e=new Error(data.error||"请求未获确认"); e.status=r.status;throw e}
   return data;

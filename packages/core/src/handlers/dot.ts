@@ -869,7 +869,7 @@ export const dotHandlers: H = {
     });
     if (managed) {
       const order = d.get("workOrders", managed.workOrderId);
-      if (p.managedReply && order && summaryReplyCurrent(d, order, p.managedSummaryVersion, p.managedSummarySource) && dot.status === "running" && !d.platformState("paused") && order?.managed &&
+      if (p.managedReply && order && summaryReplyCurrent(d, order, p.managedSummaryVersion, p.managedSummarySource, p.managedTaskSource) && dot.status === "running" && !d.platformState("paused") && order?.managed &&
           !order.managed.paused && WORK_ORDER_OPEN.includes(order.status) && dependenciesReady(d, order.managed) &&
           managedBinding(d, dot, managed)?.sessionId === p.sessionId) {
         deliver(d, { dotId: dot.id, managed, kind: "platform_notice", source: "platform", text: p.managedReply,

@@ -6,11 +6,11 @@ import { summaryReplyCurrent } from "../src/handlers/delivery-summary.ts";
 import { managedBinding } from "../src/managed-context.ts";
 import { setupA } from "./m2-a-helpers.ts";
 
-function fixture() {
+function fixture(open = false) {
   const { s, spec, chief } = setupA();
   const chiefDot = s.get("dots", chief), owner = s.get("dots", spec);
   const result = s.run("user", { type: "goal.create", payload: { title: "资料交付", origin: { dotId: chief, sessionId: chiefDot.currentSessionId },
-    items: [{ dotId: spec, title: "核对资料", description: "private-source-body", scope: { kind: "materials" }, criteria: ["可预览"] }] } }).result as { workOrderIds: string[] };
+    items: [{ dotId: spec, title: "核对资料", description: "private-source-body", scope: { kind: "materials" }, criteria: open ? ["可预览", "待核对"] : ["可预览"] }] } }).result as { workOrderIds: string[] };
   const id = result.workOrderIds[0]!;
   s.run("user", { type: "work_order.review", payload: { workOrderId: id, revision: 1, criterionId: "r1-c1", status: "passed", evidence: "private-proof-body" } });
   const binding = managedBinding(s.state, owner, { workOrderId: id, revision: 1 })!;
@@ -79,4 +79,18 @@ it("C32 C33：采用重验草案按同版本实际来源原子比对，旧依据
   expect(s.get("workOrders", id).managed?.revision).toBe(1);
   expect(s.try("user", revise(taskSourceFingerprint(s.get("workOrders", id))!)).ok).toBe(true);
   expect(s.get("workOrders", id).managed?.criteria.map(c => c.title)).toEqual(["原验收"]);
+});
+
+it.each(["revoke", "replace", "rotate"])("C31 C33 同版摘要变化拒绝旧草案，手动修订不受限 · %s", change => {
+  const { s, id, chief, command, payload } = fixture(true);
+  s.run("user", command());
+  const order = s.get("workOrders", id), old = taskSourceFingerprint(order, undefined, payload.summary)!;
+  const revise = (expectedSourceFingerprint?: string) => ({ type: "work_order.control" as const, payload: {
+    action: "revise" as const, workOrderId: id, revision: 1, expectedSourceFingerprint, description: order.description, criteria: ["可预览", "待核对"] } });
+  if (change === "revoke") s.run("user", { type: "work_order.control", payload: { action: "revoke_summary", workOrderId: id, revision: 1, expectedVersion: 1 } });
+  if (change === "replace") s.run("user", command({ expectedVersion: 1, summary: "新交付内容" }));
+  if (change === "rotate") s.state.applyEvent({ type: "dot.updated", payload: { ...s.get("dots", chief), contextGeneration: 2 } });
+  expect(s.try("user", revise(old))).toMatchObject({ ok: false, code: "conflict" });
+  expect(s.get("workOrders", id).managed!.revision).toBe(1);
+  expect(s.try("user", revise()).ok).toBe(true);
 });

@@ -454,7 +454,7 @@ export function ManagedPanel({ wo, m, compact = false }: Props & { compact?: boo
       </>}
       {active && !pendingRecovery && !disconnected && <div id={"managed-revise-" + wo.id}><Revise key={"Revise:" + version} wo={wo} m={m} /></div>}
       {active && !pendingRecovery && owner && !disconnected && <StepSuggestion key={"StepSuggestion:" + version}
-        order={wo} dot={owner} evidence={{ workOrderId: wo.id, turn: attempt.turn, run: attempt.run }} conversationId={"managed-conversation-" + wo.id}
+        chief={d.dots.find(dot => dot.id === m.coordination?.coordinatorId)} order={wo} dot={owner} evidence={{ workOrderId: wo.id, turn: attempt.turn, run: attempt.run }} conversationId={"managed-conversation-" + wo.id}
         renderDraft={(draft, blocked, done, messageId) => <Revise key={messageId} wo={wo} m={m} suggestion={draft} blockedReason={blocked} onSaved={done} />} />}
       {active && !disconnected && m.paused && m.members?.includes(wo.id) && !d.error && !d.pending && (
         <Reassign key={"Reassign:" + version} d={d} currentId={wo.dotId} workOrderId={wo.id} revision={m.revision} />

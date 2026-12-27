@@ -91,11 +91,18 @@ export function deliverySummaryFingerprint(order: WorkOrder, evidence?: Coordina
   if (m.agentId && (!t || evidence?.workOrderId !== order.id || t.workOrderId !== order.id || t.agentId !== m.agentId ||
       t.status === "running" || t.finishLost || (t.checkRunId && (!r || r.id !== t.checkRunId || r.turnId !== t.id ||
       r.agentId !== t.agentId || r.kind !== "check" || m.scope.kind !== "project" || r.workspaceId !== m.scope.workspaceId || r.status === "running")))) return null;
-  return taskSourceFingerprint(order, evidence);
+  return taskEvidenceFingerprint(order, evidence);
 }
 
 /** Exact bounded task evidence cursor. Never returns the hashed private bodies. */
-export function taskSourceFingerprint(order: WorkOrder, evidence?: CoordinationEvidence): string | null {
+export function taskSourceFingerprint(order: WorkOrder, evidence?: CoordinationEvidence, disclosed?: string): string | null {
+  const base = taskEvidenceFingerprint(order, evidence), m = order.managed;
+  if (!base || !m) return null;
+  // A draft is tied to the grant used to generate it. Grant approval itself only binds the underlying evidence.
+  return sha256Hex(JSON.stringify([base, m.deliverySummaryVersion ?? 0, disclosed && m.deliverySummary, disclosed]));
+}
+
+function taskEvidenceFingerprint(order: WorkOrder, evidence?: CoordinationEvidence): string | null {
   const m = order.managed;
   if (!m) return null;
   const t = evidence?.turn, r = evidence?.run;

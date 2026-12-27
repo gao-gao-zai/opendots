@@ -285,3 +285,19 @@ it("C34 C35 QQ 登记、Telegram 同目标逐项补办、私网逐项核验，�
     expect(e.plan).toHaveBeenCalledTimes(1);
   } finally { e.close(); }
 });
+
+it.each([false, true])("C34 清除内容同时作废原登记回执的待办副本，已保存=%s", async saved => {
+  const e = await fixture();
+  try {
+    const { cookie } = await e.pair(), receipt = await e.partial(cookie);
+    const save = () => e.pending(cookie, { action: "save", receipt, shared: true, confirmed: true });
+    if (saved) expect((await save()).status).toBe(200);
+    e.current().invalidateContent();
+    const status = await (await e.post("/receipt", { id: receipt }, cookie)).json();
+    expect(status).toMatchObject({ state: "accepted" });
+    expect(status).not.toHaveProperty("remaining");
+    expect(status).not.toHaveProperty("registered");
+    expect((await save()).status).toBe(403);
+    expect(e.db.all("SELECT * FROM remote_continuations")).toEqual([]);
+  } finally { e.close(); }
+});
