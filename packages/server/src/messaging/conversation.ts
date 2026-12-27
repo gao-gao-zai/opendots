@@ -1434,7 +1434,8 @@ export class Conversation {
       hash(this.deps.store.get("requests", r.id)) === hash(r) && resources() === before && guard() &&
       (!approval || !!w && !!agent && hash(remoteSpawnApproval(this.deps.store, this.deps.clock.now(), w, r, agent)) === hash(approval));
     if (!valid()) return this.say(ctx, expired);
-    const lines = [r.kind, code(r.id), r.title, "负责人 · " + owner!.name];
+    // Keep the system lookup code distinct from an untrusted standalone OTP.
+    const lines = [r.kind, "待办编号 · " + code(r.id), r.title, "负责人 · " + owner!.name];
     if (w) lines.push("任务 · " + code(w.id) + (w.managed ? " · 版本 " + w.managed.revision : ""));
     const actions: Action[] = [];
     const respond = (optionId: string | null, text: string | null): CommandBody =>

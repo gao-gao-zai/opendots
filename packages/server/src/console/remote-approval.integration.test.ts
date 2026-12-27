@@ -20,13 +20,18 @@ import { fx } from "../store/fixtures.ts";
 import type { VaultManager } from "../secrets/manager.ts";
 import { Access } from "./access.ts";
 import { restrictedApp } from "./gateway.ts";
+import { shortCode } from "./order-summary.ts";
 
 const origin = "https://desk.test:9443";
-async function setup(reportedUsd?: number) {
+// sha256(JSON.stringify(id)) starts with eight digits, without mocking the renderer.
+const numericRequestId = "request_numeric_59";
+const numericRequestCode = "71790869";
+
+async function setup(reportedUsd?: number, requestId?: string) {
   const db = openDatabase(":memory:");
   const store = new SqliteStore(db);
   const clock = { now: () => new Date().toISOString(), nowMs: Date.now };
-  const ids = { newId: (kind: string) => kind + "_" + randomUUID() };
+  const ids = { newId: (kind: string) => kind === "request" && requestId ? requestId : kind + "_" + randomUUID() };
   const bus = new CommandBus({ store, db, clock, decide, ids });
   const redact = (s: string) => s.replaceAll("SECRET", "隐藏");
   const { faux, streamSimple } = createFaux();
@@ -250,6 +255,56 @@ async function queuedStep(env: Env) {
   return { ...task, agent, request: agent.spawnApprovalRequestId! };
 }
 
+it.each(["qq", "telegram"] as const)("C61 %s 数字待办短号可见且可独立验证原步骤审批", async platform => {
+  const env = await setup(undefined, numericRequestId);
+  try {
+    const { dot, request } = await queuedStep(env);
+    expect(request).toBe(numericRequestId);
+    expect(shortCode(request)).toBe(numericRequestCode);
+    const chat = privateChat(env, platform, dot.id); currentPermit(env);
+    await chat.send("/inbox"); await chat.click("本机检查");
+    const card = chat.cards.at(-1)!;
+    expect(card.title).toBe("待办 " + numericRequestCode);
+    expect(card.lines).toContain("待办编号 · " + numericRequestCode);
+    expect(card.lines.join("\n")).not.toContain("敏感内容已隐藏");
+    expect(card.lines.join("\n")).not.toContain("无法在此完整核验");
+    await chat.click("验证派出");
+    const pending = chat.bot.pending()!;
+    expect(pending.summary).toContain("待办编号 · " + numericRequestCode);
+    expect(pending.summary).toContain("仅批准原步骤 · s1");
+    expect(env.store.get("requests", request)!.status).toBe("pending");
+    expect(env.store.effects({ type: ["agent.start"] })).toHaveLength(0);
+    await chat.bot.verify(pending.challenge, "test", () => true);
+    expect(env.store.get("requests", request)!.status).toBe("resolved");
+    expect(env.store.effects({ type: ["agent.start"] })).toHaveLength(1);
+  } finally { env.close(); }
+});
+
+it.each((["qq", "telegram"] as const).flatMap(platform =>
+  ["12345678", "api_key=not-a-real-secret", "SECRET"].map(title => ({ platform, title }))))(
+  "C61 $platform 系统短号加标签仍拒绝敏感申请标题 $title", async ({ platform, title }) => {
+    const env = await setup(undefined, numericRequestId);
+    try {
+      const { dot, request } = await queuedStep(env);
+      env.projector.upsert("requests", { ...env.store.get("requests", request)!, title });
+      const chat = privateChat(env, platform, dot.id); currentPermit(env);
+      await chat.send("/inbox");
+      // Open the sole request by its real callback, even when its list label is redacted.
+      const [entry] = chat.cards.at(-1)!.buttons;
+      expect(entry).toBeDefined();
+      await chat.send("/do " + entry!.ref);
+      const card = chat.cards.at(-1)!;
+      expect(card.lines).toContain("待办编号 · " + numericRequestCode);
+      expect(card.lines).toContain("无法在此完整核验本次派发，请回主控批准。");
+      expect(card.buttons.some(button => /验证派出|允许派出/.test(button.label))).toBe(false);
+      expect(card.buttons.some(button => button.label.includes("拒绝派出"))).toBe(true);
+      expect(card.lines).not.toContain(title);
+      expect(chat.bot.pending()).toBeUndefined();
+      expect(env.store.get("requests", request)!.status).toBe("pending");
+      expect(env.store.effects({ type: ["agent.start"] })).toHaveLength(0);
+    } finally { env.close(); }
+  });
+
 it("C61 原执行步骤三端并发审批只派出原一步", async () => {
   const env = await setup();
   try {
@@ -360,7 +415,7 @@ it.each(["revoke", "timeout", "close"] as const)("C61 独立验证异步等待�
 });
 
 it.each([false, true])("C61 后续审查原申请绑定已完工前置证明，证据变化拒绝旧三端卡 drift=%s", async drift => {
-  const env = await setup();
+  const env = await setup(undefined, numericRequestId);
   try {
     const { w, dot, target, run } = await localTask(env, true);
     await run("user", { type: "work_order.dispatch", payload: { workOrderId: w.id, revision: 1, stepId: "s1", runtimeId: "rt:codex", preset: "read_only" } });
