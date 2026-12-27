@@ -145,10 +145,24 @@ describe("app.ts：换了 Dot 的模型解析时，GET /dots 的窗口和触发�
       expect(out.status, JSON.stringify(out)).toBe("accepted");
       made[modelId] = (out as { result: { dotId: string } }).result.dotId;
     }
-    // 第一个会话由 DotRuntime 建好
-    await vi.waitFor(() => {
-      for (const id of Object.values(made)) expect(a.store.get("dots", id)?.currentSessionId).toBeTruthy();
+    // dot.create acknowledges registration before the runtime has committed
+    // the initial sessions. Subscribe first, then account for earlier commits.
+    const pending = () => Object.values(made).filter(id => !a.store.get("dots", id)?.currentSessionId);
+    await new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        off();
+        reject(new Error("等待首个会话超时：" + pending().join(", ")));
+      }, 20_000);
+      function check() {
+        if (pending().length) return;
+        clearTimeout(timer);
+        off();
+        resolve();
+      }
+      const off = a.bus.subscribe(check);
+      check();
     });
+    for (const id of Object.values(made)) expect(a.store.get("dots", id)?.currentSessionId).toBeTruthy();
     const link = new URL(a.pairing!.issue());
     const paired = await call(a, "GET", link.pathname + link.search);
     const cookie = String((paired.headers["set-cookie"] as string[])[0]).split(";")[0]!;
