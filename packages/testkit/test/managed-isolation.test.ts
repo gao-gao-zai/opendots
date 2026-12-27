@@ -96,9 +96,21 @@ test("T16 B 摘录生成后收到 A 的迟到报告和定时唤醒，在途重�
     expect(JSON.stringify(pending.context)).toMatch(/summary.*B-question-0/);
     // Each watchdog tick schedules the next one only once its bus work completes.
     // Leave the managed turn blocked while advancing through the first tick.
-    sc.clock!.advanceTo("2026-11-15T09:00:31Z");
-    await sc.app.bus.idle();
-    await new Promise<void>(resolve => setImmediate(resolve));
+    const interval = sc.app.store.settings().watchdog.intervalSec * 1000;
+    const arm = sc.clock!.setTimeout;
+    let mark!: () => void;
+    const rearmed = new Promise<void>(resolve => { mark = resolve; });
+    const timers = vi.spyOn(sc.clock!, "setTimeout").mockImplementation((fn, delay) => {
+      const result = arm(fn, delay);
+      if (delay === interval) mark();
+      return result;
+    });
+    try {
+      sc.clock!.advanceTo("2026-11-15T09:00:31Z");
+      // The paged scan can yield while the command bus is already idle.
+      // Wait for the actual re-arm instead of guessing the number of event-loop turns.
+      await rearmed;
+    } finally { timers.mockRestore(); }
     sc.clock!.advanceTo("2026-11-15T09:01:05Z");
     await session.submitReport({ summary: "late-" + marker });
     session.endTurn();

@@ -165,3 +165,26 @@ it("C63 steering index includes dirty starts and answers and drops stopped or dr
   d.put("agents", agent("new"));
   expect(d.steeringAgents().map(a => a.id)).toEqual(["clean", "keep", "new"]);
 });
+
+it("C63 model patrol groups held messages by Agent and records only changed turn markers", () => {
+  const f = setup();
+  for (let n = 0; n < 130; n++) {
+    const id = "ag_patrol_" + key(n), turnId = "turn_patrol_" + key(n);
+    f.projector.upsert("agents", fx.agent({ id, dotId: "dot_1", status: "running", currentTurnId: turnId,
+      runningSince: old, updatedAt: old, patrolMark: { turnId, toolCalls: 1 } }));
+    f.projector.upsert("agentTurns", fx.agentTurn({ id: turnId, agentId: id, toolCalls: n === 129 ? 2 : 1 }));
+    if (n < 2) f.projector.upsert("deliveries", fx.delivery({ id: "held_" + n, dotId: "dot_1",
+      kind: "interim", status: "held", source: "agent", agentId: id, attrs: { folded_before: String(n + 1) } }));
+  }
+  const dot = f.store.get("dots", "dot_1")!;
+  const find = vi.spyOn(f.store, "find");
+  const out = decide(f.store, { commandId: "patrol", actor: "watchdog", issuedAt: now,
+    body: { type: "watchdog.fire", payload: { rule: "model_patrol", objectId: dot.id, version: dot.patrol?.seq ?? 0,
+      repeat: null, extra: { activity: {} } } } }, { now, newId: kind => kind + "_id" });
+  const changes = out.events.filter(e => e.type === "agent.updated");
+  expect(changes).toHaveLength(1);
+  expect(changes[0]).toMatchObject({ payload: { id: "ag_patrol_00129", patrolMark: { toolCalls: 2 } } });
+  expect(find.mock.calls.filter(([c]) => c === "deliveries")).toHaveLength(1);
+  const delivery = out.events.find(e => e.type === "delivery.updated" && e.payload.kind === "patrol");
+  expect(delivery).toMatchObject({ payload: { text: expect.stringMatching(/ag_patrol_00000.*中间消息 1 条.*\n- ag_patrol_00001.*中间消息 1 条/u) } });
+});

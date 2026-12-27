@@ -96,7 +96,8 @@ function downgradeToM3(dataDir: string): void {
           db.run("UPDATE events SET payload_json = ? WHERE sequence = ?", JSON.stringify(p), r.sequence);
         }
       }
-      // 在合成库上撤销新结构。重跑 020 至 031 时应与真正的旧库一样。
+      // 在合成库上撤销新结构。重跑 020 至 032 时应与真正的旧库一样。
+      db.exec("DROP INDEX agents_pending_steer");
       db.exec("DROP TRIGGER all_order_insert; DROP TRIGGER all_order_update; DROP TRIGGER all_order_delete");
       db.exec("DROP VIEW current_order_summaries");
       db.exec("DROP TABLE all_order_summaries; DROP VIEW all_order_fields; DROP TABLE remote_continuations");

@@ -338,18 +338,17 @@ interface AgentLines {
   compact: string;
 }
 
-function agentLines(d: Draft, dot: Dot, a: Agent, activity: Readonly<Record<string, string>>): AgentLines {
+function agentLines(d: Draft, a: Agent, activity: Readonly<Record<string, string>>,
+  turn: AgentTurn | undefined, held: { count: number; folded: number }): AgentLines {
   const now = ms(d.now);
   // "未挂任务单"只给交接过来、还没登记进任务单的（状态板里单列的那些，board.ts 的 isUntrackedAgent），写法和 agent_list、
   // dot_status 一样；Dot 自己没挂单就派的、M1 留下的写中性的"没有任务单"（和 dot_status 一样，server/src/dot/read-tools.ts）。
   const wo = a.workOrderId ? ` 任务单 ${a.workOrderId}` : isUntrackedAgent(a) ? " 交接过来、未挂任务单" : " 没有任务单";
   const head = `${a.id}「${short(a.title)}」[${a.status}]${wo}`;
   const ran = durationText(now - ms(runStartOf(d, a)));
-  const turn = a.currentTurnId ? d.get("agentTurns", a.currentTurnId) : null;
   const total = turn?.toolCalls ?? 0;
   const since = a.patrolMark && turn && a.patrolMark.turnId === turn.id ? total - a.patrolMark.toolCalls : total;
-  const held = d.find("deliveries", { dotId: dot.id, agentId: a.id, kind: "interim", status: "held" });
-  const folded = held.reduce((n, x) => n + Number(x.attrs.folded_before ?? 0), 0);
+  const folded = held.folded;
   const parts: string[] = [];
   if (a.status === "finishing" && a.finishing) {
     const step = a.finishing.step;
@@ -358,7 +357,7 @@ function agentLines(d: Draft, dot: Dot, a: Agent, activity: Readonly<Record<stri
     parts.push(`这次连续运行 ${ran}（不含等审批的时间）`);
     parts.push(`自上次巡检调用工具 ${Math.max(0, since)} 次（这一轮共 ${total} 次）`);
   }
-  if (held.length > 0) parts.push(`新的中间消息 ${held.length} 条，随本批送达${folded > 0 ? `（更早的 ${folded} 条已折叠）` : ""}`);
+  if (held.count > 0) parts.push(`新的中间消息 ${held.count} 条，随本批送达${folded > 0 ? `（更早的 ${folded} 条已折叠）` : ""}`);
   const last = activity[a.id];
   if (last && !Number.isNaN(ms(last))) {
     const ago = durationText(now - ms(last));
@@ -366,7 +365,7 @@ function agentLines(d: Draft, dot: Dot, a: Agent, activity: Readonly<Record<stri
   }
   return {
     full: `- ${head}：${parts.join("；")}。`,
-    compact: `- ${a.id}「${short(a.title, 30)}」[${a.status}]：运行 ${ran}，工具 ${Math.max(0, since)} 次，中间消息 ${held.length} 条`,
+    compact: `- ${a.id}「${short(a.title, 30)}」[${a.status}]：运行 ${ran}，工具 ${Math.max(0, since)} 次，中间消息 ${held.count} 条`,
   };
 }
 
@@ -397,7 +396,24 @@ export function runModelPatrol(d: Draft, dot: Dot, agents: readonly Agent[], act
   }
 
   agents = agents.filter(a => !managedRecord(d, a));
-  const lines = agents.map((a) => agentLines(d, dot, a, activity));
+  // A large patrol used to query the same Dot's held deliveries per agent
+  // and decode every turn again when recording its marker. Keep both reads
+  // local to this command so concurrent arrivals are handled next time.
+  const held = new Map<string, { count: number; folded: number }>();
+  for (const item of d.find("deliveries", { dotId: dot.id, kind: "interim", status: "held" })) {
+    if (!item.agentId) continue;
+    const group = held.get(item.agentId) ?? { count: 0, folded: 0 };
+    group.count++;
+    group.folded += Number(item.attrs.folded_before ?? 0);
+    held.set(item.agentId, group);
+  }
+  const turns = new Map<string, AgentTurn>();
+  for (let from = 0; from < agents.length; from += 128) {
+    const ids = agents.slice(from, from + 128).flatMap(a => a.currentTurnId ? [a.currentTurnId] : []);
+    if (ids.length) for (const t of d.find("agentTurns", { id: ids })) turns.set(t.id, t);
+  }
+  const lines = agents.map(a => agentLines(d, a, activity, a.currentTurnId ? turns.get(a.currentTurnId) : undefined,
+    held.get(a.id) ?? { count: 0, folded: 0 }));
   const waiting = d.find("agents", { dotId: dot.id, status: "waiting" }, { orderBy: "createdAt" }).filter(a => !managedRecord(d, a));
   const lastAt = dot.patrol?.lastAt ?? null;
   const header = `模型巡检（第 ${seq + 1} 次${lastAt ? `，距上次 ${durationText(ms(d.now) - ms(lastAt))}` : ""}）。手下运行中的 Agent：`;
@@ -415,9 +431,9 @@ export function runModelPatrol(d: Draft, dot: Dot, agents: readonly Agent[], act
   d.put("dots", { ...dot, patrol: { seq: seq + 1, lastAt: d.now } });
   // "自上次巡检以来"的起点（5.2）：不走 setAgent，免得 updatedAt 变了把"多久没有动静"的看门狗推后。
   for (const a of agents) {
-    const cur = d.get("agents", a.id) ?? a;
-    const turn = cur.currentTurnId ? d.get("agentTurns", cur.currentTurnId) : null;
-    d.put("agents", { ...cur, patrolMark: turn ? { turnId: turn.id, toolCalls: turn.toolCalls } : null });
+    const turn = a.currentTurnId ? turns.get(a.currentTurnId) : undefined;
+    if (turn ? a.patrolMark?.turnId === turn.id && a.patrolMark.toolCalls === turn.toolCalls : !a.patrolMark) continue;
+    d.put("agents", { ...a, patrolMark: turn ? { turnId: turn.id, toolCalls: turn.toolCalls } : null });
   }
   deliver(d, { dotId: dot.id, kind: "patrol", source: "platform", text, attrs: { patrol: String(seq) } });
   for (const c of checks) if (c.triggeredLevel !== null) raiseStall(d, dot, c);
