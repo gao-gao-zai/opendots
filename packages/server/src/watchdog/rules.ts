@@ -20,7 +20,7 @@ import {
 } from "@opendots/core";
 import type { ActivityTracker } from "../types.ts";
 import { apiTokenFires } from "./rules-api-token.ts";
-import type { WatchdogOrder, WatchdogPage, WatchdogView } from "./view.ts";
+import type { WatchdogAgent, WatchdogOrder, WatchdogPage, WatchdogView } from "./view.ts";
 export type { WatchdogView } from "./view.ts";
 
 export type WatchdogFire = CommandPayload<"watchdog.fire">;
@@ -244,28 +244,44 @@ export async function* iterateWatchdogFires(view: WatchdogView, input: WatchdogI
     }
   }
   if (agentThrough !== null) {
-    let scannedDots = 0;
-    for (const dot of view.find("dots", { status: ["idle", "running"] })) {
-      if (++scannedDots % 16 === 0) await yieldControl();
-      let due = false, observed: number | undefined;
-      const activity: Record<string, string> = {};
-      for await (const page of scanPages(options => view.watchdogAgentPage!(["starting", "running", "finishing"], options, dot.id), agentThrough, yieldControl)) {
-        // SQL projects the same managed work-order/workflow exclusions used by
-        // managedRecord, plus runStartOf's current-turn fallback. The core timing
-        // predicate still owns the decision, now over at most 128 agents.
-        const agents = page.filter(agent => !agent.patrolManaged);
+    const dots = view.find("dots", { status: ["idle", "running"] });
+    const dotsById = new Map(dots.map(dot => [dot.id, dot]));
+    const patrols = new Map(dots.map(dot => [dot.id, {
+      due: false, observed: undefined as number | undefined, activity: {} as Record<string, string>,
+    }]));
+    // Physical pages cover the global primary-key range. Scan it once, rather
+    // than once per Dot (including Dots with no eligible agents).
+    for await (const page of scanPages(options => view.watchdogAgentPage!(["starting", "running", "finishing"], options), agentThrough, yieldControl)) {
+      const groups = new Map<string, WatchdogAgent[]>();
+      for (const agent of page) {
+        if (agent.dotId === null || agent.patrolManaged || !patrols.has(agent.dotId)) continue;
+        const agents = groups.get(agent.dotId);
+        if (agents) agents.push(agent);
+        else groups.set(agent.dotId, [agent]);
+      }
+      for (const [dotId, agents] of groups) {
+        const dot = dotsById.get(dotId)!;
+        const patrol = patrols.get(dotId)!;
+        // The minimum start over all pages is due iff any page's minimum is
+        // due. Keep the core timing/role predicate and only aggregate its
+        // result, observed interval and activity; never retain Agent bodies.
         const patrolView = { find: () => agents, get: () => null } as unknown as Pick<StateView, "find" | "get">;
-        const result = patrolDueAt(patrolView, dot, input.nowMs, input.settings.patrol.intervalMin, ms => { observed = ms; });
-        if (typeof result !== "string") due = true;
+        const result = patrolDueAt(patrolView, dot, input.nowMs, input.settings.patrol.intervalMin, ms => { patrol.observed = ms; });
+        if (typeof result !== "string") patrol.due = true;
         for (const agent of agents) {
           let last = input.activity.lastActivity(agent.id);
           const recorded = parseMs(agent.lastActivityAt);
           if (recorded !== null && (last === null || recorded > last)) last = recorded;
-          if (last !== null) activity[agent.id] = new Date(last).toISOString();
+          if (last !== null) patrol.activity[agent.id] = new Date(last).toISOString();
         }
       }
-      if (observed !== undefined) input.onPatrolCheck?.(dot.id, observed / MINUTE_MS, dot.patrolIntervalMin == null);
-      if (due) yield { rule: "model_patrol", objectId: dot.id, version: dot.patrol?.seq ?? 0, repeat: null, extra: { activity } };
+    }
+    let scannedDots = 0;
+    for (const dot of dots) {
+      if (++scannedDots % 16 === 0) await yieldControl();
+      const patrol = patrols.get(dot.id)!;
+      if (patrol.observed !== undefined) input.onPatrolCheck?.(dot.id, patrol.observed / MINUTE_MS, dot.patrolIntervalMin == null);
+      if (patrol.due) yield { rule: "model_patrol", objectId: dot.id, version: dot.patrol?.seq ?? 0, repeat: null, extra: { activity: patrol.activity } };
     }
   }
   // Budget candidates retain the original single cost read per order page and

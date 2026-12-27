@@ -11,6 +11,25 @@ import { lines, type Directory } from "../work-orders/goalDraft.ts";
 import { GoalTransfer } from "./GoalTransfer.tsx";
 
 export type CoordinationSource = { request: GoalCoordinationRequest; basis: string; index: number };
+export type CoordinationEdits = Map<number, { title: string; description: string; criteria: string[] }>;
+export type CoordinationDone = (message: string, id?: string, remaining?: string) => void;
+// Retain only model-generated text, never an adoption receipt or resource/fee authority.
+export function remainingCoordinationText(answer: GoalCoordinationAnswer, adoptedIndex: number, edits?: CoordinationEdits) {
+  if (answer.draft?.kind !== "extend") return undefined;
+  const additions = answer.draft.additions.map((item, i) => edits?.get(i) ?? item).filter((_, index) => index !== adoptedIndex);
+  return additions.length ? additions.map((item, index) =>
+    `${index + 1}. ${item.title}\n要求\n${item.description}\n验收清单\n${item.criteria.map(c => "- " + c).join("\n")}`,
+  ).join("\n\n") : undefined;
+}
+export function RetainedCoordinationDraft({ text }: { text: string }) {
+  return <section className="goal-summary" aria-label="尚未采用的协调建议">
+    <h3>其余建议 · 仅供查看和复制</h3>
+    <p>本次已采用一项，原协调回执不可再用于采用其余建议。保留各项最近编辑的标题、要求和验收清单。负责人、执行范围、步骤及依赖需重新选择。</p>
+    <p>请全选复制后，在下一轮输入中带回需要的内容，按当前成员和版本重新协调并逐项批准，可能再次计费。不会自动提交或发送。</p>
+    <textarea aria-label="复制其余协调建议" readOnly rows={12} value={text} onFocus={event => event.currentTarget.select()} />
+    <p>仅在本窗口保留，关闭、刷新或切换会话后清除，请先复制需要的内容。</p>
+  </section>;
+}
 export function coordinationRevision(wo: WorkOrder, proposal: string, input?: string) {
   return { description: wo.description + (input ? "\n\n本人本次要求\n" + input : "") + "\n\n本次协调变更草案\n" + proposal,
     criteria: wo.managed!.criteria.map(c => c.title).join("\n"),
@@ -18,20 +37,21 @@ export function coordinationRevision(wo: WorkOrder, proposal: string, input?: st
       dependsOn: s.dependsOn.map(id => wo.plan.findIndex(p => p.id === id)) })),
     criterionRules: wo.managed!.criteria.map(c => c.rule ?? {}) } };
 }
-export function CoordinationDraft({ answer, source, orders, d, done }: {
+export function CoordinationDraft({ answer, source, orders, d, done, edits }: {
   answer: GoalCoordinationAnswer; source: GoalCoordinationRequest; orders: WorkOrder[]; d: Directory;
-  done: (message: string, id?: string) => void;
+  done: CoordinationDone; edits?: CoordinationEdits;
 }) {
   const draft = answer.draft;
   if (!draft) return null;
   if (draft.kind === "extend") return <section className="goal-summary">
     <h3>可编辑的追加草案</h3>
-    <p>每次只采用一项。其余建议保留为草案；成员改变后须重新协调。三分钟内有效。</p>
+    <p>每次只采用一项。采用后，其余建议可在本窗口查看和复制，需按当前版本重新协调。采用回执三分钟内有效。</p>
     {draft.additions.map((item, index) => <details className="fold" key={index}>
       <summary>{item.title}</summary>
       <GoalTransfer d={d} orders={orders} origin={source.origin} request={item.description}
-        initialItem={item} coordination={{ request: source, basis: answer.basis, index }}
-        done={id => done("协调追加已登记，仍需本人接单、派发与费用批准。", id)} />
+        onTextChange={text => edits?.set(index, text)} initialItem={item} coordination={{ request: source, basis: answer.basis, index }}
+        done={id => done("协调追加已登记，仍需本人接单、派发与费用批准。", id,
+          remainingCoordinationText(answer, index, edits))} />
     </details>)}
   </section>;
   const wo = orders.find(o => o.id === draft.workOrderId && o.managed?.revision === draft.revision);

@@ -12,7 +12,7 @@ import { GoalEditor, useDirectory } from "../work-orders/GoalButton.tsx";
 import { scopeLabel } from "../work-orders/goalDraft.ts";
 import type { GoalRequest } from "./GoalAction.tsx";
 import { LazyGoalAction } from "./LazyGoalAction.tsx";
-import { goalDraftKey, goalFollowUp, goalIntent, goalVersion, type GoalIntent } from "./goalIntent.ts";
+import { goalDraftKey, goalFollowUp, goalIntent, scopedIntent, goalVersion, type GoalIntent } from "./goalIntent.ts";
 import { useGoalStop } from "./useGoalStop.ts";
 
 function Scope({ order }: { order: WorkOrder }) {
@@ -91,16 +91,17 @@ export function GoalComposer({ dot, pending, error, send, disabledReason }: {
     }
     if (intent.action === "query") {
       const target = options[0];
+      const preview = scopedIntent(intent, text);
       if (summaries.isPending || summaries.error) {
         setNotice({ message: "任务列表尚未就绪，请稍后再查。未发送消息。" });
         return PREVIEW_ONLY;
       }
-      if (!selected && target && !cursor && !search && !summaries.data?.nextCursor && options.every(o => o.managed.goalId === target.managed.goalId)) {
+      if (!selected && target && (preview.action === "query" || options.length === 1) && !cursor && !search && !summaries.data?.nextCursor && options.every(o => o.managed.goalId === target.managed.goalId)) {
         try {
           const scope = (await loadGoal(target.managed.goalId)).items;
           setSelectedGoal(target.managed.goalId);
           setSelected(target.id);
-          setRequest({ intent, text, version: goalVersion(scope), fromChat: true });
+          setRequest({ intent: preview, text, version: goalVersion(scope), fromChat: true, complete });
         } catch { setNotice({ message: "关联任务尚未核实，请刷新后重试。未发送消息。" }); }
         return PREVIEW_ONLY;
       }
@@ -118,7 +119,7 @@ export function GoalComposer({ dot, pending, error, send, disabledReason }: {
         options.length ? "未发送。选择本次指令要核对的任务。" : "没有可用任务。可先新建目标，尚未发送原文。" });
       return PREVIEW_ONLY;
     }
-    open(intent, text, complete);
+    open(scopedIntent(intent, text), text, complete);
     return PREVIEW_ONLY;
   };
   return <>

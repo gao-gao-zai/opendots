@@ -70,3 +70,11 @@ export function naturalLookup(text: string): { kind: "status" | "evidence"; sear
   if (!named || /[，,；;\n]|(?:别|不要|停止|暂停|取消|改为|改成)/u.test(named[1]!)) return null;
   return { kind: /验收证据|验收结果/u.test(query) ? "evidence" : "status", search: named[1]!.replace(/的$/u, "").trim() };
 }
+
+/** Split read-only questions only after intent and target checks. A request for
+ * an explanation needs the isolated conversation, not just a progress card. */
+export function explanationQuestion(raw: string): boolean {
+  const text = raw.trim();
+  return naturalIntent(text).kind === "query" && !naturalLookup(text) &&
+    /解释|说明一下|为什么|为何|什么原因|帮我分析|怎么(?!样)|如何(?!(?:了)?[？?。!！\s]*$)/u.test(text);
+}

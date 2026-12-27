@@ -14,7 +14,7 @@ import { ManagedConversation } from "../work-orders/ManagedConversation.tsx";
 import { Revise } from "../work-orders/ManagedPanel.tsx";
 import { Reassign } from "../work-orders/Reassign.tsx";
 import { scopeLabel } from "../work-orders/goalDraft.ts";
-import { CoordinationDraft } from "./CoordinationDraft.tsx";
+import { CoordinationDraft, RetainedCoordinationDraft, type CoordinationEdits } from "./CoordinationDraft.tsx";
 import { GoalTransfer } from "./GoalTransfer.tsx";
 import { controlPreview, goalVersion, samePauseTarget, statusAnswer, type GoalIntent } from "./goalIntent.ts";
 
@@ -45,6 +45,9 @@ export function GoalAction({ request, origin, orders, current, close, done }: {
     dot.role === "chief" && dot.brain.kind === "api" && dot.model);
   const [requestId] = useState(() => crypto.randomUUID());
   const sourceRequest = useRef<GoalCoordinationRequest | null>(null);
+  const edits = useRef<CoordinationEdits>(new Map());
+  const [retained, setRetained] = useState<{ message: string; id?: string; text: string } | null>(null);
+  const finish = () => retained ? done(retained.message, retained.id) : close();
   const coordination = useMutation({
     retry: false,
     mutationFn: (receiptOnly: boolean) => {
@@ -80,7 +83,7 @@ export function GoalAction({ request, origin, orders, current, close, done }: {
   const pauseUpdated = versionChanged && intent.action === "pause" && samePauseTarget(request.version, orders);
   const unavailable = !report || (versionChanged && !pauseUpdated) || (stale && !["pause", "cancel"].includes(intent.action));
   return <dialog ref={dialog} className="dialog goal-editor" aria-label={labels[intent.action]}
-    onCancel={event => { event.preventDefault(); if (!submit.isPending) close(); }}>
+    onCancel={event => { event.preventDefault(); if (!submit.isPending) finish(); }}>
     <h2>{labels[intent.action]} · {whole ? "整个目标" : current.title}</h2>
     <p>{m.goalTitle} · {m.goalId} · 协调者 {d.dots.find(x => x.id === m.coordination?.coordinatorId)?.name ?? "未登记"}</p>
     {request.text && <p className="msg-text">本次输入 · {request.text}</p>}
@@ -114,7 +117,7 @@ export function GoalAction({ request, origin, orders, current, close, done }: {
         {edit ? "确认暂停，继续核对" : "确认" + labels[intent.action] + (whole ? "整个目标" : "所选任务")}
       </Button>
     </>}
-    {!unavailable && !control && !d.error && (d.pending ? <Loading /> : <>
+    {!retained && !unavailable && !control && !d.error && (d.pending ? <Loading /> : <>
       {intent.action === "extend" && <GoalTransfer d={d} orders={orders} origin={origin} request={intent.text}
         done={id => done("总 Dot 已接手协调，新单已登记，未派发执行器。", id)} />}
       {edit && !active && <p>任务已结束，不能再修改或改派。</p>}
@@ -134,8 +137,13 @@ export function GoalAction({ request, origin, orders, current, close, done }: {
         {coordination.isError && <p role="alert">送达或结果未确认。可在此核对三分钟内的回执。关闭后再次发起可能重复计费。</p>}
         <ErrorBox error={coordination.error} />
         {coordination.data && <p className="msg-text" role="status">{coordination.data.result}</p>}
-        {coordination.data && sourceRequest.current && <CoordinationDraft answer={coordination.data}
-          source={sourceRequest.current} orders={orders} d={d} done={(message, id) => { refresh(); done(message, id); }} />}
+        {coordination.data && sourceRequest.current && <CoordinationDraft answer={coordination.data} edits={edits.current}
+          source={sourceRequest.current} orders={orders} d={d} done={(message, id, remaining) => {
+            // Keep the text outside the version-gated editor: adopting changes the goal membership.
+            if (remaining) setRetained({ message, id, text: remaining });
+            else done(message, id);
+            refresh();
+          }} />}
       </section>}
       {(intent.action === "chat" || intent.action === "config") && owner && <>
         <p>单独追问「{owner.name}」时，只会发送到该项的本版隔离会话。请在下方确认内容后发送。</p>
@@ -143,8 +151,14 @@ export function GoalAction({ request, origin, orders, current, close, done }: {
           ready={active && !m.paused && !m.blockedBy} />
       </>}
     </>)}
-    <div className="dialog-actions"><Button autoFocus viewOnly disabled={submit.isPending} onClick={close}>
-      {request.pausedRevision !== undefined ? "关闭，保持暂停" : intent.action === "extend" ? "不转交，保留原计划" : "关闭"}
+    {retained && <>
+      <p role="status">{retained.message} {retained.id && <a className="link" href={links.workOrder(retained.id)}>查看已追加任务</a>}</p>
+      {coordinator && coordinator.currentSessionId === sourceRequest.current?.origin.sessionId &&
+        (coordinator.contextGeneration ?? 1) === sourceRequest.current?.generation && !stale && !d.error ?
+        <RetainedCoordinationDraft text={retained.text} /> : <p>协调会话或连接已变化，暂不展示剩余建议。</p>}
+    </>}
+    <div className="dialog-actions"><Button autoFocus viewOnly disabled={submit.isPending} onClick={finish}>
+      {retained ? "关闭并清除本窗口草案" : request.pausedRevision !== undefined ? "关闭，保持暂停" : intent.action === "extend" ? "不转交，保留原计划" : "关闭"}
     </Button></div>
   </dialog>;
 }

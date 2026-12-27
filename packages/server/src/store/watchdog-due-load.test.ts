@@ -225,3 +225,105 @@ it("C63 model patrol groups held messages by Agent and records only changed turn
   const delivery = out.events.find(e => e.type === "delivery.updated" && e.payload.kind === "patrol");
   expect(delivery).toMatchObject({ payload: { text: expect.stringMatching(/ag_patrol_00000.*中间消息 1 条.*\n- ag_patrol_00001.*中间消息 1 条/u) } });
 });
+
+it("巡检稀疏百 Dot 只走一次 Agent 物理页，保持同步规则顺序、活动与间隔回调", async () => {
+  const f = setup();
+  f.db.tx(() => {
+    for (let i = 99; i >= 0; i--) f.projector.upsert("dots", fx.dot({ id: "patrol_" + key(i),
+      status: i % 2 ? "running" : "idle", patrolIntervalMin: i % 2 ? 30 : null }));
+    for (let i = 0; i < 1025; i++) f.projector.upsert("agents", fx.agent({ id: "sparse_" + key(i),
+      dotId: "patrol_00099", status: "stopped", brief: "x".repeat(8192) }));
+    for (let i = 0; i < 20; i++) f.projector.upsert("agents", fx.agent({ id: "sparse_" + key(i * 40),
+      dotId: "patrol_" + key(i), status: "running", runningSince: i === 0 ? now : old,
+      updatedAt: now, lastActivityAt: old }));
+    // The same Dot spans distant pages. The late page establishes due, while
+    // activity must include both its earlier (not due) and later Agent.
+    f.projector.upsert("agents", fx.agent({ id: "sparse_01024", dotId: "patrol_00000", status: "starting",
+      runningSince: null, currentTurnId: "sparse_turn", updatedAt: now, lastActivityAt: old }));
+    f.projector.upsert("agentTurns", fx.agentTurn({ id: "sparse_turn", agentId: "sparse_01024", startedAt: old }));
+  });
+  const input = config();
+  input.activity.touch("sparse_00000", Date.parse(now));
+  const legacy = { find: f.store.find.bind(f.store), get: f.store.get.bind(f.store), sum: f.store.sum.bind(f.store) };
+  const expectedChecks = vi.fn(), actualChecks = vi.fn();
+  const expected = evaluateWatchdog(legacy, { ...input, onPatrolCheck: expectedChecks });
+  const fromRow = vi.spyOn(TABLES.agents, "fromRow").mockImplementation(() => { throw Error("agent body parsed"); });
+  const pages = vi.spyOn(f.store, "watchdogAgentPage");
+  const fires = await evaluateWatchdogAsync(f.store, { ...input, onPatrolCheck: actualChecks }, async () => {
+    expect(f.db.inTransaction).toBe(false);
+  });
+  expect(fires).toEqual(expected);
+  expect(actualChecks.mock.calls).toEqual(expectedChecks.mock.calls);
+  expect(fires.filter(fire => fire.rule === "model_patrol")).toHaveLength(20);
+  expect(fires.find(fire => fire.objectId === "patrol_00000")).toMatchObject({ extra: { activity: {
+    sparse_00000: now, sparse_01024: old,
+  } } });
+  const patrolPages = pages.mock.calls.filter(([statuses]) => statuses.includes("starting"));
+  expect(patrolPages).toHaveLength(Math.ceil(1025 / 128));
+  expect(patrolPages.every(([, options, dotId]) => options.limit === 128 && options.throughId === "sparse_01024" && dotId === undefined)).toBe(true);
+  // The four ordinary Agent rule groups and one patrol scan each read N/128.
+  expect(pages).toHaveBeenCalledTimes(5 * Math.ceil(1025 / 128));
+  expect(fromRow).not.toHaveBeenCalled();
+});
+
+it("巡检页内分组保留受管、总 Dot、空 Dot、暂停和未到期间隔语义", async () => {
+  const f = setup();
+  const managed = { goalId: "goal", goalTitle: "load", revision: 1, scope: { kind: "materials" as const }, criteria: [], dependsOn: [], paused: false, history: [] };
+  f.projector.upsert("workOrders", fx.workOrder({ id: "patrol_managed", status: "working", managed }));
+  f.projector.upsert("workflows", fx.workflow({ id: "patrol_workflow", managedRevision: 1 }));
+  for (const dot of [
+    fx.dot({ id: "patrol_empty" }), fx.dot({ id: "patrol_total", role: "chief" }),
+    fx.dot({ id: "patrol_compacting", compacting: true }),
+    fx.dot({ id: "patrol_recent", patrol: { seq: 3, lastAt: now } }),
+    fx.dot({ id: "patrol_managed" }), fx.dot({ id: "patrol_future", patrolIntervalMin: 60 * 48 }),
+    fx.dot({ id: "patrol_paused", status: "paused" }), fx.dot({ id: "patrol_valid", status: "idle" }),
+  ]) f.projector.upsert("dots", dot);
+  for (const [id, dotId, refs] of [
+    ["a_order", "patrol_managed", { workOrderId: "patrol_managed" }],
+    ["b_workflow", "patrol_managed", { workflowId: "patrol_workflow" }],
+    ["c_total", "patrol_total", {}], ["d_future", "patrol_future", {}],
+    ["e_paused", "patrol_paused", {}], ["f_valid", "patrol_valid", {}],
+    ["g_compacting", "patrol_compacting", {}],
+    ["h_recent", "patrol_recent", {}], ["i_finishing", "patrol_valid", { status: "finishing" }],
+  ] as const) f.projector.upsert("agents", fx.agent({ id, dotId, status: "running", runningSince: old, updatedAt: now, ...refs }));
+  const input = config(), expectedChecks = vi.fn(), actualChecks = vi.fn();
+  const legacy = { find: f.store.find.bind(f.store), get: f.store.get.bind(f.store), sum: f.store.sum.bind(f.store) };
+  const expected = evaluateWatchdog(legacy, { ...input, onPatrolCheck: expectedChecks });
+  expect(await evaluateWatchdogAsync(f.store, { ...input, onPatrolCheck: actualChecks }, async () => {})).toEqual(expected);
+  expect(actualChecks.mock.calls).toEqual(expectedChecks.mock.calls);
+  expect(expected.filter(fire => fire.rule === "model_patrol").map(fire => fire.objectId)).toEqual(["patrol_valid"]);
+});
+
+it("巡检后页读取失败后下一轮重试，保留固定高水位且不持有事务", async () => {
+  const f = setup();
+  f.db.tx(() => { for (let i = 0; i < 260; i++) f.projector.upsert("agents", fx.agent({ id: "patrol_" + key(i),
+    dotId: "dot_1", status: "starting", runningSince: old, updatedAt: now, lastActivityAt: old })); });
+  const read = f.store.watchdogAgentPage.bind(f.store);
+  let fail = true;
+  const pages = vi.spyOn(f.store, "watchdogAgentPage").mockImplementation((statuses, options, dotId) => {
+    expect(f.db.inTransaction).toBe(false);
+    if (fail && statuses.includes("starting") && options.afterId !== undefined) {
+      fail = false; throw Error("interrupted patrol read");
+    }
+    return read(statuses, options, dotId);
+  });
+  await expect(evaluateWatchdogAsync(f.store, config(), async () => {})).rejects.toThrow("interrupted patrol read");
+  pages.mockClear();
+  let appended = false;
+  const fires = await evaluateWatchdogAsync(f.store, config(), async () => {
+    expect(f.db.inTransaction).toBe(false);
+    if (!appended && pages.mock.calls.some(([statuses]) => statuses.includes("starting"))) {
+      appended = true;
+      f.projector.upsert("agents", fx.agent({ id: "zz_after_watermark", dotId: "dot_1", status: "starting", runningSince: old, updatedAt: now, lastActivityAt: old }));
+    }
+  });
+  expect(appended).toBe(true);
+  const patrol = fires.find(fire => fire.rule === "model_patrol")!;
+  expect(Object.keys(patrol.extra!.activity!)).toHaveLength(260);
+  expect(patrol.extra!.activity).not.toHaveProperty("zz_after_watermark");
+  const patrolPages = pages.mock.calls.filter(([statuses]) => statuses.includes("starting"));
+  expect(patrolPages).toHaveLength(3);
+  expect(patrolPages.every(([, options]) => options.throughId === "patrol_00259")).toBe(true);
+  const next = await evaluateWatchdogAsync(f.store, config(), async () => {});
+  expect(next.find(fire => fire.rule === "model_patrol")!.extra!.activity).toHaveProperty("zz_after_watermark");
+});

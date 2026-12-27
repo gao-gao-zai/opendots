@@ -2,7 +2,7 @@
 import { dependenciesReady, managedBinding, readBotReply, remoteTarget, workOrderCost } from "@opendots/core";
 import { listRuntimes, remoteRuntimeVersion } from "../http/runtimes.ts";
 export { naturalLookup } from "@opendots/contracts";
-import { BOT_MENU, quotedQuery, naturalLookup, configBatch, managedStopIntent, naturalIntent, type CommandBody, goalReport, runtimeDefaultModel, WORK_ORDER_TERMINAL, type BotCard, type BotEvent, type BotView,
+import { BOT_MENU, quotedQuery, explanationQuestion, naturalLookup, configBatch, managedStopIntent, naturalIntent, type CommandBody, goalReport, runtimeDefaultModel, WORK_ORDER_TERMINAL, type BotCard, type BotEvent, type BotView,
   type Dot, type GoalScope, type Request, type WorkOrder } from "@opendots/contracts";
 import { hash as cryptoHash, randomBytes } from "node:crypto";
 import { noSecrets, remoteQuestion, sensitiveAnswer, pages as splitPages } from "./render.ts";
@@ -1662,7 +1662,7 @@ export class Conversation {
     if (query) return this.status(ctx, w, "任务", query === "evidence");
     if (!cmd && quoted) {
       if (configBatch(text) !== null) return this.say(ctx, "请在主控的本版任务会话核对分项配置提议", ["未修改配置、暂停任务或调用模型。"]);
-      if (natural?.kind === "query" && /解释|为什么|为何|怎么回事|什么原因|帮我分析/u.test(text) &&
+      if (natural?.kind === "query" && explanationQuestion(text) &&
           !w.managed!.paused && !WORK_ORDER_TERMINAL.includes(w.status)) return this.ask(ctx, w, text);
       if (natural?.kind !== "change") return this.status(ctx, w);
       if (natural.reason !== "revision" || w.plan.length || !this.canRevise(w)) return this.suggestRevision(ctx, w);

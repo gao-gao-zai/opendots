@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { configFollowUp, configTargetClarification, dependentOrderIds, evidenceCleared, naturalIntent, configBatch, requestedConfigChange, type WorkOrder } from "@opendots/contracts";
+import { configFollowUp, configTargetClarification, dependentOrderIds, evidenceCleared, explanationQuestion, naturalIntent, configBatch, requestedConfigChange, type WorkOrder } from "@opendots/contracts";
 
 export type GoalIntent =
   | { action: "pause" | "resume" | "cancel"; whole: boolean }
@@ -7,7 +7,11 @@ export type GoalIntent =
   | { action: "clarify"; message?: string }
   | { action: "config" | "query" | "chat" };
 
-/** The safety decision is separate from approval of a revision, reassignment or addition. */
+/** Use only after choosing one managed task. Never route into an ordinary Dot chat. */
+export function scopedIntent(intent: GoalIntent, text: string): GoalIntent {
+  return intent.action === "query" && explanationQuestion(text) ? { action: "chat" } : intent;
+}
+
 export function goalFollowUp(raw: string) {
   const intent = goalIntent(raw);
   if (configBatch(raw) !== null) return { intent, stop: null };

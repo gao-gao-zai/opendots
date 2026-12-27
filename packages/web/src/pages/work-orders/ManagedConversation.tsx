@@ -2,7 +2,7 @@
 import { useEffect, useState } from "react";
 import { useGoalWorkOrders } from "../../api/queries.ts";
 import { LazyGoalAction } from "../dots/LazyGoalAction.tsx";
-import { goalFollowUp, goalVersion } from "../dots/goalIntent.ts";
+import { goalFollowUp, scopedIntent, goalVersion } from "../dots/goalIntent.ts";
 import type { GoalRequest } from "../dots/GoalAction.tsx";
 import { useGoalStop } from "../dots/useGoalStop.ts";
 import { useQuery } from "@tanstack/react-query";
@@ -81,7 +81,7 @@ export function ManagedConversation({ dot, workOrderId, m, ready, initialText, o
   const followUp = async (text: string, complete: () => void) => {
     setNotice("");
     const follow = goalFollowUp(text);
-    const { intent } = follow;
+    const intent = scopedIntent(follow.intent, text);
     if (follow.stop && current && !orders.error) {
       setRequest(null);
       setNotice("正在提交停止指令，尚未取得平台回执。");

@@ -12,8 +12,9 @@ import { ItemFields } from "../work-orders/GoalButton.tsx";
 import { PlanSummary } from "../work-orders/ManagedPlan.tsx";
 import { blankItem, executionTarget, goalPreview, scopeLabel, type Directory } from "../work-orders/goalDraft.ts";
 
-export function GoalTransfer({ d, orders, origin, request, done, initialItem, coordination }: {
+export function GoalTransfer({ d, orders, origin, request, done, initialItem, coordination, onTextChange }: {
   d: Directory; orders: WorkOrder[]; origin: GoalOrigin; request: string; done: (id: string) => void;
+  onTextChange?: (text: { title: string; description: string; criteria: string[] }) => void;
   initialItem?: { title: string; description: string; criteria: string[] }; coordination?: CoordinationSource;
 }) {
   const { queryClient } = useServices();
@@ -52,7 +53,10 @@ export function GoalTransfer({ d, orders, origin, request, done, initialItem, co
   if (orders.length >= 16) return <p>已达同一目标 16 项上限，原任务保持不变。</p>;
   return <>
     <p>新事项由总 Dot「{chief.name}」协调，原有 {orders.length} 单保留。请只填写允许交给新负责人的内容，不会附带原会话、报告或记忆。</p>
-    <ItemFields item={item} earlier={[]} d={d} owner="" reassign change={setItem} />
+    <ItemFields item={item} earlier={[]} d={d} owner="" reassign change={next => {
+      setItem(next);
+      onTextChange?.({ title: next.title, description: next.description, criteria: next.criteria.split("\n") });
+    }} />
     <FormRows>{orders.filter(o => !["failed", "rejected", "canceled"].includes(o.status)).map(o =>
       <PickRow key={o.id} label={"等待验收 · " + o.title + " · " + o.id} checked={dependsOn.includes(o.id)}
         onChange={checked => setItem({ ...item, waitFor: checked ? [...dependsOn, o.id] : dependsOn.filter(id => id !== o.id) })} />)}</FormRows>

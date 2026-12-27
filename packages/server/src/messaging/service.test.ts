@@ -274,9 +274,11 @@ it.each(["telegram", "qq"])("private %s through real authenticated HTTP, vault, 
       const calls = inputs.length;
       const agents = app.store.find("agents", {}).length;
       const requests = JSON.stringify(app.store.find("requests", {}));
-      for (const text of ["为什么失败？", "解释一下这个报错", "请解释一下方案", "刚才那个版本发了吗？", "修复为什么这么慢？", "现在已经改成只打包了", "修改按钮已经完成", "不要修改要求", "他说修改要求", "引用：把发布改成只打包", "改派还是暂停？", "分项提议：本单巡检改为 30 分钟；全局并发改为 4"]) {
+      for (const text of ["为什么失败？", "如何修复这个错误？", "怎么解决这次失败？", "进度如何？", "解释一下这个报错", "请解释一下方案", "刚才那个版本发了吗？", "修复为什么这么慢？", "现在已经改成只打包了", "修改按钮已经完成", "不要修改要求", "他说修改要求", "引用：把发布改成只打包", "改派还是暂停？", "分项提议：本单巡检改为 30 分钟；全局并发改为 4"]) {
         const result = await send({ ...event(text), replyTo: accepted.id });
-        if (text === "为什么失败？") expect(result.card.buttons.map(b => b.label)).toContain("确认提问");
+        if (["为什么失败？", "如何修复这个错误？", "怎么解决这次失败？", "请解释一下方案"].includes(text))
+          expect(result.card.buttons.map(b => b.label), text).toContain("确认提问");
+        if (text === "进度如何？") expect(result.card.buttons.map(b => b.label)).not.toContain("确认提问");
         expect(result.card.buttons.some(b => /保存修订|保存要求修订|生成提案|确认建单/.test(b.label)), text).toBe(false);
         expect(JSON.stringify(app.store.get("workOrders", id)), text).toBe(before);
         expect(inputs, text).toHaveLength(calls);
