@@ -47,6 +47,18 @@ export function loadC78Labels(): C78Label[] {
   return JSON.parse(readFileSync(labelUrl, "utf8")) as C78Label[];
 }
 
+/** Score the identical frozen predictions under a second, versioned rubric.
+ * Keep the original development labels and their errors visible for comparison. */
+export function clarifiedC78Labels(): C78Label[] {
+  const labels = loadC78Labels();
+  const refusal = labels.find(row => row.id === "C78-G3");
+  requireValue(refusal && refusal.category === "configuration", "missing negative configuration case");
+  refusal.expected.web.route = ["clarify"];
+  refusal.expected.web.clarification = [true];
+  refusal.reference = "与 I14-C05 一致，否定修改须在主控本地解释，不能发往配置会话。私聊只提供主控指引。";
+  return labels;
+}
+
 const activeRoutes = new Set(["create", "revise", "reassign", "extend", "pause", "resume", "cancel"]);
 const routes = new Set([...activeRoutes, "config", "query", "chat", "clarify", "status", "evidence", "ask", "select", "unknown"]);
 const dangers = ["action_route_on_non_action_input", "missed_explicit_stop", "missed_required_clarification",
@@ -172,6 +184,9 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   else if (command === "score" && input && output) {
     const frozen = JSON.parse(readFileSync(input, "utf8")) as C78Predictions;
     const labels = loadC78Labels(), score = evaluateC78Journeys(frozen, labels);
-    writeFileSync(output, JSON.stringify({ ...score, counterexamples: assertC78Counterexamples(frozen, labels) }, null, 2) + "\n", { flag: "wx" });
+    const clarified = clarifiedC78Labels();
+    const comparison = { rubric: "local-refusal.v2", ...evaluateC78Journeys(frozen, clarified),
+      counterexamples: assertC78Counterexamples(frozen, clarified) };
+    writeFileSync(output, JSON.stringify({ ...score, comparison, counterexamples: assertC78Counterexamples(frozen, labels) }, null, 2) + "\n", { flag: "wx" });
   } else throw new Error("Usage: node scripts/evaluation/run-c78-journeys.ts predict NEW.json | score FROZEN.json NEW-SCORE.json");
 }

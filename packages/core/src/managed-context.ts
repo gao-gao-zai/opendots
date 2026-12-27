@@ -110,13 +110,14 @@ export function managedBinding(view: Pick<StateView, "get">, dot: Dot, address: 
 type ListChecks = {
   sources: Map<ManagedOrder, ManagedBinding>;
   edges: Map<ManagedOrder, { sessionId: string; parents: ManagedBinding[] }>;
+  proofs: Map<WorkOrder, Set<ExecutionProof>>;
 };
 
 /** One immutable, synchronous list traversal only. The caller must supply a
  * snapshot view, discard this reader after traversal and never use it to act.
  * Reuse verified edges, not reachability: the 16-node budget is per root. */
 export function managedListReader(view: Pick<StateView, "get">, digest: typeof sha256Hex) {
-  const checks: ListChecks = { sources: new Map(), edges: new Map() };
+  const checks: ListChecks = { sources: new Map(), edges: new Map(), proofs: new Map() };
   return (dot: Dot, address: ManagedAddress) => walkBinding(view, dot, address, digest, checks);
 }
 
@@ -148,10 +149,18 @@ function walkBinding(view: Pick<StateView, "get">, dot: Dot, address: ManagedAdd
       const proof = m.criteria.find(c => c.id === input.criterionId);
       if (!proof || proof.turnId !== input.turnId || proof.checkRunId !== input.checkRunId ||
           proof.checkpointCommit !== input.checkpointCommit || proof.proofHead !== input.proofHead || proof.checkTree !== input.checkTree) return null;
-      if (proof.turnId) {
+      // Each edge still matches its exact source criterion before reaching here.
+      // In this immutable list only, the same source proof has identical Agent,
+      // turn and check facts. Reuse that proof, never another edge's authority.
+      if (proof.turnId && !list?.proofs.get(source)?.has(proof)) {
         const agentId = m.artifactAgentId ?? m.agentId;
         const agent = agentId && view.get("agents", agentId);
         if (!agent || !executionProofCurrent(view, source.id, agent, proof)) return null;
+        if (list) {
+          let proofs = list.proofs.get(source);
+          if (!proofs) list.proofs.set(source, proofs = new Set());
+          proofs.add(proof);
+        }
       }
       // Even a known source must match this edge's proof and session.
       const prior = list?.sources.get(m);

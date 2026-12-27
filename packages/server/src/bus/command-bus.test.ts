@@ -77,6 +77,71 @@ const ntf = (id: string, o: Parameters<typeof fx.notification>[0] = {}): EventBo
   payload: fx.notification({ id, ...o }),
 });
 
+describe("限量提醒提交", () => {
+  function reminder(id: string): Command {
+    return { commandId: id, actor: "watchdog", issuedAt: new Date(T0).toISOString(),
+      body: { type: "watchdog.fire", payload: { rule: "approval_waiting", objectId: id, version: 0, repeat: 1 } } };
+  }
+  it("C81 同批逐项核对投影和回执，提交后才发布，重入和普通命令仍按队列排序", async () => {
+    const seen: string[] = [];
+    const { bus, db, store } = setup((view, c) => {
+      if (c.commandId === "b") expect(view.get("notifications", "a")).toBeTruthy();
+      return out({ events: [ntf(c.commandId)] });
+    }, { monotonicNow: () => 0 });
+    const tx = vi.spyOn(db, "tx");
+    const published: boolean[] = [];
+    bus.subscribe(e => {
+      seen.push(e.commandId!);
+      published.push(!db.inTransaction && !!store.receipt("b"));
+      if (e.commandId === "a") void bus.submit(cmd("reenter"));
+    });
+    const first = bus.submitReminderPrefix([reminder("a"), reminder("b"), reminder("b")]);
+    const guarded = bus.submitGuarded(cmd("user"), () => !!store.receipt("b"));
+    const results = await first;
+    expect(results.map(o => [o.commandId, o.status, o.duplicate])).toEqual([
+      ["a", "accepted", false], ["b", "accepted", false], ["b", "accepted", true],
+    ]);
+    expect((await guarded).status).toBe("accepted");
+    await bus.idle();
+    expect(tx).toHaveBeenCalledTimes(3);
+    expect(seen).toEqual(["a", "b", "user", "reenter"]);
+    expect(published).toEqual([true, true, true, true]);
+  });
+  it("C82 中段失败整批回滚，无幽灵事件，隔离首项后重送", async () => {
+    let once = true;
+    const { bus, store, errors } = setup((_view, c) => {
+      if (c.commandId === "b" && once) { once = false; throw new Error("busy"); }
+      return out({ events: [ntf(c.commandId)] });
+    }, { monotonicNow: () => 0 });
+    const seen: string[] = [];
+    bus.subscribe(e => seen.push(e.commandId!));
+    const batch = [reminder("a"), reminder("b"), reminder("c")];
+    expect(await bus.submitReminderPrefix(batch)).toMatchObject([{ commandId: "a", status: "accepted", sequence: 1 }]);
+    expect(errors).toHaveLength(1);
+    expect(store.receipt("b")).toBeFalsy();
+    expect(seen).toEqual(["a"]);
+    expect((await bus.submitReminderPrefix(batch)).map(r => r.duplicate)).toEqual([true, false, false]);
+    expect(seen).toEqual(["a", "b", "c"]);
+  });
+  it("C83 限制数量、来源、规则和时间片，不接收混合用户操作", async () => {
+    let time = 0;
+    const { bus, store } = setup((_v, c) => {
+      time += 8;
+      return out({ events: [ntf(c.commandId)] });
+    }, { monotonicNow: () => time });
+    const a = reminder("a"), b = reminder("b");
+    await expect(bus.submitReminderPrefix([a, cmd("user")])).rejects.toThrow();
+    await expect(bus.submitReminderPrefix([{ ...a, actor: "timer" }])).rejects.toThrow();
+    await expect(bus.submitReminderPrefix([{ ...a, body: { type: "watchdog.fire",
+      payload: { rule: "stopping_timeout", objectId: "agent", version: 1, repeat: null } } }])).rejects.toThrow();
+    await expect(bus.submitReminderPrefix(Array<Command>(9).fill(a))).rejects.toThrow();
+    expect(store.receipt("a")).toBeFalsy();
+    expect(await bus.submitReminderPrefix([a, b])).toHaveLength(1);
+    expect(store.receipt("b")).toBeFalsy();
+    expect((await bus.submit(b)).status).toBe("accepted");
+  });
+});
+
 describe("CommandBus：接受", () => {
   it("写事件、投影、回执；分配事件编号和流版本", async () => {
     const { bus, store, db, decide } = setup((_v, _c, ctx) =>

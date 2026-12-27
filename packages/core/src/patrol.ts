@@ -191,26 +191,43 @@ interface StallCheck {
   triggeredLevel: number | null;
 }
 
-/**
- * 检查一张任务单（5.3）。不在检查范围里的返回 null；冻结或结果还没出来的不改计数。
- * lastPatrolAt：这个 Dot 上一次巡检的时间（这次的还没记上），追问汇报只等一次巡检用它。
- */
-function checkWorkOrder(d: Draft, wo: WorkOrder, lastPatrolAt: string | null, agents: Agent[]): StallCheck | null {
-  const threshold = d.settings().patrol.stallPatrols;
+interface WorkOrderSample {
+  wo: WorkOrder;
+  agents: Agent[];
+  since: string;
+  turns: AgentTurn[];
+  ended: AgentTurn[];
+}
+
+/** Read only the evidence needed to establish the check's scope first. Frozen
+ * and inactive orders never join the batch of merge-history reads. */
+function sampleWorkOrder(d: Draft, wo: WorkOrder, agents: Agent[]): WorkOrderSample | StallCheck | null {
   const prev = wo.stall;
   const since = prev.lastCheckedAt ?? wo.acceptedAt ?? wo.createdAt;
   const turns = agents.flatMap((a) => turnsSince(d, a.id, since));
   const ended = turns.filter((t) => t.completedAt !== null && later(t.completedAt, since));
   const running = agents.some((a) => AGENT_RUNNING.includes(a.status));
-  // 检查范围：现在有运行中的 Agent，或者自上次检查以来有轮次结束过。
   if (!running && ended.length === 0) return null;
-  const keep = (outcome: StallOutcome): StallCheck => ({ wo, outcome, signals: [], stall: prev, triggeredLevel: null });
   const active = agents.filter((a) => ACTIVE.includes(a.status));
-  if (active.length > 0 && active.every((a) => FROZEN.includes(a.status))) return keep("frozen");
+  if (active.length > 0 && active.every((a) => FROZEN.includes(a.status))) {
+    return { wo, outcome: "frozen", signals: [], stall: prev, triggeredLevel: null };
+  }
+  return { wo, agents, since, turns, ended };
+}
+
+/**
+ * 检查已经采样且未冻结的任务单（5.3）；结果还没出来的不改计数。
+ * lastPatrolAt：这个 Dot 上一次巡检的时间（这次的还没记上），追问汇报只等一次巡检用它。
+ */
+function checkWorkOrder(d: Draft, sample: WorkOrderSample, lastPatrolAt: string | null, mergedAt: readonly string[]): StallCheck {
+  const { wo, agents, since, turns, ended } = sample;
+  const threshold = d.settings().patrol.stallPatrols;
+  const prev = wo.stall;
+  const keep = (outcome: StallOutcome): StallCheck => ({ wo, outcome, signals: [], stall: prev, triggeredLevel: null });
 
   const commits = ended.filter((t) => t.checkpointCommit).length;
   const conclusions = ended.filter((t) => t.report && (t.report.status === "done" || t.report.status === "partial")).length;
-  const merged = d.find("merges", { workOrderId: wo.id, status: "merged" }).filter((m) => later(m.updatedAt, since)).length;
+  const merged = mergedAt.filter((at) => later(at, since)).length;
   const signals: string[] = [];
   if (commits > 0) signals.push(`新的检查点提交 ${commits} 个`);
   if (conclusions > 0) signals.push(`done 或 partial 的汇报 ${conclusions} 份`);
@@ -337,16 +354,19 @@ interface AgentLines {
   compact: string;
 }
 
-function agentLines(d: Draft, a: Agent, activity: Readonly<Record<string, string>>,
-  turn: AgentTurn | undefined, held: { count: number; folded: number }): AgentLines {
-  const now = ms(d.now);
+function agentLines(a: Agent, activity: Readonly<Record<string, string>>,
+  turn: AgentTurn | undefined, held: { count: number; folded: number }, now: number, includeFull: boolean): AgentLines {
   // "未挂任务单"只给交接过来、还没登记进任务单的（状态板里单列的那些，board.ts 的 isUntrackedAgent），写法和 agent_list、
   // dot_status 一样；Dot 自己没挂单就派的、M1 留下的写中性的"没有任务单"（和 dot_status 一样，server/src/dot/read-tools.ts）。
-  const wo = a.workOrderId ? ` 任务单 ${a.workOrderId}` : isUntrackedAgent(a) ? " 交接过来、未挂任务单" : " 没有任务单";
-  const head = `${a.id}「${short(a.title)}」[${a.status}]${wo}`;
-  const ran = durationText(now - ms(runStartOf(d, a)));
+  // The command already loaded every current turn. Reuse it for the M1
+  // runningSince fallback instead of decoding the same row a second time.
+  const ran = durationText(now - ms(a.runningSince || (turn?.startedAt ?? a.updatedAt)));
   const total = turn?.toolCalls ?? 0;
   const since = a.patrolMark && turn && a.patrolMark.turnId === turn.id ? total - a.patrolMark.toolCalls : total;
+  const compact = `- ${a.id}「${short(a.title, 30)}」[${a.status}]：运行 ${ran}，工具 ${Math.max(0, since)} 次，中间消息 ${held.count} 条`;
+  if (!includeFull) return { full: "", compact };
+  const wo = a.workOrderId ? ` 任务单 ${a.workOrderId}` : isUntrackedAgent(a) ? " 交接过来、未挂任务单" : " 没有任务单";
+  const head = `${a.id}「${short(a.title)}」[${a.status}]${wo}`;
   const folded = held.folded;
   const parts: string[] = [];
   if (a.status === "finishing" && a.finishing) {
@@ -364,8 +384,35 @@ function agentLines(d: Draft, a: Agent, activity: Readonly<Record<string, string
   }
   return {
     full: `- ${head}：${parts.join("；")}。`,
-    compact: `- ${a.id}「${short(a.title, 30)}」[${a.status}]：运行 ${ran}，工具 ${Math.max(0, since)} 次，中间消息 ${held.count} 条`,
+    compact,
   };
+}
+
+/** Keep only the visible prefix, but retain the exact length used by clip's
+ * existing truncation suffix. A large patrol does not retain two complete
+ * summaries that will both be discarded after 4,000 characters. */
+class PatrolText {
+  private prefix = "";
+  private length = 0;
+  private lines = 0;
+
+  get overflow(): boolean { return this.length > PATROL_SUMMARY_MAX_CHARS; }
+
+  line(text: string): void {
+    if (this.lines++ > 0) this.append("\n");
+    this.append(text);
+  }
+
+  private append(text: string): void {
+    const remaining = PATROL_SUMMARY_MAX_CHARS - this.prefix.length;
+    if (remaining > 0) this.prefix += text.slice(0, remaining);
+    this.length += text.length;
+  }
+
+  text(): string {
+    // Same suffix as clip(), including the original untruncated length.
+    return this.overflow ? `${this.prefix}\n…（已截断，共 ${this.length} 字）` : this.prefix;
+  }
 }
 
 function waitingLine(d: Draft, a: Agent): string {
@@ -395,11 +442,23 @@ export function runModelPatrol(d: Draft, dot: Dot, agents: readonly Agent[], act
     for (const a of d.find("agents", { workOrderId: page.map(w => w.id) }, { orderBy: "createdAt" })) {
       if (a.workOrderId != null) assigned.get(a.workOrderId)?.push(a);
     }
-    for (const wo of page) {
-      const c = checkWorkOrder(d, wo, dot.patrol?.lastAt ?? null, assigned.get(wo.id)!);
-      if (!c) continue;
-      if (c.stall !== wo.stall) d.put("workOrders", { ...wo, stall: c.stall });
-      checks.push({ ...c, wo: d.get("workOrders", wo.id) ?? wo });
+    const samples = page.flatMap(wo => {
+      const sample = sampleWorkOrder(d, wo, assigned.get(wo.id)!);
+      return sample ? [sample] : [];
+    });
+    const mergeIds = samples.flatMap(sample => "outcome" in sample ? [] : [sample.wo.id]);
+    const merged = new Map(mergeIds.map(id => [id, [] as string[]]));
+    if (mergeIds.length) {
+      for (const merge of d.find("merges", { workOrderId: mergeIds, status: "merged" })) {
+        if (merge.workOrderId !== null) merged.get(merge.workOrderId)?.push(merge.updatedAt);
+      }
+    }
+    // Sample and evaluate in the original work-order order. Only merge-history
+    // reads are combined; each order keeps its own strict timestamp boundary.
+    for (const sample of samples) {
+      const c = "outcome" in sample ? sample : checkWorkOrder(d, sample, dot.patrol?.lastAt ?? null, merged.get(sample.wo.id)!);
+      const wo = c.stall !== c.wo.stall ? d.put("workOrders", { ...c.wo, stall: c.stall }) : c.wo;
+      checks.push({ ...c, wo });
     }
   }
 
@@ -420,21 +479,29 @@ export function runModelPatrol(d: Draft, dot: Dot, agents: readonly Agent[], act
     const ids = agents.slice(from, from + 128).flatMap(a => a.currentTurnId ? [a.currentTurnId] : []);
     if (ids.length) for (const t of d.find("agentTurns", { id: ids })) turns.set(t.id, t);
   }
-  const lines = agents.map(a => agentLines(d, a, activity, a.currentTurnId ? turns.get(a.currentTurnId) : undefined,
-    held.get(a.id) ?? { count: 0, folded: 0 }));
   const waiting = d.find("agents", { dotId: dot.id, status: "waiting" }, { orderBy: "createdAt" }).filter(a => !managedRecord(d, a));
   const lastAt = dot.patrol?.lastAt ?? null;
   const header = `模型巡检（第 ${seq + 1} 次${lastAt ? `，距上次 ${durationText(ms(d.now) - ms(lastAt))}` : ""}）。手下运行中的 Agent：`;
-  const tail = [
-    ...(waiting.length > 0 ? [`在等你的（不算运行中）：${waiting.map((a) => waitingLine(d, a)).join("；")}。`] : []),
-    ...(checks.length > 0 ? ["任务单进展（停滞检测，只改计划不算进展）：", ...checks.map((c) => stallLine(c, threshold))] : []),
-    "没有问题就直接结束这一轮。发现有 Agent 在兜圈子，可以用 agent_send 纠正、agent_stop 停掉，或者用 plan_update 改计划。",
-  ];
-  let text = [header, ...lines.map((l) => l.full), ...tail].join("\n");
-  if (text.length > PATROL_SUMMARY_MAX_CHARS) {
-    text = [header, ...lines.map((l) => l.compact), ...tail].join("\n");
-    if (text.length > PATROL_SUMMARY_MAX_CHARS) text = clip(text, PATROL_SUMMARY_MAX_CHARS);
+  const full = new PatrolText(), compact = new PatrolText();
+  full.line(header); compact.line(header);
+  const now = ms(d.now);
+  for (const a of agents) {
+    const lines = agentLines(a, activity, a.currentTurnId ? turns.get(a.currentTurnId) : undefined,
+      held.get(a.id) ?? { count: 0, folded: 0 }, now, !full.overflow);
+    if (!full.overflow) full.line(lines.full);
+    compact.line(lines.compact);
   }
+  const tail = (line: string) => {
+    if (!full.overflow) full.line(line);
+    compact.line(line);
+  };
+  if (waiting.length) tail(`在等你的（不算运行中）：${waiting.map(a => waitingLine(d, a)).join("；")}。`);
+  if (checks.length) {
+    tail("任务单进展（停滞检测，只改计划不算进展）：");
+    for (const c of checks) tail(stallLine(c, threshold));
+  }
+  tail("没有问题就直接结束这一轮。发现有 Agent 在兜圈子，可以用 agent_send 纠正、agent_stop 停掉，或者用 plan_update 改计划。");
+  const text = full.overflow ? compact.text() : full.text();
 
   d.put("dots", { ...dot, patrol: { seq: seq + 1, lastAt: d.now } });
   // "自上次巡检以来"的起点（5.2）：不走 setAgent，免得 updatedAt 变了把"多久没有动静"的看门狗推后。

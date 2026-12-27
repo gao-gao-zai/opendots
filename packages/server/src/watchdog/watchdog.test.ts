@@ -28,6 +28,31 @@ function setup(settings: Settings = DEFAULT_SETTINGS) {
 }
 
 describe("Watchdog", () => {
+  it("C84 截止时仅记住已提交的提醒前缀，重启扫描补齐，不重送也不跳项", async () => {
+    const time = new FakeTime(T0), world = new FakeWorld(), sink = new FakeSink();
+    for (let i = 0; i < 12; i++) world.putRequest(makeRequest({ id: "req_" + i.toString().padStart(2, "0") }));
+    time.set(Date.parse(T0) + 15 * MIN);
+    const sizes: number[] = [];
+    const dog = new Watchdog({ store: world.state, clock: time, activity: new InMemoryActivityTracker(),
+      settings: () => DEFAULT_SETTINGS, logger: silentLogger, sink: {
+        submit: c => sink.submit(c),
+        async submitReminderPrefix(commands) {
+          sizes.push(commands.length);
+          const results = await Promise.all(commands.slice(0, 3).map(c => sink.submit(c)));
+          if (sizes.length === 1) void dog.stop();
+          return results;
+        },
+      } });
+    await dog.tick();
+    expect(sink.commands).toHaveLength(3);
+    await dog.tick();
+    await dog.tick();
+    expect(sizes[0]).toBe(8);
+    expect(Math.max(...sizes)).toBeLessThanOrEqual(8);
+    expect(sink.commands.map(c => c.commandId)).toEqual(Array.from({ length: 12 }, (_, i) =>
+      "cmd:wd:approval_waiting:req_" + i.toString().padStart(2, "0") + ":0:1"));
+  });
+
   it("tick 提交 watchdog.fire，actor 为 watchdog；同一个编号只提交一次", async () => {
     const h = setup();
     h.world.putAgent(makeAgent({ status: "running", version: 2 }));

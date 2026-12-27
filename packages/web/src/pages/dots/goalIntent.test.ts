@@ -41,7 +41,7 @@ const group = members.map((id, i) => workOrder({ id, title: id, dotId: i === 0 ?
 
 it("T51 普通对话、继续原任务和任务详情均先澄清同名配置要求，不误入修单或新建", () => {
   for (const entry of ["new", "existing"] as const) {
-    for (const text of ["把开发助手的巡检改为 30 分钟", "把开发助手的巡检改成一小时",
+    for (const text of ["把开发助手的巡检改成半小时，其他助手不变。", "把开发助手的巡检改为 30 分钟", "把开发助手的巡检改成一小时",
       "把开发助手的巡检改为每30分钟一次", "把开发助手的巡检间隔改成每小时一次"]) {
       expect(goalIntent(text, entry)).toEqual({ action: "clarify", message: expect.stringContaining("请先确认") });
     }

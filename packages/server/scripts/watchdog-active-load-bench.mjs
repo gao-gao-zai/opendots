@@ -27,6 +27,7 @@ const { values } = parseArgs({ options: {
   scenario: { type: "string", default: "all" }, agents: { type: "string", default: process.env.OD_C63_AGENTS ?? "10000" },
   requests: { type: "string", default: process.env.OD_C62_REQUESTS ?? "20000" }, rounds: { type: "string", default: "3" },
   churn: { type: "string", default: "100" }, "body-bytes": { type: "string", default: "4096" },
+  serial: { type: "boolean", default: false },
   "pause-samples": { type: "string", default: "3" },
   "due-limit": { type: "string" }, "source-db": { type: "string" }, keep: { type: "boolean", default: false },
 } });
@@ -99,62 +100,68 @@ function busFor(f) {
   let serial = 0;
   return new CommandBus({ db: f.db, store: f.store, decide, clock, ids: { newId: kind => "s14_" + kind + "_" + ++serial } });
 }
-// Benchmark-only wrappers; no production bus hook or scheduling change. All
-// inputs here are schema-valid and each submit enters exactly one outer tx.
-// Duplicate receipts also enter tx; no decide/publish time is invented for them.
+// Track both single commands and the actual prefix consumed by each durable
+// transaction. Unconsumed proposals are measured only when submitted again.
+// Times shared by members of one transaction must not be added together.
 function measuredBusFor(f) {
   let serial = 0, active;
   const queued = [], records = [], tx = f.db.tx.bind(f.db);
   f.db.tx = work => {
-    // Console/session bookkeeping may also use tx. Only a synchronous bus
-    // process invocation belongs to this metric; no unrelated tx consumes its
-    // queued record, even when a reminder is waiting for its first microtask.
     if (f.db.inTransaction || !active) return tx(work);
-    const record = active;
-    record.txStartedAt = performance.now();
+    const job = active;
+    assert(!job.txStartedAt, "unexpected transaction retry during benchmark");
+    job.txStartedAt = performance.now();
     try { return tx(() => {
       const out = work();
-      record.commitStartedAt = performance.now();
+      job.commitStartedAt = performance.now();
       return out;
     }); }
-    finally { record.txFinishedAt = performance.now(); }
+    finally { job.txFinishedAt = performance.now(); }
   };
   const bus = new CommandBus({ db: f.db, store: f.store, clock,
     ids: { newId: kind => "s14_" + kind + "_" + ++serial },
     decide: (view, command, context) => {
-      assert.equal(active?.commandId, command.commandId);
+      const record = active.members.get(command.commandId);
+      assert(record);
       const started = performance.now();
       try { return decide(view, command, context); }
-      finally { active.decideMs = performance.now() - started; }
+      finally { record.decideMs = performance.now() - started; }
     },
-    onCommitted: info => {
-      assert.equal(active?.commandId, info.commandId);
-      active.publishedAt = performance.now();
-    },
+    onCommitted: info => { active.members.get(info.commandId).publishedAt = performance.now(); },
   });
-  const submit = bus.submit.bind(bus);
-  const processCommand = bus.process.bind(bus);
-  bus.process = (command, guard) => {
-    const record = queued.shift();
-    assert.equal(record?.commandId, command.commandId);
-    active = record;
-    try { return processCommand(command, guard); }
-    finally { active = undefined; }
-  };
-  bus.submit = command => {
-    const record = { commandId: command.commandId, type: command.body.type,
-      rule: command.body.type === "watchdog.fire" ? command.body.payload.rule : null,
-      enqueuedAt: performance.now() };
-    queued.push(record); records.push(record);
-    return submit(command).then(outcome => {
-      record.settledAt = performance.now(); record.outcome = outcome;
-      return outcome;
-    });
-  };
+  for (const method of ["process", "processReminders"]) {
+    const run = bus[method].bind(bus);
+    bus[method] = (...args) => {
+      assert(!active);
+      active = queued.shift();
+      assert.equal(active.first, (method === "process" ? args[0] : args[0][0]).commandId);
+      try { return run(...args); } finally { active = undefined; }
+    };
+  }
+  for (const method of ["submit", "submitReminderPrefix"]) {
+    const submit = bus[method].bind(bus);
+    bus[method] = input => {
+      const commands = method === "submit" ? [input] : input;
+      const members = new Map(commands.map(c => [c.commandId, { commandId: c.commandId, type: c.body.type,
+        rule: c.body.type === "watchdog.fire" ? c.body.payload.rule : null }]));
+      const job = { first: commands[0].commandId, enqueuedAt: performance.now(), members };
+      queued.push(job);
+      return submit(input).then(result => {
+        const settledAt = performance.now(), outcomes = method === "submit" ? [result] : result;
+        const { txStartedAt, txFinishedAt, commitStartedAt, enqueuedAt } = job;
+        for (const [i, outcome] of outcomes.entries()) {
+          assert.equal(commands[i].commandId, outcome.commandId);
+          records.push({ ...members.get(outcome.commandId), outcome, settledAt, txStartedAt,
+            txFinishedAt, commitStartedAt, enqueuedAt, transactionHead: i === 0 });
+        }
+        return result;
+      });
+    };
+  }
   return { bus, records, restore: () => { f.db.tx = tx; } };
 }
 function commandMetrics(records) {
-  const counts = { submitted: records.length, accepted: 0, rejected: 0, duplicate: 0, freshAccepted: 0, byType: {}, byRule: {} };
+  const counts = { transactions: records.filter(r => r.transactionHead).length, submitted: records.length, accepted: 0, rejected: 0, duplicate: 0, freshAccepted: 0, byType: {}, byRule: {} };
   for (const record of records) {
     assert(record.outcome && record.txStartedAt !== undefined && record.txFinishedAt !== undefined, "unfinished command metric");
     counts[record.outcome.status]++;
@@ -255,15 +262,24 @@ async function c63() {
           } catch (error) { reject(error); }
         })));
       }
+      const track = async submit => {
+        inFlight++; peakInFlight = Math.max(peakInFlight, inFlight);
+        try {
+          const pending = submit();
+          peakQueue = Math.max(peakQueue, bus.pending);
+          if (!delivered) schedulePause();
+          const result = await pending;
+          const previous = delivered;
+          delivered += Array.isArray(result) ? result.length : 1;
+          if (Math.floor(delivered / pauseStride) > Math.floor(previous / pauseStride)) schedulePause();
+          return result;
+        } finally { inFlight--; }
+      };
       const dog = new Watchdog({ store: f.store, clock, settings: () => DEFAULT_SETTINGS, activity: new InMemoryActivityTracker(),
-        sink: { submit: async command => { inFlight++; delivered++; peakInFlight = Math.max(peakInFlight, inFlight);
-          try {
-            const result = bus.submit(command);
-            peakQueue = Math.max(peakQueue, bus.pending);
-            if (delivered === 1 || delivered % pauseStride === 0) schedulePause();
-            return await result;
-          } finally { inFlight--; }
-        } } });
+        sink: {
+          submit: command => track(() => bus.submit(command)),
+          submitReminderPrefix: values.serial ? undefined : commands => track(() => bus.submitReminderPrefix(commands)),
+        } });
       const readMs = [], writeMs = [], reportMs = [], before = walBytes(f.file);
       const counters = instrument(f);
       try {
@@ -317,6 +333,18 @@ async function c63() {
     assert.equal(f.db.get("PRAGMA integrity_check").integrity_check, "ok");
     const readback = new DatabaseSync(f.file, { readOnly: true });
     try {
+      const receipt = readback.prepare("SELECT status, result_sequence FROM command_receipts WHERE command_id=?");
+      let sequence = 0;
+      for (const r of records) {
+        assert.equal(r.outcome.status, "accepted");
+        const row = receipt.get(r.commandId);
+        assert.equal(row?.status, "accepted");
+        assert.equal(row.result_sequence, r.outcome.sequence);
+        if (!r.outcome.duplicate) {
+          assert(row.result_sequence > sequence);
+          sequence = row.result_sequence;
+        }
+      }
       for (const sample of persistedPauses) {
         assert.equal(readback.prepare("SELECT status FROM command_receipts WHERE command_id=?").get(sample.commandId)?.status, "accepted");
         const row = readback.prepare("SELECT payload_json FROM work_orders WHERE work_order_id=?").get(sample.workOrderId);
@@ -324,8 +352,9 @@ async function c63() {
       }
     } finally { readback.close(); }
     return { scenario: "C63", samples, overdueAgents: Math.min(agents, dueLimit), overdueRequests: Math.min(requests, dueLimit),
+      reminderMode: values.serial ? "serial" : "bounded-prefix", verifiedReceipts: records.length,
       interleavedPauseRequestedPerRound: pauseSamples, persistedPauseReadback: persistedPauses.length,
-      coverage: "Large active Agent population, due request reminders through real CommandBus and serial queue, individually durable progress/report writes, concurrent owner/private-console/chat and report reads. S15 owner pauses are scheduled by setImmediate while reminders are being submitted; event-loop wait, actual queue wait, durable transaction and receipt wait are separate. Pause targets have no linked execution and are read back through a second SQLite connection. Transaction remainder is not fsync alone. In-process production handlers; network, native agents and actual external bot delivery excluded. Body counts include legitimate transactional command rechecks." };
+      coverage: "Large active Agent population, due request reminders through real CommandBus and serial queue, individually durable progress/report writes, concurrent owner/private-console/chat and report reads. S15 owner pauses are scheduled by setImmediate while reminders are being submitted; event-loop wait, actual queue wait, durable transaction and receipt wait are separate. Pause targets have no linked execution and are read back through a second SQLite connection. Group members share transaction clocks. Transaction remainder includes other decisions in the same group and is not fsync alone. In-process production handlers; network, native agents and actual external bot delivery excluded. Body counts include legitimate transactional command rechecks." };
   } finally { measuredBus?.restore(); f.close(); }
 }
 try {

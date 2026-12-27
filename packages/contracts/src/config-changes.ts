@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { z } from "zod";
+import { PATROL_MIN_INTERVAL_MIN } from "./settings.ts";
 
 /** 新建信息搜集任务时固定的限额。修改全局值不影响已登记的任务。 */
 export const INFO_TASK_CONFIG_FIELDS = [
@@ -134,17 +135,53 @@ export function configReceiptField(raw: string): ConfigField | undefined {
   });
 }
 
-/** 不按名字猜选助手，也不向当前任务透露其他项目中存在多少个同名对象。 */
-export function configTargetClarification(raw: string): string | undefined {
-  // 用占位值核对巡检对象。周期表达只用于澄清，不能替代原文授权配置提议。
-  const cadence = /(?:每隔?\s*(?:个?小时|分钟)|(?:每隔?\s*)?(?:半|[零〇一二两三四五六七八九十百千\d]{1,16})\s*(?:个半小时|个?小时|分钟))(?:\s*[一1]\s*次)?吧?[。！!]*$/u;
-  const probe = raw.trim().replace(cadence, "30分钟");
+// A suggestion is never an edit request. Only the user may replace the current
+// draft, then submit the explicit minutes to the normal grant/approval path.
+function durationMinutes(text: string): number | undefined {
+  const value = text.replace(/\s+/gu, "").replace(/^每隔?/u, "").replace(/(?:[一1]次)?吧?$/u, "");
+  if (/^半个?小时$/u.test(value)) return 30;
+  if (value === "小时" && text.trim().startsWith("每")) return 60;
+  const match = /^([1-9]\d{0,3}|[一二两三四五六七八九]|[一二三四五六七八九]?十[一二三四五六七八九]?)(分钟|个半小时|个?小时)$/u.exec(value);
+  if (!match) return;
+  const digits = "零一二三四五六七八九";
+  const n = match[1]!.replace("两", "二");
+  const [tens, units] = n.split("十");
+  const count = /^\d+$/u.test(n) ? Number(n) : units === undefined ? digits.indexOf(n) :
+    10 * (tens ? digits.indexOf(tens) : 1) + (units ? digits.indexOf(units) : 0);
+  const minutes = match[2] === "分钟" ? count : count * 60 + (match[2] === "个半小时" ? 30 : 0);
+  return minutes >= PATROL_MIN_INTERVAL_MIN ? minutes : undefined;
+}
+
+function patrolClarification(raw: string) {
+  if (requestedConfigChange(raw)) return;
+  const text = raw.trim().replace(/[。！!]+$/u, "");
+  const single = text.replace(/[，,]\s*(?:其他|其它|其余)(?:助手|Dot|负责人)(?:都)?(?:保持)?不变$/iu, "");
+  const cadence = /(?:每隔?\s*(?:个?小时|分钟)|(?:每隔?\s*)?(?:半|[零〇一二两三四五六七八九十百千\d]{1,16})\s*(?:个半小时|个?小时|分钟))(?:\s*[一1]\s*次)?吧?$/u;
+  const match = cadence.exec(single);
+  const probe = single.replace(cadence, "30分钟");
   const target = changeParts(probe)?.[1]?.replace(/\s+/gu, "");
-  if (!target || !/巡检(?:间隔)?$/u.test(target) || requestedConfigChange(raw)) return;
-  if (requestedConfigChange(probe))
-    return "请直接写巡检间隔的分钟数，例如“30 分钟”。未生成提议，未更改配置。";
-  if (/(?:(?:助手|Dot|负责人)的?|的)巡检(?:间隔)?$/iu.test(target))
-    return "请先确认要调整哪位助手。若指本单负责人，请明确写“本单巡检间隔”和目标值。其他助手请在对应任务中操作。未生成提议，未更改配置。";
+  if (!target || !/巡检(?:间隔)?$/u.test(target)) return;
+  const normalized = requestedConfigChange(probe);
+  const current = normalized?.field === "patrolIntervalMin";
+  if (!normalized && !/(?:(?:助手|Dot|负责人)的?|的)巡检(?:间隔)?$/iu.test(target)) return;
+  const minutes = match && durationMinutes(match[0]);
+  const name = current || normalized ? undefined : target.replace(/的?巡检(?:间隔)?$/u, "");
+  const hint = minutes ? "按原文换算为 " + minutes + " 分钟。" : "";
+  return { name, current, minutes, message: normalized ?
+    hint + "请确认巡检间隔的分钟数和作用范围。未生成提议，未更改配置。" :
+    "请先确认要调整哪位助手。" + hint + "若指本单负责人，请明确写“本单巡检间隔”和目标值。其他助手请在对应任务中操作。未生成提议，未更改配置。" };
+}
+
+export function configTargetClarification(raw: string): string | undefined {
+  return patrolClarification(raw)?.message;
+}
+
+/** Only suggest a replacement in the already selected owner's isolated conversation. */
+export function patrolDraft(raw: string, ownerName: string): string | undefined {
+  if (raw.length > 160 || /[\r\n]/u.test(raw) || /不要|禁止|暂不|不许|别|不必|不用|不得|如果|假如|例如|示例|[“”「」"‘’？?]/u.test(raw)) return;
+  const parsed = patrolClarification(raw);
+  if (!parsed?.minutes || (!parsed.current && (!parsed.name || parsed.name !== ownerName.trim()))) return;
+  return "把本单巡检间隔改为 " + parsed.minutes + " 分钟";
 }
 
 const id = z.uuid();

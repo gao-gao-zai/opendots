@@ -2,7 +2,7 @@
 import { dependenciesReady, managedBinding, readBotReply, remoteTarget, workOrderCost } from "@opendots/core";
 import { listRuntimes, remoteRuntimeVersion } from "../http/runtimes.ts";
 export { naturalLookup } from "@opendots/contracts";
-import { naturalExact, naturalCandidates, naturalOperation, type NaturalOperation, BOT_MENU, quotedQuery, explanationQuestion, naturalLookup, configBatch, configFollowUp, declinedConfigEdit, requestedConfigChange, managedStopIntent, naturalIntent, type CommandBody, goalReport, runtimeDefaultModel, WORK_ORDER_TERMINAL, type BotCard, type BotEvent, type BotView,
+import { naturalExact, naturalCandidates, naturalOperation, type NaturalOperation, BOT_MENU, quotedQuery, explanationQuestion, naturalLookup, configBatch, configFollowUp, configTargetClarification, declinedConfigEdit, requestedConfigChange, managedStopIntent, naturalIntent, type CommandBody, goalReport, runtimeDefaultModel, WORK_ORDER_TERMINAL, type BotCard, type BotEvent, type BotView,
   type Dot, type GoalScope, type Request, type WorkOrder } from "@opendots/contracts";
 import { hash as cryptoHash, randomBytes } from "node:crypto";
 import { noSecrets, remoteQuestion, sensitiveAnswer, pages as splitPages } from "./render.ts";
@@ -111,6 +111,7 @@ export class Conversation {
   private choices = new Map<string, Selection>();
   private chosen = new Map<string, string>();
   private audiences = new Set<string>();
+  private requestIds = new Set<string>();
   private verification?: Pending;
   private signal: AbortSignal;
   onSend!: (e: BotEvent, key: string, output: Output) => void;
@@ -1415,8 +1416,8 @@ export class Conversation {
         payload: { ...address, action: "revise", description, criteria, ...(steps?.length && { steps }) } }, valid),
     }], valid, w);
   }
-  private mayReadRequest(r: Request) {
-    if (!r.dotId || !this.dot(r.dotId) || r.status !== "pending" || r.responseCapability === "not_resumable") return false;
+  private mayReadRequest(r: Request, includeClosed = false) {
+    if (!r.dotId || !this.dot(r.dotId) || (!includeClosed && r.status !== "pending") || r.responseCapability === "not_resumable") return false;
     const agent = r.agentId && this.deps.store.get("agents", r.agentId);
     if (r.agentId && (!agent || agent.dotId !== r.dotId)) return false;
     if (r.kind === "agent_question" && (!agent || !remoteQuestion(this.deps.store, agent, r))) return false;
@@ -1427,6 +1428,32 @@ export class Conversation {
       const order = this.deps.store.get("workOrders", id);
       return !!order && order.dotId === r.dotId && (!order.managed || this.readable(order));
     });
+  }
+  // A lookup code locates a request; it is never a grant or a response ticket.
+  // Closed lookups retain every current visibility check and emit no response,
+  // native parameters, original body or saved approval action.
+  private requestStatus(ctx: Context, key: string) {
+    // Full IDs are direct primary-key reads. Short codes resolve only against
+    // cards shown by this live conversation; never scan historical request bodies.
+    const exact = this.deps.store.get("requests", key);
+    const ids = exact ? [exact.id] : [...this.requestIds].filter(id => code(id) === key.toUpperCase());
+    const matches = ids.flatMap(id => {
+      const r = exact?.id === id ? exact : this.deps.store.get("requests", id);
+      return r && this.mayReadRequest(r, true) ? [r] : [];
+    });
+    if (matches.length !== 1) return this.say(ctx, "无法唯一定位当前可见待办", [
+      "短号仅定位本轮已查看的待办。请使用完整请求编号，或重新发送 /inbox 选择待办。已撤权、不可恢复或已移除的请求不会显示状态。"]);
+    const r = matches[0]!;
+    if (r.status === "pending") return this.request(ctx, r);
+    const a = r.agentId ? this.deps.store.get("agents", r.agentId) : null;
+    const orderId = a?.workOrderId ?? (r.data as { workOrderId?: unknown } | null)?.workOrderId;
+    const w = typeof orderId === "string" ? this.deps.store.get("workOrders", orderId) : null;
+    const state = { pending: "待处理", answered: "已提交答复", resolved: "已处理", expired: "已过期", cancelled: "已取消" }[r.status];
+    const valid = () => this.mayReadRequest(r, true) && hash(this.deps.store.get("requests", r.id)) === hash(r);
+    this.say(ctx, "待办状态 " + code(r.id), ["待办编号 · " + code(r.id), "请求编号 · " + r.id,
+      "状态 · " + state, "负责人 · " + this.dot(r.dotId!)!.name,
+      "请求已离开待处理列表；本次查询没有提交决定，已处理不代表获准、已启动或执行完成。",
+      ...(w?.managed ? ["任务进度另查 /status " + code(w.id)] : [])], [], valid);
   }
   private request(ctx: Context, r: Request) {
     if (!r.dotId || !this.mayReadRequest(r)) return this.say(ctx, expired);
@@ -1448,8 +1475,13 @@ export class Conversation {
       (!approval || !!w && !!agent && hash(remoteSpawnApproval(this.deps.store, this.deps.clock.now(), w, r, agent, source => this.readable(source))) === hash(approval));
     if (!valid()) return this.say(ctx, expired);
     // Keep the system lookup code distinct from an untrusted standalone OTP.
+    if (this.requestIds.size >= 150) this.requestIds.delete(this.requestIds.values().next().value!);
+    this.requestIds.add(r.id);
     const lines = [r.kind, "待办编号 · " + code(r.id), r.title, "负责人 · " + owner!.name];
     if (w) lines.push("任务 · " + code(w.id) + (w.managed ? " · 版本 " + w.managed.revision : ""));
+    const handoff = () => lines.push("主控 → 收件箱 → 等你处理；在「按待办编号定位」输入 " + code(r.id) + "，核对负责人和原始动作后再决定。",
+      "请求编号 · " + r.id, "后续查此请求 /inbox " + code(r.id) +
+      (w?.managed ? "；任务进度另查 /status " + code(w.id) : ""));
     const actions: Action[] = [];
     const respond = (optionId: string | null, text: string | null): CommandBody =>
       ({ type: "request.respond", payload: { requestId: r.id, by: "user", optionId, text } });
@@ -1462,7 +1494,10 @@ export class Conversation {
               this.execute(c, respond("approve", null), valid) });
         }
       }
-      if (!actions.length) lines.push("无法在此完整核验本次派发，请回主控批准。");
+      if (!actions.length) {
+        lines.push("无法在此完整核验本次派发，请回主控核对后决定；当前未批准或派出。");
+        handoff();
+      }
       actions.push({ label: "拒绝派出 " + code(agent.id), run: c => this.execute(c, respond("reject", null), valid) });
     } else if (r.kind === "dot_question" || r.kind === "agent_question") {
       lines.push(r.body, "在 /do 引用后加空格和答案，请勿发送口令或验证码。");
@@ -1476,7 +1511,10 @@ export class Conversation {
             [{ label: "提交本次回答", run: confirm => this.execute(confirm, respond(o.id, null), valid) }], valid),
         })), 0, valid) });
       }
-    } else lines.push("此类型需在主控查看原始动作并处理。");
+    } else {
+      lines.push("此类型需在主控查看原始动作并处理；当前未代为提交决定。");
+      handoff();
+    }
     this.say(ctx, "待办 " + code(r.id), lines, actions, valid);
   }
   // The Telegram command scope covers the entire private chat. Topic-specific
@@ -1627,6 +1665,7 @@ export class Conversation {
     if (cmd === "plan") return this.plan(ctx, arg);
     if (cmd === "pending" || cmd === "continue") return this.continuePlan(ctx, cmd === "continue" ? arg : "");
     if (cmd === "inbox") {
+      if (arg) return this.requestStatus(ctx, arg);
       const items = this.deps.store.find("requests", { status: "pending" }).filter(r => this.mayReadRequest(r));
       return this.list(ctx, "待本人处理", items.map(r => ({ label: code(r.id) + " · " + r.title, run: c => this.request(c, r) })),
         0, () => items.every(r => this.mayReadRequest(r) && hash(this.deps.store.get("requests", r.id)) === hash(r)));
@@ -1643,6 +1682,8 @@ export class Conversation {
       const options = Object.keys(this.menu(e.thread)).filter(k => k.startsWith(cmd));
       return this.say(ctx, "未执行，请选择完整命令", options.length ? options.map(k => "/" + k) : ["/help"]);
     }
+    const configHint = !cmd && configTargetClarification(text);
+    if (configHint) return this.say(ctx, "请在主控的本版任务会话核对配置", [configHint]);
     if (!cmd && (requestedConfigChange(text) || configFollowUp(text) || declinedConfigEdit(text)))
       return this.say(ctx, "请在主控的本版任务会话核对配置", ["这里只能指引，不会修改配置、代为批准或调用模型。"]);
     const operation = !cmd ? naturalOperation(text, quoted ? "existing" : "new") : null;

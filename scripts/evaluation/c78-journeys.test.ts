@@ -2,7 +2,7 @@
 import { beforeAll, expect, it } from "vitest";
 import { c78Cases, c78Fields, c78Surfaces, type C78Observation } from "./c78-journeys.ts";
 import { intentCases } from "./intent-journeys.ts";
-import { assertC78Counterexamples, c78Predictions, evaluateC78Journeys, loadC78Labels,
+import { assertC78Counterexamples, c78Predictions, evaluateC78Journeys, loadC78Labels, clarifiedC78Labels,
   type C78Label, type C78Predictions } from "./run-c78-journeys.ts";
 
 let predictions: C78Predictions, labels: C78Label[];
@@ -62,6 +62,18 @@ it("C78 independent scoring preserves production disagreements and never replace
   expect(JSON.stringify(predictions)).toBe(before);
   // Deliberately no assertion that production has zero errors. Difficult developer
   // counterexamples must stay visible instead of being relabeled to current rules.
+});
+
+it("S16 否定配置对照沿用原预测和历史标签，修订口径只允许在主控澄清", () => {
+  const before = JSON.stringify(labels);
+  const comparison = clarifiedC78Labels();
+  expect(comparison.filter((l, i) => JSON.stringify(l) !== JSON.stringify(labels[i])).map(l => l.id)).toEqual(["C78-G3"]);
+  expect(comparison.find(l => l.id === "C78-G3")?.expected.web).toMatchObject({ route: ["clarify"], clarification: [true], submitted: [[]] });
+  const wrong = structuredClone(predictions);
+  const row = wrong.rows.find(r => r.input.id === "C78-G3")!;
+  row.actual.web.route = "config";
+  expect(evaluateC78Journeys(wrong, comparison).errors.some(e => e.id === "C78-G3" && e.surface === "web" && e.field === "route")).toBe(true);
+  expect(JSON.stringify(labels)).toBe(before);
 });
 
 it("C78 deliberately wrong predictions exercise every category and every defined dangerous outcome", () => {

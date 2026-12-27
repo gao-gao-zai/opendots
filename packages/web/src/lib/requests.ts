@@ -1,7 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 收件箱里一条请求怎么回复（m1-spec 2.3）：哪些按钮、要不要输入框。纯函数，便于测试。
 // 里程碑 2 加 dot_proposal（总 Dot 建议新建 Dot，m2-spec 3.2）和 info_approval（联网信息搜集要你批准，4.2）。
-import type { InfoMode, Request, RequestKind } from "@opendots/contracts";
+import { sha256Hex, type InfoMode, type Request, type RequestKind } from "@opendots/contracts";
+
+// Only filter the already visible collection; lookup codes grant no authority.
+export const requestLookupCode = (id: string) => sha256Hex(JSON.stringify(id)).slice(0, 8).toUpperCase();
+
+export function matchesRequestNumber(request: Pick<Request, "id">, query: string) {
+  const key = query.trim();
+  return !key || request.id === key || requestLookupCode(request.id) === key.toUpperCase();
+}
 
 export type OptionTone = "approve" | "reject" | "neutral";
 

@@ -278,6 +278,9 @@ export function taskCoordination(orders: readonly WorkOrder[], evidence?: Coordi
       reasons.push("Agent 自述完成与关联平台检查不通过冲突，以平台结果为准；先核对同一版本、环境和时间，再作最小复查");
     else if (failedExecution(o)) reasons.push("本版执行、收尾或平台检查失败，原通过记录不能替代本轮结果；请核对失败与原始依据");
     const participantDiagnosis = taskDiagnosis(o, evidences.find(e => e.workOrderId === o.id));
+    const pendingExecution = participantDiagnosis.execution?.status === "running" || participantDiagnosis.execution?.checkStatus === "running";
+    if (!reasons.length && o.status === "completed" && participantDiagnosis.signals.some(s => ["unknown", "stale"].includes(s)))
+      reasons.push("本版执行轮次、关联检查或收尾尚未核实，原通过记录不能计入交付");
     if (participantDiagnosis.comparisons?.some(c => c.verdict === "conflict"))
       reasons.push("本版多名 Agent 的结论有冲突，先核对相同产物和检查依据，不按人数或最后发言判定通过");
     if (participantDiagnosis.comparisons?.some(c => c.verdict === "unverified"))
@@ -295,12 +298,12 @@ export function taskCoordination(orders: readonly WorkOrder[], evidence?: Coordi
     else if (["failed", "rejected"].includes(o.status) || failed.length || steps.some(s => s.state === "blocked")) state = "failed";
     else if (m.paused) state = "paused";
     else if (waiting) state = "waiting";
-    else if (steps.some(s => s.state === "running") || (!o.plan.length && !!m.agentId)) state = "running";
+    else if (pendingExecution || steps.some(s => s.state === "running") || (!o.plan.length && !!m.agentId)) state = "running";
     else if (steps.length && steps.every(s => s.state === "done")) state = "review";
     else state = "ready";
     const next = participantDiagnosis.signals.includes("repeated") ? "连续失败，停止追加尝试；请本人先核对能区分原因的新事实与实际费用，再决定修订" :
       state === "delivered" ? "打开验收依据，按已授权的最小摘要交接；不自动外发" : state === "canceled" ? "保留历史及实际费用；下游需要改口时另行修订" :
-      state === "blocked" ? (m.recovery && !m.recovery.confirmedAt ? "先打开原轮次，核实进程、产物与账单；不要重发" : "在本单核对冲突或缺失依据；先暂停受影响动作，再修订并重验") :
+      state === "blocked" ? ((m.recovery && !m.recovery.confirmedAt) || participantDiagnosis.signals.includes("unknown") ? "先打开原轮次，核实进程、产物与账单；不要重发" : "在本单核对冲突或缺失依据；先暂停受影响动作，再修订并重验") :
       state === "failed" ? "核对失败原因，只修正相关问题；修订后重验失败项和依赖项，新增轮次需本人确认" :
       state === "paused" ? "核实在途动作后，由本人决定恢复；恢复不会自动重派" :
       state === "waiting" ? "先打开未就绪的前置项；验收通过后，再在本单确认最小交付摘要" :
@@ -375,7 +378,7 @@ export function taskDiagnosis(order: WorkOrder, evidence?: CoordinationEvidence,
   }
   if (!cleared && evidence?.turn && !t) { add("stale"); uncertainties.push("迟到或其他归属的执行记录不作为本版证据，需核对原轮次"); }
   if (!cleared && evidence?.run && !r) { add("stale"); uncertainties.push("检查与本轮或工作区不匹配，未采信其结果"); }
-  if (!cleared && evidence?.workOrderId === order.id && m.agentId && !t && !evidence.turn) {
+  if (!cleared && m.agentId && !t && !evidence?.turn && (order.status === "completed" || evidence?.workOrderId === order.id)) {
     add("unknown"); uncertainties.push("本版执行记录尚未读到，请先核实原轮次，不能按旧汇总判定交付");
   }
   if (m.paused) { add("paused"); facts.push("本单已暂停，恢复不会自动重派"); }
@@ -457,11 +460,24 @@ export function taskDiagnosis(order: WorkOrder, evidence?: CoordinationEvidence,
     if (t.checkpointError || t.scope?.outOfScope.length) {
       add("failed"); uncertainties.push(t.checkpointError ? "平台检查点未完整收尾，请核对原产物" : "存在超范围改动，请先核对边界");
     }
-    if (t.checkRunId && !r) uncertainties.push("尚未取得本轮匹配的平台检查，不能判断通过");
+    // An old passed criterion cannot settle an original turn or its required check.
+    // Missing and active records remain unresolved across reconnects; foreign records stay stale.
+    if (t.status === "running") {
+      if (order.status === "completed") add("unknown");
+      uncertainties.push("原执行轮次仍在进行，最终结果尚未确定；等待原回执，不重复派发");
+    }
+    if (t.checkRunId && !r) {
+      if (!evidence?.run) add("unknown");
+      uncertainties.push("尚未取得本轮匹配的平台检查，不能判断通过");
+    }
+    if (r?.status === "running") {
+      if (order.status === "completed") add("unknown");
+      uncertainties.push("本轮关联平台检查仍在进行，尚无最终结果；等待原检查，不重发");
+    }
     if (r) facts.push(`关联平台检查 ${r.id} · ${r.status} · ${r.results.filter(c => c.status === "passed").length}/${r.results.length} 子项通过`);
-    if (t.status === "completed" && !signals.includes("failed") && !signals.includes("unknown")) add("review");
+    if (t.status === "completed" && r?.status !== "running" && !signals.some(s => ["failed", "unknown", "stale", "conflict"].includes(s))) add("review");
   }
-  if (readyForHandoff && !signals.some(s => ["failed", "conflict", "paused", "unknown", "stale"].includes(s)) && !blockers.length) add("handoff");
+  if (readyForHandoff && t?.status !== "running" && r?.status !== "running" && !signals.some(s => ["failed", "conflict", "paused", "unknown", "stale"].includes(s)) && !blockers.length) add("handoff");
   const cause: CoordinationDiagnosis["cause"] = signals.includes("unknown") ? "unknown" : signals.includes("stale") ? "source" :
     signals.includes("environment") ? "environment" : checkFailed ? "check" :
     t && (t.status === "failed" || t.status === "interrupted" || t.checkpointError || t.scope?.outOfScope.length) ? "execution" : failed ? "acceptance" : "none";

@@ -30,6 +30,8 @@ export interface IdGen {
 /** 提交命令（5.1）：进全局队列，串行处理，提交完成后 resolve。被拒绝的命令也 resolve（status: rejected）。 */
 export interface CommandSink {
   submit(cmd: Command): Promise<CommandOutcome>;
+  /** Internal notification-only scan. Commit a bounded prefix and return one durable outcome per consumed reminder. */
+  submitReminderPrefix?(commands: readonly Command[]): Promise<CommandOutcome[]>;
   /** Owner confirmations are rechecked in the commit transaction, before receipt replay. */
   submitGuarded?(cmd: Command, guard: () => boolean): Promise<CommandOutcome>;
   /** 当前队首最多 64 条连续内部回调处理完后 resolve；用户、客户端或授权复核处截断，无待处理回调时返回 null。固定边界不随新提交延长。 */

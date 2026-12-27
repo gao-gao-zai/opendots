@@ -56,8 +56,9 @@ export interface CommandBusDeps {
 interface Job {
   cmd: Command;
   guard?: () => boolean;
-  resolve: (o: CommandOutcome) => void;
   settled?: (() => void)[];
+  result: { single: true; resolve: (o: CommandOutcome) => void } |
+    { single: false; commands: readonly Command[]; resolve: (outcomes: CommandOutcome[]) => void };
 }
 
 /** 调度与业务时钟分开，测试装上假定时器也不影响队列。 */
@@ -118,7 +119,24 @@ export class CommandBus implements CommandSink, EventFeed {
   /** 私聊等短效授权在出队后、读取旧回执前同事务复核。闭包只来自主控，不能由命令字段注入。 */
   submitGuarded(cmd: Command, guard?: () => boolean): Promise<CommandOutcome> {
     return new Promise<CommandOutcome>((resolve) => {
-      this.queue.push({ cmd, resolve, guard });
+      this.queue.push({ cmd, guard, result: { single: true, resolve } });
+      this.schedule();
+    });
+  }
+
+  /** Only the scanner can opt in. A queued prefix is a single FIFO job and
+   * cannot absorb user requests, guarded approvals, timers or other callbacks. */
+  async submitReminderPrefix(inputs: readonly Command[]): Promise<CommandOutcome[]> {
+    if (!inputs.length || inputs.length > 8) throw new RangeError("提醒批次应为 1 至 8 条");
+    const commands = inputs.map(input => {
+      const cmd = Command.parse(input);
+      if (cmd.actor !== "watchdog" || cmd.body.type !== "watchdog.fire" ||
+          !["running_silent", "approval_waiting", "question_waiting"].includes(cmd.body.payload.rule))
+        throw new TypeError("仅支持看门狗提醒");
+      return cmd;
+    });
+    return new Promise(resolve => {
+      this.queue.push({ cmd: commands[0]!, result: { single: false, commands, resolve } });
       this.schedule();
     });
   }
@@ -189,8 +207,14 @@ export class CommandBus implements CommandSink, EventFeed {
           return;
         }
         const job = this.queue.shift()!;
-        n++;
-        job.resolve(this.process(job.cmd, job.guard));
+        if (!job.result.single) {
+          const results = this.processReminders(job.result.commands.slice(0, Math.max(1, batch - n)), started);
+          n += results.length;
+          job.result.resolve(results);
+        } else {
+          n++;
+          job.result.resolve(this.process(job.cmd, job.guard));
+        }
         for (const settled of job.settled ?? []) settled();
       }
     } finally {
@@ -238,6 +262,37 @@ export class CommandBus implements CommandSink, EventFeed {
         duplicate: false,
       };
     }
+    return this.afterCommit(res);
+  }
+
+  /** Only a consecutive prefix of reminders shares the durable commit. Each
+   * decision reads the preceding projections, retains its own receipt and is
+   * published in sequence after COMMIT. Stop at any effect or time boundary. */
+  private processReminders(commands: readonly Command[], started: number): CommandOutcome[] {
+    const now = this.deps.monotonicNow ?? realNow;
+    let committed: TxResult[];
+    try {
+      committed = this.deps.db.tx(() => {
+        const results: TxResult[] = [];
+        for (const cmd of commands) {
+          const res = this.decideAndWrite(cmd);
+          results.push(res);
+          if (now() - started >= BATCH_BUDGET_MS) break;
+          if (res.kind === "accepted" && (res.info.effects.length || res.info.cancelEffectIds.length ||
+              res.info.stopRequestedEffectIds.length)) break;
+        }
+        return results;
+      });
+    } catch (err) {
+      // No speculative publication. Isolate a bad row so it cannot prevent
+      // unrelated reminders in this scan from committing. Recheck its receipt.
+      this.log.error("看门狗提醒批次已回滚，改为逐项核对", err);
+      return [this.process(commands[0]!)];
+    }
+    return committed.map(result => this.afterCommit(result));
+  }
+
+  private afterCommit(res: TxResult): CommandOutcome {
     if (res.kind === "accepted") {
       for (const [field, value] of Object.entries(res.scheduling ?? {})) {
         this.observed.set(field, { sequence: res.info.events.at(-1)!.sequence, value });
@@ -247,7 +302,7 @@ export class CommandBus implements CommandSink, EventFeed {
         try {
           this.deps.onCommitted(res.info);
         } catch (err) {
-          this.log.error(`onCommitted 出错（命令 ${cmd.commandId}）`, err);
+          this.log.error(`onCommitted 出错（命令 ${res.info.commandId}）`, err);
         }
       }
     }

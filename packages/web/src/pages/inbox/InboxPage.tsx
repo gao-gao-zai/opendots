@@ -16,7 +16,7 @@ import { NotificationCard } from "../../components/NotificationCard.tsx";
 import { RequestCard } from "../../components/RequestCard.tsx";
 import { Empty, ErrorBox, Loading } from "../../components/ui.tsx";
 import { requestKind } from "../../i18n/zh.ts";
-import { REQUEST_KIND_ORDER, sortRequests } from "../../lib/requests.ts";
+import { matchesRequestNumber, requestLookupCode, REQUEST_KIND_ORDER, sortRequests } from "../../lib/requests.ts";
 
 /** 筛选下拉框按排序的先后列出种类。 */
 const KINDS = (Object.keys(REQUEST_KIND_ORDER) as RequestKind[]).sort((a, b) => REQUEST_KIND_ORDER[a] - REQUEST_KIND_ORDER[b]);
@@ -24,7 +24,9 @@ const KINDS = (Object.keys(REQUEST_KIND_ORDER) as RequestKind[]).sort((a, b) => 
 function RequestsSection() {
   const requests = useRequests("pending");
   const [kind, setKind] = useState<RequestKind | "">("");
-  const items = sortRequests((requests.data?.items ?? []).filter((r) => !kind || r.kind === kind));
+  const [number, setNumber] = useState("");
+  const items = sortRequests((requests.data?.items ?? []).filter((r) =>
+    (!kind || r.kind === kind) && matchesRequestNumber(r, number)));
   return (
     <Section
       className="inbox-sec"
@@ -41,16 +43,25 @@ function RequestsSection() {
         </select>
       }
     >
+      <label>按待办编号定位
+        <input aria-label="按待办编号定位" type="search" maxLength={256} value={number}
+          placeholder="完整待办短号或请求编号"
+          onChange={e => { setNumber(e.target.value); setKind(""); }} />
+      </label>
+      {number.trim() && <p className="muted">仅精确匹配当前可见待办。核对负责人和原始动作后再决定；编号本身不授予审批权限。</p>}
       {requests.isPending ? (
         <Loading />
       ) : requests.error ? (
         <ErrorBox error={requests.error} />
       ) : items.length === 0 ? (
-        <Empty>没有待处理的请求</Empty>
+        <Empty>{number.trim() ? "当前可见待办中没有匹配编号；请求可能已处理、过期或不在当前范围，请回原任务核对状态。" : "没有待处理的请求"}</Empty>
       ) : (
         <div className="stack">
           {items.map((r) => (
-            <RequestCard key={r.id} request={r} />
+            <div key={r.id}>
+              <p className="muted">待办编号 · {requestLookupCode(r.id)} · 请求编号 · {r.id}</p>
+              <RequestCard request={r} />
+            </div>
           ))}
         </div>
       )}

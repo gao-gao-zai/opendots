@@ -28,6 +28,106 @@ const origin = "https://desk.test:9443";
 const numericRequestId = "request_numeric_59";
 const numericRequestCode = "71790869";
 
+it.each(["qq", "telegram"] as const)("S16 %s 无法远程批准的派发可编号定位，回主控拒绝后查询真实状态", async platform => {
+  const env = await setup(undefined, numericRequestId);
+  try {
+    const { dot, w, target, agent, request } = await queuedStep(env);
+    env.projector.upsert("agents", { ...agent, network: true });
+    const chat = privateChat(env, platform, dot.id); currentPermit(env);
+    const browser = await env.pair(["inbox", "steps"], target);
+    expect((await snapshot(env, browser.cookie)).inbox).toEqual([]);
+    await chat.send("/inbox"); await chat.click("本机检查");
+    await chat.send("/inbox " + numericRequestCode);
+    const card = chat.cards.at(-1)!;
+    expect(card.title).toBe("待办 " + numericRequestCode);
+    expect(card.lines.join("\n")).toContain("主控 → 收件箱 → 等你处理");
+    expect(card.lines.join("\n")).toContain("「按待办编号定位」输入 " + numericRequestCode);
+    expect(card.lines.join("\n")).toContain("请求编号 · " + request);
+    expect(card.lines.join("\n")).toContain("/inbox " + numericRequestCode);
+    expect(card.lines.join("\n")).toContain("/status " + shortCode(w.id));
+    expect(card.buttons.some(b => /验证派出|允许派出/.test(b.label))).toBe(false);
+    expect(chat.bot.pending()).toBeUndefined();
+    expect(env.store.get("requests", request)!.status).toBe("pending");
+    expect(env.store.effects({ type: ["agent.start"] })).toHaveLength(0);
+
+    await runCommand(env, "user", { type: "request.respond", payload: {
+      requestId: request, by: "user", optionId: "reject", text: "CONTROLLER-PRIVATE-DECISION",
+    } });
+    expect(env.store.get("requests", request)!.status).toBe("resolved");
+    const reads = vi.spyOn(env.store, "find");
+    await chat.send("/inbox " + numericRequestCode);
+    expect(reads.mock.calls.filter(([collection]) => collection === "requests")).toHaveLength(0);
+    reads.mockRestore();
+    const status = chat.cards.at(-1)!;
+    expect(status.title).toBe("待办状态 " + numericRequestCode);
+    expect(status.lines).toContain("状态 · 已处理");
+    expect(status.lines.join("\n")).toContain("已处理不代表获准、已启动或执行完成");
+    expect(status.lines.join("\n")).not.toContain("CONTROLLER-PRIVATE-DECISION");
+    expect(status.buttons).toEqual([]);
+    expect(chat.bot.pending()).toBeUndefined();
+    expect(env.store.effects({ type: ["agent.start"] })).toHaveLength(0);
+    await chat.send("/inbox");
+    expect(chat.cards.at(-1)!.buttons).toEqual([]);
+  } finally { env.close(); }
+});
+
+it.each(["qq", "telegram"] as const)("S16 %s 结束状态查询保持当前授权且不重放正文、响应或原生参数", async platform => {
+  const env = await setup(undefined, numericRequestId);
+  try {
+    const { dot, request } = await queuedStep(env);
+    const chat = privateChat(env, platform, dot.id);
+    await chat.send("/inbox " + numericRequestCode);
+    expect(chat.cards.at(-1)!.title).toBe("无法唯一定位当前可见待办");
+    const original = env.store.get("requests", request)!;
+    for (const status of ["answered", "resolved", "expired", "cancelled"] as const) {
+      env.projector.upsert("requests", { ...original, status, body: "RAW-PRIVATE-BODY",
+        response: { note: "RAW-PRIVATE-RESPONSE" }, nativeParams: { path: "/private/params" } });
+      await chat.send("/inbox " + request);
+      const card = chat.cards.at(-1)!;
+      expect(card.title).toBe("待办状态 " + numericRequestCode);
+      expect(card.buttons).toEqual([]);
+      expect(JSON.stringify(card)).not.toMatch(/RAW-PRIVATE|\/private\/params/);
+    }
+    await chat.send("/inbox " + numericRequestCode.slice(0, 7));
+    expect(chat.cards.at(-1)!.title).toBe("无法唯一定位当前可见待办");
+
+    env.projector.upsert("requests", { ...original, status: "expired", responseCapability: "not_resumable" });
+    await chat.send("/inbox " + request);
+    const hidden = chat.cards.at(-1)!;
+    expect(hidden.title).toBe("无法唯一定位当前可见待办");
+    expect(hidden.lines.join("\n")).not.toContain("状态 ·");
+
+    env.projector.upsert("requests", { ...original, status: "resolved" });
+    const owner = env.store.get("dots", dot.id)!;
+    env.projector.upsert("dots", { ...owner, projectIds: [] });
+    await chat.send("/inbox " + request);
+    expect(chat.cards.at(-1)!.title).toBe(hidden.title);
+    env.projector.upsert("dots", owner);
+    chat.bot.binding.allow = [];
+    await chat.send("/inbox " + request);
+    expect(chat.cards.at(-1)).toEqual(expect.objectContaining({ title: hidden.title, lines: hidden.lines }));
+    expect(env.store.effects({ type: ["agent.start"] })).toHaveLength(0);
+  } finally { env.close(); }
+});
+
+it.each(["qq", "telegram"] as const)("S16 %s 主控处理类型仅返回定位指引，不展示原生动作参数或新增批准按钮", async platform => {
+  const env = await setup(undefined, numericRequestId);
+  try {
+    const { dot, request } = await queuedStep(env);
+    env.projector.upsert("requests", { ...env.store.get("requests", request)!, kind: "agent_approval",
+      responseCapability: "live", body: "RAW-NATIVE-ACTION", nativeParams: { command: "RAW-NATIVE-COMMAND" } });
+    const chat = privateChat(env, platform, dot.id);
+    await chat.send("/inbox " + request);
+    const card = chat.cards.at(-1)!;
+    expect(card.lines.join("\n")).toContain("主控 → 收件箱 → 等你处理");
+    expect(card.lines.join("\n")).not.toMatch(/RAW-NATIVE/);
+    expect(card.buttons).toEqual([]);
+    expect(chat.bot.pending()).toBeUndefined();
+    expect(env.store.get("requests", request)!.status).toBe("pending");
+    expect(env.store.effects({ type: ["agent.start"] })).toHaveLength(0);
+  } finally { env.close(); }
+});
+
 async function setup(reportedUsd?: number, requestId?: string) {
   const db = openDatabase(":memory:");
   const store = new SqliteStore(db);
@@ -296,7 +396,7 @@ it.each((["qq", "telegram"] as const).flatMap(platform =>
       await chat.send("/do " + entry!.ref);
       const card = chat.cards.at(-1)!;
       expect(card.lines).toContain("待办编号 · " + numericRequestCode);
-      expect(card.lines).toContain("无法在此完整核验本次派发，请回主控批准。");
+      expect(card.lines).toContain("无法在此完整核验本次派发，请回主控核对后决定；当前未批准或派出。");
       expect(card.buttons.some(button => /验证派出|允许派出/.test(button.label))).toBe(false);
       expect(card.buttons.some(button => button.label.includes("拒绝派出"))).toBe(true);
       expect(card.lines).not.toContain(title);

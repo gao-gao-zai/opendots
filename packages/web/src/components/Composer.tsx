@@ -34,6 +34,7 @@ export function Composer({
   pending,
   error,
   controls,
+  suggestDraft,
   hint,
 }: {
   placeholder: string;
@@ -47,6 +48,7 @@ export function Composer({
   error: unknown;
   /** 输入框下面左边的控件（比如发送方式的 Segmented）。 */
   controls?: ReactNode;
+  suggestDraft?: (text: string) => { label: string; value: string } | undefined;
   /** 输入区下面一行小字，默认按发送键写（“Enter 发送 · Shift + Enter 换行”，见 lib/keybindings.ts 的 sendHint）。 */
   hint?: ReactNode;
 }) {
@@ -82,6 +84,7 @@ export function Composer({
       // 错误由 error 显示，保留输入内容。
     }
   };
+  const suggestion = canSend ? suggestDraft?.(text) : undefined;
   const sendLabel = pending ? t.common.sending : t.common.send;
   return (
     <div className="composer-wrap">
@@ -116,6 +119,12 @@ export function Composer({
             </button>
           </div>
         </div>
+        {suggestion && suggestion.value !== text && <button type="button" className="composer-hint" onClick={() => {
+          edits.current++;
+          setText(suggestion.value);
+          onDraftChange?.(suggestion.value);
+          ref.current?.focus();
+        }}>{suggestion.label}</button>}
         <div className="composer-hint">{hint ?? sendHint(sendKeys, platform)}</div>
       </div>
     </div>

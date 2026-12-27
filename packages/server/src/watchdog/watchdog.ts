@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 看门狗（m1-spec 5.6，D-140）：不调模型，每 intervalSec 秒检查一次，发现问题就提交 watchdog.fire。
 // 命令编号去重保证每种情况只触发一次；这里再记一下已经提交过的编号，免得每次都重复提交。
-import type { Settings } from "@opendots/contracts";
+import type { Command, CommandOutcome, Settings } from "@opendots/contracts";
 import { performance } from "node:perf_hooks";
 import { setImmediate as yieldToLoop } from "node:timers/promises";
 import type { WatchdogView } from "./view.ts";
@@ -64,7 +64,7 @@ export class Watchdog {
     this.scheduleNext();
   }
 
-  /** 截断本轮未提交部分，等待在途的一条命令完成；之后可安全关闭读模型。 */
+  /** 截断本轮未提交部分，等待在途的单条命令或一个提醒前缀提交完成；之后可安全关闭读模型。 */
   stop(): Promise<void> {
     this.started = false;
     this.generation++;
@@ -117,26 +117,47 @@ export class Watchdog {
         activity: this.deps.activity,
         onPatrolCheck: this.deps.onPatrolCheck,
       }, cooperate);
+      const pending: Command[] = [];
+      const { sink } = this.deps;
+      const record = (out: CommandOutcome) => {
+        if (out.status === "rejected") {
+          this.logger.warn("watchdog: 命令被拒绝", { commandId: out.commandId, code: out.code, message: out.message });
+          if (out.code === "internal") return;
+        }
+        this.fired.add(out.commandId);
+      };
+      const flush = async () => {
+        while (pending.length) {
+          checkActive();
+          try {
+            const results = pending.length > 1 && sink.submitReminderPrefix
+              ? await sink.submitReminderPrefix(pending)
+              : [await sink.submit(pending[0]!)];
+            if (!results.length || results.some((result, i) => result.commandId !== pending[i]?.commandId))
+              throw new Error("提醒回执与命令顺序不符");
+            for (const result of results) record(result);
+            pending.splice(0, results.length);
+          } catch (e) {
+            this.logger.error("watchdog: 提交失败", { commandId: pending[0]!.commandId, error: errorMessage(e) });
+            pending.shift(); // no receipt recorded; reconsider on the next scan
+          }
+          checkActive();
+          if (pending.length) await checkpoint();
+        }
+      };
       for await (const f of fires) {
         await checkpoint();
+        checkActive();
+        const groupable = sink.submitReminderPrefix && ["running_silent", "approval_waiting", "question_waiting"].includes(f.rule);
+        if (!groupable && pending.length) await flush();
         checkActive();
         const cmd = watchdogCommand(f, this.deps.clock.now());
         wanted.add(cmd.commandId);
         if (this.fired.has(cmd.commandId)) continue;
-        try {
-          const out = await this.deps.sink.submit(cmd);
-          if (out.status === "rejected") {
-            this.logger.warn("watchdog: 命令被拒绝", { commandId: cmd.commandId, code: out.code, message: out.message });
-          }
-          // Internal failures roll back without a receipt. They must be
-          // reconsidered, just like transport failures, on the next scan.
-          if (out.status !== "rejected" || out.code !== "internal") this.fired.add(cmd.commandId);
-        } catch (e) {
-          // 没送到：下一次检查再试
-          this.logger.error("watchdog: 提交失败", { commandId: cmd.commandId, error: errorMessage(e) });
-        }
-        checkActive();
+        pending.push(cmd);
+        if (!groupable || pending.length === 8) await flush();
       }
+      if (pending.length) await flush();
       checkActive();
       // Only a complete scan may forget deduplication for absent conditions.
       // stop/read failures retain both the accepted prefix and unread suffix.

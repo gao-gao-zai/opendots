@@ -6,7 +6,7 @@ import { goalFollowUp, scopedIntent, goalVersion } from "../dots/goalIntent.ts";
 import type { GoalRequest } from "../dots/GoalAction.tsx";
 import { useGoalStop } from "../dots/useGoalStop.ts";
 import { useQuery } from "@tanstack/react-query";
-import type { ManagedMemoryAction, Dot, ManagedContextView, ManagedOrder } from "@opendots/contracts";
+import { patrolDraft, type ManagedMemoryAction, type Dot, type ManagedContextView, type ManagedOrder } from "@opendots/contracts";
 import { useCommand } from "../../api/commands.ts";
 import { useServices } from "../../api/services.ts";
 import { Button } from "../../components/Button.tsx";
@@ -146,6 +146,10 @@ export function ManagedConversation({ dot, workOrderId, m, ready, initialText, o
           {msg.requestState && <p className="muted small">{statusText[msg.requestState]}</p>}
         </div>)}
         {ready && dot.brain.kind === "api" ? <Composer key={v.sessionId} initialText={drafts.get(v.sessionId) ?? seed}
+          suggestDraft={text => {
+            const value = patrolDraft(text, dot.name);
+            if (value) return { value, label: "仅替换草稿 · " + dot.name + "（" + dot.id + "） · " + value + "，需另行发送和授权" };
+          }}
           onDraftChange={(value, submitted) => {
             if (submitted !== undefined && drafts.get(v.sessionId) !== submitted) return;
             if (value) drafts.set(v.sessionId, value);

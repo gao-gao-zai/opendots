@@ -1,6 +1,36 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { expect, it } from "vitest";
-import { configBatch, configFollowUp, CONFIG_FIELDS, configTargetClarification, ConfigChange, ConfigField, requestedConfigChange } from "../src/index.ts";
+import { configBatch, configFollowUp, CONFIG_FIELDS, configTargetClarification, patrolDraft, declinedConfigEdit, ConfigChange, ConfigField, requestedConfigChange } from "../src/index.ts";
+
+it("C85 本单负责人按明确时长换算草稿，原文不能作为代改提议或分项授权", () => {
+  for (const [duration, minutes] of [["半小时", 30], ["2 个小时", 120], ["两小时", 120], ["每小时一次", 60],
+    ["每隔一个半小时", 90], ["每半小时一次吧", 30], ["三十五分钟", 35], ["每隔 30 分钟 1 次", 30]] as const) {
+    const raw = "把本单巡检改为" + duration;
+    const next = patrolDraft(raw, "开发助手");
+    expect(next).toBe("把本单巡检间隔改为 " + minutes + " 分钟");
+    expect(configTargetClarification(raw)).toContain(minutes + " 分钟");
+    expect(requestedConfigChange(raw)).toBeNull();
+    expect(configBatch("分项提议：" + raw + "；把全局并发改为 2")).toEqual([]);
+    expect(requestedConfigChange(next!)).toEqual({ field: "patrolIntervalMin", value: minutes });
+  }
+});
+
+it("C86 命名助手加排除条件只给当前同名负责人可编辑草稿，拒绝跨单与全局替换", () => {
+  const raw = "把开发助手的巡检改成半小时，其他助手不变。";
+  expect(patrolDraft(raw, "开发助手")).toBe("把本单巡检间隔改为 30 分钟");
+  expect(patrolDraft(raw, "测试助手")).toBeUndefined();
+  expect(configTargetClarification(raw)).toContain("请先确认");
+  expect(requestedConfigChange(raw)).toBeNull();
+  for (const text of ["如果" + raw, "不要" + raw, "把全局巡检改成半小时", "把本单巡检改为三分钟",
+    "把本单巡检改为半小时并改全局并发", "把开发助手的巡检按钮改为半小时", "把本单巡检改为半小时可以吗？"]) {
+    expect(patrolDraft(text, "开发助手")).toBeUndefined();
+    expect(requestedConfigChange(text)).toBeNull();
+  }
+  for (const text of ["不要把全局并发改为 8", "不要把全局并发改成 9"]) {
+    expect(declinedConfigEdit(text)).toBe(true);
+    expect(requestedConfigChange(text)).toBeNull();
+  }
+});
 
 it("T51 不能按助手名字或泛称猜对象，明确指向本单的变更保留原语义", () => {
   expect(configTargetClarification("把开发助手的巡检改为半小时")).toContain("请先确认");

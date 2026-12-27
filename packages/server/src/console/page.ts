@@ -10,7 +10,9 @@ export const HTML = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-
 <p id="comparison"></p><button id="claim" hidden>主控已确认，领取访问权</button></section>
 <p role="alert" id="notice"></p><button id="check" hidden>核对原命令回执</button>
 <fieldset id="console" hidden><div id="verification"></div>
-<section><label>直接说需求<textarea id="plainInput" maxlength="1500" rows="2" autocomplete="off" placeholder="例如，查看导出任务进度，或修复导出并整理说明"></textarea></label>
+<section><label>直接说需求<textarea id="plainInput" maxlength="1500" rows="2" autocomplete="off" aria-controls="commandOptions" aria-expanded="false" aria-describedby="commandHelp" placeholder="输入 / 查找本页操作，或直接说需求"></textarea></label>
+<small id="commandHelp">/ 搜索本页命令；↑↓ 选择，Tab 或 Enter 填入，Esc 收起。再点下方按钮打开对应入口。</small>
+<div id="commandOptions" role="listbox" aria-label="本设备可用命令" hidden></div><p id="commandHint" role="status" hidden></p>
 <button id="plainGo">查任务或填入草稿</button><button id="plainClear">清除输入</button>
 <small>主控按文字分流。先定位并预览。修改、恢复和取消须单独确认；不会代为批准或调用模型。</small><p id="plainNotice" role="status"></p><div id="plainPreview"></div></section>
 <section id="privateChat" hidden><details><summary>独立问答</summary>
@@ -49,7 +51,7 @@ export const HTML = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-
 <button id="ask">确认提问</button></div>
 <button id="dismiss">关闭问答</button></section>
 <section id="continuations"><h2>保存的分批待办</h2><p>仅在主动保存后保留最小交付清单。接续需要当前授权、原目标版本和再次确认，不会恢复执行批准。</p><button id="listContinuations">查看获准待办</button><div id="continuationList"></div><div id="continuationDetail"></div></section>
-<div id="dotControls"></div><div id="inbox"></div><h2 id="count" aria-live="polite">可见任务</h2>
+<div id="dotControls"></div><div id="inbox"></div><p id="inboxScope" hidden>这里只列本设备获准处理的请求。完整待办和仅主控可办的审批，请在主控收件箱核对。</p><h2 id="count" aria-live="polite">可见任务</h2>
 <label>查找任务<input id="search" type="search" maxlength="256" placeholder="私聊短号、任务、负责人或执行机" autocomplete="off"></label>
 <label>显示范围<select id="filter">
 <option value="all">全部任务</option><option value="active">未结束</option>
@@ -74,6 +76,10 @@ button:disabled{opacity:.5}label,summary{display:block;margin:8px 0;color:#28484
 input,select,textarea{display:block;width:100%;padding:10px;background:white;color:#192f31;font-weight:400}#notice{color:#854516}
 input[type=checkbox]{display:inline-block;width:auto;min-width:22px;min-height:22px;margin-left:10px;vertical-align:middle}
 ul{padding-left:20px}details[open]{padding-bottom:8px}summary:before{content:"＋ "}details[open]>summary:before{content:"− "}
+#commandOptions{max-height:260px;overflow:auto;border:1px solid #acbfbb;border-radius:10px;margin:8px 0}
+#commandOptions [role=option]{padding:8px 12px;cursor:pointer;border-bottom:1px solid #e4ece9}
+#commandOptions [aria-selected=true]{background:#d7eee8;outline:2px solid #115e56;outline-offset:-2px}
+#commandHint{font-size:14px;color:#436264}
 `;
 export const JS = `"use strict";
 const el=id=>document.getElementById(id);
@@ -88,8 +94,9 @@ const pendingViews=new Map(),orderViews=new Map();
 function lock(){el("console").disabled=busy||!online}
 function offline(){
   ++seq;++threadSeq;
+  syncCommands(null);
   online=false;lock();
-  text("connection","主控离线或连接中断 · 上次同步 "+(last||"未知")+" · 不会自动补发操作。暂停请求未确认送达前，不能认定执行器已停止。");
+  text("connection","主控离线或连接中断 · 上次同步 "+(last||"未知")+" · 输入草稿仍保留在本页；恢复连接后只同步状态，不会自动补发操作。暂停请求未确认送达前，不能认定执行器已停止。");
 }
 async function api(path,body={}){
   const headers={"Content-Type":"application/json","X-OD-Console":"1"};
@@ -109,12 +116,13 @@ function clearDraft(){
   el("continuationList").replaceChildren();el("continuationDetail").replaceChildren();
   for(const id of ["name","description","criteria","budget","prompt"])el(id).value="";
 }
-function clearPlain(){++plainRequest;plainContext=null;el("plainInput").value="";text("plainNotice","");el("plainPreview").replaceChildren()}
+function clearPlain(){++plainRequest;plainContext=null;el("plainInput").value="";text("plainNotice","");el("plainPreview").replaceChildren();closeCommands()}
 function pairing(){
+  syncCommands(null);
   clearPlain();
   comparison="";verificationView="";el("verification").replaceChildren();
   currentTarget="";preferred="";text("selection","");text("preferred","");
-  targetView="";pendingViews.clear();el("inbox").replaceChildren();el("dotControls").replaceChildren();dotView="";
+  targetView="";pendingViews.clear();el("inbox").replaceChildren();el("inboxScope").hidden=true;el("dotControls").replaceChildren();dotView="";
   clearChat();el("chatDot").replaceChildren();delete el("chatDot").dataset.key;el("chatStyle").value="brief";
   orderViews.clear();windowInfo=null;clearTimeout(refreshFilter);resetFilters();
   ++seq;clearTimeout(expiry);deviceId=null;closeThread();clearDraft();el("target").replaceChildren();
@@ -398,6 +406,129 @@ function applyFilters(){
   offset=0;filterOrders();clearTimeout(refreshFilter);
   refreshFilter=setTimeout(()=>{if(deviceId&&!busy)sync()},300);
 }
+// Browser commands only use the latest authorised page and existing controls.
+// They never become natural-language intents or model prompts.
+let commandData=null,commandRows=[],commandIndex=0,commandDismissed="";
+function closeCommands(){
+  el("commandOptions").replaceChildren();el("commandOptions").hidden=true;
+  el("plainInput").setAttribute("aria-expanded","false");el("plainInput").removeAttribute("aria-activedescendant");
+  el("commandHint").hidden=true;commandRows=[];
+}
+function commandCatalog(){
+  if(!commandData)return [];
+  const p=commandData.permissions,items=[
+    {name:"help",label:"查看本设备命令说明"},{name:"tasks",label:"查找获准任务",arg:"任务名或短号"},
+    {name:"status",label:"查看任务状态与费用",arg:"任务短号"},{name:"open",label:"定位任务卡",arg:"任务短号"},
+    {name:"evidence",label:"定位任务验收依据",arg:"任务短号"},{name:"dots",label:"查看获准负责人和范围"}
+  ];
+  if(p.includes("inbox"))items.push({name:"inbox",label:"定位本人待办与审批"});
+  if(commandData.canPlan||p.includes("create"))items.push(
+    {name:"new",label:"打开规划与登记草稿"},{name:"use",label:"选择本页新任务目标",arg:"目标标识"},
+    {name:"default",label:"确认保存新任务默认目标",arg:"目标标识"});
+  if(p.includes("control"))for(const [name,label] of [["pause","暂停"],["resume","恢复"],["cancel","取消"]])
+    items.push({name,label:"定位任务，再在原卡确认"+label,arg:"任务短号"});
+  return items;
+}
+function syncCommands(d){
+  commandData=d?{permissions:[...d.permissions],canPlan:!!d.canPlan,page:d.page,
+    orders:d.orders.map(w=>({code:w.code,title:w.title})),
+    targets:d.targets.map(t=>({id:t.id,label:t.label,ready:t.ready,selectable:t.selectable}))}:null;
+  renderCommands();
+}
+function commandSelection(follow=false){
+  const nodes=el("commandOptions").children;
+  for(let i=0;i<nodes.length;i++)nodes[i].setAttribute("aria-selected",String(i===commandIndex));
+  const active=nodes[commandIndex];
+  if(active){el("plainInput").setAttribute("aria-activedescendant",active.id);if(follow)active.scrollIntoView({block:"nearest"});}
+}
+function commandTargetKey(target){
+  let size=12;
+  while(size<target.id.length&&commandData.targets.some(other=>other.id!==target.id&&other.id.startsWith(target.id.slice(0,size))))size++;
+  return target.id.slice(0,size);
+}
+function chooseCommand(index){
+  const row=commandRows[index];if(!row||!online||busy)return;
+  el("plainInput").value=row.value;commandDismissed="";++plainRequest;plainContext=null;
+  el("plainPreview").replaceChildren();text("plainNotice","已填入本页命令，尚未执行。请核对参数后点「查任务或填入草稿」。");
+  el("plainInput").focus();renderCommands();
+}
+function renderCommands(){
+  const value=el("plainInput").value.trimStart();closeCommands();
+  if(!online||busy||!commandData||!value.startsWith("/")||value===commandDismissed)return;
+  const match=/^\\/([^\\s/]*)(?:[ \\t]+([^\\r\\n]*))?$/.exec(value);
+  if(!match)return;
+  const name=match[1].toLowerCase(),arg=match[2],catalog=commandCatalog();
+  const item=catalog.find(c=>c.name===name);
+  if(arg!==undefined&&item?.arg){
+    const query=arg.trim().toLowerCase();
+    if(name==="use"||name==="default"){
+      commandRows=commandData.targets.filter(t=>t.ready&&t.selectable&&(t.id.startsWith(query)||t.label.toLowerCase().includes(query)))
+        .slice(0,8).map(t=>({value:"/"+name+" "+commandTargetKey(t),label:t.label+" · "+commandTargetKey(t)}));
+      text("commandHint","仅列出当前获准且可选择的目标；同名项请核对负责人、项目和执行机。");
+    }else{
+      commandRows=commandData.orders.filter(w=>[w.code,w.title].join(" ").toLowerCase().includes(query))
+        .slice(0,8).map(w=>({value:"/"+name+" "+w.code,label:w.code+" · "+w.title}));
+      text("commandHint","参数仅提示本页获准任务。"+(commandData.page?.more||commandData.page?.offset?"当前页不是完整范围。":"")+"可直接输入其他任务名或短号再查找；编号不授予权限。");
+    }
+  }else{
+    commandRows=catalog.filter(c=>c.name.includes(name)||c.label.includes(name)).map(c=>({
+      value:"/"+c.name+(c.arg?" ":""),label:"/"+c.name+(c.arg?" · "+c.arg:"")+" — "+c.label}));
+    text("commandHint",commandRows.length?"选择只填入命令。任务控制仍需在原卡核对并确认。":"没有匹配的本页命令。可输入 /help；私聊或本机专用命令不会发送。");
+  }
+  el("commandHint").hidden=false;
+  const list=el("commandOptions");
+  commandRows.forEach((row,index)=>{
+    const node=ui("div",row.label,list);node.id="command-option-"+index;node.setAttribute("role","option");
+    node.onclick=()=>chooseCommand(index);
+  });
+  list.hidden=!commandRows.length;el("plainInput").setAttribute("aria-expanded",String(!!commandRows.length));
+  commandIndex=Math.min(commandIndex,Math.max(0,commandRows.length-1));commandSelection();
+}
+function commandKey(event){
+  if(event.isComposing||event.keyCode===229)return;
+  if(event.key==="Escape"){
+    commandDismissed=el("plainInput").value.trimStart();closeCommands();return;
+  }
+  if(!commandRows.length||el("commandOptions").hidden||busy||!online)return;
+  if(event.key==="ArrowDown"||event.key==="ArrowUp"){
+    event.preventDefault();commandIndex=(commandIndex+(event.key==="ArrowDown"?1:-1)+commandRows.length)%commandRows.length;commandSelection(true);
+  }else if((event.key==="Tab"&&!event.shiftKey)||event.key==="Enter"){
+    event.preventDefault();chooseCommand(commandIndex);
+  }
+}
+async function runLocalCommand(value){
+  if(!value.startsWith("/"))return false;
+  const note=t=>text("plainNotice",t),match=/^\\/([a-z]+)(?:[ \\t]+([^\\r\\n]*))?$/i.exec(value);
+  const item=match&&commandCatalog().find(c=>c.name===match[1].toLowerCase());
+  if(!item){note("此命令在本页不可用。输入 /help 查看当前授权操作；原文已保留，未发送。");return true;}
+  const arg=(match[2]||"").trim();
+  if(arg.length>256||arg&&!item.arg){note("请核对命令参数；原文已保留，未发送。");return true;}
+  closeCommands();commandDismissed=value;
+  const focus=id=>{el(id).scrollIntoView({block:"center"});el(id).focus();};
+  if(item.name==="help"){
+    note(commandCatalog().map(c=>"/"+c.name+" · "+c.label).join("；")+"。命令只打开本页入口；写操作仍须单独确认。");
+  }else if(item.name==="dots"){
+    note(commandData.targets.length?commandData.targets.map(t=>t.label+(t.ready?"":" · 目标离线")).join("；"):"当前没有获准负责人和目标。");
+  }else if(item.name==="inbox"){
+    el("inbox").tabIndex=-1;focus("inbox");note("已定位本设备获准的本人待办；这里只显示本设备可处理的请求。找不到时，请回主控「收件箱」查看等待处理的原始请求。");
+  }else if(["new","use","default"].includes(item.name)){
+    el("new").querySelector("details").open=true;
+    if(arg){
+      const targets=commandData.targets.filter(t=>t.ready&&t.selectable&&t.id.startsWith(arg));
+      if(targets.length!==1){note("目标不唯一或已不可用，请重新选取参数。未切换或保存。");return true;}
+      selectTarget(targets[0].id);
+      if(currentTarget!==targets[0].id){note("已保留原目标和草稿。");return true;}
+      if(item.name==="default")await savePreference(currentTarget);
+    }
+    focus("target");note(item.name==="default"&&!arg?"请选择目标，再点「设为新任务默认目标」并确认。":"已打开新任务入口。已有任务与问答仍属于原负责人；登记和规划须另行确认。");
+  }else{
+    el("search").value=arg;el("filter").value="all";applyFilters();focus("search");
+    note(["pause","resume","cancel"].includes(item.name)?"只查找任务，尚未控制。请核对原卡的负责人、编号和版本，再使用对应按钮单独确认。":item.name==="evidence"?"请在匹配任务卡展开验收依据；未登记证据不能据此认定通过。":"请在下方核对匹配任务。重名或短号重复时核对完整编号、负责人和执行机。");
+  }
+  return true;
+}
+el("plainInput").onkeydown=commandKey;
+// End browser command controller.
 async function previewNatural(value,current,chosen){
   const source=deviceId,request=++plainRequest;
   const result=await api("/intent",{preview:true,text:value,...(current?{current}:{}),...(chosen?{chosen:true}:{})});
@@ -472,10 +603,11 @@ function showNatural(result,value,source,request){
   }
 }
 el("plainClear").onclick=clearPlain;
-el("plainInput").oninput=()=>{++plainRequest;el("plainPreview").replaceChildren();text("plainNotice","")};
+el("plainInput").oninput=()=>{++plainRequest;commandDismissed="";commandIndex=0;el("plainPreview").replaceChildren();text("plainNotice","");renderCommands()};
 el("plainGo").onclick=guard(async()=>{
   const source=deviceId,value=el("plainInput").value.trim();
   if(!source||busy||!online||!value)return;
+  if(value.startsWith("/")){await runLocalCommand(value);return;}
   const result=await previewNatural(value,plainContext||topic);
   if(!result||result.kind==="operation")return;
   if(deviceId!==source||busy||!online||el("plainInput").value.trim()!==value)return;
@@ -571,6 +703,7 @@ function pending(r,d){
   return p;
 }
 function syncInbox(d){
+  el("inboxScope").hidden=!d.permissions.includes("inbox");
   const remaining=new Set(pendingViews.keys());
   for(const r of d.inbox||[]){
     const {ticket,...card}=r;
@@ -672,7 +805,7 @@ async function sync(){
       if(w&&d.permissions.includes("ask"))showThread(w,d);
       else{closeThread();setNotice("任务版本或授权已变化，请重新选择。")}
     }
-    online=true;lock();
+    online=true;lock();syncCommands(d);
     if(chatLinked&&chatVersion&&!busy)await chatWindow("read");
   }catch(e){if(seq!==ticket)return;if(e.status===401)pairing();else offline()}
 }
@@ -783,6 +916,7 @@ async function send(action){
   if(ids().length&&action.op!=="pause"&&!(action.op==="goalControl"&&action.action==="pause"))return setNotice("请先核对上次操作的回执，避免重复提交。在线时仍可单独请求暂停。");
   const id=crypto.randomUUID();record([...ids(),id]);
   ++seq;busy=true;lock();
+  if(["chat","plan","ask"].includes(action.op))setNotice("正在等待主控"+(action.op==="plan"?"规划结果":"问答回执")+"。请保留本页；结果未知时先核对原命令回执，不要重复提交。");
   const source=deviceId;
   try{const r=await api("/act",{id,action});if(source!==deviceId)return;outcome(r,id);
   if(action.op==="chat"&&r.reply&&action.ticket===el("chatDot").value){
