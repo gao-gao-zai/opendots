@@ -50,11 +50,12 @@ const grant = { action: "grant", workOrderId: "wo_1", revision: 1 };
 it("配置授权仅接受一项列明的字段，禁止对象路径、密钥、身份和审批开关", () => {
   const fields = ["patrolIntervalMin", "patrol.intervalMin", "maxConcurrentAgents", "maxConcurrentHostAgents",
     "info.maxConcurrent", "info.maxQueuedPerDot", "info.maxModelRequests", "info.maxToolCalls", "info.maxPages",
-    "info.maxCharsRead", "info.maxInputTokens", "info.resultMaxChars"];
+    "info.maxCharsRead", "info.maxInputTokens", "info.resultMaxChars",
+    "workspace.initTimeoutMin", "workspace.checkTimeoutMin"];
   expect([...ConfigField.options].sort()).toEqual(fields.sort());
   expect(Object.keys(CONFIG_FIELDS).sort()).toEqual(fields);
   for (const field of fields) expect(ConfigChange.parse({ ...grant, field })).toEqual({ ...grant, field });
-  for (const field of ["info", "patrol", "info.model.apiKeySecret", "info.webRequiresApproval", "permissionCeiling",
+  for (const field of ["workspace", "workspace.maxNewFileMB", "workspace.timeoutSec", "info", "patrol", "info.model.apiKeySecret", "info.webRequiresApproval", "permissionCeiling",
     "info.allowedDirs", "info.searchSources", "info.mcpServers", "info.maxCostUsd", "info.fetchMaxBytes", "info.timeoutMin",
     "info.webQuestionMaxChars", "approvalReview.enabled", "remote.sshProgram", "brain", "providers", "constructor", "__proto__", fields]) {
     expect(ConfigChange.safeParse({ ...grant, field }).success).toBe(false);
