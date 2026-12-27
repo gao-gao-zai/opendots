@@ -82,6 +82,24 @@ describe("限量提醒提交", () => {
     return { commandId: id, actor: "watchdog", issuedAt: new Date(T0).toISOString(),
       body: { type: "watchdog.fire", payload: { rule: "approval_waiting", objectId: id, version: 0, repeat: 1 } } };
   }
+  it("待处理数和 64 条回调上限按命令计，不能跨过合批边界", async () => {
+    const deferred: (() => void)[] = [];
+    const { bus } = setup((_view, c) => out({ events: [ntf(c.commandId)] }),
+      { batchSize: 63, monotonicNow: () => 0, defer: fn => deferred.push(fn) });
+    const before = Array.from({ length: 63 }, (_, i) => bus.submit(reminder("single_" + i)));
+    const group = bus.submitReminderPrefix([reminder("batch_1"), reminder("batch_2")]);
+    expect(bus.pending).toBe(65);
+    const boundary = bus.pendingCallbacksSettled();
+    expect(boundary).not.toBeNull();
+    await boundary;
+    expect(bus.pending).toBe(2);
+    expect(deferred).toHaveLength(1);
+    deferred.shift()!();
+    expect(await group).toHaveLength(2);
+    await Promise.all(before);
+    expect(bus.pending).toBe(0);
+  });
+
   it("C81 同批逐项核对投影和回执，提交后才发布，重入和普通命令仍按队列排序", async () => {
     const seen: string[] = [];
     const { bus, db, store } = setup((view, c) => {

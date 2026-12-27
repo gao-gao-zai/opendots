@@ -39,6 +39,8 @@ describe("C66/C67 production watchdog command interleaving", () => {
     const entered = new Promise<void>(resolve => { started = resolve; });
     let executor: EffectExecutor | undefined;
     const bus = new CommandBus({ db: f.db, store: f.store, clock, ids: { newId: kind => kind + "_" + ++serial },
+      // Both the scanner and the commit budget see the simulated 9 ms per decision.
+      monotonicNow: () => ms,
       decide: (view, cmd, ctx) => { ms += 9; return decide(view, cmd, ctx); },
       onCommitted: info => executor?.notifyCommitted(info), logger: silentLogger });
     executor = new EffectExecutor({ effects, sink: bus, clock, maxAttempts: () => 1, logger: silentLogger,
@@ -73,7 +75,7 @@ describe("C66/C67 production watchdog command interleaving", () => {
       await executor.stop({ abort: true });
       await bus.idle();
       expect(submittedStop).toBe(true);
-      expect(commands.indexOf("owner_stop")).toBeLessThan(4);
+      expect(commands[1]).toBe("owner_stop");
       expect(effects.get("running_send")).toMatchObject({ status: "cancelled", stopRequested: true, attemptCount: 1 });
       expect(f.store.get("agents", "stop_target")?.status).toBe("stopping");
       expect(f.store.get("requests", "due_00149")?.reminders).toBeGreaterThan(0);
@@ -93,6 +95,8 @@ describe("C66/C67 production watchdog command interleaving", () => {
     } }));
     let serial = 0, ms = 0, checked = false, authorized = true;
     const bus = new CommandBus({ db: f.db, store: f.store, clock, ids: { newId: kind => kind + "_" + ++serial },
+      // Both the scanner and the commit budget see the simulated 9 ms per decision.
+      monotonicNow: () => ms,
       decide: (view, cmd, ctx) => { ms += 9; return decide(view, cmd, ctx); }, logger: silentLogger });
     const pause: Command = { commandId: "owner_pause", actor: "user", issuedAt: now,
       body: { type: "work_order.control", payload: { workOrderId: "target", revision: 1, action: "pause" } } };

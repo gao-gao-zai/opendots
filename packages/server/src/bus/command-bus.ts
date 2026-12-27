@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// 命令总线（m1-spec 5.1、5.2、D-144）：全局一个队列，逐条串行处理。
+// 命令总线（m1-spec 5.1、5.2、D-144）：全局一个队列，逐条串行处理。内部提醒可共享一次事务。
 // 每条命令：查回执去重 → BEGIN IMMEDIATE → decide → 同一个事务里追加事件、更新投影、写动作、取消动作、写回执 → COMMIT
 // → 提交后按序号同步发布事件给订阅者 → 通知 onCommitted（动作执行器）。
 import { createHash } from "node:crypto";
@@ -102,6 +102,7 @@ export class CommandBus implements CommandSink, EventFeed {
   private readonly projector: Projector;
   private readonly listeners = new Set<(e: StoredEvent) => void>();
   private readonly queue: Job[] = [];
+  private queuedReminderExtras = 0;
   private draining = false;
   private scheduled = false;
   private readonly log: BusLogger;
@@ -136,6 +137,7 @@ export class CommandBus implements CommandSink, EventFeed {
       return cmd;
     });
     return new Promise(resolve => {
+      this.queuedReminderExtras += commands.length - 1;
       this.queue.push({ cmd: commands[0]!, result: { single: false, commands, resolve } });
       this.schedule();
     });
@@ -152,15 +154,19 @@ export class CommandBus implements CommandSink, EventFeed {
 
   /** 还在排队、没处理的命令数。 */
   get pending(): number {
-    return this.queue.length;
+    return this.queue.length + this.queuedReminderExtras;
   }
 
-  /** 只供投递消费者等待固定的回调前缀；命令仍逐条提交、发布并按时间预算让出。 */
+  /** 投递消费者只等待固定前缀。提醒组也逐条计数，整组超出预算时在组前截断。 */
   pendingCallbacksSettled(): Promise<void> | null {
     let last: Job | undefined;
-    for (let i = 0; i < Math.min(this.queue.length, MAX_COALESCED_CALLBACKS); i++) {
-      const job = this.queue[i]!;
-      if (!isInternalCallback(job)) break;
+    let remaining = MAX_COALESCED_CALLBACKS;
+    for (const job of this.queue) {
+      if (!remaining || !isInternalCallback(job)) break;
+      // A reminder prefix has only one completion boundary. Never cross the
+      // command limit just because several reminders occupy a single slot.
+      remaining -= job.result.single ? 1 : job.result.commands.length;
+      if (remaining < 0) break;
       last = job;
     }
     const boundary = last;
@@ -208,6 +214,7 @@ export class CommandBus implements CommandSink, EventFeed {
         }
         const job = this.queue.shift()!;
         if (!job.result.single) {
+          this.queuedReminderExtras -= job.result.commands.length - 1;
           const results = this.processReminders(job.result.commands.slice(0, Math.max(1, batch - n)), started);
           n += results.length;
           job.result.resolve(results);
