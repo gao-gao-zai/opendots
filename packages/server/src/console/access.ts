@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { dependenciesReady, managedBinding, remoteTarget, workOrderCost } from "@opendots/core";
 import { randomBytes, randomUUID } from "node:crypto";
+import { setImmediate as yieldToLoop } from "node:timers/promises";
 import { z } from "zod";
 import { naturalExact, naturalCandidates, naturalIntent, naturalLookup, naturalOperation, GoalControl, OrderControl, OrderDispatch, OrderReview, runtimeDefaultModel, WORK_ORDER_TERMINAL, type CommandBody, type ConsoleAdmin, type ConsoleAudit, type ConsoleInfo,
   type ConsolePermission, type Delivery, type GoalScope, type Request, type WorkOrder } from "@opendots/contracts";
@@ -21,7 +22,7 @@ import { remoteSteps, dispatchSteps, remoteStepAttempt, stepWritable } from "../
 import { HttpError } from "../http/errors.ts";
 import { executionState, recoveryPending, reviewProof, shortCode, recordOrderSources, initOrderSources, questionPhase } from "./order-summary.ts";
 import { dispatchBudgetAvailable, fingerprint, inScope, listBudget, listView, resources, type Target } from "./resources.ts";
-import { matchesWindow, orderBatches, PAGE_SIZE, type OrderBatch, type WindowRequest } from "./order-window.ts";
+import { matchesWindow, orderBatches, PAGE_SIZE, scanInSlices, type OrderBatch, type WindowRequest } from "./order-window.ts";
 import { listExecution, listSummary } from "./list-summary.ts";
 import { remotePlan, selectRemotePlan, type RemotePlan } from "../managed-context/remote-plan.ts";
 import { dialogues } from "../managed-context/private-dialogue.ts";
@@ -445,7 +446,50 @@ export class Access {
     const canCancel = !!order && !!remoteCancellation(this.deps.store, order, w => !!inScope(this.deps.store, this.targets(d), w));
     return { kind: "operation", operation, selected, message, view, canCancel };
   }
+  // A sparse recovery filter or deep offset can require visiting the entire
+  // list. Give pending control commands a turn between batches. Carry only
+  // provisional IDs forward, never a permission, proof or rendered result.
+  async orderPage(d: Device, page: WindowRequest) {
+    if (!scanInSlices(page)) return this.snapshot(d, page);
+    if (!this.live(d)) deny();
+    const { db, store, redact } = this.deps;
+    const targets = this.targets(d);
+    const labels = new Map(targets.map(t => [t.id, redact(this.targetLabel(t, d))]));
+    const selected: string[] = [];
+    const matches = new Set<string>();
+    let skip = page.offset;
+    for (const { visible, settled } of orderBatches(store, targets, { page, labels, redact, groupRecovery: true })) {
+      const summary = page.query || page.filter === "check" ? listSummary(db, visible.map(({ w }) => w.id)) : undefined;
+      const states = page.filter === "check" ? listExecution(db, store, visible, summary!) : undefined;
+      for (const { w, t } of visible) {
+        const state = states?.get(w.id);
+        const source = summary?.source(w.id);
+        if (!matchesWindow(page, {
+          id: w.id, code: shortCode(w.id), title: redact(w.title),
+          source: source ? redact(source.label) + " · " + source.device.slice(0, 8) : summary?.channel(w.id) ?? "",
+          closed: WORK_ORDER_TERMINAL.includes(w.status), paused: w.managed!.paused,
+          needsCheck: !!state?.needsCheck, costPending: !!state?.costPending,
+        }, t, labels.get(t.id)!)) continue;
+        matches.add(w.id);
+      }
+      for (const id of settled ?? visible.map(({ w }) => w.id)) {
+        if (!matches.delete(id)) continue;
+        if (skip) { skip--; continue; }
+        selected.push(id);
+        if (selected.length > PAGE_SIZE) break;
+      }
+      if (selected.length > PAGE_SIZE) break;
+      await yieldToLoop();
+      if (!this.live(d)) deny();
+    }
+    // Like any moving offset, concurrent edits can shorten a page. Recompute
+    // the scope, filter, more flag and pinned conversation in one fresh read.
+    return this.renderSnapshot(d, page, selected);
+  }
   snapshot(d: Device, page?: WindowRequest) {
+    return this.renderSnapshot(d, page);
+  }
+  private renderSnapshot(d: Device, page?: WindowRequest, selected?: string[]) {
     if (!this.live(d)) deny();
     this.clean();
     const { store, redact } = this.deps;
@@ -501,9 +545,9 @@ export class Access {
       });
     };
     const orders: ReturnType<typeof makeRows> = [];
-    let skip = page?.offset ?? 0;
+    let skip = selected ? 0 : page?.offset ?? 0;
     let more = false;
-    batches: for (const batch of orderBatches(store, targets, !!page)) {
+    batches: for (const batch of orderBatches(store, targets, page && { page, labels, redact }, selected)) {
       const rows = makeRows(batch);
       for (const [i, row] of rows.entries()) {
         if (page) {

@@ -87,7 +87,7 @@ export function restrictedApp(origin: string, access: Access) {
   });
   app.post("/orders", async c => {
     const device = auth(c);
-    return c.json(access.snapshot(device, await parse(c, WindowRequest)));
+    return c.json(await access.orderPage(device, await parse(c, WindowRequest)));
   });
   app.post("/preference", async c => {
     const device = auth(c);

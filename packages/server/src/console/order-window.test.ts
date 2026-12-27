@@ -5,6 +5,89 @@ import { listFixture } from "../store/list-testing.ts";
 import { TABLES } from "../store/tables.ts";
 import { shortCode } from "./order-summary.ts";
 
+it("prunes empty searches and paused lists before parsing bodies, then checks live scope and displayed text", async () => {
+  const f = listFixture({ orders: 640, bodyBytes: 64 });
+  const spy = vi.spyOn(TABLES.workOrders, "fromRow");
+  try {
+    const d = f.pair(["dot_1", "dot_2", "dot_4", "dot_5", "dot_7"]);
+    const rows = async (query: string, filter = "all") => {
+      const result = await d.snapshot({ query, filter, offset: 0 });
+      expect(result.status).toBe(200);
+      return (await result.json() as { orders: { id: string }[] }).orders.map(o => o.id);
+    };
+    spy.mockClear();
+    expect(await rows("没有这样的任务")).toEqual([]);
+    expect(await rows("", "paused")).toEqual([]);
+    expect(spy).not.toHaveBeenCalled();
+    const id = "wo_000001", w = f.store.get("workOrders", id)!;
+    spy.mockClear();
+    expect(await rows(id)).toEqual([id]);
+    expect(spy.mock.calls.length).toBeLessThan(10);
+    f.db.run("INSERT INTO remote_order_sources VALUES(?,?)", id, "qq");
+    expect(await rows("离线任务 1 qq 本人私聊 离线负责人 1")).toEqual([id]);
+    const mask = vi.spyOn(f.access["deps"], "redact").mockImplementation(value => value.replace("不可显示", "已隐藏"));
+    f.projector.upsert("workOrders", { ...w, title: "不可显示" });
+    expect(await rows("不可显示")).toEqual([]);
+    expect(await rows("已隐藏 qq")).toEqual([id]);
+    mask.mockRestore();
+    f.projector.upsert("workOrders", w);
+    f.db.run("INSERT INTO console_audit(instance,device,label,operation,at,target,outcome,command,machine) " +
+      "VALUES('i','device12345','书房','create',1,?,'accepted','','')", id);
+    expect(await rows("书房 · device12")).toEqual([id]);
+    expect(await rows("离线任务 1 qq")).toEqual([]);
+    f.projector.upsert("workOrders", { ...w, status: "working", managed: { ...w.managed!, paused: true } });
+    expect(await rows("", "paused")).toEqual([id]);
+    expect(await rows("", "active")).toEqual([id]);
+    f.projector.upsert("workOrders", { ...w, managed: { ...w.managed!, scope: { kind: "host", machineId: null } } });
+    expect(await rows("书房")).toEqual([]);
+    expect(await rows(id)).toEqual([]);
+  } finally { spy.mockRestore(); f.close(); }
+});
+
+it("yields during sparse checks and never returns rows or permissions retained across a yield", async () => {
+  const f = listFixture({ orders: 600, bodyBytes: 32 });
+  try {
+    const d = f.pair(["dot_1", "dot_2", "dot_4", "dot_5", "dot_7"]);
+    const first = (await (await d.snapshot()).json() as { orders: { id: string }[] }).orders[0]!;
+    const w = f.store.get("workOrders", first.id)!;
+    f.projector.upsert("workOrders", { ...w, managed: { ...w.managed!, changedHead: "different-head" } });
+    const check = () => d.snapshot({ query: "", filter: "check", offset: 0 });
+    const before = await check();
+    expect((await before.json() as { orders: unknown[] }).orders).toMatchObject([{ id: first.id }]);
+    let changed = false;
+    setImmediate(() => { f.projector.upsert("workOrders", w); changed = true; });
+    const after = await check();
+    expect(changed).toBe(true);
+    expect((await after.json() as { orders: unknown[] }).orders).toEqual([]);
+    setImmediate(() => f.access.revoke(d.id));
+    expect((await check()).status).toBe(403);
+  } finally { f.close(); }
+});
+
+it("keeps global order and the more flag when recovery groups interleave across pages", async () => {
+  const f = listFixture({ orders: 420, bodyBytes: 16 });
+  try {
+    const d = f.pair(["dot_1", "dot_2", "dot_4", "dot_5", "dot_7"]);
+    f.db.tx(() => {
+      for (const w of f.store.find("workOrders", {})) {
+        if (!w.managed) continue;
+        const n = Number(w.id.slice(3));
+        f.projector.upsert("workOrders", { ...w, managed: { ...w.managed, goalId: "g-" + (n % 31),
+          ...(n % 2 && { changedHead: "changed" }) } });
+      }
+    });
+    type Row = { id: string; needsCheck: boolean };
+    const all = (await (await d.snapshot()).json() as { orders: Row[] }).orders.filter(w => w.needsCheck);
+    expect(all.length).toBeGreaterThan(80);
+    for (let offset = 0; offset < all.length; offset += 40) {
+      const result = await (await d.snapshot({ offset, filter: "check", query: "" })).json() as {
+        orders: Row[]; page: { more: boolean } };
+      expect(result.orders).toEqual(all.slice(offset, offset + 40));
+      expect(result.page.more).toBe(offset + 40 < all.length);
+    }
+  } finally { f.close(); }
+});
+
 it("pages over authorized rows in global order and filters before truncating, including off-page matches", async () => {
   const f = listFixture({ orders: 520, bodyBytes: 32 });
   try {
