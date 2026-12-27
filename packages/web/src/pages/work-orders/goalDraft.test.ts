@@ -295,13 +295,13 @@ describe("职责建档与范围推荐", () => {
     };
     const turn = agentTurn({ checkRunId: "check-now", checkpointCommit: "commit-now",
       report: { status: "done", summary: "执行成功", changes: "", openIssues: "", decisionsNeeded: "" } });
-    const render = (turnId: string, order: ManagedOrder) => {
+    const render = (turnId: string, order: ManagedOrder, kind: "check" | "merge_check" = "check") => {
       const wo = { ...workOrder({ managed: order }), agents: [], infoTasks: [], dotMails: [] };
       return ssr((qc) => {
         qc.setQueryData(qk.agentTurns("ag_1"), { items: [turn] });
         qc.setQueryData(goalWorkOrdersKey(wo.managed!.goalId), { items: [wo], nextCursor: null });
         qc.setQueryData(qk.checkRun("check-now"), {
-          id: "check-now", turnId, agentId: "ag_1", workspaceId: "ws_1", status: "passed", completedAt: first.createdAt,
+          id: "check-now", kind, turnId, agentId: "ag_1", workspaceId: "ws_1", status: "passed", completedAt: first.createdAt,
           tree: "tree-now", results: [{ name: "集成测试", status: "failed", exitCode: 17, outputTail: "断言失败" }],
         });
       })(createElement(ManagedPanel, { wo, m: order }));
@@ -317,6 +317,7 @@ describe("职责建档与范围推荐", () => {
     expect(stale).toContain("工作区提交已变化，请修订任务后重新核对。");
     expect(stale).not.toContain("重新建单核对");
     expect(render("another-turn", m)).not.toContain("断言失败");
+    expect(render(turn.id, m, "merge_check")).not.toContain("断言失败");
     const accepted = render("another-turn", { ...m, criteria: [{ id: "c", title: "回归", status: "passed", source: "owner",
       evidence: "人工已确认", turnId: "accepted-turn", checkpointCommit: "accepted-commit", checkRunId: "accepted-run", checkTree: "accepted-tree" }] });
     for (const ref of ["用户核对", "accepted-turn", "accepted-commit", "accepted-run", "accepted-tree"]) expect(accepted).toContain(ref);
