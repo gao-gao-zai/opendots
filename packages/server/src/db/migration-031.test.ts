@@ -44,6 +44,14 @@ describe("031 single scalar projection", () => {
           expect(store.get("workOrders", order.id)).toEqual(order);
           expect(store.watchdogWorkOrders().map(row => row.id)).toEqual([order.id]);
           expect(db.all("SELECT * FROM current_order_summaries")).toEqual(before);
+          const inbox = "FROM current_order_summaries t WHERE t.inbox_group IS NOT NULL";
+          const plan = (query: string) => db.all<{ detail: string }>("EXPLAIN QUERY PLAN " + query)
+            .map(row => row.detail).join(" ");
+          expect(plan("SELECT count(*) " + inbox)).toContain("COVERING INDEX summary_creation");
+          const page = plan("SELECT t.work_order_id, t.dot_id " + inbox +
+            " ORDER BY t.created_at DESC, t.work_order_id ASC LIMIT 41");
+          expect(page).toContain("INDEX summary_creation");
+          expect(page).not.toContain("TEMP B-TREE");
           expect(db.get("PRAGMA synchronous")).toEqual({ synchronous: 2 });
           expect(db.get("PRAGMA integrity_check")).toEqual({ integrity_check: "ok" });
         } finally { db.close(); }

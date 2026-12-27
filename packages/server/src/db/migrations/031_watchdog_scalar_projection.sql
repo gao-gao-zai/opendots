@@ -61,7 +61,8 @@ SELECT work_order_id, dot_id, issuer_dot_id, origin, status, updated_at,
   COALESCE(created_at,'') AS created_at, title, goal_id, goal_title, revision,
   coordinator_id, config_candidate, inbox_group
 FROM all_order_summaries WHERE managed=1 AND current=1;
-CREATE INDEX summary_creation ON all_order_summaries(COALESCE(created_at,'') DESC, work_order_id) WHERE managed=1 AND current=1;
+-- Cover the inbox count without a separate index on every managed order.
+CREATE INDEX summary_creation ON all_order_summaries(COALESCE(created_at,'') DESC, work_order_id, inbox_group) WHERE managed=1 AND current=1;
 CREATE INDEX summary_config ON all_order_summaries(COALESCE(created_at,'') DESC, work_order_id) WHERE managed=1 AND current=1 AND config_candidate=1;
 
 CREATE TRIGGER all_order_insert AFTER INSERT ON work_orders BEGIN
