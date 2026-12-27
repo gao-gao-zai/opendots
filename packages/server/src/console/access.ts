@@ -2,7 +2,7 @@
 import { dependenciesReady, managedBinding, remoteTarget, workOrderCost } from "@opendots/core";
 import { randomBytes, randomUUID } from "node:crypto";
 import { z } from "zod";
-import { GoalControl, OrderControl, OrderDispatch, OrderReview, runtimeDefaultModel, WORK_ORDER_TERMINAL, type CommandBody, type ConsoleAdmin, type ConsoleAudit, type ConsoleInfo,
+import { naturalExact, naturalCandidates, naturalIntent, naturalLookup, naturalOperation, GoalControl, OrderControl, OrderDispatch, OrderReview, runtimeDefaultModel, WORK_ORDER_TERMINAL, type CommandBody, type ConsoleAdmin, type ConsoleAudit, type ConsoleInfo,
   type ConsolePermission, type Delivery, type GoalScope, type Request, type WorkOrder } from "@opendots/contracts";
 import type { Messaging } from "../messaging/service.ts";
 import { candidateKey, challenge, verifyAssertion, type RegisteredKey, type Confirmation, type Enrollment } from "./passkey.ts";
@@ -46,7 +46,7 @@ export const ChatWindow = z.discriminatedUnion("action", [
   z.strictObject({ ticket: uid, action: z.literal("history"), version: z.uuid() }),
   z.strictObject({ ticket: uid, action: z.literal("inspect"), code: uid }),
   z.strictObject({ ticket: uid, action: z.literal("take"), code: uid, version: z.uuid().optional(), confirmed: z.literal(true) }),
-  z.strictObject({ ticket: uid, action: z.enum(["clear", "share", "extend"]), version: z.uuid(), confirmed: z.literal(true) }),
+  z.strictObject({ ticket: uid, action: z.enum(["clear", "share", "link", "extend"]), version: z.uuid(), confirmed: z.literal(true) }),
 ]);
 export const Thread = z.strictObject({ ...address, target: uid });
 export const Intent = z.discriminatedUnion("op", [
@@ -360,17 +360,20 @@ export class Access {
     if (!t?.ready) return;
     let summary: string;
     let needsVerification = false;
+    let sourceVersion: string | undefined;
     if (r.kind === "spawn_approval") {
-      const approval = remoteSpawnApproval(store, this.deps.clock.now(), w, r, a);
+      const approval = remoteSpawnApproval(store, this.deps.clock.now(), w, r, a,
+        source => !!inScope(store, targets, source));
       if (!approval || approval.target.id !== t.id || w.plan.length && !d.permissions.includes("steps") ||
           a.preset === "workspace_write" && !this.canWrite(d, t)) return;
       summary = approval.summary;
       needsVerification = approval.needsVerification;
+      sourceVersion = approval.sourceVersion;
     } else if (remoteQuestion(store, a, r)) {
       summary = r.body;
     } else return;
     if (!summary || summary.length > 4000 || [summary, w.title, t.label].some(v => noSecrets.test(v) || redact(v) !== v)) return;
-    const stamp = fingerprint([this.ticketKey, expires, d.id, t.id, t.label, summary, needsVerification, w, r, a, store.get("dots", w.dotId),
+    const stamp = fingerprint([this.ticketKey, expires, d.id, t.id, t.label, summary, needsVerification, sourceVersion, w, r, a, store.get("dots", w.dotId),
       remoteRuntimeVersion(this.deps, a.runtimeId)]);
     return { id, revision: m.revision, request: r.id, ticket: expires + "." + stamp, target: t.id,
       title: w.title, budget: w.budget.costUsd, summary, approval: r.kind === "spawn_approval", needsVerification };
@@ -407,6 +410,40 @@ export class Access {
     if (resume ? this.deps.vault.mode() !== "passphrase" : dot.status !== "idle" && dot.status !== "running") return;
     return { id, ticket: fingerprint([this.ticketKey, d.id, dot, held]), choice: resume ? "resume" as const : "pause" as const,
       label: this.deps.redact(dot.name) };
+  }
+  /** Resolve only inside the live device view. This method never submits a
+   * command or calls a model. A page containing one row is not proof of uniqueness. */
+  naturalPreview(d: Device, text: string, current?: z.infer<typeof Thread>, chosen = false) {
+    if (!this.live(d)) deny();
+    const operation = naturalOperation(text, current ? "existing" : "new");
+    if (!operation) return naturalLookup(text) ?? { kind: naturalIntent(text, "new").kind };
+    if (this.deps.redact(text) !== text || noSecrets.test(text)) deny("请勿在任务要求中填写密钥或口令");
+    const read = (query: string) => this.snapshot(d, { offset: 0, query, filter: "all" });
+    let view = read(current?.id ?? operation.address);
+    let rows = view.orders.filter(w => !this.deps.store.get("workOrders", w.id)?.managed?.supersededBy);
+    let selected: string | null = null;
+    let message = "请核对任务、版本、负责人和执行机，再确认本次操作。";
+    if (current) {
+      const row = rows.find(w => w.id === current.id && w.target === current.target && w.revision === current.revision);
+      if (!row || !chosen && operation.address && !naturalExact(row, operation.address))
+        deny("当前任务、引用版本或本次对象不一致，请重新选择，未执行操作");
+      rows = [row]; selected = row.id;
+    } else {
+      // Exact matches may outrank fuzzy matches only after the full result has
+      // been read. Never infer uniqueness from a truncated filtered page.
+      rows = naturalCandidates(rows, operation.address);
+      if (!view.page?.more && rows.length === 1 && (!operation.address || naturalExact(rows[0]!, operation.address))) selected = rows[0]!.id;
+      if (!rows.length) {
+        view = read(""); rows = view.orders.filter(w => !this.deps.store.get("workOrders", w.id)?.managed?.supersededBy);
+        message = "未精确定位本次对象。请选择获准任务；尚未执行操作。";
+      } else if (!selected) message = "尚未精确匹配或存在多个候选。请选择本次任务，不会自动选择最近一项。";
+    }
+    // Return only authorized, redacted rows; selection is still a new preview.
+    view = { ...view, orders: rows };
+    const row = selected && rows.find(w => w.id === selected);
+    const order = row && this.deps.store.get("workOrders", row.id);
+    const canCancel = !!order && !!remoteCancellation(this.deps.store, order, w => !!inScope(this.deps.store, this.targets(d), w));
+    return { kind: "operation", operation, selected, message, view, canCancel };
   }
   snapshot(d: Device, page?: WindowRequest) {
     if (!this.live(d)) deny();
@@ -727,8 +764,11 @@ export class Access {
   private chatAccess(d: Device, ticket: string) {
     const dotId = this.chatDots(d).find(t => t.ticket === ticket)?.id;
     if (!dotId) deny();
-    return { audience: "console:" + d.id, dotId, expires: d.expires, redact: this.deps.redact,
-      live: () => this.chatDots(d).some(t => t.ticket === ticket && t.id === dotId) };
+    const stamp = () => fingerprint([ticket, d.permissions, d.targets, d.maxUsd, d.expires]);
+    const grant = stamp();
+    // Both console pairing and bot binding belong to this main controller's single owner.
+    return { audience: "console:" + d.id, owner: "local-owner", grant, dotId, expires: d.expires, redact: this.deps.redact,
+      live: () => stamp() === grant && this.chatDots(d).some(t => t.ticket === ticket && t.id === dotId) };
   }
   chatWindow(d: Device, action: z.infer<typeof ChatWindow>) {
     const access = this.chatAccess(d, action.ticket), slots = dialogues(this.deps.db);
@@ -738,7 +778,8 @@ export class Access {
     if (action.action === "take") slots.take(access, action.code, action.version ?? "");
     if (action.action === "extend") slots.extend(access, action.version);
     const history = action.action === "history" ? slots.history(access, action.version) : undefined;
-    const code = action.action === "share" ? slots.share(access, action.version) : undefined;
+    const code = action.action === "share" ? slots.share(access, action.version) :
+      action.action === "link" ? slots.link(access, action.version) : undefined;
     this.audit(d, "chat." + action.action, "accepted");
     return { window: slots.read(access) ?? null, code, history };
   }

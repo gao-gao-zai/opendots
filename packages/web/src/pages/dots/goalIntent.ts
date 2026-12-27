@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { configFollowUp, configTargetClarification, dependentOrderIds, evidenceCleared, explanationQuestion, naturalIntent, configBatch, requestedConfigChange, type WorkOrder } from "@opendots/contracts";
+import { ambiguousOperation, declinedConfigEdit, naturalOperation, configFollowUp, configTargetClarification, dependentOrderIds, evidenceCleared, explanationQuestion, naturalIntent, configBatch, requestedConfigChange, type WorkOrder } from "@opendots/contracts";
 
 export type GoalIntent =
   | { action: "pause" | "resume" | "cancel"; whole: boolean }
@@ -14,6 +14,10 @@ export function scopedIntent(intent: GoalIntent, text: string): GoalIntent {
 
 export function goalFollowUp(raw: string) {
   const intent = goalIntent(raw);
+  const operation = naturalOperation(raw);
+  if (operation && operation.reason !== "restriction" && ["pause", "resume", "cancel"].includes(operation.action)) return { intent,
+    stop: operation.action === "pause" ? { kind: "pause" as const, whole: operation.whole } : null };
+  if (operation?.action === "change" && operation.address) return { intent, stop: { kind: "change" as const, reason: "revision" as const, whole: false as const } };
   if (configBatch(raw) !== null) return { intent, stop: null };
   const natural = naturalIntent(raw);
   const stop = natural.kind === "pause" || natural.kind === "change" || natural.kind === "clarify" ? natural : { kind: "none" } as const;
@@ -35,11 +39,17 @@ export function goalFollowUp(raw: string) {
 export function goalIntent(raw: string, entry: "new" | "existing" = "existing"): GoalIntent {
   // Both the Dot composer and an order's isolated conversation accept “把…改为…”.
   // A configuration request must never seed a revision of the work description.
+  if (ambiguousOperation(raw)) return { action: "clarify" };
+  if (declinedConfigEdit(raw)) return { action: "config" };
   const message = configTargetClarification(raw);
   if (message) return { action: "clarify", message };
   if (configBatch(raw) !== null || requestedConfigChange(raw) || configFollowUp(raw)) return { action: "config" };
   const text = raw.trim().replace(/[。！!]+$/u, "").replace(/^(?:请|麻烦)(?:帮我)?\s*/u, "");
   const natural = naturalIntent(raw, entry);
+  const operation = naturalOperation(raw, entry);
+  if (operation && operation.reason !== "restriction" && (operation.action === "pause" || operation.action === "resume" || operation.action === "cancel"))
+    return { action: operation.action, whole: operation.whole };
+  if (operation?.action === "change" && operation.address) return { action: "revise", text: operation.text };
   // Shared report/question exclusions also apply in the controller composer.
   if (natural.kind === "query" && !/^(?:追加|再加|加一项|顺便|新建目标)/u.test(text)) return { action: "query" };
 

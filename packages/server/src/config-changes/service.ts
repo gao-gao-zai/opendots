@@ -23,7 +23,7 @@ type Deps = {
   compatible?: () => boolean;
 };
 
-type Grant = ConfigGrant & { sessionId: string; owner: string; lastProposal?: string };
+type Grant = ConfigGrant & { sessionId: string; owner: string; lastProposal?: string; batchItem?: string };
 type Proposal = Omit<ConfigOperation, "status" | "verified" | "digest"> & {
   grantId: string; sessionId: string; deliveryId: string | null; version: number; settingsVersion: number;
   dotConfigVersion?: number;
@@ -274,7 +274,7 @@ export class ConfigChanges {
         return label + " · " + p.effectiveBefore + " → " + p.effectiveAfter + CONFIG_FIELDS[field].unit +
           " · 提议 " + p.id + "。" + CONFIG_FIELDS[field].impact;
       }));
-      for (const [g, id] of prepared) g.lastProposal = id;
+      for (const [g, id] of prepared) g.lastProposal = g.batchItem = id;
       return [...lines, "尚未更改配置。可在主控逐项批准或拒绝，版本变化后须重新预览剩余项。"].join("\n");
     } catch (e) {
       if (!(e instanceof HttpError)) throw e;
@@ -331,7 +331,7 @@ export class ConfigChanges {
     return row;
   }
 
-  private describe(row: Row): ConfigOperation {
+  private describe(row: Row, owner?: string): ConfigOperation {
     const p = JSON.parse(row.proposal) as Proposal;
     const { id, workOrderId, revision, dotId, field, before, after, effectiveBefore, effectiveAfter, expires, restoreOf } = p;
     const result: ConfigOperation = {
@@ -360,6 +360,15 @@ export class ConfigChanges {
           (field !== "patrol.intervalMin" ||
            (p.dotConfigVersion === this.dotConfigVersion() && this.compatibleInterval(effectiveAfter)))) result.status = "pending";
     }
+    const grant = this.grants.get(p.grantId);
+    if (owner && result.status === "conflict" && !row.decision && !restoreOf && p.deliveryId &&
+        grant?.owner === owner && grant.batchItem === id && grant.lastProposal === id &&
+        grant.sessionId === p.sessionId && grant.revision === revision && grant.field === field &&
+        grant.workOrderId === workOrderId && grant.dotId === dotId && this.compatible()) {
+      const actual = this.snapshot(grant);
+      if (actual.value !== after && !(actual.value === null && actual.effective === after))
+        result.canRepreview = true;
+    }
     return result;
   }
 
@@ -369,14 +378,14 @@ export class ConfigChanges {
       cmdId(p.id), dotOverride(p.field) ? "dot.updated" : "settings.updated")?.sequence;
   }
 
-  operation(id: string): ConfigOperation {
+  operation(id: string, owner?: string): ConfigOperation {
     this.active();
-    return this.describe(this.get(id));
+    return this.describe(this.get(id), owner);
   }
 
-  view(): ConfigView {
+  view(owner?: string): ConfigView {
     const grants = this.active().map(({ id, workOrderId, revision, dotId, field, expires }) => ({ id, workOrderId, revision, dotId, field, expires }));
-    const operations = this.deps.db.all<Row>("SELECT proposal,decision FROM config_changes ORDER BY rowid DESC LIMIT 100").map(r => this.describe(r));
+    const operations = this.deps.db.all<Row>("SELECT proposal,decision FROM config_changes ORDER BY rowid DESC LIMIT 100").map(r => this.describe(r, owner));
     return { grants, operations, compatible: this.compatible() };
   }
 
@@ -399,6 +408,20 @@ export class ConfigChanges {
     const p = JSON.parse(row.proposal) as Proposal;
     if (input.action === "reject") {
       if (!db.run("UPDATE config_changes SET decision='rejected',decided_at=? WHERE id=? AND decision IS NULL", clock.nowMs(), p.id).changes) return conflict();
+      return;
+    }
+    if (input.action === "repreview") {
+      // The client may only identify the original difference. The field and
+      // requested value come from that record and require a new approval.
+      const grant = this.grants.get(p.grantId);
+      const op = this.describe(row, owner);
+      if (!grant || !op.canRepreview || input.digest !== op.digest) return conflict();
+      const replacement = db.tx(() => {
+        if (!db.run("UPDATE config_changes SET decision='conflict',decided_at=? WHERE id=? AND decision IS NULL",
+          clock.nowMs(), p.id).changes) return conflict();
+        return this.propose(grant, p.after, p.deliveryId, null, false);
+      });
+      grant.lastProposal = grant.batchItem = replacement.id;
       return;
     }
     if (input.action === "restore") {

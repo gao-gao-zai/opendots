@@ -77,12 +77,13 @@ export function restrictedApp(origin: string, access: Access) {
     return c.json({ pending: false });
   });
   app.post("/snapshot", c => c.json(access.snapshot(auth(c))));
-  // Navigation only. Return no target, stored data, approval or executable action.
+  // Read-only, scoped operation preview. Execution still uses /act.
   app.post("/intent", async c => {
-    auth(c);
-    const { text } = await parse(c, z.strictObject({ text: z.string().trim().min(1).max(1500) }));
-    const lookup = naturalLookup(text);
-    return c.json(lookup ?? { kind: naturalIntent(text, "new").kind });
+    const device = auth(c);
+    const { text, current, chosen, preview } = await parse(c, z.strictObject({ preview: z.literal(true).optional(), text: z.string().trim().min(1).max(1500), current: Thread.optional(), chosen: z.literal(true).optional() }));
+    // Older pages only understand navigation hints and do not need any task data.
+    if (!preview && !current && !chosen) return c.json(naturalLookup(text) ?? { kind: naturalIntent(text, "new").kind });
+    return c.json(access.naturalPreview(device, text, current, chosen));
   });
   app.post("/orders", async c => {
     const device = auth(c);

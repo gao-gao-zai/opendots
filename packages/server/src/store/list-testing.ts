@@ -58,7 +58,7 @@ export function listFixture({ orders = 96, bodyBytes = 4096, file = ":memory:" }
         "content-type": "application/json", cookie: "__Host-od-console=" + token }, body: JSON.stringify(page ?? {}),
     });
     return { id: pending.id, token, snapshot: (page?: object) => request(page ? "/orders" : "/snapshot", page),
-      intent: (text: string) => request("/intent", { text }) };
+      intent: (text: string, options?: object) => request("/intent", { ...options, text }) };
   }
   function bot(allow: string[]) {
     const binding: Binding = { platform: "telegram", botId: "offline", enabled: true,

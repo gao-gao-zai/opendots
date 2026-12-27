@@ -21,13 +21,13 @@ export function remainingCoordinationText(answer: GoalCoordinationAnswer, adopte
     `${index + 1}. ${item.title}\n要求\n${item.description}\n验收清单\n${item.criteria.map(c => "- " + c).join("\n")}`,
   ).join("\n\n") : undefined;
 }
-export function RetainedCoordinationDraft({ text }: { text: string }) {
+export function RetainedCoordinationDraft({ text, resumable = false }: { text: string; resumable?: boolean }) {
   return <section className="goal-summary" aria-label="尚未采用的协调建议">
-    <h3>其余建议 · 仅供查看和复制</h3>
+    <h3>其余建议 · {resumable ? "可载入下一轮协调" : "仅供查看和复制"}</h3>
     <p>本次已采用一项，原协调回执不可再用于采用其余建议。保留各项最近编辑的标题、要求和验收清单。负责人、执行范围、步骤及依赖需重新选择。</p>
-    <p>请全选复制后，在下一轮输入中带回需要的内容，按当前成员和版本重新协调并逐项批准，可能再次计费。不会自动提交或发送。</p>
+    <p>{resumable ? "在下方直接载入下一轮输入，无需复制。请按当前成员和版本重新协调并逐项批准，可能再次计费。不会自动提交或发送。" : "请全选复制后，在下一轮输入中带回需要的内容，按当前成员和版本重新协调并逐项批准，可能再次计费。不会自动提交或发送。"}</p>
     <textarea aria-label="复制其余协调建议" readOnly rows={12} value={text} onFocus={event => event.currentTarget.select()} />
-    <p>仅在本窗口保留，关闭、刷新或切换会话后清除，请先复制需要的内容。</p>
+    <p>{resumable ? "关闭前可加密保存，回原目标的协调入口恢复。仅保留文字，原采用票据和批准不能恢复。" : "仅在本窗口保留，关闭、刷新或切换会话后清除，请先复制需要的内容。"}</p>
   </section>;
 }
 export function coordinationRevision(wo: WorkOrder, proposal: string, input?: string) {
@@ -45,7 +45,7 @@ export function CoordinationDraft({ answer, source, orders, d, done, edits }: {
   if (!draft) return null;
   if (draft.kind === "extend") return <section className="goal-summary">
     <h3>可编辑的追加草案</h3>
-    <p>每次只采用一项。采用后，其余建议可在本窗口查看和复制，需按当前版本重新协调。采用回执三分钟内有效。</p>
+    <p>每次只采用一项。采用后，其余建议可载入下一轮或加密保存，需按当前版本重新协调。采用回执三分钟内有效。</p>
     {draft.additions.map((item, index) => <details className="fold" key={index}>
       <summary>{item.title}</summary>
       <GoalTransfer d={d} orders={orders} origin={source.origin} request={item.description}

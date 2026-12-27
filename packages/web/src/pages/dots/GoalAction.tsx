@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { useEffect, useRef, useState } from "react";
-import { useMutation } from "@tanstack/react-query";
-import { goalReport, WORK_ORDER_TERMINAL, type GoalOrigin, type GoalCoordinationAnswer, type GoalCoordinationRequest, type WorkOrder } from "@opendots/contracts";
+import { goalReport, WORK_ORDER_TERMINAL, type GoalOrigin, type WorkOrder } from "@opendots/contracts";
 import { useCommand, type CommandSpec } from "../../api/commands.ts";
 import { useWorkOrder } from "../../api/queries.ts";
 import { useServices } from "../../api/services.ts";
@@ -14,7 +13,7 @@ import { ManagedConversation } from "../work-orders/ManagedConversation.tsx";
 import { Revise } from "../work-orders/ManagedPanel.tsx";
 import { Reassign } from "../work-orders/Reassign.tsx";
 import { scopeLabel } from "../work-orders/goalDraft.ts";
-import { CoordinationDraft, RetainedCoordinationDraft, type CoordinationEdits } from "./CoordinationDraft.tsx";
+import { CoordinationWorkspace } from "./CoordinationWorkspace.tsx";
 import { GoalTransfer } from "./GoalTransfer.tsx";
 import { controlPreview, goalVersion, samePauseTarget, statusAnswer, type GoalIntent } from "./goalIntent.ts";
 
@@ -34,7 +33,7 @@ export function GoalAction({ request, origin, orders, current, close, done }: {
   }, []);
   const d = useDirectory();
   const stale = useGoalDisconnected();
-  const { queryClient, api } = useServices();
+  const { queryClient } = useServices();
   const { intent } = request;
   const m = current.managed!;
   const edit = intent.action === "revise" || intent.action === "reassign";
@@ -43,20 +42,8 @@ export function GoalAction({ request, origin, orders, current, close, done }: {
   const report = goalReport(orders);
   const coordinator = d.dots.find(dot => dot.id === origin.dotId && dot.id === m.coordination?.coordinatorId &&
     dot.role === "chief" && dot.brain.kind === "api" && dot.model);
-  const [requestId] = useState(() => crypto.randomUUID());
-  const sourceRequest = useRef<GoalCoordinationRequest | null>(null);
-  const edits = useRef<CoordinationEdits>(new Map());
-  const [retained, setRetained] = useState<{ message: string; id?: string; text: string } | null>(null);
-  const finish = () => retained ? done(retained.message, retained.id) : close();
-  const coordination = useMutation({
-    retry: false,
-    mutationFn: (receiptOnly: boolean) => {
-      sourceRequest.current ??= { commandId: requestId, origin, generation: coordinator?.contextGeneration ?? 1,
-        goalId: m.goalId, prompt: request.text,
-        revisions: report!.rows.map(row => ({ workOrderId: row.id, revision: row.revision })) };
-      return api.post<GoalCoordinationAnswer>("/goals/coordinate", { ...sourceRequest.current, receiptOnly });
-    },
-  });
+  const [coordinationResult, setCoordinationResult] = useState<{ message: string; id?: string } | null>(null);
+  const finish = () => coordinationResult ? done(coordinationResult.message, coordinationResult.id) : close();
   const [frozenAt, setFrozenAt] = useState<number | null>(request.pausedRevision ?? null);
   const versionChanged = frozenAt === null ? request.version !== goalVersion(orders) :
     !m.paused || m.revision !== frozenAt;
@@ -117,7 +104,7 @@ export function GoalAction({ request, origin, orders, current, close, done }: {
         {edit ? "确认暂停，继续核对" : "确认" + labels[intent.action] + (whole ? "整个目标" : "所选任务")}
       </Button>
     </>}
-    {!retained && !unavailable && !control && !d.error && (d.pending ? <Loading /> : <>
+    {!unavailable && !control && !d.error && (d.pending ? <Loading /> : <>
       {intent.action === "extend" && <GoalTransfer d={d} orders={orders} origin={origin} request={intent.text}
         done={id => done("总 Dot 已接手协调，新单已登记，未派发执行器。", id)} />}
       {edit && !active && <p>任务已结束，不能再修改或改派。</p>}
@@ -128,37 +115,19 @@ export function GoalAction({ request, origin, orders, current, close, done }: {
       {active && m.paused && intent.action === "reassign" &&
         <Reassign d={d} currentId={current.dotId} workOrderId={current.id} revision={m.revision} requested={intent.text}
           onSaved={request.complete} />}
-      {intent.action === "chat" && coordinator && <section className="goal-summary">
-        <strong>由总 Dot 协调这个目标</strong>
-        <p>仅向「{coordinator.name}」的 API 模型发送上方输入、各项序号、版本、状态、依赖和验收数量。可能计费。只核对本目标或起草建议，不会改动任务。</p>
-        <Button disabled={coordination.isPending || coordination.isSuccess ||
-          orders.some(o => !!o.managed?.paused || !!o.managed?.blockedBy || !!o.managed?.changedHead)}
-          onClick={() => coordination.mutate(coordination.isError)}>{coordination.isError ? "只核对原回执" : "确认请求总 Dot 一次"}</Button>
-        {coordination.isError && <p role="alert">送达或结果未确认。可在此核对三分钟内的回执。关闭后再次发起可能重复计费。</p>}
-        <ErrorBox error={coordination.error} />
-        {coordination.data && <p className="msg-text" role="status">{coordination.data.result}</p>}
-        {coordination.data && sourceRequest.current && <CoordinationDraft answer={coordination.data} edits={edits.current}
-          source={sourceRequest.current} orders={orders} d={d} done={(message, id, remaining) => {
-            // Keep the text outside the version-gated editor: adopting changes the goal membership.
-            if (remaining) setRetained({ message, id, text: remaining });
-            else done(message, id);
-            refresh();
-          }} />}
-      </section>}
       {(intent.action === "chat" || intent.action === "config") && owner && <>
         <p>单独追问「{owner.name}」时，只会发送到该项的本版隔离会话。请在下方确认内容后发送。</p>
         <ManagedConversation dot={owner} workOrderId={current.id} m={m} initialText={request.text} onSent={request.complete}
           ready={active && !m.paused && !m.blockedBy} />
       </>}
     </>)}
-    {retained && <>
-      <p role="status">{retained.message} {retained.id && <a className="link" href={links.workOrder(retained.id)}>查看已追加任务</a>}</p>
-      {coordinator && coordinator.currentSessionId === sourceRequest.current?.origin.sessionId &&
-        (coordinator.contextGeneration ?? 1) === sourceRequest.current?.generation && !stale && !d.error ?
-        <RetainedCoordinationDraft text={retained.text} /> : <p>协调会话或连接已变化，暂不展示剩余建议。</p>}
-    </>}
+    {intent.action === "chat" && coordinator && (report || coordinationResult) && <CoordinationWorkspace
+      key={JSON.stringify([m.goalId, origin.dotId, origin.sessionId, coordinator.contextGeneration])}
+      goalId={m.goalId} origin={origin} generation={coordinator.contextGeneration ?? 1}
+      orders={orders} d={d} initialPrompt={request.text} disconnected={stale} done={done}
+      adopted={(message, id) => setCoordinationResult({ message, id })} />}
     <div className="dialog-actions"><Button autoFocus viewOnly disabled={submit.isPending} onClick={finish}>
-      {retained ? "关闭并清除本窗口草案" : request.pausedRevision !== undefined ? "关闭，保持暂停" : intent.action === "extend" ? "不转交，保留原计划" : "关闭"}
+      {coordinationResult ? "关闭并清除本窗口草案" : request.pausedRevision !== undefined ? "关闭，保持暂停" : intent.action === "extend" ? "不转交，保留原计划" : "关闭"}
     </Button></div>
   </dialog>;
 }

@@ -327,3 +327,25 @@ it("巡检后页读取失败后下一轮重试，保留固定高水位且不持�
   const next = await evaluateWatchdogAsync(f.store, config(), async () => {});
   expect(next.find(fire => fire.rule === "model_patrol")!.extra!.activity).toHaveProperty("zz_after_watermark");
 });
+
+it("C67 patrol writes the full Agent snapshot, keeping indexes correct on fallback and rollback", () => {
+  const f = setup();
+  const first = fx.agent({ id: "ag_mark", dotId: "dot_1", status: "running", workOrderId: null,
+    patrolMark: { turnId: "turn", toolCalls: 1 } });
+  const run = vi.spyOn(f.db, "run");
+  f.projector.upsert("agents", first);
+  run.mockClear();
+  const marked = { ...first, patrolMark: { turnId: "turn", toolCalls: 2 } };
+  f.projector.upsert("agents", marked);
+  expect(run.mock.calls.some(([q]) => q.startsWith("INSERT INTO agents "))).toBe(false);
+  expect(f.store.get("agents", first.id)).toEqual(marked);
+  expect(() => f.db.tx(() => {
+    f.projector.upsert("agents", first);
+    throw new Error("rollback");
+  })).toThrow("rollback");
+  expect(f.store.get("agents", first.id)).toEqual(marked);
+  const reassigned = { ...marked, status: "stopped" as const, workOrderId: "changed" };
+  f.projector.upsert("agents", reassigned);
+  expect(f.store.find("agents", { status: "stopped", workOrderId: "changed" })).toEqual([reassigned]);
+  expect(f.store.find("agents", { status: "running" })).toEqual([]);
+});

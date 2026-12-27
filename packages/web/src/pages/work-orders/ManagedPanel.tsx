@@ -123,8 +123,9 @@ function Dispatch({ wo, m, d, step }: Props & { d: Directory; step?: WorkOrderDe
     defaultModel && rt?.status.models.length && !rt.status.models.includes(defaultModel) ? "默认模型不在可用列表中" : null;
   const valid = !m.strictBudget && (!m.goalBudgetUsd || (Number.isFinite(reserveUsd) && reserveUsd > 0)) && !!rt &&
     (model ? rt.status.models.includes(model) : !defaultIssue) && (canWrite || preset === "read_only");
-  const canDefer = (!wo.plan.length || !!step) && s.kind === "project" && d.projects.some(p => p.id === s.projectId && p.machineId === null)
-    && !m.strictBudget && !m.inputs?.length && !!wo.budget.costUsd && wo.budget.costUsd <= 10000;
+  const canDefer = (!wo.plan.length || !!step) && s.kind === "project" && !!s.workspaceId &&
+    d.projects.some(p => p.id === s.projectId && (p.machineId === null || !!m.remoteTarget)) &&
+    !m.strictBudget && !m.repair && !!wo.budget.costUsd && wo.budget.costUsd <= 10000;
   const requireApproval = canDefer && defer;
   const checks = selectChecks(configs.data?.items.filter(c => c.status === "approved") ?? [],
     { when: "after_report", preset });
@@ -188,7 +189,7 @@ function Dispatch({ wo, m, d, step }: Props & { d: Directory; step?: WorkOrderDe
         <p>{rt?.name} · {model || defaultModel || "驱动默认模型"} · {preset === "read_only" ? "只读" : "允许写入此工作区"} · 禁止联网</p>
         {m.inputs?.map(i => <p className="msg-text" key={i.workOrderId}>同时发送获准摘要 · {i.workOrderId} 第 {i.revision} 版 · {i.summary}</p>)}
         {repair && <p>授权 30 分钟 · {check?.name} 退出码 1 时允许一次{repair.strategy === "compatibility" ? "兼容修复" : "实现修正"}。单项预算 {repair.budgetUsd} 美元，在途费用可能超出。超时、余额不足、计量不明或执行环境变化时不返工。</p>}
-        {requireApproval && <p>本次只生成待办，不启动执行器或授权返工。可在主控、获准私网设备或本人私聊核对。远程批准步骤、写入或单项预算超过 1 美元须独立验证。仅批准本次选定步骤，后续步骤仍需另行派发。</p>}
+        {requireApproval && <p>本次只生成待办，不启动执行器或授权返工。可在主控、获准私网设备或本人私聊核对。远程批准 SSH 执行、共享摘要、步骤、写入或单项预算超过 1 美元须独立验证。共享来源须在该入口可见，摘要与权限不能完整核对时请在主控处理。仅批准本次选定步骤，后续步骤仍需另行派发。</p>}
         <p>会将本项要求与验收清单交给执行器，可能产生费用。沿用任务单、Dot 和平台预算，仍需满足平台审批。</p>
         {confirm !== fingerprint && <p role="alert">配置已变化，请返回核对。</p>}
       </ConfirmDialog>

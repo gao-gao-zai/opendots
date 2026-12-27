@@ -61,3 +61,11 @@ it("网页抓取零值正常显示，保存、采用限额和任务执行分开�
   expect(render({ ...saved, runtime: "matched" })).toContain("已采用新限额，尚不能据此判断是否执行");
   expect(render({ ...saved, runtime: "mismatch" })).toContain("限额不一致");
 });
+
+it("C79 版本冲突的待办仅能重新预览，不能直接批准", () => {
+  const card = render({ status: "conflict", canRepreview: true });
+  expect(card).toContain("重新预览此项");
+  expect(card).not.toContain("批准并应用");
+  for (const status of ["conflict", "rejected", "expired", "saved"] as const)
+    expect(render({ status })).not.toContain("重新预览此项");
+});

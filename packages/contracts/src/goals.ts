@@ -109,6 +109,7 @@ export const OrderControl = z.discriminatedUnion("action", [
   z.strictObject({ ...address, action: z.literal("resume") }),
   z.strictObject({ ...address, action: z.literal("revise"), description, criteria, steps, criterionRules,
     expectedSourceFingerprint: z.string().regex(/^[a-f0-9]{64}$/).optional(),
+    expectedInvestigationFingerprint: z.string().regex(/^[a-f0-9]{64}$/).optional(),
     reuseWorkflowId: id.optional(), retireWorkflowId: id.optional() }),
 ]);
 const sha = z.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/);

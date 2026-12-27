@@ -1782,7 +1782,7 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
     // 之后不再开始新的解锁、切换、重置（审查 E1-KF-1）。要在 bus.idle() 之前：那一段还要提交命令。
     await vault.settle();
     clearInterval(receiptCleanup);
-    watchdog?.stop();
+    await watchdog?.stop();
     timers.stop();
     for (const off of offs.splice(0)) off();
     // 先停令牌服务：正在等的 opendots_wait、事件流先收到"OpenDots 正在关闭"（m5-spec 5.8）。
@@ -1818,7 +1818,7 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
     privateConsole.stop();
     messaging.stop();
     clearInterval(receiptCleanup);
-    watchdog?.stop();
+    await watchdog?.stop();
     timers.stop();
     for (const off of offs.splice(0)) off();
     if (app.http) await app.http.close().catch(() => {});

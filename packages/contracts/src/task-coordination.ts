@@ -630,8 +630,9 @@ export function taskInvestigation(order: WorkOrder, evidence?: CoordinationEvide
     "拟采用的最小动作、依据编号、仍未知项、影响的原验收项、费用是否已核实；不填入账号或执行命令。",
     "本人在原入口逐项确认修订、来源、派发和费用；工作表及勾选结果不构成批准。");
   const sourceFingerprint = sha256Hex(JSON.stringify([taskSourceFingerprint(order, evidence), order.budget,
-    order.executionPolicy, m.changedHead, m.blockedBy, m.history,
-    evidence?.workOrderId === order.id && [evidence.turn?.spend, evidence.related?.map(e => e.turn.spend)]]));
+    order.executionPolicy, m.changedHead, m.blockedBy, m.history, m.coordination, m.members,
+    [evidence?.workOrderId === order.id ? evidence.turn?.spend ?? null : null,
+      evidence?.workOrderId === order.id ? evidence.related?.map(e => e.turn.spend) ?? null : null]]));
   const criteria = m.criteria.map((_, i) => i + 1);
   const text = [`本单 ${order.id} · 第 ${m.revision} 版 · 只读调查核对清单（可编辑，未执行）`,
     `原验收项全部保留：${criteria.join("、")}。旧版 ${m.history.length} 个，正文与批准不自动继承。`,
@@ -643,4 +644,35 @@ export function taskInvestigation(order: WorkOrder, evidence?: CoordinationEvide
     "跨日或重启不增加授权。来源、要求、证据或预算变化后重建清单；不能将本清单直接作为派发或验收依据。"].join("\n");
   return { kind: "opendots.investigation.v1" as const, workOrderId: order.id, revision: m.revision,
     sourceFingerprint, criteria, steps, text, approval: "owner_review" as const };
+}
+
+/** Owner-attested facts are review material, never execution or fee authority. */
+export const InvestigationFacts = z.strictObject({
+  sourceFingerprint: z.string().regex(/^[a-f0-9]{64}$/),
+  fact: z.string().trim().min(1).max(2000), evidence: z.string().trim().min(1).max(1000),
+  action: z.string().trim().min(1).max(2000), unknowns: z.string().trim().min(1).max(1000),
+  confirmed: z.literal(true), constraintsReviewed: z.literal(true), costsReviewed: z.literal(true),
+});
+export type InvestigationFacts = z.infer<typeof InvestigationFacts>;
+
+/** Preserve all original restrictions, criteria/rules and steps. The returned value can only
+ * seed an explicit owner revision. Repeated failures still cannot dispatch from this draft. */
+export function investigationContinuation(order: WorkOrder, evidence: CoordinationEvidence | undefined, input: unknown) {
+  const checked = InvestigationFacts.safeParse(input), worksheet = taskInvestigation(order, evidence), m = order.managed;
+  if (!checked.success || !worksheet || !m || checked.data.sourceFingerprint !== worksheet.sourceFingerprint) return null;
+  const diagnosis = taskDiagnosis(order, evidence);
+  // A text assertion cannot settle an unknown original action or revive stale platform evidence.
+  if (diagnosis.signals.some(s => ["unknown", "stale", "conflict"].includes(s)) ||
+      (m.recovery && !m.recovery.confirmedAt) || order.plan.some(s => s.status === "in_progress") ||
+      m.workflowTurnsUsed || order.executionPolicy.strategy === "workflow") return null;
+  const facts = checked.data;
+  return { workOrderId: order.id, revision: m.revision, expectedInvestigationFingerprint: worksheet.sourceFingerprint,
+    description: order.description + "\n\n本人核对后的最小接续草案（未批准执行或新增费用）\n" +
+      `新事实：${facts.fact}\n依据编号及核对结果：${facts.evidence}\n拟申请的最小动作：${facts.action}\n仍未知项：${facts.unknowns}\n` +
+      "保留全部原要求、禁止事项、验收规则与原步骤。原连续失败、来源、派发及计费门槛不由本草案解除。\n" +
+      "本人已核对原禁止事项、旧版差异和费用；后续恢复、执行和费用仍须在原入口另行确认。",
+    criteria: m.criteria.map(c => c.title), criterionRules: m.criteria.map(c => c.rule ?? {}),
+    steps: order.plan.map(s => ({ title: s.title, kind: s.managed?.kind ?? "execute" as const,
+      dependsOn: s.dependsOn.map(id => order.plan.findIndex(p => p.id === id)) })),
+  };
 }

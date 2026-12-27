@@ -37,6 +37,7 @@ export type ProjectableEvent = Pick<StoredEvent, "sequence" | "occurredAt" | "bo
 
 export class Projector {
   readonly db: Db;
+  private agentPayloadSql?: string;
   private readonly upsertSql = new Map<Collection, { sql: string; cols: string[] }>();
 
   constructor(db: Db) {
@@ -141,6 +142,14 @@ export class Projector {
       this.upsertSql.set(c, stmt);
     }
     const row = entityRow(spec, entity);
+    // Patrol snapshots change just the mark on many existing Agents. Only
+    // skip secondary-index maintenance if every mapped column (including
+    // nullable ones) is already identical. Keep the complete event and JSON.
+    if (c === "agents" && (entity as Entities["agents"]).patrolMark) {
+      this.agentPayloadSql ??= "UPDATE agents SET payload_json=? WHERE " +
+        Object.keys(spec.columns).map(column => column + " IS ?").join(" AND ");
+      if (this.db.run(this.agentPayloadSql, row.payload_json!, ...Object.keys(spec.columns).map(k => row[k]!)).changes === 1) return;
+    }
     this.db.run(stmt.sql, ...stmt.cols.map((x) => row[x] as SqlValue));
     if (c === "dots") {
       const dot = entity as Entities["dots"];

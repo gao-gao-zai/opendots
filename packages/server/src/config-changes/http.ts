@@ -15,18 +15,21 @@ export function registerConfigChanges(app: Hono, deps: HttpAppDeps) {
     if (deps.gate?.() !== "open") throw new HttpError("maintenance", "请先解锁主控");
     return { service: deps.configChanges, owner: sessionHashOf(token) };
   };
-  app.get(path, c => c.json(local(c).service.view()));
+  app.get(path, c => {
+    const { service, owner } = local(c);
+    return c.json(service.view(owner));
+  });
   app.get(path + "/:id", c => {
-    const { service } = local(c);
+    const { service, owner } = local(c);
     const id = c.req.param("id");
     if (!id || id.length > 64) throw badRequest("请核对操作编号");
-    return c.json(service.operation(id));
+    return c.json(service.operation(id, owner));
   });
   app.post(path, async c => {
     const input = ConfigChange.safeParse(await readJsonObject(c));
     if (!input.success) throw badRequest("请核对操作、目标版本和确认信息");
     const { service, owner } = local(c);
     await service.change(input.data, owner, () => !c.req.raw.signal.aborted);
-    return c.json(service.view());
+    return c.json(service.view(owner));
   });
 }

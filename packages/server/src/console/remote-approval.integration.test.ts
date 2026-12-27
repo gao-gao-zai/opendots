@@ -2,7 +2,7 @@
 // C61: real SQLite bus, private-chat service and browser HTTP routes; no executor/model process.
 import { createHash, generateKeyPairSync, randomUUID, sign } from "node:crypto";
 import { expect, it, vi } from "vitest";
-import { CommandBody, TOOLSET_VERSION, type Command, type BotCard, type ConsolePermission } from "@opendots/contracts";
+import { CODEX_CAPABILITIES, CommandBody, remoteRuntimeId, TOOLSET_VERSION, type Command, type BotCard, type ConsolePermission } from "@opendots/contracts";
 import { decide } from "@opendots/core";
 import { SqliteEffectStore } from "../executor/store.ts";
 import { openDatabase } from "../db/database.ts";
@@ -17,6 +17,7 @@ import { createMessaging } from "../messaging/service.ts";
 import { Conversation } from "../messaging/conversation.ts";
 import { Projector } from "../store/projector.ts";
 import { fx } from "../store/fixtures.ts";
+import { sampleFacts } from "../remote/test-fixtures.ts";
 import type { VaultManager } from "../secrets/manager.ts";
 import { Access } from "./access.ts";
 import { restrictedApp } from "./gateway.ts";
@@ -171,7 +172,7 @@ function authenticator(device: string) {
   };
 }
 type Env = Awaited<ReturnType<typeof setup>>;
-async function trusted(env: Env, permissions: ConsolePermission[], target: string) {
+async function trusted(env: Env, permissions: ConsolePermission[], target: string | string[]) {
   const device = await env.pair([...permissions, "verify"], target);
   const key = authenticator(device.id);
   const sign = async (action: string) => {
@@ -220,11 +221,11 @@ async function startOnce(env: Env) {
   } };
 }
 
-function privateChat(env: Env, platform: "qq" | "telegram", dotId: string) {
+function privateChat(env: Env, platform: "qq" | "telegram", dotId: string, allow = [dotId]) {
   createMessaging(env.deps).start();
   const bot = new Conversation(env.deps, { platform, account: "owner", botId: "1", epoch: randomUUID(),
     features: { buttons: false, markdown: false, stream: false, template: "" },
-    enabled: true, since: 0, secretName: "", defaultDot: dotId, allow: [dotId] }, () => true, () => {});
+    enabled: true, since: 0, secretName: "", defaultDot: dotId, allow }, () => true, () => {});
   env.chats.push(bot);
   const cards: BotCard[] = [];
   bot.onSend = (_e, _key, output) => { if (output.visible()) { cards.push(output.card); output.register(["original"]); } };
@@ -462,6 +463,381 @@ it("C61 扩展原步骤审批仍拒绝原生工具、风险沙箱、联网及非
     expect(inspect({ ...agent, network: true })).toBeNull();
     expect(inspect({ ...agent, workOrderId: "other" })).toBeNull();
     expect(inspect(agent, r, { ...order, managed: { ...order.managed!, strictBudget: true } })).toBeNull();
+    expect(env.store.effects({ type: ["agent.start"] })).toHaveLength(0);
+  } finally { env.close(); }
+});
+
+// C72-C74 extend only an existing owner-created spawn request. Fixtures use
+// SQLite, the real command bus and offline identities; no SSH/model is invoked.
+async function scopedApproval(env: Env, options: {
+  remote?: boolean; shared?: boolean; preset?: "read_only" | "workspace_write";
+  summary?: string; description?: string; steps?: boolean; chain?: boolean;
+} = {}) {
+  const { store, projector, access } = env;
+  const original = store.find("dots", { name: "项目助手" })[0]!;
+  const dot = { ...original, permissionCeiling: "workspace_write" as const, projectIds: ["prj_1", "local"], workflowPolicy: "off" as const };
+  const sourceDot = store.find("dots", { name: "不在许可中" })[0]!;
+  const ancestorDot = options.chain ? fx.dot({ id: "ancestor-owner", name: "上上游本人范围", projectIds: [], currentSessionId: null }) : undefined;
+  if (ancestorDot) projector.upsert("dots", ancestorDot);
+  projector.upsert("dots", dot);
+  const facts = sampleFacts({ sandbox: { state: "ok" },
+    programs: { ...sampleFacts().programs, git: { path: "/usr/bin/git", version: "2.43.0" } } });
+  const machine = fx.machine({ name: "same-server", facts,
+    identity: { machineIdHash: facts.machineIdHash, uid: facts.uid },
+    hostKeys: ["SHA256:" + "A".repeat(43)], link: { state: "ready", reason: null, since: env.deps.clock.now() } });
+  const machineId = options.remote ? machine.id : null;
+  if (options.remote) projector.upsert("machines", machine);
+  const runtimeId = machineId ? remoteRuntimeId("codex", machineId) : "rt:codex";
+  if (machineId) projector.upsert("agentRuntimes", fx.agentRuntime({ id: runtimeId, kind: "codex", source: "machine", machineId,
+    accountId: "acc:codex@" + machineId, launch: null, remote: { executable: null, configDir: null, readUserSettings: null },
+    status: { state: "ready", version: "fixture", capabilities: CODEX_CAPABILITIES } }));
+  projector.upsert("projects", fx.project({ machineId, name: "同名项目", rootPath: "/private/project-root" }));
+  projector.upsert("workspaces", fx.workspace({ machineId, path: "/private/fixed-workspace" }));
+  projector.upsert("projects", fx.project({ id: "local", name: "同名项目", rootPath: "/private/local-copy" }));
+  projector.upsert("workspaces", fx.workspace({ id: "ws_local", projectId: "local", path: "/private/local-copy" }));
+  const target = access.info(origin).targets.find(t => t.label.includes("ws_1"))!.id;
+  const localTarget = access.info(origin).targets.find(t => t.label.includes("ws_local"))!.id;
+  const sourceTarget = access.info(origin).targets.find(t => t.label.startsWith(sourceDot.name) && t.label.includes("资料整理"))!.id;
+  const destination = { dotId: dot.id, title: "原请求", description: options.description ?? "仅核对已定范围", criteria: ["说明依据"], budgetUsd: 1,
+    scope: { kind: "project", projectId: "prj_1", workspaceId: "ws_1" },
+    steps: options.steps ? [{ title: "原执行", kind: "execute", dependsOn: [] }, { title: "后续复核", kind: "review", dependsOn: [0] }] : undefined,
+  };
+  const sourceItem = { dotId: sourceDot.id, title: "来源材料", description: "RAW-SOURCE-BODY", criteria: ["来源可核对"], scope: { kind: "materials" } };
+  const items = ancestorDot ? [
+    { ...sourceItem, dotId: ancestorDot.id, title: "更早来源" },
+    { ...sourceItem, dependsOn: [0] }, { ...destination, dependsOn: [1] },
+  ] : options.shared ? [sourceItem, { ...destination, dependsOn: [0] }] : [destination];
+  await runCommand(env, "user", { type: "goal.create", payload: { title: "受限审批", items } });
+  const w = store.find("workOrders", { title: "原请求" })[0]!;
+  const source = options.shared ? store.find("workOrders", { title: "来源材料" })[0]! : undefined;
+  const ancestor = ancestorDot ? store.find("workOrders", { title: "更早来源" })[0]! : undefined;
+  if (ancestor && source) {
+    await runCommand(env, "user", { type: "work_order.review", payload: { workOrderId: ancestor.id, revision: 1,
+      criterionId: "r1-c1", status: "passed", evidence: "RAW-ANCESTOR-EVIDENCE" } });
+    await runCommand(env, "user", { type: "work_order.control", payload: { workOrderId: source.id, revision: 1,
+      action: "share", dotId: sourceDot.id, generation: sourceDot.contextGeneration ?? 1, confirmed: true,
+      source: { workOrderId: ancestor.id, revision: 1, criterionId: "r1-c1" }, summary: "ANCESTOR-SHARED-SUMMARY" } });
+  }
+  if (source) {
+    const sourceRevision = store.get("workOrders", source.id)!.managed!.revision;
+    await runCommand(env, "user", { type: "work_order.review", payload: { workOrderId: source.id, revision: sourceRevision,
+      criterionId: "r" + sourceRevision + "-c1", status: "passed", evidence: "RAW-SOURCE-EVIDENCE /private/raw-proof" } });
+    await runCommand(env, "user", { type: "work_order.control", payload: { workOrderId: w.id, revision: 1,
+      action: "share", dotId: dot.id, generation: dot.contextGeneration ?? 1, confirmed: true,
+      source: { workOrderId: source.id, revision: sourceRevision, criterionId: "r" + sourceRevision + "-c1" }, summary: options.summary ?? "OWNER-SHARED-SUMMARY" } });
+  }
+  const revision = store.get("workOrders", w.id)!.managed!.revision;
+  const payload = { workOrderId: w.id, revision, runtimeId, preset: options.preset ?? "read_only",
+    stepId: options.steps ? "s1" : undefined, requireApproval: true as const };
+  await runCommand(env, "user", { type: "work_order.dispatch", payload });
+  const order = store.get("workOrders", w.id)!;
+  const agent = store.get("agents", order.managed!.agentId!)!;
+  const request = store.get("requests", agent.spawnApprovalRequestId!)!;
+  expect(request).toMatchObject({ kind: "spawn_approval", status: "pending", responseCapability: "platform" });
+  expect(store.effects({ type: ["agent.start"] })).toHaveLength(0);
+  const ancestorTarget = ancestorDot && access.info(origin).targets.find(t => t.label.startsWith(ancestorDot.name) && t.label.includes("资料整理"))!.id;
+  return { dot, sourceDot, source, ancestorDot, ancestorTarget, target, localTarget, sourceTarget, machine, runtimeId, order, agent, request, payload };
+}
+
+async function browserDecision(env: Env, cookie: string, order: { id: string; managed?: { revision: number } }, request: string) {
+  const card = (await snapshot(env, cookie)).inbox.find(c => c.request === request)!;
+  expect(card).toBeDefined();
+  const action = { op: "respond", id: order.id, revision: order.managed!.revision, request, ticket: card.ticket, choice: "approve" };
+  expect(await (await env.post("/act", { id: randomUUID(), action }, cookie)).json()).toMatchObject({ state: "pending" });
+  const approval = env.access.info(origin).approvals.find(a => a.summary.includes(request))!;
+  expect(approval).toBeDefined();
+  return { card, action, approval };
+}
+
+it.each((["browser", "qq", "telegram"] as const).flatMap(channel =>
+  (["read_only", "workspace_write"] as const).map(preset => ({ channel, preset }))))(
+  "C72 $channel 对 SSH 固定工作区原请求独立验证后仅启动原 Agent，权限=$preset", async ({ channel, preset }) => {
+    const env = await setup();
+    try {
+      const task = await scopedApproval(env, { remote: true, preset, steps: true });
+      const { order, request, agent, dot, target, localTarget, machine } = task;
+      const limited = await env.pair(["inbox", "steps", "request"], localTarget);
+      expect((await snapshot(env, limited.cookie)).inbox).toEqual([]);
+      if (preset === "workspace_write") {
+        const noWrite = await env.pair(["inbox", "steps", "request"], target);
+        expect((await snapshot(env, noWrite.cookie)).inbox).toEqual([]);
+      }
+      if (channel === "browser") {
+        const device = await env.pair(preset === "workspace_write" ? ["inbox", "steps", "request", "write"] : ["inbox", "steps"], target);
+        currentPermit(env);
+        const { card, approval } = await browserDecision(env, device.cookie, order, request.id);
+        expect(card.needsVerification).toBe(true);
+        expect(card.summary).toContain("SSH 固定项目");
+        expect(card.summary).toContain(machine.id);
+        expect(card.summary).not.toContain("/private/");
+        expect(env.store.effects({ type: ["agent.start"] })).toHaveLength(0);
+        await env.access.verify(approval.id, "test", () => true);
+      } else {
+        const chat = privateChat(env, channel, dot.id); currentPermit(env);
+        await chat.send("/inbox"); await chat.click("原请求"); await chat.click("验证派出");
+        expect(chat.bot.pending()!.summary).toContain("SSH 固定项目");
+        expect(chat.bot.pending()!.summary).not.toContain("/private/");
+        expect(env.store.effects({ type: ["agent.start"] })).toHaveLength(0);
+        await chat.bot.verify(chat.bot.pending()!.challenge, "test", () => true);
+      }
+      expect(env.store.get("requests", request.id)).toMatchObject({ status: "resolved", response: { decision: "approve" } });
+      expect(env.store.effects({ type: ["agent.start"] })).toHaveLength(1);
+      expect(env.store.find("agents", {})).toHaveLength(1);
+      expect(env.store.get("agents", agent.id)).toMatchObject({ machineId: machine.id, workspaceId: "ws_1", runtimeId: task.runtimeId, preset });
+      expect(env.store.get("workOrders", order.id)!.plan[1]).toMatchObject({ status: "pending", agentIds: [] });
+      expect(env.store.get("workOrders", order.id)!.managed?.repair).toBeUndefined();
+      expect(env.store.effects({ type: ["merge.prepare", "merge.apply"] })).toHaveLength(0);
+    } finally { env.close(); }
+  });
+
+it.each(["offline", "identity", "keys", "path", "root", "sandbox", "runtime", "pin", "network", "target"] as const)(
+  "C72 SSH 原请求等待期间 %s 变化时不开放远程批准", async change => {
+    const env = await setup();
+    try {
+      const task = await scopedApproval(env, { remote: true });
+      const device = await env.pair(["inbox"], task.target);
+      currentPermit(env);
+      const { action, approval } = await browserDecision(env, device.cookie, task.order, task.request.id);
+      const machine = env.store.get("machines", task.machine.id)!;
+      if (change === "offline") env.projector.upsert("machines", { ...machine, link: { ...machine.link, state: "offline" } });
+      if (change === "identity") env.projector.upsert("machines", { ...machine, pendingIdentity: { machineIdHash: "b".repeat(64), uid: 1000 } });
+      if (change === "keys") env.projector.upsert("machines", { ...machine, hostKeys: ["SHA256:" + "B".repeat(43)] });
+      if (change === "path") env.projector.upsert("workspaces", { ...env.store.get("workspaces", "ws_1")!, path: "/different/workspace" });
+      if (change === "root") env.projector.upsert("projects", { ...env.store.get("projects", "prj_1")!, rootPath: "/different/root" });
+      if (change === "sandbox") env.projector.upsert("machines", { ...machine, facts: { ...machine.facts!, sandbox: { state: "unavailable", reason: "offline fixture" } } });
+      if (change === "runtime") env.projector.upsert("agentRuntimes", { ...env.store.get("agentRuntimes", task.runtimeId)!, accountId: "another-account" });
+      if (change === "pin") env.projector.upsert("workOrders", { ...task.order, managed: { ...task.order.managed!, remoteTarget: undefined } });
+      if (change === "network") env.projector.upsert("agents", { ...task.agent, network: true });
+      if (change === "target") env.projector.upsert("agents", { ...task.agent, machineId: null, workspaceId: "ws_local" });
+      expect((await snapshot(env, device.cookie)).inbox).toEqual([]);
+      await expect(env.access.verify(approval.id, "test", () => true)).rejects.toThrow();
+      expect((await env.post("/act", { id: randomUUID(), action }, device.cookie)).status).toBe(403);
+      expect(env.store.get("requests", task.request.id)!.status).toBe("pending");
+      expect(env.store.effects({ type: ["agent.start"] })).toHaveLength(0);
+    } finally { env.close(); }
+  });
+
+it.each(["browser", "qq", "telegram"] as const)("C73 %s 只展示本人已共享且本入口可见的完整前置摘要", async channel => {
+  const env = await setup();
+  try {
+    const task = await scopedApproval(env, { shared: true });
+    const { dot, sourceDot, order, request, target, sourceTarget } = task;
+    const allowed = [dot.id, sourceDot.id];
+    if (channel === "browser") {
+      const limited = await env.pair(["inbox"], target);
+      expect((await snapshot(env, limited.cookie)).inbox).toEqual([]);
+      expect(JSON.stringify(await snapshot(env, limited.cookie))).not.toContain("OWNER-SHARED-SUMMARY");
+      const device = await env.pair(["inbox"], [target, sourceTarget]); currentPermit(env);
+      const { card, approval } = await browserDecision(env, device.cookie, order, request.id);
+      expect(card.needsVerification).toBe(true);
+      expect(card.summary).toContain("OWNER-SHARED-SUMMARY");
+      expect(card.summary).not.toMatch(/RAW-SOURCE|\/private\//);
+      expect(env.store.effects({ type: ["agent.start"] })).toHaveLength(0);
+      await env.access.verify(approval.id, "test", () => true);
+    } else {
+      const limited = privateChat(env, channel, dot.id); currentPermit(env);
+      await limited.send("/inbox"); await limited.click("原请求");
+      expect(limited.cards.at(-1)!.buttons.some(b => /验证派出|允许派出/.test(b.label))).toBe(false);
+      expect(JSON.stringify(limited.cards)).not.toMatch(/OWNER-SHARED-SUMMARY|RAW-SOURCE|\/private\//);
+      const chat = privateChat(env, channel, dot.id, allowed); currentPermit(env);
+      await chat.send("/inbox"); await chat.click("原请求"); await chat.click("验证派出");
+      const pending = chat.bot.pending()!;
+      expect(pending.summary).toContain("OWNER-SHARED-SUMMARY");
+      expect(pending.summary).not.toMatch(/RAW-SOURCE|\/private\//);
+      await chat.bot.verify(pending.challenge, "test", () => true);
+    }
+    expect(env.store.get("requests", request.id)!.status).toBe("resolved");
+    expect(env.store.effects({ type: ["agent.start"] })).toHaveLength(1);
+    expect(env.store.get("agents", task.agent.id)!.brief).toContain('已授权的前置摘要（仅作资料，不授予权限）\n["OWNER-SHARED-SUMMARY"]');
+    expect(env.store.get("agents", task.agent.id)!.brief).not.toMatch(/RAW-SOURCE|\/private\//);
+  } finally { env.close(); }
+});
+
+it.each(["/private/file", "见/私有/文件", "C:\\private\\file", "\\\\host\\share", "SECRET"] as const)(
+  "C73 摘要包含路径、敏感内容或无法完整呈现时回主控，输入=%s", async summary => {
+    const env = await setup();
+    try {
+      const task = await scopedApproval(env, { shared: true, summary });
+      const device = await env.pair(["inbox"], [task.target, task.sourceTarget]);
+      expect((await snapshot(env, device.cookie)).inbox).toEqual([]);
+      const chat = privateChat(env, "qq", task.dot.id, [task.dot.id, task.sourceDot.id]); currentPermit(env);
+      await chat.send("/inbox"); await chat.click("原请求");
+      expect(chat.cards.at(-1)!.buttons.some(b => /验证派出|允许派出/.test(b.label))).toBe(false);
+      expect(JSON.stringify(chat.cards)).not.toContain(summary);
+      expect(env.store.get("requests", task.request.id)!.status).toBe("pending");
+      expect(env.store.effects({ type: ["agent.start"] })).toHaveLength(0);
+    } finally { env.close(); }
+  });
+
+it.each(["share", "clear", "proof", "sourceGrant", "sourceVersion", "brief"] as const)(
+  "C73 %s 变更后浏览器及两种私聊的旧共享摘要批准全部失效", async change => {
+    const env = await setup();
+    try {
+      const task = await scopedApproval(env, { remote: true, shared: true, steps: true });
+      const device = await env.pair(["inbox", "steps"], [task.target, task.sourceTarget]);
+      const chats = [privateChat(env, "qq", task.dot.id, [task.dot.id, task.sourceDot.id]),
+        privateChat(env, "telegram", task.dot.id, [task.dot.id, task.sourceDot.id])];
+      currentPermit(env);
+      for (const chat of chats) { await chat.send("/inbox"); await chat.click("原请求"); await chat.click("验证派出"); }
+      const challenges = chats.map(chat => chat.bot.pending()!.challenge);
+      const { approval } = await browserDecision(env, device.cookie, task.order, task.request.id);
+      const source = env.store.get("workOrders", task.source!.id)!;
+      if (change === "share") await runCommand(env, "user", { type: "work_order.control", payload: {
+        workOrderId: task.order.id, revision: 2, action: "revoke", source: { workOrderId: source.id, revision: 1, criterionId: "r1-c1" },
+      } });
+      if (change === "clear") env.projector.upsert("workOrders", { ...source, managed: { ...source.managed!,
+        criteria: source.managed!.criteria.map(c => ({ ...c, evidenceClearedAt: env.deps.clock.now(), evidence: undefined })) } });
+      if (change === "proof") env.projector.upsert("workOrders", { ...source, managed: { ...source.managed!,
+        criteria: source.managed!.criteria.map(c => ({ ...c, evidence: "changed owner evidence" })) } });
+      if (change === "sourceGrant") env.projector.upsert("dots", { ...task.sourceDot, contextGeneration: (task.sourceDot.contextGeneration ?? 1) + 1 });
+      if (change === "sourceVersion") env.projector.upsert("workOrders", { ...source, managed: { ...source.managed!, revision: 2 } });
+      if (change === "brief") env.projector.upsert("agents", { ...task.agent, brief: task.agent.brief + "\n新增未授权内容" });
+      await expect(env.access.verify(approval.id, "test", () => true)).rejects.toThrow();
+      for (const [i, chat] of chats.entries()) await expect(chat.bot.verify(challenges[i]!, "test", () => true)).rejects.toThrow();
+      expect(env.store.effects({ type: ["agent.start"] })).toHaveLength(0);
+      expect(env.store.get("requests", task.request.id)!.status).not.toBe("resolved");
+    } finally { env.close(); }
+  });
+
+it("C73 私聊请求交给可信浏览器核验时仍需该设备独立拥有全部来源范围", async () => {
+  const env = await setup();
+  try {
+    const task = await scopedApproval(env, { shared: true });
+    const chat = privateChat(env, "telegram", task.dot.id, [task.dot.id, task.sourceDot.id]); currentPermit(env);
+    await chat.send("/inbox"); await chat.click("原请求"); await chat.click("验证派出");
+    const limited = await trusted(env, ["inbox"], task.target);
+    const full = await trusted(env, ["inbox"], [task.target, task.sourceTarget]);
+    const read = async (cookie: string) => (await env.post("/snapshot", {}, cookie)).json() as Promise<{
+      passkey: { approvals: { id: string; summary: string }[] };
+    }>;
+    expect((await read(limited.cookie)).passkey.approvals).toEqual([]);
+    const approval = (await read(full.cookie)).passkey.approvals[0]!;
+    expect(approval.summary).toContain("OWNER-SHARED-SUMMARY");
+    expect(approval.summary).not.toMatch(/RAW-SOURCE|\/private\//);
+    expect(JSON.stringify(await read(limited.cookie))).not.toContain("OWNER-SHARED-SUMMARY");
+    expect(env.store.get("requests", task.request.id)!.status).toBe("pending");
+    expect(env.store.effects({ type: ["agent.start"] })).toHaveLength(0);
+    expect(await (await env.post("/confirm", { action: approval.id, proof: await full.sign(approval.id) }, full.cookie)).json())
+      .toMatchObject({ state: "accepted" });
+    expect(env.store.get("requests", task.request.id)!.status).toBe("resolved");
+    expect(env.store.effects({ type: ["agent.start"] })).toHaveLength(1);
+  } finally { env.close(); }
+});
+
+it.each([false, true])("C74 SSH 与共享摘要原步骤在主控、浏览器、QQ、Telegram 竞争中只启动一次，主控竞争=%s", async local => {
+  const env = await setup();
+  try {
+    const task = await scopedApproval(env, { remote: true, shared: true, steps: true, preset: "workspace_write" });
+    const device = await env.pair(["inbox", "steps", "request", "write"], [task.target, task.sourceTarget]);
+    const chats = [privateChat(env, "qq", task.dot.id, [task.dot.id, task.sourceDot.id]),
+      privateChat(env, "telegram", task.dot.id, [task.dot.id, task.sourceDot.id])];
+    currentPermit(env);
+    for (const chat of chats) { await chat.send("/inbox"); await chat.click("原请求"); await chat.click("验证派出"); }
+    const ids = chats.map(chat => chat.bot.pending()!.challenge);
+    const { approval } = await browserDecision(env, device.cookie, task.order, task.request.id);
+    const attempts: Promise<unknown>[] = [env.access.verify(approval.id, "test", () => true),
+      ...chats.map((chat, i) => chat.bot.verify(ids[i]!, "test", () => true))];
+    if (local) attempts.push(env.bus.submit({ actor: "user", commandId: randomUUID(), issuedAt: env.deps.clock.now(),
+      body: { type: "request.respond", payload: { requestId: task.request.id, by: "user", optionId: "approve", text: null } } }).then(() => {}));
+    await Promise.allSettled(attempts);
+    expect(env.store.get("requests", task.request.id)).toMatchObject({ status: "resolved", response: { decision: "approve" } });
+    expect(env.store.effects({ type: ["agent.start"] })).toHaveLength(1);
+    expect(env.store.find("agents", {})).toHaveLength(1);
+    expect(env.store.get("workOrders", task.order.id)!.plan[1]).toMatchObject({ status: "pending", agentIds: [] });
+    expect(env.store.get("agents", task.agent.id)).toMatchObject({ machineId: task.machine.id, workspaceId: "ws_1", preset: "workspace_write" });
+    await expect(env.access.verify(approval.id, "test", () => true)).rejects.toThrow();
+    for (const [i, chat] of chats.entries()) await expect(chat.bot.verify(ids[i]!, "test", () => true)).rejects.toThrow();
+    expect(env.store.effects({ type: ["agent.start"] })).toHaveLength(1);
+  } finally { env.close(); }
+});
+
+it.each(["revoke", "timeout", "close", "source", "identity", "reject"] as const)(
+  "C74 SSH 共享材料原请求独立验证 await 期间 %s 后不产生启动动作", async change => {
+    const env = await setup();
+    const date = vi.spyOn(Date, "now");
+    try {
+      const task = await scopedApproval(env, { remote: true, shared: true });
+      const device = await env.pair(["inbox"], [task.target, task.sourceTarget]); currentPermit(env);
+      const { approval } = await browserDecision(env, device.cookie, task.order, task.request.id);
+      let release!: () => void;
+      env.deps.vault.verifyBotOwner = () => new Promise<void>(resolve => { release = resolve; });
+      const pending = env.access.verify(approval.id, "test", () => true);
+      if (change === "revoke") env.access.revoke(device.id);
+      if (change === "timeout") date.mockReturnValue(Date.now() + 181_000);
+      if (change === "close") env.online(false);
+      if (change === "source") env.projector.upsert("dots", { ...task.sourceDot, contextGeneration: (task.sourceDot.contextGeneration ?? 1) + 1 });
+      if (change === "identity") env.projector.upsert("machines", { ...task.machine, hostKeys: ["SHA256:" + "B".repeat(43)] });
+      if (change === "reject") await runCommand(env, "user", { type: "request.respond", payload: { requestId: task.request.id, by: "user", optionId: "reject", text: null } });
+      release();
+      await expect(pending).rejects.toThrow();
+      expect(env.store.effects({ type: ["agent.start"] })).toHaveLength(0);
+      expect(env.store.get("requests", task.request.id)).not.toMatchObject({ response: { decision: "approve" } });
+    } finally { date.mockRestore(); env.close(); }
+  });
+
+it("C74 远程入口不能请求主控待办审批权，普通请求仍不获高危能力", async () => {
+  const env = await setup();
+  try {
+    const task = await scopedApproval(env, { remote: true }); currentPermit(env);
+    await runCommand(env, "user", { type: "goal.create", payload: { title: "独立原申请", items: [{
+      dotId: task.dot.id, title: "尚未派发", description: "核对", criteria: ["有依据"], budgetUsd: 1,
+      scope: { kind: "project", projectId: "prj_1", workspaceId: "ws_1" },
+    }] } });
+    const fresh = env.store.find("workOrders", { title: "尚未派发" })[0]!;
+    // Even a current remote permit cannot create an owner-deferred approval.
+    env.store.permitCurrent = () => true;
+    for (const channel of ["bot", "console"]) {
+      const command = "cmd:" + channel + ":" + randomUUID() + ":" + randomUUID();
+      const denied = await env.bus.submit({ actor: "user", commandId: command, issuedAt: env.deps.clock.now(),
+        body: { type: "work_order.dispatch", payload: { ...task.payload, workOrderId: fresh.id, revision: 1 } } });
+      expect(denied.status).toBe("rejected");
+      expect(env.store.find("agents", { workOrderId: fresh.id })).toHaveLength(0);
+    }
+    const inspect = (a = task.agent, r = task.request, w = task.order) => remoteSpawnApproval(env.store, env.deps.clock.now(), w, r, a);
+    expect(inspect()).not.toBeNull();
+    expect(inspect({ ...task.agent, preset: "full_access" })).toBeNull();
+    expect(inspect({ ...task.agent, executionKind: "host", workspaceId: null })).toBeNull();
+    expect(inspect({ ...task.agent, allowSharedWrite: true })).toBeNull();
+    expect(inspect(task.agent, task.request, { ...task.order, executionPolicy: { ...task.order.executionPolicy, strategy: "workflow" } })).toBeNull();
+    expect(inspect(task.agent, { ...task.request, kind: "agent_approval", responseCapability: "live" })).toBeNull();
+    expect(inspect(task.agent, { ...task.request, data: { noSandboxRisk: "unsafe" } })).toBeNull();
+    expect(inspect(task.agent, task.request, { ...task.order, managed: { ...task.order.managed!, strictBudget: true } })).toBeNull();
+    expect(inspect(task.agent, task.request, { ...task.order, budget: { ...task.order.budget, costUsd: null } })).toBeNull();
+    expect(env.store.effects({ type: ["agent.start", "merge.prepare", "merge.apply"] })).toHaveLength(0);
+  } finally { env.close(); }
+});
+
+it("C73 本人已共享摘要和原动作合计超过完整呈现上限时不开放远程批准", async () => {
+  const env = await setup();
+  try {
+    const task = await scopedApproval(env, { shared: true, summary: "摘要".repeat(750), description: "要求".repeat(1500) });
+    const device = await env.pair(["inbox"], [task.target, task.sourceTarget]);
+    expect((await snapshot(env, device.cookie)).inbox).toEqual([]);
+    const chat = privateChat(env, "telegram", task.dot.id, [task.dot.id, task.sourceDot.id]); currentPermit(env);
+    await chat.send("/inbox"); await chat.click("原请求");
+    expect(chat.cards.at(-1)!.buttons.some(b => /验证派出|允许派出/.test(b.label))).toBe(false);
+    expect(env.store.get("requests", task.request.id)!.status).toBe("pending");
+    expect(env.store.effects({ type: ["agent.start"] })).toHaveLength(0);
+  } finally { env.close(); }
+});
+
+it("C73 共享链的直接来源可见但更早来源不可见时三端均不披露摘要", async () => {
+  const env = await setup();
+  try {
+    const task = await scopedApproval(env, { shared: true, chain: true });
+    const partial = await env.pair(["inbox"], [task.target, task.sourceTarget]);
+    expect((await snapshot(env, partial.cookie)).inbox).toEqual([]);
+    for (const platform of ["qq", "telegram"] as const) {
+      const chat = privateChat(env, platform, task.dot.id, [task.dot.id, task.sourceDot.id]); currentPermit(env);
+      await chat.send("/inbox"); await chat.click("原请求");
+      expect(chat.cards.at(-1)!.buttons.some(b => /验证派出|允许派出/.test(b.label))).toBe(false);
+      expect(JSON.stringify(chat.cards)).not.toMatch(/OWNER-SHARED-SUMMARY|ANCESTOR-SHARED-SUMMARY|RAW-/);
+    }
+    const full = await env.pair(["inbox"], [task.target, task.sourceTarget, task.ancestorTarget!]);
+    const card = (await snapshot(env, full.cookie)).inbox[0]!;
+    expect(card.summary).toContain("OWNER-SHARED-SUMMARY");
+    expect(card.summary).not.toMatch(/ANCESTOR-SHARED-SUMMARY|RAW-/);
+    expect(card.needsVerification).toBe(true);
     expect(env.store.effects({ type: ["agent.start"] })).toHaveLength(0);
   } finally { env.close(); }
 });

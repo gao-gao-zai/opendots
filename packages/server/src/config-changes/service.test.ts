@@ -123,6 +123,53 @@ describe("配置差异与本人授权", () => {
     expect(store.get("dots", "dot_1")!.patrolIntervalMin).toBeNull();
   });
 
+  it("C79 仅为仍有原授权的未决分项重新预览，不继承批准、重放已办项或修改原目标", async () => {
+    const { grant, inputs, post, send, service, store, latest, h } = await setup();
+    for (const f of [patrol, global, "info.maxPages"] as const) expect(await grant(f)).toBe(200);
+    const target = store.settings().maxConcurrentAgents === 4 ? 3 : 4;
+    await send(undefined, address, "分项提议：本单巡检改为30分钟；全局并发改为" + target + "；info.maxPages设为777");
+    await runtime.drain();
+    const [page, concurrency, interval] = service.view().operations as [ConfigOperation, ConfigOperation, ConfigOperation];
+    const preview = ({ id, digest }: ConfigOperation) => ({ action: "repreview", id, digest });
+    expect(await post(preview(page))).toBe(409);
+    expect(await post({ action: "reject", id: interval.id })).toBe(200);
+    expect(await post({ ...approve(concurrency), passphrase })).toBe(200);
+    const baseline = store.settings();
+    const view = await (await h.request("GET", path + "/" + page.id)).json();
+    expect(view).toMatchObject({ status: "conflict", canRepreview: true });
+    for (const forbidden of [concurrency, interval]) expect(await post(preview(forbidden))).toBe(409);
+    expect(await post({ ...preview(page), after: 42 })).toBe(400);
+    expect(await post({ ...preview(page), digest: "c".repeat(64) })).toBe(409);
+    expect(await post(preview(page))).toBe(200);
+    const replacement = latest();
+    expect(replacement.id).not.toBe(page.id);
+    expect(replacement).toMatchObject({ field: page.field, after: page.after, status: "pending" });
+    expect(service.view().operations).toHaveLength(4);
+    expect(await post(preview(page))).toBe(409);
+    expect(await post({ ...approve(page), passphrase })).toBe(409);
+    expect(await post(approve(replacement))).toBe(403);
+    expect(store.settings()).toEqual(baseline);
+    expect(await post({ ...approve(replacement), passphrase })).toBe(200);
+    expect(service.operation(replacement.id).status).toBe("saved");
+    expect(service.operation(interval.id).status).toBe("rejected");
+    expect(inputs).toHaveLength(0);
+  });
+
+  it.each(["revoke", "expire", "regrant"])("C79 原字段授权失效不能沿用旧批次 %s", async mode => {
+    const { grant, post, send, service, store, clock } = await setup();
+    for (const f of [global, "info.maxPages"] as const) await grant(f);
+    const target = store.settings().maxConcurrentAgents === 4 ? 3 : 4;
+    await send(undefined, address, "分项提议：全局并发改为" + target + "；info.maxPages设为777");
+    await runtime.drain();
+    const [page, concurrency] = service.view().operations as [ConfigOperation, ConfigOperation];
+    expect(await post({ ...approve(concurrency), passphrase })).toBe(200);
+    if (mode === "expire") clock.advance(181000);
+    else if (mode === "regrant") await grant("info.maxPages");
+    else await post({ action: "revoke", id: service.view().grants.find(x => x.field === page.field)!.id });
+    expect(await post({ action: "repreview", id: page.id, digest: page.digest })).toBe(409);
+    expect(service.view().operations).toHaveLength(2);
+  });
+
   it("C65 缺授权或末项非法，整批预览回滚，原回执不被替换且不调用模型", async () => {
     const { grant, inputs, send, service, run, latest, contexts, dot } = await setup();
     await grant(patrol);

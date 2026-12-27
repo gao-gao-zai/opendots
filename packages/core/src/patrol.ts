@@ -195,11 +195,10 @@ interface StallCheck {
  * 检查一张任务单（5.3）。不在检查范围里的返回 null；冻结或结果还没出来的不改计数。
  * lastPatrolAt：这个 Dot 上一次巡检的时间（这次的还没记上），追问汇报只等一次巡检用它。
  */
-function checkWorkOrder(d: Draft, wo: WorkOrder, lastPatrolAt: string | null): StallCheck | null {
+function checkWorkOrder(d: Draft, wo: WorkOrder, lastPatrolAt: string | null, agents: Agent[]): StallCheck | null {
   const threshold = d.settings().patrol.stallPatrols;
   const prev = wo.stall;
   const since = prev.lastCheckedAt ?? wo.acceptedAt ?? wo.createdAt;
-  const agents = d.find("agents", { workOrderId: wo.id }, { orderBy: "createdAt" });
   const turns = agents.flatMap((a) => turnsSince(d, a.id, since));
   const ended = turns.filter((t) => t.completedAt !== null && later(t.completedAt, since));
   const running = agents.some((a) => AGENT_RUNNING.includes(a.status));
@@ -387,12 +386,21 @@ export function runModelPatrol(d: Draft, dot: Dot, agents: readonly Agent[], act
   const seq = dot.patrol?.seq ?? 0;
   const threshold = d.settings().patrol.stallPatrols;
   const checks: StallCheck[] = [];
-  for (const wo of d.find("workOrders", { dotId: dot.id, status: "working" }, { orderBy: "createdAt" })) {
-    if (wo.managed) continue;
-    const c = checkWorkOrder(d, wo, dot.patrol?.lastAt ?? null);
-    if (!c) continue;
-    if (c.stall !== wo.stall) d.put("workOrders", { ...wo, stall: c.stall });
-    checks.push({ ...c, wo: d.get("workOrders", wo.id) ?? wo });
+  const activeOrders = d.find("workOrders", { dotId: dot.id, status: "working" }, { orderBy: "createdAt" }).filter(w => !w.managed);
+  // Group one page at a time. Keep all statuses and cross-Dot assignments,
+  // with the same createdAt / primary key order within each work order.
+  for (let i = 0; i < activeOrders.length; i += 128) {
+    const page = activeOrders.slice(i, i + 128);
+    const assigned = new Map(page.map(w => [w.id, [] as Agent[]]));
+    for (const a of d.find("agents", { workOrderId: page.map(w => w.id) }, { orderBy: "createdAt" })) {
+      if (a.workOrderId != null) assigned.get(a.workOrderId)?.push(a);
+    }
+    for (const wo of page) {
+      const c = checkWorkOrder(d, wo, dot.patrol?.lastAt ?? null, assigned.get(wo.id)!);
+      if (!c) continue;
+      if (c.stall !== wo.stall) d.put("workOrders", { ...wo, stall: c.stall });
+      checks.push({ ...c, wo: d.get("workOrders", wo.id) ?? wo });
+    }
   }
 
   agents = agents.filter(a => !managedRecord(d, a));

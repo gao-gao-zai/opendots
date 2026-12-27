@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+import { createHash } from "node:crypto";
 import { afterEach, expect, it, vi } from "vitest";
 import { listFixture } from "./list-testing.ts";
 import { fx } from "./fixtures.ts";
@@ -138,4 +139,28 @@ it("goal bodies stay in one current group, the legacy list remains and oversized
   expect((await f.owner.request("/api/v1/work-orders?managed=1&view=goal")).status).toBe(400);
   const old = await (await f.owner.request("/api/v1/work-orders?managed=1")).json() as { items: unknown[] };
   expect(old.items).toHaveLength(18);
+});
+
+
+it("C69 short-code summary lookup finds an off-page task through authorized scalar rows", async () => {
+  const f = setup();
+  const first = await summary(f);
+  const second = await summary(f, "&cursor=" + encodeURIComponent(first.nextCursor!));
+  const target = second.items[0]!;
+  const code = createHash("sha256").update(JSON.stringify(target.id)).digest("hex").slice(0, 8).toUpperCase();
+  const parse = vi.spyOn(TABLES.workOrders, "fromRow").mockImplementation(() => { throw Error("full parse"); });
+  const found = await summary(f, "&q=" + code);
+  expect(found.items.map(row => row.id)).toContain(target.id);
+  expect(found.total).toBe(found.items.length);
+  expect(parse).not.toHaveBeenCalled();
+  parse.mockRestore();
+  const hidden = fx.workOrder({ id: "hidden-code", dotId: "another-owner", managed });
+  const own = fx.workOrder({ id: "own-code", dotId: "dot_1", managed });
+  for (const row of [hidden, own]) f.projector.upsert("workOrders", row);
+  for (const row of [hidden, own]) {
+    const q = createHash("sha256").update(JSON.stringify(row.id)).digest("hex").slice(0, 8);
+    const result = await summary(f, "&owner=dot_1&q=" + q);
+    expect(result.items.map(item => item.id)).toEqual(row === own ? [own.id] : []);
+    expect(result.items).toEqual(memorySummary([hidden, own], { where: {}, purpose: "composer", owner: "dot_1", q, limit: 40 }).items);
+  }
 });

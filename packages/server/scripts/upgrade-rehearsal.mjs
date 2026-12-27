@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // node packages/server/scripts/upgrade-rehearsal.mjs <已安装依赖的 v0.1.0-rc.1 源码目录>
-// 仅打开脚本自己创建的临时数据库。两套代码都不启动服务、执行器或效果队列。
+// 仅打开脚本自己创建的临时数据库。在独立副本上实际运行两版的对账与队列，仅使用离线处理器，不启动服务或外部进程。
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { copyFileSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { rehearseRestart } from "../src/executor/recovery-rehearsal-testing.ts";
 import { legacyWork } from "@opendots/core";
 import { runMigrations } from "../src/db/migrate.ts";
 import { openDatabase } from "../src/db/database.ts";
@@ -129,6 +130,20 @@ try {
   try {
     verify(rollback, new OldStore(rollback), 18);
   } finally { rollback.close(); }
+  const migratedQueue = join(dir, "queue-032.db");
+  const restoredQueue = join(dir, "queue-018.db");
+  copyFileSync(current, migratedQueue);
+  copyFileSync(restored, restoredQueue);
+  await rehearseRestart(migratedQueue, undefined, true);
+  await rehearseRestart(restoredQueue, {
+    openDatabase: openOld, SqliteStore: OldStore,
+    decide: (await load("../../core/src/decide.ts")).decide,
+    CommandBus: (await load("bus/command-bus.ts")).CommandBus,
+    EffectExecutor: (await load("executor/executor.ts")).EffectExecutor,
+    SqliteEffectStore: (await load("executor/store.ts")).SqliteEffectStore,
+  }, true);
+  console.log("PASS C80 reconciled 032 and restored 018, two starts each, one safe wake, no process replay");
+  assert.ok(readFileSync(original).equals(readFileSync(restored)));
   assert.ok(readFileSync(original).equals(readFileSync(backup)));
   console.log("PASS 18 → 32, old app refused migrated database, restored 18, effects unchanged");
 } finally {

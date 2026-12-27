@@ -79,10 +79,17 @@ export function readWorkOrderSummary(db: Db, input: SummaryInput): SummaryPage {
       params.push(input.goalId);
     }
     if (input.q) {
+      // Short codes are derived from the complete authorized scalar projection,
+      // not the visible page. Retain every collision and never load order bodies.
+      const codeIds = /^[a-f0-9]{8}$/i.test(input.q) ? db.all<{ id: string }>(
+        "SELECT t.work_order_id AS id FROM current_order_summaries t WHERE " + clauses.join(" AND "), ...params)
+        .filter(row => createHash("sha256").update(JSON.stringify(row.id)).digest("hex").slice(0, 8).toLowerCase() === input.q.toLowerCase())
+        .map(row => row.id) : null;
       clauses.push(`(instr(opendots_summary_lower(COALESCE(t.title, '')), ?) > 0 OR
         instr(opendots_summary_lower(COALESCE(t.goal_title, '')), ?) > 0 OR
-        instr(opendots_summary_lower(t.work_order_id), ?) > 0)`);
+        instr(opendots_summary_lower(t.work_order_id), ?) > 0${codeIds ? ' OR t.work_order_id IN (SELECT value FROM json_each(?))' : ''})`);
       params.push(input.q.toLowerCase(), input.q.toLowerCase(), input.q.toLowerCase());
+      if (codeIds) params.push(JSON.stringify(codeIds));
     }
     if (input.purpose === "inbox") clauses.push("t.inbox_group IS NOT NULL");
     if (input.purpose === "config") clauses.push("t.config_candidate = 1");
@@ -145,7 +152,8 @@ export function memorySummary(orders: WorkOrder[], input: SummaryInput): Summary
     return !m.accepted && !m.paused && !m.agentId && w.status === "working" ? "待接单" : null;
   };
   if (input.q) items = items.filter(w => [w.id, w.title, w.managed!.goalTitle]
-    .some(value => value.toLowerCase().includes(input.q.toLowerCase())));
+    .some(value => value.toLowerCase().includes(input.q.toLowerCase())) ||
+    /^[a-f0-9]{8}$/i.test(input.q) && createHash("sha256").update(JSON.stringify(w.id)).digest("hex").slice(0, 8).toLowerCase() === input.q.toLowerCase());
   if (input.purpose === "inbox") items = items.filter(w => group(w));
   if (input.purpose === "config") items = items.filter(w => !WORK_ORDER_TERMINAL.includes(w.status) &&
     !w.managed!.paused && !w.managed!.blockedBy && !w.managed!.originPermits?.length);

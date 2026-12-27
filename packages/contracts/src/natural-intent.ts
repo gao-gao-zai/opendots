@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { configFollowUp, configTargetClarification, requestedConfigChange } from "./config-changes.ts";
+import { declinedConfigEdit, configFollowUp, configTargetClarification, requestedConfigChange } from "./config-changes.ts";
 import { managedStopIntent, type ManagedStopIntent } from "./stop-intent.ts";
 
 export type NaturalIntent = Exclude<ManagedStopIntent, { kind: "none" }> |
@@ -15,10 +15,14 @@ const quoted = /[「」“”"'‘’\x60]|^(?:>|例如|示例|举例|引用|假
  * Reports, quotations and ordinary questions cannot silently become revisions. */
 export function naturalIntent(raw: string, entry: "new" | "existing" = "existing"): NaturalIntent {
   const text = raw.trim().replace(/[。！!]+$/u, "");
-  const stop = managedStopIntent(raw);
+  // A complete, target-free status question can precede a separate restriction.
+  // Do not extract a stop from quoted speech, hypotheticals or a named project.
+  const afterStatus = /^(.{1,32}?[?？])\s*(.+)$/u.exec(text);
+  const stop = managedStopIntent(afterStatus && quotedQuery(afterStatus[1]!) && /^(?:请)?(?:暂时|先)?(?:别|不要|停写|暂停|停下|停止)/u.test(afterStatus[2]!) ?
+    afterStatus[2]! : raw);
   const description = entry === "new" ? text.split("|")[0]!.trim() : text;
   if (stop.kind === "pause" || stop.kind === "change" && stop.reason === "restriction") return stop;
-  if (configTargetClarification(raw) || requestedConfigChange(raw) || configFollowUp(raw)) return { kind: "clarify" };
+  if (ambiguousOperation(raw) || declinedConfigEdit(raw) || configTargetClarification(raw) || requestedConfigChange(raw) || configFollowUp(raw)) return { kind: "clarify" };
   if (!text) return { kind: "chat" };
   if (quoted.test(text)) return { kind: "clarify" };
   if (/^(?:先|暂时)?(?:不要|别|不用|不必|不再|禁止|不得)/u.test(text)) return { kind: "clarify" };
@@ -77,4 +81,71 @@ export function explanationQuestion(raw: string): boolean {
   const text = raw.trim();
   return naturalIntent(text).kind === "query" && !naturalLookup(text) &&
     /解释|说明一下|为什么|为何|什么原因|帮我分析|怎么(?!样)|如何(?!(?:了)?[？?。!！\s]*$)/u.test(text);
+}
+
+/** A reference to an unspecified earlier choice is not a task address. */
+export function ambiguousOperation(raw: string): boolean {
+  const text = raw.trim().replace(/^(?:请|麻烦)?(?:帮我)?(?:先)?\s*/u, "");
+  return /^(?:暂停|停写|停止|取消|恢复|继续执行|改派|修改|转交)(?:一下)?\s*(?:另[一1](?:个|项|件|条)|别的|其他|其它)/u.test(text) ||
+    /^(?:改成|改为|换成|换回|按|就按|照|沿用)\s*(?:刚才|之前|以前|上次|前面|先前)(?:的)?(?:那|这|原)?(?:个|项|种|版|条|份|样|一[个项种版条份])?(?:吧|就行|的|办|做)?[。！!]*$/u.test(text);
+}
+
+/** Local operation preview. The caller rechecks every authorized candidate. */
+export type NaturalOperation = {
+  action: "status" | "evidence" | "pause" | "resume" | "cancel" | "change";
+  address: string; whole: boolean; text: string; reason?: "restriction" | "revision" | "assignment" | "addition";
+};
+
+export function naturalOperation(raw: string, entry: "new" | "existing" = "existing"): NaturalOperation | null {
+  const text = raw.trim().replace(/[。！!]+$/u, "").replace(/^(?:请|麻烦)(?:帮我)?\s*/u, "");
+  const intent = naturalIntent(raw, entry);
+  // Complete first emergency clauses retain the established stop semantics.
+  if (intent.kind === "pause" || intent.kind === "change" && intent.reason === "restriction")
+    return { action: "pause", address: "", whole: intent.kind === "pause" && intent.whole, text: raw.trim(), ...(intent.kind === "change" ? { reason: intent.reason } : {}) };
+  if (ambiguousOperation(text) || !text || /[「」“”"'‘’\x60]|^(?:>|例如|示例|举例|引用|假设|如果|假如|他说|她说)|能否|可否|能不能|是否|然后|同时|以及|还是|或者/u.test(text)) return null;
+  const lookup = naturalLookup(raw);
+  if (lookup) return { action: lookup.kind, address: lookup.search, whole: false, text: raw.trim() };
+  if (intent.kind === "query") return null;
+  const control = /^(?:先)?(暂停|停下|停写|停止(?:执行|写入)?|恢复|继续执行|取消)(?:一下)?\s*(.*?)\s*(?:吧|了)?$/u.exec(text);
+  const reversed = /^(?:把|将)?(.{1,100}?)\s*(暂停|恢复|取消)(?:一下)?(?:吧)?$/u.exec(text);
+  const verb = control?.[1] ?? reversed?.[2];
+  let address = control?.[2] ?? reversed?.[1] ?? "";
+  if (verb) {
+    // A lone label like “A” is too short to distinguish a name from a
+    // placeholder. Require a complete task name, ID or explicit selection.
+    if (/^[a-z0-9]$/iu.test(address)) return null;
+    if (/[?？，,；;\n]|不要|不用|不必|别|其他|其它|另一个|别的|所有|跨|刚才|上次|最近|之前|已经|完成|暂停|停止|恢复|取消|改为|改成|按钮|功能|流程|入口|文案|状态|图标/u.test(address)) return null;
+    const whole = /^(?:整个目标|全部任务|这个目标|该目标)$/u.test(address);
+    if (/全部|目标/u.test(address) && !whole) return null;
+    if (whole || /^(?:这项任务|当前任务|这个任务|这项|本单|任务)$/u.test(address)) address = "";
+    return { action: /恢复|继续执行/u.test(verb) ? "resume" : verb === "取消" ? "cancel" : "pause", address, whole, text: raw.trim() };
+  }
+  const namedRevision = /^(?:把|将)(.{1,100}?)(?:的要求)?改(?:成|为)[：:\s]*(.+)$/su.exec(text);
+  const namedSubject = namedRevision?.[1] ?? "";
+  const explicitSubject = /(?:任务|本单)$/u.test(namedSubject) || /^(?:[A-Fa-f0-9]{8}|wo[:_][\w:-]+|workOrder_[\w:-]+)$/u.test(namedSubject);
+  if (intent.kind === "change" || namedRevision && explicitSubject && !/[?？，,；;\n]|暂停|停止|恢复|取消|其他|全部|跨/u.test(text)) {
+    // Only a task/ID subject names a resource. “把发布改为只打包” does not.
+    const revision = /^(?:把|将)(.{1,100}?)(?:的要求)?改(?:成|为)[：:\s]*(.+)$/su.exec(text);
+    const subject = revision?.[1] ?? "";
+    if (/(?:任务|本单)$/u.test(subject) || /^(?:[A-Fa-f0-9]{8}|wo[:_][\w:-]+|workOrder_[\w:-]+)$/u.test(subject))
+      address = /^(?:本单|这项任务|当前任务|这个任务)$/u.test(subject) ? "" : subject;
+    return { action: "change", address, whole: false, text: raw.trim(), reason: intent.kind === "change" ? intent.reason : "revision" };
+  }
+  return null;
+}
+
+export function naturalExact(row: { id: string; title: string; code?: string }, address: string): boolean {
+  const key = address.trim().toLowerCase();
+  return !!key && (row.id.toLowerCase() === key || row.code?.toLowerCase() === key || row.title.toLowerCase() === key);
+}
+
+/** A short-code collision stays ambiguous. Identifier-like inputs never use
+ * fuzzy title fallback. Callers pass only their currently authorized rows. */
+export function naturalCandidates<T extends { id: string; title: string; code?: string }>(rows: readonly T[], address: string): T[] {
+  const key = address.trim().toLowerCase();
+  if (!key) return [...rows];
+  const exact = rows.filter(row => naturalExact(row, address));
+  if (exact.length) return exact;
+  if (/^(?:[a-f0-9]{8}|wo[:_]|workorder_)/u.test(key)) return [];
+  return rows.filter(row => row.title.toLowerCase().includes(key));
 }

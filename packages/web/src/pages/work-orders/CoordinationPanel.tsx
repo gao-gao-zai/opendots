@@ -3,6 +3,7 @@ import { useId, useState } from "react";
 import { diagnosisCauseLabel, taskContinuation, taskCoordination, taskDuties, taskInvestigation, type CoordinationEvidence, type CoordinationRow, type WorkOrder } from "@opendots/contracts";
 import { links } from "../../lib/router.ts";
 import { Button } from "../../components/Button.tsx";
+import { InvestigationContinuation } from "./InvestigationContinuation.tsx";
 
 const labels: Record<CoordinationRow["state"], string> = {
   delivered: "已交付，可复核", canceled: "已取消", failed: "未通过", blocked: "受阻，需核对",
@@ -10,7 +11,7 @@ const labels: Record<CoordinationRow["state"], string> = {
 };
 const stepLabels = { done: "已核对", ready: "依赖就绪", waiting: "等待前置步骤", running: "执行中", blocked: "受阻" };
 
-/** Local editing and copying only. This component has no mutation or dispatch service. */
+/** The editable worksheet remains separate from explicitly owner-confirmed revision material. */
 function InvestigationWorksheet({ order, evidence, disconnected }: {
   order: WorkOrder; evidence?: CoordinationEvidence; disconnected: boolean;
 }) {
@@ -40,6 +41,7 @@ function InvestigationWorksheet({ order, evidence, disconnected }: {
       <Button viewOnly size="sm" disabled={blocked} onClick={() => { void copy(); }}>复制清单及申请材料</Button>
       <Button viewOnly size="sm" disabled={disconnected} onClick={reset}>按当前证据重建清单</Button>
       {notice && <p role="status">{notice}</p>}
+      <InvestigationContinuation order={order} evidence={evidence} disconnected={disconnected} />
     </div>
   </details>;
 }

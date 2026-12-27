@@ -12,7 +12,7 @@ export const HTML = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-
 <fieldset id="console" hidden><div id="verification"></div>
 <section><label>直接说需求<textarea id="plainInput" maxlength="1500" rows="2" autocomplete="off" placeholder="例如，查看导出任务进度，或修复导出并整理说明"></textarea></label>
 <button id="plainGo">查任务或填入草稿</button><button id="plainClear">清除输入</button>
-<small>主控按文字分流。不会调用模型、修改任务或批准操作。</small><p id="plainNotice" role="status"></p></section>
+<small>主控按文字分流。先定位并预览。修改、恢复和取消须单独确认；不会代为批准或调用模型。</small><p id="plainNotice" role="status"></p><div id="plainPreview"></div></section>
 <section id="privateChat" hidden><details><summary>独立问答</summary>
 <label>选择 Dot<select id="chatDot" autocomplete="off"></select></label>
 <label>本次提问<textarea id="chatInput" rows="3" maxlength="1500" autocomplete="off"></textarea></label>
@@ -24,9 +24,10 @@ export const HTML = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-
 <label>下次提问<select id="chatMode"><option value="once">只问一次</option><option value="new">新建临时问答</option><option value="resume">继续当前临时问答</option></select></label>
 <button id="chatRead">重查上次临时回答</button><button id="chatForget">删除临时问答</button>
 <button id="chatHistory">回看保留的三轮</button><button id="chatExtend">延长保留时间</button>
-<button id="chatShare">生成一次性交接码</button>
-<label>从另一本人端接续<input id="chatCode" autocomplete="off" placeholder="粘贴一次性交接码"></label>
-<button id="chatTake">接收临时副本</button><p id="chatNotice" role="status"></p></details>
+<button id="chatShare">一次性复制问答</button><button id="chatLink">双向接续问答</button>
+<p>复制仅含此刻三轮。双向接续需另一本人端预览确认，随后两端共用最新三轮和保留期限，每次提问仍需确认费用，同一时刻只生成一次。任一端删除、撤权或到期将撤回双方；最多两个端，不能转授，重启失效。</p>
+<label>从另一本人端接收<input id="chatCode" autocomplete="off" placeholder="粘贴一次性交接码"></label>
+<button id="chatTake">预览并确认接收</button><p id="chatNotice" role="status"></p></details>
 <pre id="chatReply" role="status"></pre></details></section>
 <section id="new" hidden><details><summary>规划与登记</summary>
 <label>当前负责人、项目和执行机<select id="target" autocomplete="off"></select></label>
@@ -81,6 +82,7 @@ const ui=(tag,t,parent)=>{const n=document.createElement(tag);n.textContent=t;pa
 const setNotice=t=>text("notice",t);
 let online=false,busy=false,seq=0,last=null,instance=null,deviceId=null,topic=null,threadSeq=0,expiry;
 let windowInfo=null,offset=0,refreshFilter;
+let plainRequest=0,plainContext=null;
 let targetView="",threadView="",reading=0,currentTarget="",preferred="";
 const pendingViews=new Map(),orderViews=new Map();
 function lock(){el("console").disabled=busy||!online}
@@ -107,7 +109,7 @@ function clearDraft(){
   el("continuationList").replaceChildren();el("continuationDetail").replaceChildren();
   for(const id of ["name","description","criteria","budget","prompt"])el(id).value="";
 }
-function clearPlain(){el("plainInput").value="";text("plainNotice","")}
+function clearPlain(){++plainRequest;plainContext=null;el("plainInput").value="";text("plainNotice","");el("plainPreview").replaceChildren()}
 function pairing(){
   clearPlain();
   comparison="";verificationView="";el("verification").replaceChildren();
@@ -396,11 +398,86 @@ function applyFilters(){
   offset=0;filterOrders();clearTimeout(refreshFilter);
   refreshFilter=setTimeout(()=>{if(deviceId&&!busy)sync()},300);
 }
+async function previewNatural(value,current,chosen){
+  const source=deviceId,request=++plainRequest;
+  const result=await api("/intent",{preview:true,text:value,...(current?{current}:{}),...(chosen?{chosen:true}:{})});
+  if(source!==deviceId||request!==plainRequest||busy||!online||el("plainInput").value.trim()!==value)return null;
+  if(result.kind==="operation")showNatural(result,value,source,request);
+  return result;
+}
+function showNatural(result,value,source,request){
+  const p=el("plainPreview");p.replaceChildren();text("plainNotice",result.message);
+  const valid=()=>source===deviceId&&request===plainRequest&&online&&!busy&&el("plainInput").value.trim()===value;
+  const {operation,view}=result,w=view.orders.find(w=>w.id===result.selected);
+  if(!w){
+    for(const item of view.orders)button(p,item.code+" · "+item.title+" · 第 "+item.revision+" 版",()=>{
+      if(valid())return previewNatural(value,{id:item.id,revision:item.revision,target:item.target},true);
+    });
+    if(view.page?.more)ui("p","还有更多获准候选。可补充任务名或短号缩小范围；当前页不会被视为完整范围。",p);
+    return;
+  }
+  plainContext={id:w.id,revision:w.revision,target:w.target};
+  const target=view.targets.find(t=>t.id===w.target),addr={id:w.id,revision:w.revision};
+  ui("h3",w.code+" · "+w.title+" · 第 "+w.revision+" 版",p);
+  ui("p",target.label+" · "+(w.paused?"暂停":w.status)+" · 已计量 USD "+w.spent+" · 预算 USD "+(w.budget??"未设"),p);
+  if(w.needsCheck||w.costPending)ui("p","执行收尾或费用待核实，不能据此认定已停止。",p);
+  ui("p","本次输入 · "+value,p);
+  for(const c of w.criteria){ui("p",c.status+" · "+c.title,p);if(operation.action==="evidence"&&c.evidence)ui("p",c.evidence,p);}
+  const execute=async(op,more={})=>{if(valid())await send({...addr,op,...more});};
+  if(operation.action==="status"||operation.action==="evidence")return;
+  if(operation.whole){
+    button(p,"核对整个目标的完整影响",async()=>{
+      if(!valid())return;
+      const impact=await api("/impact",{...addr,target:w.target});if(!valid())return;
+      const preview=ui("section","",p);ui("p",impact.message,preview);
+      for(const m of impact.members)ui("p",[m.code,m.title,"第 "+m.revision+" 版",m.status,m.target,"前置 "+(m.dependsOn.join("、")||"无"),m.inFlight?"有在途执行，停止结果待核实":"无已登记在途执行"].join(" · "),preview);
+      if(impact.actions.includes(operation.action))button(preview,"确认"+({pause:"暂停",resume:"恢复",cancel:"取消"})[operation.action]+"整个目标",()=>{
+        if(valid()&&confirm(impact.title+" · "+impact.members.length+" 项。确认以上全部成员、版本和影响？已发生费用与改动保留，恢复不重派。"))
+          return send({op:"goalControl",...addr,target:w.target,action:operation.action,ticket:impact.ticket,revisions:impact.revisions,confirmed:true});
+      });
+    });return;
+  }
+  if(w.closed)return void ui("p","任务已结束，请重新选择。",p);
+  if(operation.action==="change"){
+    if(operation.reason==="assignment"||operation.reason==="addition")return void ui("p","本次包含改派或追加，请在主控核对新负责人或依赖范围。原任务和原文仍保留，未执行操作。",p);
+    if(!view.permissions.includes("revise"))return void ui("p","本设备没有修订权限。",p);
+    if(!w.paused){
+      if(!view.permissions.includes("control"))return void ui("p","请由获准设备先暂停原单。",p);
+      ui("p","先冻结旧动作并请求停止。暂停回执明确后，再核对新要求；此处尚未保存修订。",p);
+      button(p,"确认暂停原单并继续预览",async()=>{
+        if(!valid()||!confirm(w.title+" · 第 "+w.revision+" 版。先暂停原单？在途动作仍需核实。"))return;
+        await execute("pause");if(source!==deviceId||!online||el("plainInput").value.trim()!==value)return;
+        const fresh=await api("/orders",{offset:0,query:w.id,filter:"all"});
+        const row=fresh.orders.find(row=>row.id===w.id&&row.paused&&row.revision===w.revision+1);
+        if(row)return previewNatural(value,{id:row.id,revision:row.revision,target:row.target},true);
+        text("plainNotice","暂停尚未核实，请先查原命令回执。未保存修订。");
+      });return;
+    }
+    if(!w.canAmend||!target.ready)return void ui("p","当前轮次、步骤权限或执行机仍需核对，请在主控处理。",p);
+    ui("p","原要求 · "+w.description,p);
+    const draft=ui("textarea","",ui("label","完整的新要求（请保留仍适用的限制）",p));draft.value=operation.text;draft.maxLength=4000;
+    ui("p","保留全部步骤、依赖、验收项、指定检查和适用条件。旧执行与验收结论需重新核对，保存后仍暂停。",p);
+    button(p,"确认保存要求修订",()=>{const description=draft.value.trim();if(valid()&&description&&confirm(w.title+" · 第 "+w.revision+" 版。新要求："+description+"。保留原规则和步骤，保存后仍暂停？"))return execute("amend",{description});});return;
+  }
+  if(!view.permissions.includes("control"))return void ui("p","本设备没有任务控制权限。",p);
+  if(operation.action==="pause"){
+    if(w.paused)return void ui("p","当前记录已暂停新执行；在途动作仍需核实。",p);
+    button(p,"确认暂停本项",()=>{if(valid()&&confirm(w.title+" · 第 "+w.revision+" 版。冻结新动作并请求停止在途执行？"))return execute("pause");});
+  }else if(operation.action==="resume"){
+    if(w.paused&&!w.blocked&&target.ready&&!w.needsCheck&&!w.costPending)button(p,"确认恢复本项",()=>{if(valid()&&confirm(w.title+" · 第 "+w.revision+" 版。重新核权后恢复，不自动重派执行器？"))return execute("resume");});
+    else ui("p","当前不能恢复，请核对暂停、前置依赖、执行收尾和费用。",p);
+  }else if(operation.action==="cancel"){
+    if(result.canCancel)button(p,"确认取消本项",()=>{if(valid()&&confirm(w.title+" · 第 "+w.revision+" 版。仅取消本项，已发生的费用和改动保留？"))return execute("cancel");});
+    else ui("p","取消涉及其他成员或依赖，请在主控核对完整范围，未扩大作用范围。",p);
+  }
+}
 el("plainClear").onclick=clearPlain;
+el("plainInput").oninput=()=>{++plainRequest;el("plainPreview").replaceChildren();text("plainNotice","")};
 el("plainGo").onclick=guard(async()=>{
   const source=deviceId,value=el("plainInput").value.trim();
   if(!source||busy||!online||!value)return;
-  const result=await api("/intent",{text:value});
+  const result=await previewNatural(value,plainContext||topic);
+  if(!result||result.kind==="operation")return;
   if(deviceId!==source||busy||!online||el("plainInput").value.trim()!==value)return;
   const note=message=>text("plainNotice",message);
   if(result.kind==="status"||result.kind==="evidence"){
@@ -438,6 +515,7 @@ el("next").onclick=()=>turnPage(1);
 function syncOrders(d){
   const list=el("orders"),focused=document.activeElement,order=focused?.closest("[data-order]")?.dataset.order;
   const targets=new Map(d.targets.map(t=>[t.id,t]));
+  if(plainContext){const fresh=d.orders.find(w=>w.id===plainContext.id&&w.target===plainContext.target);if(fresh)plainContext={id:fresh.id,revision:fresh.revision,target:fresh.target};}
   const remaining=new Set(orderViews.keys());
   let index=0;
   for(const w of d.orders){
@@ -595,6 +673,7 @@ async function sync(){
       else{closeThread();setNotice("任务版本或授权已变化，请重新选择。")}
     }
     online=true;lock();
+    if(chatLinked&&chatVersion&&!busy)await chatWindow("read");
   }catch(e){if(seq!==ticket)return;if(e.status===401)pairing();else offline()}
 }
 function ids(){return (sessionStorage.getItem("receipt")||"").split(",").filter(Boolean)}
@@ -720,14 +799,15 @@ async function send(action){
     else outcome({state:"unknown"},id)}
   finally{busy=false;await sync();lock()}
 }
-let chatVersion="",chatExpires=0,chatExtensionExpires=0,chatTimer,chatWindowRequest=0;
+let chatVersion="",chatExpires=0,chatExtensionExpires=0,chatLinked=false,chatTimer,chatWindowRequest=0;
 function resetChatWindow(){
   ++chatWindowRequest;clearTimeout(chatTimer);chatTimer=undefined;
-  chatVersion="";chatExpires=chatExtensionExpires=0;el("chatMode").value="once";
+  chatVersion="";chatExpires=chatExtensionExpires=0;chatLinked=false;el("chatMode").value="once";
   text("chatReply","");text("chatNotice","");
 }
 function rememberChatWindow(window){
   clearTimeout(chatTimer);chatVersion=window.version;chatExpires=window.expires||0;
+  if("turns" in window)chatLinked=!!window.linked;
   chatExtensionExpires=window.extensionExpires||chatExpires;el("chatMode").value="resume";
   if(chatExpires){
     const version=chatVersion;
@@ -742,15 +822,16 @@ async function chatWindow(action){
   if(!source||!ticket||busy||!online)return;
   const request=++chatWindowRequest,current=()=>request===chatWindowRequest&&source===deviceId&&ticket===el("chatDot").value;
   const body={ticket,action};
-  if(["history","extend","share","clear"].includes(action)){
+  if(["history","extend","share","link","clear"].includes(action)){
     const latest=await api("/dialogue",{ticket,action:"read"});if(!current())return;
     if(!latest.window){resetChatWindow();return text("chatNotice","当前没有有效临时问答。");}
     rememberChatWindow(latest.window);
     if(action==="history")body.version=chatVersion;
   }
-  if(action==="share"||action==="clear"||action==="extend"){
-    const detail=action==="share"?"向具有同一 Dot 问答权限的本人端提供最近三轮问答。交接码三分钟内有效，只能使用一次。请勿转发给他人。":action==="clear"?"删除这份问答并使由它接收的副本失效？":
-      "将最近三轮问答从 "+new Date(chatExpires).toLocaleTimeString()+" 保留至 "+new Date(chatExtensionExpires).toLocaleTimeString()+"？不调用模型。旧交接码失效，其他端副本不会自动延长。";
+  if(action==="share"||action==="link"||action==="clear"||action==="extend"){
+    const detail=action==="link"?"签发双向接续码？另一有同一 Dot 独立问答权限的本人端需先预览确认。确认后两端共享最新三轮，每次提问仍需确认费用，同时只允许一次生成；任一端删除、撤权或到期即撤回双方，不能转授，重启失效。码三分钟内一次有效。":
+      action==="share"?"向具有同一 Dot 问答权限的本人端一次性复制此刻最近三轮。后续不共享。交接码三分钟内有效，只能使用一次。请勿转发给他人。":action==="clear"?(chatLinked?"删除并撤回双向接续双方的临时问答？":"删除这份问答并使由它接收的副本失效？"):
+      "将最近三轮问答从 "+new Date(chatExpires).toLocaleTimeString()+" 保留至 "+new Date(chatExtensionExpires).toLocaleTimeString()+"？不调用模型。"+(chatLinked?"将共同延长双方窗口，受双方授权和一小时时限约束，旧版本失效。":"旧交接码失效，其他端副本不会自动延长。");
     if(action==="extend"&&chatExtensionExpires<=chatExpires)return text("chatNotice","已到来源、设备或一小时时限，不能延长。副本需原端先主动延长；过期问答无法恢复。");
     if(!confirm(detail)||!current())return;
     Object.assign(body,{version:chatVersion,confirmed:true});
@@ -760,7 +841,8 @@ async function chatWindow(action){
     const preview=await api("/dialogue",{ticket,action:"inspect",code});
     if(!current()||code!==el("chatCode").value.trim())return;
     const offer=preview.offer;if(!offer)return setNotice("交接码不可用，请回原端重新核对。");
-    if(!confirm(el("chatDot").selectedOptions[0].textContent+" · 接收当前 "+offer.turns+" 轮，保留至 "+new Date(offer.expires).toLocaleTimeString()+"？仅接收此刻副本，不含来源之后的问答。来源删除、撤权或到期后副本失效，不能转授。不执行任务，不调用模型。")||!current())return;
+    const mode=offer.mode==="link"?"双向接续后两端共享最新三轮，每次提问仍需确认费用，同时只允许一次生成。任一端删除、撤权或到期即撤回双方，不能转授，主控重启失效。":"仅接收此刻副本，不含来源之后的问答。来源删除、撤权或到期后副本失效，不能转授。";
+    if(!confirm(el("chatDot").selectedOptions[0].textContent+" · 接收当前 "+offer.turns+" 轮，保留至 "+new Date(offer.expires).toLocaleTimeString()+"？"+mode+"不执行任务，不调用模型。")||!current())return;
     Object.assign(body,{code,version:offer.version,confirmed:true});
   }
   const r=await api("/dialogue",body);
@@ -770,17 +852,22 @@ async function chatWindow(action){
   rememberChatWindow(r.window);
   if(r.history)text("chatReply",r.history.map((pair,i)=>"第 "+(i+1)+" 轮 · 问："+pair.question+"\\n答："+pair.answer).join("\\n\\n"));
   else if(r.window.latest)text("chatReply",r.window.latest.question+"\\n"+r.window.latest.answer);
-  text("chatNotice",r.code?"一次性交接码　"+r.code:r.window.busy?"正在处理。请稍后重新查询。":"已保留 "+r.window.turns+" 轮，至 "+new Date(r.window.expires).toLocaleTimeString());
+  text("chatNotice",r.code?(action==="link"?"双向接续码　":"一次性复制码　")+r.code:r.window.busy?"正在处理。请稍后重新查询。":(r.window.linked?"双向接续 · ":"")+"已保留 "+r.window.turns+" 轮，至 "+new Date(r.window.expires).toLocaleTimeString());
 }
-for(const [name,op] of [["chatRead","read"],["chatHistory","history"],["chatExtend","extend"],["chatForget","clear"],["chatShare","share"],["chatTake","take"]])
+for(const [name,op] of [["chatRead","read"],["chatHistory","history"],["chatExtend","extend"],["chatForget","clear"],["chatShare","share"],["chatLink","link"],["chatTake","take"]])
   el(name).onclick=guard(()=>chatWindow(op));
 el("chatClear").onclick=clearChat;el("chatDot").onchange=clearChat;
 el("chatSend").onclick=guard(async()=>{
   const ticket=el("chatDot").value,prompt=el("chatInput").value.trim(),detailed=el("chatStyle").value==="detail";
-  const mode=el("chatMode").value,context=mode==="new"?"new":mode==="resume"?chatVersion:undefined;
+  const mode=el("chatMode").value;
   if(!ticket||!prompt)return setNotice("请选择 Dot 并输入问题。");
+  if(mode==="resume"){
+    await chatWindow("read");
+    if(ticket!==el("chatDot").value||prompt!==el("chatInput").value.trim()||el("chatMode").value!=="resume")return;
+  }
+  const context=mode==="new"?"new":mode==="resume"?chatVersion:undefined;
   if(mode==="resume"&&!context)return setNotice("请先重查上次临时回答。");
-  const info=!context?"仅本次问题。":context==="new"?"新建临时问答，默认保留 15 分钟。":"连同最近三轮临时问答发送。";
+  const info=!context?"仅本次问题。":context==="new"?"新建临时问答，默认保留 15 分钟。":chatLinked?"连同两端最新三轮发送，回答会出现在另一端。":"连同最近三轮临时问答发送。";
   if(confirm(el("chatDot").selectedOptions[0].textContent+" · "+info+"发给 API 模型，可能计费。不读取任务，不执行操作。")){
     ++chatWindowRequest;text("chatReply","");await send({op:"chat",ticket,prompt,detailed,confirmed:true,context});
   }

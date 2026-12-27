@@ -2,7 +2,7 @@
 import { dependenciesReady, managedBinding, readBotReply, remoteTarget, workOrderCost } from "@opendots/core";
 import { listRuntimes, remoteRuntimeVersion } from "../http/runtimes.ts";
 export { naturalLookup } from "@opendots/contracts";
-import { BOT_MENU, quotedQuery, explanationQuestion, naturalLookup, configBatch, managedStopIntent, naturalIntent, type CommandBody, goalReport, runtimeDefaultModel, WORK_ORDER_TERMINAL, type BotCard, type BotEvent, type BotView,
+import { naturalExact, naturalCandidates, naturalOperation, type NaturalOperation, BOT_MENU, quotedQuery, explanationQuestion, naturalLookup, configBatch, configFollowUp, declinedConfigEdit, requestedConfigChange, managedStopIntent, naturalIntent, type CommandBody, goalReport, runtimeDefaultModel, WORK_ORDER_TERMINAL, type BotCard, type BotEvent, type BotView,
   type Dot, type GoalScope, type Request, type WorkOrder } from "@opendots/contracts";
 import { hash as cryptoHash, randomBytes } from "node:crypto";
 import { noSecrets, remoteQuestion, sensitiveAnswer, pages as splitPages } from "./render.ts";
@@ -70,6 +70,7 @@ const clip = (s: string, n = 64) => s.length > n ? Array.from(s).slice(0, n).joi
 function privateStop(text: string, quoted: boolean): "pause" | "clarify" | "none" {
   const intent = managedStopIntent(text);
   if (intent.kind === "pause") return intent.whole ? "clarify" : "pause";
+  if (/^(?:暂停|停止|恢复|取消)(?:按钮|图标|控件|文案)/u.test(text) && explanationQuestion(text)) return "none";
   const control = /暂停|停止|停下|停一下|停写|取消|(?:别|不要)(?:再)?(?:继续|改|修改|写|做|发布|执行)/u.test(text);
   if (intent.kind === "clarify") return quoted || control ? "clarify" : "none";
   if (intent.kind === "change" && intent.reason === "restriction" &&
@@ -375,7 +376,7 @@ export class Conversation {
       } }], valid) });
     const stamp = () => hash([!!this.binding.detailed, current(), this.dot(this.binding.defaultDot), this.deps.store.platformState("paused")]);
     const before = stamp();
-    const valid = () => this.current() && stamp() === before;
+    const valid = () => !this.signal.aborted && this.current() && stamp() === before;
     if (d) {
       lines.push((d.role === "chief" ? "总 Dot" : "专业 Dot") + " · " + d.status);
       const resume = d.status === "paused" && d.pauseReason === "user" && !d.pausedPeriod && !d.pausedUntil &&
@@ -404,8 +405,8 @@ export class Conversation {
     const help = () => this.say(ctx, "独立与临时问答", [
       "/chat 问题 · 只问一次，不留上下文", "/chat + 问题 · 新建临时问答", "/chat > 问题 · 追问",
       "/chat last · 重查上次临时回答", "/chat history · 回看保留的三轮", "/chat extend · 核对并延长保留",
-      "/chat clear · 删除", "/chat share · 签发一次性交接码", "/chat take 交接码 · 本人另一端接收",
-      "默认仅在主控内存保留最近三轮、15 分钟。每次主动延长最多 15 分钟，总共不超过一小时；副本不超来源时限。仅提问调用模型。"]);
+      "/chat clear · 删除", "/chat share · 一次性复制", "/chat link · 显式双向接续", "/chat take 交接码 · 预览后确认接收",
+      "默认仅在主控内存保留最近三轮、15 分钟。每次主动延长最多 15 分钟，总共不超过一小时。双向接续最多两个本人端，重启失效，不能转授。每次提问仍需确认费用。"]);
     if (!prompt || prompt.length > 900 || /^(?:help|take|[+>])$/i.test(prompt)) return help();
     const stamp = () => {
       const dot = selected();
@@ -413,10 +414,13 @@ export class Conversation {
         dot?.currentSessionId, dot?.brain.kind, this.binding.detailed, this.deps.store.platformState("paused")]);
     };
     const before = stamp();
-    const valid = () => this.current() && stamp() === before;
+    const valid = () => !this.signal.aborted && this.current() && stamp() === before;
     const slots = dialogues(this.deps.db);
-    const access = { dotId: d.id, audience: this.audience(ctx.e.thread), redact: this.deps.redact,
-      live: () => !this.signal.aborted && valid() && !this.deps.store.platformState("paused") };
+    const grantStamp = () => hash([this.binding.platform, this.binding.botId, this.binding.epoch,
+      this.binding.account, this.binding.allow, before]);
+    const grant = grantStamp();
+    const access = { dotId: d.id, audience: this.audience(ctx.e.thread), owner: "local-owner", grant, redact: this.deps.redact,
+      live: () => grantStamp() === grant && !this.signal.aborted && valid() && !this.deps.store.platformState("paused") };
     const unavailable = (c: Context) => this.say(c, "临时问答不可用，请核对 Dot、话题与时限。已有问答请先重查或删除。");
     const local = (c: Context, action: () => void) => { try { action(); } catch { unavailable(c); } };
     if (/^take\s/i.test(prompt)) return local(ctx, () => {
@@ -424,16 +428,19 @@ export class Conversation {
       const fresh = () => {
         try { return valid() && slots.inspect(access, code).version === offer.version; } catch { return false; }
       };
-      this.say(ctx, "接收临时问答", [d.name, "当前 " + offer.turns + " 轮 · 保留至 " + new Date(offer.expires).toLocaleTimeString(),
-        "只接收此刻的临时副本，不包含另一端之后的新问答。来源删除、撤权或到期后副本失效，不能再次转交。不调用模型。"], [
-        { label: "确认接收副本", run: next => local(next, () => {
+      const linked = offer.mode === "link";
+      this.say(ctx, "接收临时问答" + (linked ? " · 双向接续" : " · 一次性复制"), [d.name,
+        "当前 " + offer.turns + " 轮 · 保留至 " + new Date(offer.expires).toLocaleTimeString(),
+        linked ? "确认后两端共享最新三轮。任一端删除、撤权或到期会撤回双方；不能转授。每次提问仍需确认费用，同时仅允许一次生成。主控重启失效。接续本身不调用模型。" :
+          "只接收此刻的临时副本，不包含另一端之后的新问答。来源删除、撤权或到期后副本失效，不能再次转交。不调用模型。"], [
+        { label: linked ? "确认双向接续" : "确认接收副本", run: next => local(next, () => {
           slots.take(access, code, offer.version);
           this.say(next, "已接收 · 用 /chat history 回看或 /chat > 问题 追问");
         }) }], fresh);
     });
     if (!access.live()) return unavailable(ctx);
     const window = slots.read(access);
-    if (/^(last|history|share|clear|extend)$/i.test(prompt)) {
+    if (/^(last|history|share|link|clear|extend)$/i.test(prompt)) {
       if (!window) return unavailable(ctx);
       const fresh = () => access.live() && slots.read(access)?.version === window.version;
       if (/^last$/i.test(prompt)) return this.say(ctx, window.busy ? "正在处理，稍后重查" : "最近一次临时问答",
@@ -446,18 +453,23 @@ export class Conversation {
           "正在处理或已到来源、设备或一小时时限。副本需要原端先主动延长。过期问答无法恢复。"], [], fresh);
         return this.say(ctx, "延长临时问答保留", [d.name,
           "从 " + new Date(window.expires).toLocaleTimeString() + " 延长至 " + new Date(window.extensionExpires).toLocaleTimeString(),
-          "仍只保留最近三轮，不调用模型。未使用的交接码会失效。其他端的副本不会自动延长。"], [
+          window.linked ? "将共同延长双方窗口，受双方授权和一小时时限约束。不调用模型，旧版本失效。" :
+            "仍只保留最近三轮，不调用模型。未使用的交接码会失效。其他端的副本不会自动延长。"], [
           { label: "确认延长保留", run: next => local(next, () => {
             slots.extend(access, window.version);
             this.say(next, "已主动延长 · 用 /chat last 核对，/chat clear 随时删除");
           }) }], fresh);
       }
       const share = /^share$/i.test(prompt);
-      if (share && (!window.canShare || window.busy)) return unavailable(ctx);
-      return this.say(ctx, share ? "交接临时问答" : "删除临时问答", [d.name, "当前 " + window.turns + " 轮",
-        share ? "交接码可让另一个对同一 Dot 有独立问答权限的本人端接收最近三轮问答。请勿转发。" : "来源删除后，已接收的副本也失效。"], [
-        { label: share ? "生成交接码" : "确认删除问答", run: next => local(next, () => {
-          if (share) this.say(next, "本人交接码 · 三分钟内一次有效", [slots.share(access, window.version)], [], fresh);
+      const link = /^link$/i.test(prompt);
+      if ((share || link) && (!window.canShare || window.busy)) return unavailable(ctx);
+      return this.say(ctx, link ? "双向接续临时问答" : share ? "一次性复制临时问答" : "删除临时问答", [d.name, "当前 " + window.turns + " 轮",
+        link ? "另一有同一 Dot 独立问答权限的本人端需用 /chat take 预览并确认。双方共享后续三轮，任一端清除、撤权或到期即撤回，不能转授。重启后失效。每次提问仍需确认费用，不自动调用模型。" :
+          share ? "交接码只复制此刻最近三轮，后续不共享。另一端需独立问答权限并确认。请勿转发。" :
+            window.linked ? "删除将撤回双向接续双方的临时问答。" : "来源删除后，已接收的副本也失效。"], [
+        { label: link ? "生成双向接续码" : share ? "生成交接码" : "确认删除问答", run: next => local(next, () => {
+          if (share || link) this.say(next, "本人交接码 · 三分钟内一次有效",
+            [link ? slots.link(access, window.version) : slots.share(access, window.version)], [], fresh);
           else { slots.clear(access, window.version); this.say(next, "已删除临时问答"); }
         }) }], fresh);
     }
@@ -467,7 +479,8 @@ export class Conversation {
     if (op && (op[1] === "+" ? !!window : !window?.latest || window.busy)) return unavailable(ctx);
     const expected = op && (op[1] === "+" ? "new" : window!.version);
     this.say(ctx, d.name + (op ? " · 临时问答" : " · 独立问答"), [question,
-      op ? (expected === "new" ? "新建临时问答，最近三轮在主控内存保留最多 15 分钟。" : "将连同最近三轮临时问答发送。") + "不执行任务。调用一次模型，可能计费。" :
+      op ? (expected === "new" ? "新建临时问答，最近三轮在主控内存保留最多 15 分钟。" : window?.linked ?
+        "将连同两端最新三轮发送，回答会出现在另一端。" : "将连同最近三轮临时问答发送。") + "不执行任务。调用一次模型，可能计费。" :
         "只发送本次问题，不读取历史或执行任务。调用一次模型，可能计费。",
       this.binding.detailed ? "详细回答" : "简洁回答"], [{ label: op ? "确认临时问答" : "确认独立问答", run: c => local(c, () => {
       const slot = expected ? slots.begin(access, expected, question) : undefined;
@@ -1429,10 +1442,10 @@ export class Conversation {
     ]) : null;
     const before = resources();
     const approval = w && agent && r.kind === "spawn_approval" ?
-      remoteSpawnApproval(this.deps.store, this.deps.clock.now(), w, r, agent) : null;
+      remoteSpawnApproval(this.deps.store, this.deps.clock.now(), w, r, agent, source => this.readable(source)) : null;
     const valid = () => this.mayReadRequest(r) && hash(this.dot(r.dotId!)) === hash(owner) &&
       hash(this.deps.store.get("requests", r.id)) === hash(r) && resources() === before && guard() &&
-      (!approval || !!w && !!agent && hash(remoteSpawnApproval(this.deps.store, this.deps.clock.now(), w, r, agent)) === hash(approval));
+      (!approval || !!w && !!agent && hash(remoteSpawnApproval(this.deps.store, this.deps.clock.now(), w, r, agent, source => this.readable(source))) === hash(approval));
     if (!valid()) return this.say(ctx, expired);
     // Keep the system lookup code distinct from an untrusted standalone OTP.
     const lines = [r.kind, "待办编号 · " + code(r.id), r.title, "负责人 · " + owner!.name];
@@ -1516,6 +1529,67 @@ export class Conversation {
       ...(chief ? { pending: "查看已主动保存的分批待办", continue: "按待办编号接续原目标" } : {}),
       ...(active.some(canRemoteAmend) ? { amend: "仅修改要求，保留全部验收规则与步骤" } : {}) };
   }
+  private naturalPreview(ctx: Context, w: WorkOrder, operation: NaturalOperation): void | Promise<void> {
+    if (operation.whole && ["pause", "resume", "cancel"].includes(operation.action))
+      return this.goal(ctx, w, operation.action as RemoteGoalAction);
+    if (operation.action === "status" || operation.action === "evidence")
+      return this.status(ctx, w, "任务", operation.action === "evidence");
+    if (operation.action === "pause") return w.managed!.paused || WORK_ORDER_TERMINAL.includes(w.status) ? this.status(ctx, w) : this.control(ctx, w, "pause", "");
+    if (operation.action === "cancel") return this.control(ctx, w, "cancel", "");
+    if (operation.action === "resume") {
+      if (!w.managed!.paused || WORK_ORDER_TERMINAL.includes(w.status)) return this.status(ctx, w);
+      const valid = this.guard(w);
+      return this.say(ctx, "确认恢复 " + code(w.id), [w.title, "第 " + w.managed!.revision + " 版", this.execution(w).location,
+        "恢复时重新核对权限、前置、执行收尾和费用，不自动重派，也不沿用旧执行批准。"], [{
+        label: "确认恢复本项", run: c => this.control(c, w, "resume", ""),
+      }], valid, w);
+    }
+    // A correction first opens a version-bound preview. Keep all existing
+    // criteria/rules/steps; the existing amend path owns pause and save.
+    if (operation.reason === "assignment" || operation.reason === "addition") return this.suggestRevision(ctx, w);
+    const valid = this.guard(w);
+    return this.say(ctx, "已识别为修改现有任务", [w.title, "第 " + w.managed!.revision + " 版", this.execution(w).location,
+      "本次输入 · " + operation.text, "原要求 · " + w.description,
+      "先暂停原单，再核对完整新要求。保留全部步骤、依赖、验收项、指定检查和适用条件，保存后仍暂停。",
+      "/structure " + code(w.id) + " 可分步修改；/amend " + code(w.id) + " 完整新要求可保留规则修订。"], [{
+      label: "暂停并预览要求修订", run: c => this.amend(c, w, operation.text),
+    }], valid, w);
+  }
+  private naturalTask(ctx: Context, operation: NaturalOperation, quoted?: { target: string | null; revision: number }) {
+    const sessions = new Map<string, string>();
+    const readable = (orders: WorkOrder[]) => {
+      const view = listView(this.deps.store, orders);
+      return orders.filter(w => {
+        const session = !w.managed!.supersededBy && this.listSession(w, view);
+        if (!session) return false;
+        sessions.set(w.id, session); return true;
+      });
+    };
+    const address = quoted?.target || operation.address;
+    const narrowed = address ? readable(targetedOrders(this.deps.store, this.binding.allow, address, !quoted)) : [];
+    const authorized = narrowed.length ? narrowed : readable(this.deps.store.find("workOrders",
+      { dotId: this.binding.allow, "managed.revision": { gte: 1 } }, { orderBy: "updatedAt", desc: true }));
+    if (quoted) {
+      const w = authorized.find(w => w.id === quoted.target && w.managed!.revision === quoted.revision);
+      if (!w || operation.address && !naturalExact({ id: w.id, title: w.title, code: code(w.id) }, operation.address))
+        return this.say(ctx, "引用或版本不一致，请重新查询并选择任务，未执行操作");
+      return this.naturalPreview(ctx, w, operation);
+    }
+    const matches = naturalCandidates(authorized.map(w => ({ id: w.id, title: w.title, code: code(w.id), order: w })), operation.address).map(item => item.order);
+    if (matches.length === 1 && (!operation.address || naturalExact({ id: matches[0]!.id, title: matches[0]!.title, code: code(matches[0]!.id) }, operation.address))) return this.naturalPreview(ctx, matches[0]!, operation);
+    const candidates = matches.length ? matches : authorized;
+    const entries = candidates.map(w => this.listEntry(w, sessions.get(w.id)!));
+    const valid = () => this.listValid(entries);
+    const title = operation.action === "change" ? "选择要修改的任务，尚未暂停或修订" :
+      operation.action === "status" || operation.action === "evidence" ? "选择要查询的任务，未新建任务" : "选择本次要" + ({ pause: "暂停", resume: "恢复", cancel: "取消" })[operation.action] + "的任务，未执行操作";
+    return this.list(ctx, title + (matches.length ? "，不会选择最近一项" : "；未精确匹配，请明确选择获准对象"), entries.map(({ id, action }) => ({
+      label: action.label, run: (c: Context) => {
+        const w = this.deps.store.get("workOrders", id);
+        if (!valid() || !w) return this.say(c, expired);
+        return this.naturalPreview(c, w, operation);
+      },
+    })), 0, valid);
+  }
   async run(e: BotEvent, key: string) {
     if (!this.current() || !this.binding.account || e.account !== this.binding.account) return;
     this.audiences.add(this.audience(e.thread));
@@ -1569,6 +1643,15 @@ export class Conversation {
       const options = Object.keys(this.menu(e.thread)).filter(k => k.startsWith(cmd));
       return this.say(ctx, "未执行，请选择完整命令", options.length ? options.map(k => "/" + k) : ["/help"]);
     }
+    if (!cmd && (requestedConfigChange(text) || configFollowUp(text) || declinedConfigEdit(text)))
+      return this.say(ctx, "请在主控的本版任务会话核对配置", ["这里只能指引，不会修改配置、代为批准或调用模型。"]);
+    const operation = !cmd ? naturalOperation(text, quoted ? "existing" : "new") : null;
+    // Existing emergency and quoted-revision flows keep their stricter
+    // mixed-clause handling, eligible-order filter and version-bound receipts.
+    if (operation && operation.action !== "status" && operation.action !== "evidence" &&
+        !(operation.action === "pause" && !operation.address && (operation.whole || privateStop(text, !!quoted) === "pause")) &&
+        !(quoted && operation.action === "change" && !operation.address))
+      return this.naturalTask(ctx, operation, quoted || undefined);
     // A natural-language stop is control, never a new goal or an implicit
     // description revision. Resolve only an explicit ID, verified card or a
     // single eligible task; multiple candidates require a deliberate choice.
@@ -1593,7 +1676,7 @@ export class Conversation {
       // Free questions use the same explicit billing gate as /chat. Never
       // interpret natural text as a window management command.
       if (natural?.kind === "query" && /[?？]|解释|为什么|为何|如何|什么|怎么/u.test(text) &&
-          !/^(?:take\b|last\b|history\b|extend\b|clear\b|share\b|[+>])/i.test(text)) return this.chat(ctx, text);
+          !/^(?:take\b|last\b|history\b|extend\b|clear\b|share\b|link\b|[+>])/i.test(text)) return this.chat(ctx, text);
       return this.say(ctx, natural?.kind === "clarify" ? "未执行，请明确本次要求" : "收到普通消息，未执行操作", [
         "查询已有任务请用 /tasks 或回复任务卡；自由提问请用 /chat 问题。明确交办可直接描述，或用 /new 填写需求。",
       ]);
@@ -1665,6 +1748,8 @@ export class Conversation {
       if (natural?.kind === "query" && explanationQuestion(text) &&
           !w.managed!.paused && !WORK_ORDER_TERMINAL.includes(w.status)) return this.ask(ctx, w, text);
       if (natural?.kind !== "change") return this.status(ctx, w);
+      if (operation?.action === "change" && natural.reason === "revision" && !w.managed!.paused)
+        return this.naturalPreview(ctx, w, operation);
       if (natural.reason !== "revision" || w.plan.length || !this.canRevise(w)) return this.suggestRevision(ctx, w);
     }
     if (cmd === "dispatch") return this.dispatch(ctx, w, args);

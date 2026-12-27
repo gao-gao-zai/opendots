@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { createHash, hkdfSync, randomBytes } from "node:crypto";
-import { GoalControl, GoalCreate, GoalScope } from "@opendots/contracts";
+import { GoalControl, GoalConversation, GoalCreate, GoalScope } from "@opendots/contracts";
 import { z } from "zod";
 import type { Db } from "../db/database.ts";
 import { defaultCipher, NONCE_BYTES } from "../secrets/crypto.ts";
@@ -23,11 +23,17 @@ const snapshot = z.strictObject({
   // Keep only the reference for a registered item. Neither confirmations nor permissions survive.
   items: z.array(z.union([z.strictObject({ registered: id }), item])).min(2).max(16),
 });
+const source = z.strictObject({ goalId: id, origin: GoalConversation, generation: z.int().positive() });
+const coordinationSnapshot = z.strictObject({ revisions: GoalControl.shape.revisions,
+  text: z.string().trim().min(1).max(600000) });
 const action = z.discriminatedUnion("action", [
   z.strictObject({ action: z.literal("list") }),
   z.strictObject({ action: z.literal("save"), draft: snapshot, version: version.nullable() }),
   z.strictObject({ action: z.literal("read"), goalId: id, version }),
   z.strictObject({ action: z.literal("delete"), goalId: id, version }),
+  z.strictObject({ action: z.literal("coordination-read"), source }),
+  z.strictObject({ action: z.literal("coordination-save"), source, draft: coordinationSnapshot, version: version.nullable() }),
+  z.strictObject({ action: z.literal("coordination-delete"), source, version }),
 ]);
 type Row = { request_hash: string; expires_ms: number; nonce: Uint8Array; ciphertext: Uint8Array };
 const hash = (s: string | Uint8Array) => createHash("sha256").update(s).digest("hex");
@@ -54,7 +60,7 @@ function check(store: HttpAppDeps["store"], draft: z.infer<typeof snapshot>) {
 // All reads, CAS checks and writes run synchronously on the owner connection.
 export function manageDrafts(db: Db, now: number, token: string, input: unknown, store: HttpAppDeps["store"]) {
   const parsed = action.safeParse(input);
-  if (!parsed.success || Buffer.byteLength(JSON.stringify(input)) > 256 * 1024) throw badRequest("请核对草稿内容或长度");
+  if (!parsed.success || Buffer.byteLength(JSON.stringify(input)) > ("source" in parsed.data ? 2 * 1024 * 1024 : 256 * 1024)) throw badRequest("请核对草稿内容或长度");
   const req = parsed.data;
   const session = sessionHashOf(token);
   const rows = db.all<Row>("SELECT * FROM goal_receipts WHERE session_hash = ? AND request_hash GLOB 'draft:*' AND expires_ms > ? ORDER BY expires_ms DESC LIMIT 13", session, now);
@@ -64,6 +70,50 @@ export function manageDrafts(db: Db, now: number, token: string, input: unknown,
     try { return defaultCipher(secret, nonce, aad)[mode](value); }
     finally { secret.fill(0); }
   };
+  if ("source" in req) {
+    // A separate domain prevents a continuation from overwriting a pending registration draft.
+    // The original paired browser, goal, Dot session and generation must all still match.
+    const { goalId, origin, generation } = req.source;
+    const chief = store.get("dots", origin.dotId);
+    if (!chief || chief.role !== "chief" || chief.archivedAt || chief.rotating || chief.compacting ||
+        !["idle", "running"].includes(chief.status) || chief.currentSessionId !== origin.sessionId ||
+        (chief.contextGeneration ?? 1) !== generation) throw conflict();
+    const key = "draft:coordination:" + hash(JSON.stringify([session, goalId, origin.dotId, origin.sessionId, generation]));
+    const row = db.get<Row>("SELECT * FROM goal_receipts WHERE session_hash=? AND request_hash=? AND expires_ms>?", session, key, now);
+    const descriptor = (r: Row) => ({ version: hash(r.ciphertext), expires: new Date(r.expires_ms).toISOString() });
+    const current = (revisions: z.infer<typeof coordinationSnapshot>["revisions"]) => {
+      const orders = revisions.map(r => store.get("workOrders", r.workOrderId));
+      const members = orders[0]?.managed?.members;
+      return !!members && members.length === revisions.length && new Set(revisions.map(r => r.workOrderId)).size === members.length &&
+        members.every(member => revisions.some(r => r.workOrderId === member)) &&
+        orders.every((order, i) => order?.managed?.goalId === goalId && !order.managed.supersededBy &&
+          order.managed.coordination?.coordinatorId === chief.id && order.managed.revision === revisions[i]!.revision &&
+          JSON.stringify(order.managed.members) === JSON.stringify(members));
+    };
+    if (req.action === "coordination-save") {
+      if (!current(req.draft.revisions) || req.version !== (row ? hash(row.ciphertext) : null)) throw conflict();
+      if (!row && rows.length >= 12) throw new HttpError("conflict", "已有 12 份草稿，请先清理旧草稿。");
+      const expires = now + 7 * 86400000, nonce = randomBytes(NONCE_BYTES);
+      const ciphertext = crypt("encrypt", key, expires, nonce, Buffer.from(JSON.stringify(req.draft)));
+      db.run("INSERT OR REPLACE INTO goal_receipts(request_hash,session_hash,expires_ms,nonce,ciphertext) VALUES(?,?,?,?,?)",
+        key, session, expires, nonce, ciphertext);
+      return descriptor({ request_hash: key, expires_ms: expires, nonce, ciphertext });
+    }
+    if (!row) return req.action === "coordination-read" ? { draft: null } : (() => { throw conflict(); })();
+    let draft;
+    try { draft = coordinationSnapshot.parse(JSON.parse(Buffer.from(crypt("decrypt", key, row.expires_ms, row.nonce, row.ciphertext)).toString("utf8"))); }
+    catch { throw conflict(); }
+    // Even a stale vector can seed a new request, but only while this chief still coordinates
+    // the original goal. Never expose it under another goal or a replacement chief session.
+    const anchor = store.get("workOrders", draft.revisions[0]!.workOrderId);
+    if (anchor?.managed?.goalId !== goalId || anchor.managed.coordination?.coordinatorId !== chief.id) throw conflict();
+    if (req.action === "coordination-delete") {
+      if (req.version !== hash(row.ciphertext)) throw conflict();
+      db.run("DELETE FROM goal_receipts WHERE request_hash=? AND session_hash=?", key, session);
+      return { deleted: true };
+    }
+    return { ...descriptor(row), draft, stale: !current(draft.revisions) };
+  }
   const decode = (row: Row) => {
     const bytes = crypt("decrypt", row.request_hash, row.expires_ms, row.nonce, row.ciphertext);
     return snapshot.parse(JSON.parse(Buffer.from(bytes).toString("utf8")));

@@ -1977,3 +1977,111 @@ it("P13-02 原私聊审批可由获准可信设备验证；改参数、无收件
     expect(env.store.effects({ type: ["agent.start"] })).toHaveLength(1);
   } finally { env.close(); }
 });
+
+
+it("C69 C70 private natural preview locates authorized task without a command or model call", async () => {
+  const env = await setup();
+  try {
+    const { w, device, target } = await localTask(env);
+    const preview = async (text: string, extra = {}) => {
+      const response = await env.post("/intent", { preview: true, text, ...extra }, device.cookie);
+      expect(response.status).toBe(200); return response.json() as Promise<any>;
+    };
+    const status = await preview("本机检查的进度怎么样了？");
+    expect(status).toMatchObject({ kind: "operation", selected: w.id, operation: { action: "status" } });
+    expect(status.view.orders).toHaveLength(1);
+    const cancel = await preview("取消本机检查");
+    expect(cancel).toMatchObject({ selected: w.id, operation: { action: "cancel" }, canCancel: true });
+    expect(env.store.get("workOrders", w.id)!.managed!.revision).toBe(1);
+    expect(env.inputs).toHaveLength(0);
+    expect(env.store.effects({ type: ["agent.start"] })).toHaveLength(0);
+    const missing = await preview("取消不存在的任务");
+    expect(missing.selected).toBeNull();
+    expect(missing.view.orders.map((row: { id: string }) => row.id)).toContain(w.id);
+    expect((await env.post("/intent", { preview: true, text: "恢复本单", current: { id: w.id, revision: 99, target } }, device.cookie)).status).toBe(403);
+    expect((await env.post("/intent", { preview: true, text: "取消不存在的任务", current: { id: w.id, revision: 1, target } }, device.cookie)).status).toBe(403);
+    expect(await preview("取消不存在的任务", { chosen: true, current: { id: w.id, revision: 1, target } })).toMatchObject({ selected: w.id });
+  } finally { env.close(); }
+});
+
+it("C71 private natural ambiguity and forged context cannot borrow another scope", async () => {
+  const env = await setup();
+  try {
+    const { w, device, target, dot } = await localTask(env);
+    await runCommand(env, "user", { type: "goal.create", payload: { title: "另一目标", items: [{
+      dotId: dot.id, title: "本机复核", description: "只读复核", criteria: ["说明"], scope: { kind: "materials" },
+    }] } });
+    // The device is authorized for the project only; a materials task remains hidden.
+    const hidden = env.store.find("workOrders", {}).find(order => order.id !== w.id)!;
+    const response = await env.post("/intent", { preview: true, text: "任务进度" }, device.cookie);
+    const result = await response.json() as any;
+    expect(result.view.orders.map((row: { id: string }) => row.id)).not.toContain(hidden.id);
+    expect((await env.post("/intent", { preview: true, text: "取消本单", chosen: true, current: { id: hidden.id, revision: 1, target } }, device.cookie)).status).toBe(403);
+    for (const text of ["引用：取消本单", "不要取消本单", "如果恢复会怎样？", "恢复其他任务"]) {
+      const reply = await env.post("/intent", { preview: true, text }, device.cookie);
+      expect((await reply.json() as any).kind, text).not.toBe("operation");
+    }
+    expect(env.store.get("workOrders", w.id)!.managed!.paused).toBe(false);
+    expect(env.inputs).toHaveLength(0);
+  } finally { env.close(); }
+});
+
+for (const platform of ["telegram", "qq"] as const) {
+  it("C69 C70 " + platform + " natural exact task pause, confirmed resume and correction retain original task", async () => {
+    const env = await setup();
+    try {
+      const { w, dot } = await localTask(env);
+      const chat = privateChat(env, platform, dot.id);
+      await chat.send("暂停本机检查");
+      expect(env.store.get("workOrders", w.id)!.managed).toMatchObject({ paused: true, revision: 2 });
+      await chat.send("恢复本机检查");
+      expect(chat.cards.at(-1)!.title).toContain("确认恢复");
+      expect(env.store.get("workOrders", w.id)!.managed!.paused).toBe(true);
+      await chat.click("确认恢复本项");
+      expect(env.store.get("workOrders", w.id)!.managed!.paused).toBe(false);
+      await chat.send("把本机检查任务改成只打包");
+      // A missing exact name gives choices rather than applying to the latest task.
+      expect(chat.cards.at(-1)!.title).toContain("选择要修改");
+      expect(env.store.get("workOrders", w.id)!.managed!.paused).toBe(false);
+      await chat.click("本机检查");
+      expect(chat.cards.at(-1)!.title).toContain("修改现有任务");
+      await chat.click("暂停并预览要求修订");
+      const paused = env.store.get("workOrders", w.id)!;
+      expect(paused.managed!.paused).toBe(true);
+      expect(chat.cards.at(-1)!.lines.join(" ")).toContain("保留全部验收项");
+      await chat.click("保存要求修订");
+      const amended = env.store.get("workOrders", w.id)!;
+      expect(amended.managed!.paused).toBe(true);
+      expect(amended.id).toBe(w.id);
+      expect(amended.managed!.criteria.map(c => c.title)).toEqual(w.managed!.criteria.map(c => c.title));
+      await chat.send("取消本机检查");
+      expect(chat.cards.at(-1)!.title).toContain("确认取消");
+      expect(env.store.get("workOrders", w.id)!.status).not.toBe("canceled");
+      await chat.click("取消任务");
+      expect(env.store.get("workOrders", w.id)!.status).toBe("canceled");
+      expect(env.store.find("workOrders", {})).toHaveLength(1);
+      expect(env.inputs).toHaveLength(0);
+    } finally { env.close(); }
+  });
+
+  it("C71 " + platform + " ambiguous cancellation and stale choices do not execute", async () => {
+    const env = await setup();
+    try {
+      const { w, dot } = await localTask(env);
+      await runCommand(env, "user", { type: "goal.create", payload: { title: "第二目标", items: [{
+        dotId: dot.id, title: "另一检查", description: "只读", criteria: ["说明"], scope: { kind: "materials" },
+      }] } });
+      const chat = privateChat(env, platform, dot.id);
+      await chat.send("取消本单");
+      expect(chat.cards.at(-1)!.title).toContain("选择本次要取消");
+      const stale = chat.cards.at(-1)!.buttons.find(button => button.label.includes("本机检查"))!.ref;
+      await runCommand(env, "user", { type: "work_order.control", payload: { workOrderId: w.id, revision: 1, action: "pause" } });
+      await chat.send("/do " + stale);
+      expect(chat.cards.at(-1)!.title).toContain("失效");
+      const revision = env.store.get("workOrders", w.id)!.managed!.revision;
+      for (const text of ["引用：取消本单", "不要取消本单", "恢复其他任务", "如果恢复会怎样？"]) await chat.send(text);
+      expect(env.store.get("workOrders", w.id)!.managed!.revision).toBe(revision);
+      expect(env.inputs).toHaveLength(0);
+    } finally { env.close(); }
+  });
+}

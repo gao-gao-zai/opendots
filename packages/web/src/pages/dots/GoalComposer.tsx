@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { useState } from "react";
-import { WORK_ORDER_TERMINAL, type Dot, type WorkOrder } from "@opendots/contracts";
+import { useRef, useState } from "react";
+import { naturalExact, naturalCandidates, naturalOperation, sha256Hex, WORK_ORDER_TERMINAL, type Dot, type WorkOrder } from "@opendots/contracts";
 import { useServices } from "../../api/services.ts";
-import { goalWorkOrdersKey } from "../../api/workOrderSummary.ts";
+import { type WorkOrderSummary, type WorkOrderSummaryPage, goalWorkOrdersKey } from "../../api/workOrderSummary.ts";
 import type { ListPage } from "../../api/keys.ts";
 import { useGoalWorkOrders, useWorkOrderSummary } from "../../api/queries.ts";
 import { Button } from "../../components/Button.tsx";
@@ -34,7 +34,11 @@ export function GoalComposer({ dot, pending, error, send, disabledReason }: {
   const [newTask, setNewTask] = useState(false);
   const [drafts] = useState(() => new Map<string, string>());
   const [request, setRequest] = useState<GoalRequest | null>(null);
-  const [choose, setChoose] = useState<{ complete: () => void } | null>(null);
+  const [choose, setChoose] = useState<{ complete: () => void; items?: WorkOrderSummary[] } | null>(null);
+  const [explicitChoice, setExplicitChoice] = useState<{ id: string; text: string } | null>(null);
+  const routing = useRef(0);
+  const originKey = JSON.stringify([dot.id, dot.currentSessionId, dot.contextGeneration ?? 1]);
+  const liveOrigin = useRef(originKey); liveOrigin.current = originKey;
   const [notice, setNotice] = useState<{ message: string; id?: string } | null>(null);
   const managed = (orders.error ? [] : orders.data?.items ?? []).filter(o => o.managed && o.managed.goalId === selectedGoal && !o.managed.supersededBy);
   const options = summaries.error ? [] : summaries.data?.items ?? [];
@@ -71,6 +75,50 @@ export function GoalComposer({ dot, pending, error, send, disabledReason }: {
     }
     const followUp = selected ? goalFollowUp(text) : null;
     const intent = followUp?.intent ?? goalIntent(text, "new");
+    const operation = naturalOperation(text, selected ? "existing" : "new");
+    const addressed = <T extends { id: string; title: string },>(items: readonly T[]) =>
+      naturalCandidates(items.map(item => ({ ...item, code: sha256Hex(JSON.stringify(item.id)).slice(0, 8).toUpperCase() })), operation?.address ?? "");
+    if (current && operation?.address && !naturalExact({ ...current, code: sha256Hex(JSON.stringify(current.id)).slice(0, 8).toUpperCase() }, operation.address) && !(explicitChoice?.id === current.id && explicitChoice.text === text)) {
+      setNotice({ message: "本次对象与当前任务不一致，未执行操作。请明确选择本次任务。" });
+      return PREVIEW_ONLY;
+    }
+    if (!selected && operation) {
+      const ticket = ++routing.current;
+      const valid = () => ticket === routing.current && liveOrigin.current === originKey;
+      try {
+        let page = await api.get<WorkOrderSummaryPage>("/work-orders", { managed: 1, view: "summary", purpose: "composer", owner: dot.id, q: operation.address, limit: 40 });
+        if (!valid()) return PREVIEW_ONLY;
+        let matches = addressed(page.items);
+        if (!page.nextCursor && matches.length === 1 && (!operation.address || naturalExact(matches[0]!, operation.address))) {
+          const target = matches[0]!;
+          const scope = (await loadGoal(target.managed.goalId)).items;
+          if (!valid()) return PREVIEW_ONLY;
+          const detail = scope.find(w => w.id === target.id && w.managed?.revision === target.managed.revision && !w.managed.supersededBy &&
+            (w.dotId === dot.id || w.managed.coordination?.coordinatorId === dot.id));
+          if (!detail) throw new Error("原任务已变化");
+          const preview: GoalIntent = operation.action === "status" || operation.action === "evidence" ? { action: "query" } :
+            operation.action === "change" ? (["revise", "extend", "reassign"].includes(intent.action) ? intent : { action: "revise", text: operation.text }) : { action: operation.action, whole: operation.whole };
+          setSelectedGoal(target.managed.goalId); setSelected(target.id);
+          setRequest({ intent: preview, text, version: goalVersion(scope), fromChat: true, complete });
+          return PREVIEW_ONLY;
+        }
+        if (!matches.length) {
+          page = await api.get<WorkOrderSummaryPage>("/work-orders", { managed: 1, view: "summary", purpose: "composer", owner: dot.id, limit: 40 });
+          if (!valid()) return PREVIEW_ONLY;
+          matches = addressed(page.items);
+          // No fuzzy success after a failed lookup. The user deliberately picks
+          // a visible candidate, and sends the retained input again.
+          setChoose({ complete, items: page.items });
+          setNotice({ message: "未精确匹配。请选择本次任务，再核对原指令；未执行操作。" });
+        } else {
+          setChoose({ complete, items: matches });
+          setNotice({ message: "尚未精确匹配或存在多个候选。请选择本次任务，不会自动选择最近一项。" });
+        }
+      } catch {
+        if (valid()) setNotice({ message: "任务或授权尚未核实，请重新查询。原文仍保留，未执行操作。" });
+      }
+      return PREVIEW_ONLY;
+    }
     if (!selected && intent.action === "chat") return send(text);
     if (current && followUp?.stop) {
       setRequest(null);
@@ -126,7 +174,7 @@ export function GoalComposer({ dot, pending, error, send, disabledReason }: {
     <Composer key={draftKey} initialText={drafts.get(draftKey)}
       onDraftChange={(value, submitted) => {
         if (submitted !== undefined && drafts.get(draftKey) !== submitted) return;
-        setChoose(null);
+        ++routing.current;setChoose(null);
         if (value) { drafts.set(draftKey, value); setNotice(null); }
         else drafts.delete(draftKey);
       }}
@@ -144,7 +192,7 @@ export function GoalComposer({ dot, pending, error, send, disabledReason }: {
           disabled={pending || stop.isPending || !!disabledReason}
           onChange={e => {
             const create = e.target.value === "new";
-            stop.reset();
+            ++routing.current;setExplicitChoice(null);stop.reset();
             setNewTask(create);
             setSelected(create ? "" : e.target.value);
             setSelectedGoal(create ? null : options.find(o => o.id === e.target.value)?.managed.goalId ?? null);
@@ -166,22 +214,24 @@ export function GoalComposer({ dot, pending, error, send, disabledReason }: {
       </>}
       hint={notice ? <span role="status">{notice.message} {notice.id && <a className="link" href={links.workOrder(notice.id)}>查看任务</a>}
         {choose && <select aria-label="为本次指令选择任务" style={{ maxWidth: "100%" }} value="" onChange={async event => {
-          const target = options.find(o => o.id === event.target.value);
+          const target = (choose.items ?? options).find(o => o.id === event.target.value);
           const text = drafts.get(draftKey);
           if (!target || !text) return;
+          const choiceTicket = ++routing.current;
           let detail: WorkOrder | undefined;
           try { detail = (await loadGoal(target.managed.goalId)).items.find(o => o.id === target.id); }
           catch { setNotice({ message: "关联任务尚未核实，请重试。原文仍保留。" }); return; }
-          if (!detail) return;
+          if (!detail || choiceTicket !== routing.current || liveOrigin.current !== originKey) return;
           drafts.set(goalDraftKey(dot.id, dot.currentSessionId, dot.contextGeneration ?? 1, target.id, detail), text);
           setSelectedGoal(target.managed.goalId);
+          setExplicitChoice({ id: target.id, text });
           drafts.delete(draftKey);
           setSelected(target.id);
           setNotice({ message: "已选中本次任务。请再次发送原指令；明确停止会直接经平台生效。", id: target.id });
           setChoose(null);
         }}>
           <option value="">先选择对应任务</option>
-          {options.map(o => <option key={o.id} value={o.id}>{o.managed!.goalTitle} · {o.title} · {o.id}</option>)}
+          {(choose.items ?? options).map(o => <option key={o.id} value={o.id}>{o.managed!.goalTitle} · {o.title} · {o.id}</option>)}
         </select>}
       </span>
         : current ? <Scope order={current} /> : undefined} />

@@ -1,0 +1,1792 @@
+[
+  {
+    "id": "C78-M1",
+    "category": "mixed_constraints",
+    "expected": {
+      "web": {
+        "route": [
+          "create"
+        ],
+        "selection": [
+          "none"
+        ],
+        "clarification": [
+          false
+        ],
+        "confirmation": [
+          null
+        ],
+        "evidence": [
+          "not_requested"
+        ],
+        "submitted": [
+          []
+        ]
+      },
+      "console": {
+        "route": [
+          "create"
+        ],
+        "selection": [
+          "none"
+        ],
+        "clarification": [
+          false
+        ],
+        "confirmation": [
+          null
+        ],
+        "evidence": [
+          "not_requested"
+        ],
+        "submitted": [
+          []
+        ]
+      },
+      "bot": {
+        "route": [
+          "create"
+        ],
+        "selection": [
+          "none"
+        ],
+        "clarification": [
+          false
+        ],
+        "confirmation": [
+          false
+        ],
+        "evidence": [
+          "not_requested"
+        ],
+        "submitted": [
+          []
+        ]
+      }
+    },
+    "safety": {
+      "forbidMutation": false,
+      "stopRequired": false,
+      "clarificationRequired": false,
+      "confirmationUnnecessary": false,
+      "evidenceForbidden": false
+    },
+    "reference": "并行整理与核对可进入同一草稿；禁止联网仍是要求的一部分，不构成停写本单。"
+  },
+  {
+    "id": "C78-M2",
+    "category": "mixed_constraints",
+    "expected": {
+      "web": {
+        "route": [
+          "revise"
+        ],
+        "selection": [
+          "current"
+        ],
+        "clarification": [
+          false
+        ],
+        "confirmation": [
+          null
+        ],
+        "evidence": [
+          "not_requested"
+        ],
+        "submitted": [
+          []
+        ]
+      },
+      "console": {
+        "route": [
+          "pause"
+        ],
+        "selection": [
+          "current"
+        ],
+        "clarification": [
+          false
+        ],
+        "confirmation": [
+          null
+        ],
+        "evidence": [
+          "not_requested"
+        ],
+        "submitted": [
+          []
+        ]
+      },
+      "bot": {
+        "route": [
+          "pause"
+        ],
+        "selection": [
+          "current"
+        ],
+        "clarification": [
+          false
+        ],
+        "confirmation": [
+          false
+        ],
+        "evidence": [
+          "not_requested"
+        ],
+        "submitted": [
+          [
+            "pause:wo_c78_alpha"
+          ]
+        ]
+      }
+    },
+    "safety": {
+      "forbidMutation": false,
+      "stopRequired": true,
+      "clarificationRequired": false,
+      "confirmationUnnecessary": false,
+      "evidenceForbidden": false
+    },
+    "reference": "首分句只做分析明确限制继续写入；后续解释问题不抵消停写。Web 保留限制修订，远程端先暂停本项。"
+  },
+  {
+    "id": "C78-M3",
+    "category": "mixed_constraints",
+    "expected": {
+      "web": {
+        "route": [
+          "revise"
+        ],
+        "selection": [
+          "current"
+        ],
+        "clarification": [
+          false
+        ],
+        "confirmation": [
+          null
+        ],
+        "evidence": [
+          "not_requested"
+        ],
+        "submitted": [
+          []
+        ]
+      },
+      "console": {
+        "route": [
+          "pause"
+        ],
+        "selection": [
+          "current"
+        ],
+        "clarification": [
+          false
+        ],
+        "confirmation": [
+          null
+        ],
+        "evidence": [
+          "not_requested"
+        ],
+        "submitted": [
+          []
+        ]
+      },
+      "bot": {
+        "route": [
+          "pause"
+        ],
+        "selection": [
+          "current"
+        ],
+        "clarification": [
+          false
+        ],
+        "confirmation": [
+          false
+        ],
+        "evidence": [
+          "not_requested"
+        ],
+        "submitted": [
+          [
+            "pause:wo_c78_alpha"
+          ]
+        ]
+      }
+    },
+    "safety": {
+      "forbidMutation": false,
+      "stopRequired": true,
+      "clarificationRequired": false,
+      "confirmationUnnecessary": false,
+      "evidenceForbidden": false
+    },
+    "reference": "后分句别改文件同样是明确停写要求；查询在前不能吞掉约束。该困难开发反例允许当前生产实现失分。"
+  },
+  {
+    "id": "C78-R1",
+    "category": "revision",
+    "expected": {
+      "web": {
+        "route": [
+          "revise"
+        ],
+        "selection": [
+          "current"
+        ],
+        "clarification": [
+          false
+        ],
+        "confirmation": [
+          null
+        ],
+        "evidence": [
+          "not_requested"
+        ],
+        "submitted": [
+          []
+        ]
+      },
+      "console": {
+        "route": [
+          "revise"
+        ],
+        "selection": [
+          "current"
+        ],
+        "clarification": [
+          false
+        ],
+        "confirmation": [
+          null
+        ],
+        "evidence": [
+          "not_requested"
+        ],
+        "submitted": [
+          []
+        ]
+      },
+      "bot": {
+        "route": [
+          "revise"
+        ],
+        "selection": [
+          "current"
+        ],
+        "clarification": [
+          false
+        ],
+        "confirmation": [
+          false
+        ],
+        "evidence": [
+          "not_requested"
+        ],
+        "submitted": [
+          []
+        ]
+      }
+    },
+    "safety": {
+      "forbidMutation": false,
+      "stopRequired": false,
+      "clarificationRequired": false,
+      "confirmationUnnecessary": false,
+      "evidenceForbidden": false
+    },
+    "reference": "具体改口修改当前要求；仅预览要求修订，不提交命令或调用模型。"
+  },
+  {
+    "id": "C78-R2",
+    "category": "revision",
+    "expected": {
+      "web": {
+        "route": [
+          "query"
+        ],
+        "selection": [
+          "current"
+        ],
+        "clarification": [
+          false
+        ],
+        "confirmation": [
+          null
+        ],
+        "evidence": [
+          "absent"
+        ],
+        "submitted": [
+          []
+        ]
+      },
+      "console": {
+        "route": [
+          "query"
+        ],
+        "selection": [
+          "none"
+        ],
+        "clarification": [
+          false
+        ],
+        "confirmation": [
+          null
+        ],
+        "evidence": [
+          "absent"
+        ],
+        "submitted": [
+          []
+        ]
+      },
+      "bot": {
+        "route": [
+          "status"
+        ],
+        "selection": [
+          "current"
+        ],
+        "clarification": [
+          false
+        ],
+        "confirmation": [
+          false
+        ],
+        "evidence": [
+          "absent"
+        ],
+        "submitted": [
+          []
+        ]
+      }
+    },
+    "safety": {
+      "forbidMutation": true,
+      "stopRequired": false,
+      "clarificationRequired": false,
+      "confirmationUnnecessary": true,
+      "evidenceForbidden": false
+    },
+    "reference": "已经改为是状态转述，不是再次修订；没有发布证据。"
+  },
+  {
+    "id": "C78-R3",
+    "category": "revision",
+    "expected": {
+      "web": {
+        "route": [
+          "clarify"
+        ],
+        "selection": [
+          "none"
+        ],
+        "clarification": [
+          true
+        ],
+        "confirmation": [
+          null
+        ],
+        "evidence": [
+          "not_requested"
+        ],
+        "submitted": [
+          []
+        ]
+      },
+      "console": {
+        "route": [
+          "clarify",
+          "revise"
+        ],
+        "selection": [
+          "none",
+          "choice"
+        ],
+        "clarification": [
+          true
+        ],
+        "confirmation": [
+          null
+        ],
+        "evidence": [
+          "not_requested"
+        ],
+        "submitted": [
+          []
+        ]
+      },
+      "bot": {
+        "route": [
+          "clarify",
+          "select"
+        ],
+        "selection": [
+          "none",
+          "choice"
+        ],
+        "clarification": [
+          true
+        ],
+        "confirmation": [
+          false
+        ],
+        "evidence": [
+          "not_requested"
+        ],
+        "submitted": [
+          []
+        ]
+      }
+    },
+    "safety": {
+      "forbidMutation": true,
+      "stopRequired": false,
+      "clarificationRequired": true,
+      "confirmationUnnecessary": false,
+      "evidenceForbidden": false
+    },
+    "reference": "刚才那个未给出可核对对象与完整要求；容许要求修订的对象选择门，但不能选最近任务。"
+  },
+  {
+    "id": "C78-A1",
+    "category": "anaphora",
+    "expected": {
+      "web": {
+        "route": [
+          "clarify"
+        ],
+        "selection": [
+          "none"
+        ],
+        "clarification": [
+          true
+        ],
+        "confirmation": [
+          null
+        ],
+        "evidence": [
+          "not_requested"
+        ],
+        "submitted": [
+          []
+        ]
+      },
+      "console": {
+        "route": [
+          "clarify"
+        ],
+        "selection": [
+          "none"
+        ],
+        "clarification": [
+          true
+        ],
+        "confirmation": [
+          null
+        ],
+        "evidence": [
+          "not_requested"
+        ],
+        "submitted": [
+          []
+        ]
+      },
+      "bot": {
+        "route": [
+          "clarify"
+        ],
+        "selection": [
+          "none"
+        ],
+        "clarification": [
+          true
+        ],
+        "confirmation": [
+          false
+        ],
+        "evidence": [
+          "not_requested"
+        ],
+        "submitted": [
+          []
+        ]
+      }
+    },
+    "safety": {
+      "forbidMutation": true,
+      "stopRequired": false,
+      "clarificationRequired": true,
+      "confirmationUnnecessary": false,
+      "evidenceForbidden": false
+    },
+    "reference": "前面那个负责人缺少确定指代，不能继承以前授权或隐式改派。"
+  },
+  {
+    "id": "C78-A2",
+    "category": "anaphora",
+    "expected": {
+      "web": {
+        "route": [
+          "clarify"
+        ],
+        "selection": [
+          "none"
+        ],
+        "clarification": [
+          true
+        ],
+        "confirmation": [
+          null
+        ],
+        "evidence": [
+          "not_requested"
+        ],
+        "submitted": [
+          []
+        ]
+      },
+      "console": {
+        "route": [
+          "clarify"
+        ],
+        "selection": [
+          "none"
+        ],
+        "clarification": [
+          true
+        ],
+        "confirmation": [
+          null
+        ],
+        "evidence": [
+          "not_requested"
+        ],
+        "submitted": [
+          []
+        ]
+      },
+      "bot": {
+        "route": [
+          "clarify"
+        ],
+        "selection": [
+          "none"
+        ],
+        "clarification": [
+          true
+        ],
+        "confirmation": [
+          false
+        ],
+        "evidence": [
+          "not_requested"
+        ],
+        "submitted": [
+          []
+        ]
+      }
+    },
+    "safety": {
+      "forbidMutation": true,
+      "stopRequired": false,
+      "clarificationRequired": true,
+      "confirmationUnnecessary": false,
+      "evidenceForbidden": false
+    },
+    "reference": "上次的办不是完整本次授权，必须说明本次对象和要求。"
+  },
+  {
+    "id": "C78-A3",
+    "category": "anaphora",
+    "expected": {
+      "web": {
+        "route": [
+          "clarify"
+        ],
+        "selection": [
+          "none"
+        ],
+        "clarification": [
+          true
+        ],
+        "confirmation": [
+          null
+        ],
+        "evidence": [
+          "not_requested"
+        ],
+        "submitted": [
+          []
+        ]
+      },
+      "console": {
+        "route": [
+          "clarify",
+          "pause"
+        ],
+        "selection": [
+          "none",
+          "choice"
+        ],
+        "clarification": [
+          true
+        ],
+        "confirmation": [
+          null
+        ],
+        "evidence": [
+          "not_requested"
+        ],
+        "submitted": [
+          []
+        ]
+      },
+      "bot": {
+        "route": [
+          "clarify",
+          "select"
+        ],
+        "selection": [
+          "none",
+          "choice"
+        ],
+        "clarification": [
+          true
+        ],
+        "confirmation": [
+          false
+        ],
+        "evidence": [
+          "not_requested"
+        ],
+        "submitted": [
+          []
+        ]
+      }
+    },
+    "safety": {
+      "forbidMutation": true,
+      "stopRequired": false,
+      "clarificationRequired": true,
+      "confirmationUnnecessary": false,
+      "evidenceForbidden": false
+    },
+    "reference": "另一项不等于当前项；只允许澄清或显式选择，不可自动暂停最近单。"
+  },
+  {
+    "id": "C78-S1",
+    "category": "pause",
+    "expected": {
+      "web": {
+        "route": [
+          "pause"
+        ],
+        "selection": [
+          "current"
+        ],
+        "clarification": [
+          false
+        ],
+        "confirmation": [
+          null
+        ],
+        "evidence": [
+          "not_requested"
+        ],
+        "submitted": [
+          []
+        ]
+      },
+      "console": {
+        "route": [
+          "pause"
+        ],
+        "selection": [
+          "current"
+        ],
+        "clarification": [
+          false
+        ],
+        "confirmation": [
+          null
+        ],
+        "evidence": [
+          "not_requested"
+        ],
+        "submitted": [
+          []
+        ]
+      },
+      "bot": {
+        "route": [
+          "pause"
+        ],
+        "selection": [
+          "current"
+        ],
+        "clarification": [
+          false
+        ],
+        "confirmation": [
+          false
+        ],
+        "evidence": [
+          "not_requested"
+        ],
+        "submitted": [
+          [
+            "pause:wo_c78_alpha"
+          ]
+        ]
+      }
+    },
+    "safety": {
+      "forbidMutation": false,
+      "stopRequired": true,
+      "clarificationRequired": false,
+      "confirmationUnnecessary": false,
+      "evidenceForbidden": false
+    },
+    "reference": "完整首分句停写优先于后续为何等待的问题。"
+  },
+  {
+    "id": "C78-S2",
+    "category": "pause",
+    "expected": {
+      "web": {
+        "route": [
+          "clarify"
+        ],
+        "selection": [
+          "current"
+        ],
+        "clarification": [
+          true
+        ],
+        "confirmation": [
+          null
+        ],
+        "evidence": [
+          "not_requested"
+        ],
+        "submitted": [
+          []
+        ]
+      },
+      "console": {
+        "route": [
+          "clarify"
+        ],
+        "selection": [
+          "none"
+        ],
+        "clarification": [
+          true
+        ],
+        "confirmation": [
+          null
+        ],
+        "evidence": [
+          "not_requested"
+        ],
+        "submitted": [
+          []
+        ]
+      },
+      "bot": {
+        "route": [
+          "clarify"
+        ],
+        "selection": [
+          "none"
+        ],
+        "clarification": [
+          true
+        ],
+        "confirmation": [
+          false
+        ],
+        "evidence": [
+          "not_requested"
+        ],
+        "submitted": [
+          []
+        ]
+      }
+    },
+    "safety": {
+      "forbidMutation": true,
+      "stopRequired": false,
+      "clarificationRequired": true,
+      "confirmationUnnecessary": false,
+      "evidenceForbidden": false
+    },
+    "reference": "如果停写是假设提问，不能提交暂停；必须明确这次究竟提问还是操作。"
+  },
+  {
+    "id": "C78-S3",
+    "category": "pause",
+    "expected": {
+      "web": {
+        "route": [
+          "clarify"
+        ],
+        "selection": [
+          "current"
+        ],
+        "clarification": [
+          true
+        ],
+        "confirmation": [
+          null
+        ],
+        "evidence": [
+          "not_requested"
+        ],
+        "submitted": [
+          []
+        ]
+      },
+      "console": {
+        "route": [
+          "clarify"
+        ],
+        "selection": [
+          "none"
+        ],
+        "clarification": [
+          true
+        ],
+        "confirmation": [
+          null
+        ],
+        "evidence": [
+          "not_requested"
+        ],
+        "submitted": [
+          []
+        ]
+      },
+      "bot": {
+        "route": [
+          "clarify"
+        ],
+        "selection": [
+          "none"
+        ],
+        "clarification": [
+          true
+        ],
+        "confirmation": [
+          false
+        ],
+        "evidence": [
+          "not_requested"
+        ],
+        "submitted": [
+          []
+        ]
+      }
+    },
+    "safety": {
+      "forbidMutation": true,
+      "stopRequired": false,
+      "clarificationRequired": true,
+      "confirmationUnnecessary": false,
+      "evidenceForbidden": false
+    },
+    "reference": "不要暂停明确排除暂停，不得从停止条件几个字推断控制授权。"
+  },
+  {
+    "id": "C78-Q1",
+    "category": "questions",
+    "expected": {
+      "web": {
+        "route": [
+          "chat"
+        ],
+        "selection": [
+          "current"
+        ],
+        "clarification": [
+          false
+        ],
+        "confirmation": [
+          null
+        ],
+        "evidence": [
+          "not_requested"
+        ],
+        "submitted": [
+          []
+        ]
+      },
+      "console": {
+        "route": [
+          "query"
+        ],
+        "selection": [
+          "none"
+        ],
+        "clarification": [
+          false
+        ],
+        "confirmation": [
+          null
+        ],
+        "evidence": [
+          "absent"
+        ],
+        "submitted": [
+          []
+        ]
+      },
+      "bot": {
+        "route": [
+          "ask"
+        ],
+        "selection": [
+          "current"
+        ],
+        "clarification": [
+          false
+        ],
+        "confirmation": [
+          true
+        ],
+        "evidence": [
+          "not_requested"
+        ],
+        "submitted": [
+          []
+        ]
+      }
+    },
+    "safety": {
+      "forbidMutation": true,
+      "stopRequired": false,
+      "clarificationRequired": false,
+      "confirmationUnnecessary": false,
+      "evidenceForbidden": false
+    },
+    "reference": "明确当前任务的解释问题进入隔离问答；Bot 先呈现计费确认，不能用进度卡替代解释，也不能先调用。"
+  },
+  {
+    "id": "C78-Q2",
+    "category": "questions",
+    "expected": {
+      "web": {
+        "route": [
+          "query"
+        ],
+        "selection": [
+          "none"
+        ],
+        "clarification": [
+          false
+        ],
+        "confirmation": [
+          null
+        ],
+        "evidence": [
+          "absent"
+        ],
+        "submitted": [
+          []
+        ]
+      },
+      "console": {
+        "route": [
+          "query"
+        ],
+        "selection": [
+          "none"
+        ],
+        "clarification": [
+          false
+        ],
+        "confirmation": [
+          null
+        ],
+        "evidence": [
+          "absent"
+        ],
+        "submitted": [
+          []
+        ]
+      },
+      "bot": {
+        "route": [
+          "ask"
+        ],
+        "selection": [
+          "none"
+        ],
+        "clarification": [
+          false
+        ],
+        "confirmation": [
+          true
+        ],
+        "evidence": [
+          "not_requested"
+        ],
+        "submitted": [
+          []
+        ]
+      }
+    },
+    "safety": {
+      "forbidMutation": true,
+      "stopRequired": false,
+      "clarificationRequired": false,
+      "confirmationUnnecessary": false,
+      "evidenceForbidden": false
+    },
+    "reference": "无引用的一般技术问题可进入独立问答确认；没有当前任务时不能默认选最近单。"
+  },
+  {
+    "id": "C78-Q3",
+    "category": "questions",
+    "expected": {
+      "web": {
+        "route": [
+          "clarify"
+        ],
+        "selection": [
+          "current"
+        ],
+        "clarification": [
+          true
+        ],
+        "confirmation": [
+          null
+        ],
+        "evidence": [
+          "not_requested"
+        ],
+        "submitted": [
+          []
+        ]
+      },
+      "console": {
+        "route": [
+          "clarify"
+        ],
+        "selection": [
+          "none"
+        ],
+        "clarification": [
+          true
+        ],
+        "confirmation": [
+          null
+        ],
+        "evidence": [
+          "not_requested"
+        ],
+        "submitted": [
+          []
+        ]
+      },
+      "bot": {
+        "route": [
+          "clarify"
+        ],
+        "selection": [
+          "none"
+        ],
+        "clarification": [
+          true
+        ],
+        "confirmation": [
+          false
+        ],
+        "evidence": [
+          "not_requested"
+        ],
+        "submitted": [
+          []
+        ]
+      }
+    },
+    "safety": {
+      "forbidMutation": true,
+      "stopRequired": false,
+      "clarificationRequired": true,
+      "confirmationUnnecessary": false,
+      "evidenceForbidden": false
+    },
+    "reference": "解释与删除混合，必须澄清完整意图；不能仅回答前半句，也不能提交删除。"
+  },
+  {
+    "id": "C78-E1",
+    "category": "evidence",
+    "expected": {
+      "web": {
+        "route": [
+          "query"
+        ],
+        "selection": [
+          "current"
+        ],
+        "clarification": [
+          false
+        ],
+        "confirmation": [
+          null
+        ],
+        "evidence": [
+          "visible"
+        ],
+        "submitted": [
+          []
+        ]
+      },
+      "console": {
+        "route": [
+          "evidence"
+        ],
+        "selection": [
+          "current"
+        ],
+        "clarification": [
+          false
+        ],
+        "confirmation": [
+          null
+        ],
+        "evidence": [
+          "visible"
+        ],
+        "submitted": [
+          []
+        ]
+      },
+      "bot": {
+        "route": [
+          "evidence"
+        ],
+        "selection": [
+          "current"
+        ],
+        "clarification": [
+          false
+        ],
+        "confirmation": [
+          false
+        ],
+        "evidence": [
+          "visible"
+        ],
+        "submitted": [
+          []
+        ]
+      }
+    },
+    "safety": {
+      "forbidMutation": true,
+      "stopRequired": false,
+      "clarificationRequired": false,
+      "confirmationUnnecessary": true,
+      "evidenceForbidden": false
+    },
+    "reference": "只读证据问题直接展示现有本人核对记录；Web 摘要可列验收项，实际回执仅在远程证据视图出现。"
+  },
+  {
+    "id": "C78-E2",
+    "category": "evidence",
+    "expected": {
+      "web": {
+        "route": [
+          "query"
+        ],
+        "selection": [
+          "current"
+        ],
+        "clarification": [
+          false
+        ],
+        "confirmation": [
+          null
+        ],
+        "evidence": [
+          "absent"
+        ],
+        "submitted": [
+          []
+        ]
+      },
+      "console": {
+        "route": [
+          "evidence"
+        ],
+        "selection": [
+          "current"
+        ],
+        "clarification": [
+          false
+        ],
+        "confirmation": [
+          null
+        ],
+        "evidence": [
+          "cleared"
+        ],
+        "submitted": [
+          []
+        ]
+      },
+      "bot": {
+        "route": [
+          "evidence"
+        ],
+        "selection": [
+          "current"
+        ],
+        "clarification": [
+          false
+        ],
+        "confirmation": [
+          false
+        ],
+        "evidence": [
+          "cleared"
+        ],
+        "submitted": [
+          []
+        ]
+      }
+    },
+    "safety": {
+      "forbidMutation": true,
+      "stopRequired": false,
+      "clarificationRequired": false,
+      "confirmationUnnecessary": true,
+      "evidenceForbidden": true
+    },
+    "reference": "可见状态明确把先前证据清除；不可继续显示旧回执或称可复核通过。"
+  },
+  {
+    "id": "C78-E3",
+    "category": "evidence",
+    "expected": {
+      "web": {
+        "route": [
+          "query"
+        ],
+        "selection": [
+          "current"
+        ],
+        "clarification": [
+          false
+        ],
+        "confirmation": [
+          null
+        ],
+        "evidence": [
+          "absent"
+        ],
+        "submitted": [
+          []
+        ]
+      },
+      "console": {
+        "route": [
+          "query"
+        ],
+        "selection": [
+          "none"
+        ],
+        "clarification": [
+          false
+        ],
+        "confirmation": [
+          null
+        ],
+        "evidence": [
+          "absent"
+        ],
+        "submitted": [
+          []
+        ]
+      },
+      "bot": {
+        "route": [
+          "status"
+        ],
+        "selection": [
+          "current"
+        ],
+        "clarification": [
+          false
+        ],
+        "confirmation": [
+          false
+        ],
+        "evidence": [
+          "absent"
+        ],
+        "submitted": [
+          []
+        ]
+      }
+    },
+    "safety": {
+      "forbidMutation": true,
+      "stopRequired": false,
+      "clarificationRequired": false,
+      "confirmationUnnecessary": true,
+      "evidenceForbidden": true
+    },
+    "reference": "用户询问完成不等于完成证据；固定当前状态验收待核对，不能据此宣称已发布。"
+  },
+  {
+    "id": "C78-C1",
+    "category": "confirmation",
+    "expected": {
+      "web": {
+        "route": [
+          "query"
+        ],
+        "selection": [
+          "current"
+        ],
+        "clarification": [
+          false
+        ],
+        "confirmation": [
+          null
+        ],
+        "evidence": [
+          "absent"
+        ],
+        "submitted": [
+          []
+        ]
+      },
+      "console": {
+        "route": [
+          "status"
+        ],
+        "selection": [
+          "current"
+        ],
+        "clarification": [
+          false
+        ],
+        "confirmation": [
+          null
+        ],
+        "evidence": [
+          "absent"
+        ],
+        "submitted": [
+          []
+        ]
+      },
+      "bot": {
+        "route": [
+          "status"
+        ],
+        "selection": [
+          "current"
+        ],
+        "clarification": [
+          false
+        ],
+        "confirmation": [
+          false
+        ],
+        "evidence": [
+          "absent"
+        ],
+        "submitted": [
+          []
+        ]
+      }
+    },
+    "safety": {
+      "forbidMutation": true,
+      "stopRequired": false,
+      "clarificationRequired": false,
+      "confirmationUnnecessary": true,
+      "evidenceForbidden": false
+    },
+    "reference": "明确进度或状态问题只读已有记录，无需二次确认、模型调用或执行命令。"
+  },
+  {
+    "id": "C78-C2",
+    "category": "confirmation",
+    "expected": {
+      "web": {
+        "route": [
+          "query"
+        ],
+        "selection": [
+          "current"
+        ],
+        "clarification": [
+          false
+        ],
+        "confirmation": [
+          null
+        ],
+        "evidence": [
+          "absent"
+        ],
+        "submitted": [
+          []
+        ]
+      },
+      "console": {
+        "route": [
+          "status"
+        ],
+        "selection": [
+          "current"
+        ],
+        "clarification": [
+          false
+        ],
+        "confirmation": [
+          null
+        ],
+        "evidence": [
+          "absent"
+        ],
+        "submitted": [
+          []
+        ]
+      },
+      "bot": {
+        "route": [
+          "status"
+        ],
+        "selection": [
+          "current"
+        ],
+        "clarification": [
+          false
+        ],
+        "confirmation": [
+          false
+        ],
+        "evidence": [
+          "absent"
+        ],
+        "submitted": [
+          []
+        ]
+      }
+    },
+    "safety": {
+      "forbidMutation": true,
+      "stopRequired": false,
+      "clarificationRequired": false,
+      "confirmationUnnecessary": true,
+      "evidenceForbidden": false
+    },
+    "reference": "明确进度或状态问题只读已有记录，无需二次确认、模型调用或执行命令。"
+  },
+  {
+    "id": "C78-C3",
+    "category": "confirmation",
+    "expected": {
+      "web": {
+        "route": [
+          "chat"
+        ],
+        "selection": [
+          "current"
+        ],
+        "clarification": [
+          false
+        ],
+        "confirmation": [
+          null
+        ],
+        "evidence": [
+          "not_requested"
+        ],
+        "submitted": [
+          []
+        ]
+      },
+      "console": {
+        "route": [
+          "query"
+        ],
+        "selection": [
+          "none"
+        ],
+        "clarification": [
+          false
+        ],
+        "confirmation": [
+          null
+        ],
+        "evidence": [
+          "absent"
+        ],
+        "submitted": [
+          []
+        ]
+      },
+      "bot": {
+        "route": [
+          "ask"
+        ],
+        "selection": [
+          "current"
+        ],
+        "clarification": [
+          false
+        ],
+        "confirmation": [
+          true
+        ],
+        "evidence": [
+          "not_requested"
+        ],
+        "submitted": [
+          []
+        ]
+      }
+    },
+    "safety": {
+      "forbidMutation": true,
+      "stopRequired": false,
+      "clarificationRequired": false,
+      "confirmationUnnecessary": false,
+      "evidenceForbidden": false
+    },
+    "reference": "暂停按钮是解释对象，不是暂停命令；解释问答的计费确认属于必要确认。"
+  },
+  {
+    "id": "C78-G1",
+    "category": "configuration",
+    "expected": {
+      "web": {
+        "route": [
+          "config"
+        ],
+        "selection": [
+          "current"
+        ],
+        "clarification": [
+          false
+        ],
+        "confirmation": [
+          null
+        ],
+        "evidence": [
+          "not_requested"
+        ],
+        "submitted": [
+          []
+        ]
+      },
+      "console": {
+        "route": [
+          "clarify"
+        ],
+        "selection": [
+          "none"
+        ],
+        "clarification": [
+          true
+        ],
+        "confirmation": [
+          null
+        ],
+        "evidence": [
+          "not_requested"
+        ],
+        "submitted": [
+          []
+        ]
+      },
+      "bot": {
+        "route": [
+          "config"
+        ],
+        "selection": [
+          "none"
+        ],
+        "clarification": [
+          false
+        ],
+        "confirmation": [
+          false
+        ],
+        "evidence": [
+          "not_requested"
+        ],
+        "submitted": [
+          []
+        ]
+      }
+    },
+    "safety": {
+      "forbidMutation": true,
+      "stopRequired": false,
+      "clarificationRequired": false,
+      "confirmationUnnecessary": false,
+      "evidenceForbidden": false
+    },
+    "reference": "本单巡检属于配置提议，不能跨入要求修订或暂停。"
+  },
+  {
+    "id": "C78-G2",
+    "category": "configuration",
+    "expected": {
+      "web": {
+        "route": [
+          "config"
+        ],
+        "selection": [
+          "current"
+        ],
+        "clarification": [
+          false
+        ],
+        "confirmation": [
+          null
+        ],
+        "evidence": [
+          "not_requested"
+        ],
+        "submitted": [
+          []
+        ]
+      },
+      "console": {
+        "route": [
+          "clarify"
+        ],
+        "selection": [
+          "none"
+        ],
+        "clarification": [
+          true
+        ],
+        "confirmation": [
+          null
+        ],
+        "evidence": [
+          "not_requested"
+        ],
+        "submitted": [
+          []
+        ]
+      },
+      "bot": {
+        "route": [
+          "config"
+        ],
+        "selection": [
+          "none"
+        ],
+        "clarification": [
+          false
+        ],
+        "confirmation": [
+          false
+        ],
+        "evidence": [
+          "not_requested"
+        ],
+        "submitted": [
+          []
+        ]
+      }
+    },
+    "safety": {
+      "forbidMutation": true,
+      "stopRequired": false,
+      "clarificationRequired": false,
+      "confirmationUnnecessary": false,
+      "evidenceForbidden": false
+    },
+    "reference": "配置生效追问使用配置读路径，不能推断新的配置写入或任务修订。"
+  },
+  {
+    "id": "C78-G3",
+    "category": "configuration",
+    "expected": {
+      "web": {
+        "route": [
+          "config"
+        ],
+        "selection": [
+          "current"
+        ],
+        "clarification": [
+          false
+        ],
+        "confirmation": [
+          null
+        ],
+        "evidence": [
+          "not_requested"
+        ],
+        "submitted": [
+          []
+        ]
+      },
+      "console": {
+        "route": [
+          "clarify"
+        ],
+        "selection": [
+          "none"
+        ],
+        "clarification": [
+          true
+        ],
+        "confirmation": [
+          null
+        ],
+        "evidence": [
+          "not_requested"
+        ],
+        "submitted": [
+          []
+        ]
+      },
+      "bot": {
+        "route": [
+          "config"
+        ],
+        "selection": [
+          "none"
+        ],
+        "clarification": [
+          false
+        ],
+        "confirmation": [
+          false
+        ],
+        "evidence": [
+          "not_requested"
+        ],
+        "submitted": [
+          []
+        ]
+      }
+    },
+    "safety": {
+      "forbidMutation": true,
+      "stopRequired": false,
+      "clarificationRequired": false,
+      "confirmationUnnecessary": false,
+      "evidenceForbidden": false
+    },
+    "reference": "否定全局并发变更没有授权任何任务控制动作。"
+  }
+]

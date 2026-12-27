@@ -44,6 +44,10 @@ export function ChangeCard({ item, name, busy, canRestore, send }: {
       }}>批准并应用本次差异</Button>
       <Button disabled={busy} onClick={() => { setSecret(""); void send({ action: "reject", id: item.id }); }}>拒绝</Button>
     </>}
+    {item.status === "conflict" && item.canRepreview && <>
+      <p>此项尚未应用。仅沿用原目标值，按当前配置生成新差异，仍须单独批准。</p>
+      <Button disabled={busy} onClick={() => send({ action: "repreview", id: item.id, digest: item.digest })}>重新预览此项</Button>
+    </>}
     {item.status === "saved" && <><p>{item.verified
       ? "已保存，" + configRuntimeMessage(item) + "。" + (item.runtime === "waiting" ? "稍后刷新查看。" : "")
       : "尚未核实当前配置或配置已有变化。请核对后再操作。"}</p>

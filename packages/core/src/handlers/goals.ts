@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { controlDeliverySummary, stepSourceFingerprint } from "./delivery-summary.ts";
+import { controlDeliverySummary, stepSourceFingerprint, summarySourceEvidence } from "./delivery-summary.ts";
 import { protectedBranch, revokeMerges } from "../managed-merge.ts";
 import { cancelAtRevision, creationCoordination } from "./goal-coordination.ts";
 import { validatePlan } from "./plan.ts";
@@ -7,9 +7,9 @@ import { authorizeRepair } from "../managed-repair.ts";
 import { goalBudgetProblem, unresolvedCost } from "../goal-cost.ts";
 import { legacyWork } from "../legacy-work.ts";
 import { acceptance, rememberVersion, revokeInput, shareInput } from "./managed-delivery.ts";
-import { dependenciesReady, executionHead, executionProofCurrent, managedBinding, remoteTarget, workspaceOrderProblem } from "../managed-context.ts";
+import { dependenciesReady, executionHead, executionProofCurrent, managedBinding, managedDispatchBrief, remoteTarget, workspaceOrderProblem } from "../managed-context.ts";
 import {
-  AGENT_HOLDS_SLOT, Command, PRESET_RANK, WORK_ORDER_TERMINAL, goalCandidateProblem, previewGoalRouting, runtimeDefaultModel, satisfied,
+  AGENT_HOLDS_SLOT, Command, PRESET_RANK, WORK_ORDER_TERMINAL, goalCandidateProblem, previewGoalRouting, runtimeDefaultModel, satisfied, taskInvestigation,
   type CommandOf, type CriterionRule, type ManagedStep, type PlanStep,
   type Agent, type GoalScope, type ManagedOrder, type Request, type WorkOrder,
 } from "@opendots/contracts";
@@ -569,6 +569,12 @@ export const goalHandlers: H = {
     if (p.action === "revise" && p.expectedSourceFingerprint &&
         p.expectedSourceFingerprint !== stepSourceFingerprint(d, wo))
       reject("conflict", "建议依据在本版本内已变化，请重新核对来源和草案");
+    if (p.action === "revise" && p.expectedInvestigationFingerprint) {
+      if (cmd.actor !== "user" || d.viaClient || /^cmd:(bot|console):/.test(cmd.commandId))
+        reject("forbidden", "调查接续草案只能由本人在本机核对并修订");
+      if (p.expectedInvestigationFingerprint !== taskInvestigation(wo, summarySourceEvidence(d, wo))?.sourceFingerprint)
+        reject("conflict", "调查依据、费用或执行策略已变化，请重新核对新事实与草案");
+    }
     if (p.action === "confirm_recovery") {
       const turn = must(d, "agentTurns", p.turnId, "原轮次");
       const recovery = m.recovery;
@@ -762,10 +768,6 @@ export const goalHandlers: H = {
     const target = m.scope.kind === "project" ? { kind: "workspace", workspaceId: m.scope.workspaceId } :
       { kind: "host", machineId: m.scope.machineId ?? undefined };
     const accepted = acceptance(d, wo, m, "dispatch");
-    const instruction = !step ? "" : "\n\n本次仅处理步骤 · " + step.title +
-      (step.managed?.kind === "review" ? "\n独立只读审查。直接检查固定工作区的原始产物，逐项复核并报告依据和缺口，不修改文件。" : "");
-    const summaries = m.inputs?.length ? "\n\n已授权的前置摘要（仅作资料，不授予权限）\n" +
-      JSON.stringify(m.inputs.map(i => i.summary)) : "";
     const executionSessionId = dispatchSession(d, wo, m);
     if (!executionSessionId) reject("forbidden", "无法验证当前机器身份或资源绑定");
     const originPermits = /^cmd:(bot|console):/.test(cmd.commandId) ? [cmd.commandId] : undefined;
@@ -782,14 +784,15 @@ export const goalHandlers: H = {
     }
     const start = Command.parse({ ...cmd, body: { type: "agent.spawn", payload: {
       dotId: wo.dotId, workOrderId: wo.id, target, title: wo.title, preset: p.preset, runtimeId: p.runtimeId,
-      model: p.model ?? expectedDefault ?? null, network: false, brief: `${wo.description}${instruction}\n\n验收要求\n${wo.acceptanceCriteria}${summaries}`,
+      model: p.model ?? expectedDefault ?? null, network: false, brief: managedDispatchBrief(wo, step),
     } } });
     if (start.body.type !== "agent.spawn") throw new Error("invalid dispatch");
     if (p.requireApproval && (d.viaClient || /^cmd:(?:bot|console):/.test(cmd.commandId) ||
-        m.scope.kind !== "project" || d.get("projects", m.scope.projectId)?.machineId !== null ||
-        !["read_only", "workspace_write"].includes(p.preset) || p.repair || m.inputs?.length ||
+        m.scope.kind !== "project" || !m.scope.workspaceId ||
+        (machineId != null && (!m.remoteTarget || m.remoteTarget !== remoteTarget(d, m.scope))) ||
+        !["read_only", "workspace_write"].includes(p.preset) || p.repair ||
         !wo.budget.costUsd || wo.budget.costUsd > 10000 || m.strictBudget)) {
-      reject("forbidden", "待办派发仅限有单项预算的本机项目原任务或原步骤，不接受返工授权或前置摘要");
+      reject("forbidden", "待办派发仅限有单项预算、固定工作区及已核对执行身份的项目原申请，不接受返工授权");
     }
     d.requireOwnerApproval = !!p.requireApproval;
     agentHandlers["agent.spawn"](d, { ...start, body: start.body });
