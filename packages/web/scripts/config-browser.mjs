@@ -186,5 +186,7 @@ try {
     await exit; clearTimeout(force);
   }
   assert.ok(resolve(root).startsWith(tempPrefix), "Cleanup must stay inside the generated temporary profile");
-  await rm(root, { recursive: true, force: true });
+  // Chrome's profile workers may finish their last write just after the
+  // browser process exits. Keep cleanup bounded and fail on persistent errors.
+  await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 150 });
 }

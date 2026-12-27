@@ -31,7 +31,7 @@ const tempBase = resolve(tmpdir());
 const root = await mkdtemp(join(tempBase, "opendots-config-live-"));
 // Also clean an early import/setup failure, before backend cleanup is installed.
 process.once("exit", () => {
-  if (relative(tempBase, root).startsWith("opendots-config-live-")) rmSync(root, { recursive: true, force: true });
+  if (relative(tempBase, root).startsWith("opendots-config-live-")) rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 150 });
 });
 await mkdir(join(root, "home")); await mkdir(join(root, "tmp"));
 const cleanEnv = { PATH: process.env.PATH || "/usr/bin:/bin", HOME: join(root, "home"),
@@ -305,5 +305,7 @@ try {
   await runtime?.stop(); await vault.settle(); vault.close(); db.close();
   assert.ok(entryFile.startsWith(join(webRoot, "scripts") + sep) && entryFile.endsWith(".jsx")); await rm(entryFile, { force: true });
   assert.ok(relative(tempBase, resolve(root)).startsWith("opendots-config-live-"), "Cleanup must target the generated temporary directory");
-  await rm(root, { recursive: true, force: true });
+  // Chrome's profile workers may finish their last write just after the
+  // browser process exits. Keep cleanup bounded and fail on persistent errors.
+  await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 150 });
 }
