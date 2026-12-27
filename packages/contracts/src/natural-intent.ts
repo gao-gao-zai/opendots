@@ -114,9 +114,15 @@ export function naturalOperation(raw: string, entry: "new" | "existing" = "exist
     // A lone label like “A” is too short to distinguish a name from a
     // placeholder. Require a complete task name, ID or explicit selection.
     if (/^[a-z0-9]$/iu.test(address)) return null;
-    if (/[?？，,；;\n]|不要|不用|不必|别|其他|其它|另一个|别的|所有|跨|刚才|上次|最近|之前|已经|完成|暂停|停止|恢复|取消|改为|改成|按钮|功能|流程|入口|文案|状态|图标/u.test(address)) return null;
+    if (/[?？，,；;\n]|不要|不用|不必|别|其他|其它|另一个|所有|跨|刚才|上次|最近|之前|已经|改为|改成/u.test(address)) return null;
     const whole = /^(?:整个目标|全部任务|这个目标|该目标)$/u.test(address);
-    if (/全部|目标/u.test(address) && !whole) return null;
+    if (!whole && /全部|整个目标|这个目标|该目标/u.test(address)) return null;
+    // UI terms are ordinary nouns inside task titles. Bare labels and
+    // sequences of commands still cannot identify a task.
+    const namedTask = /^.{1,98}任务$/u.test(address);
+    if (!namedTask && !whole && /按钮|功能|流程|入口|文案|状态|图标|目标/u.test(address)) return null;
+    const subject = namedTask ? address.replace(/(?:恢复|暂停|停止|取消|完成)(?=按钮|功能|流程|入口|文案|状态|图标)/gu, "") : address;
+    if (/完成|暂停|停止|恢复|取消/u.test(subject)) return null;
     if (whole || /^(?:这项任务|当前任务|这个任务|这项|本单|任务)$/u.test(address)) address = "";
     return { action: /恢复|继续执行/u.test(verb) ? "resume" : verb === "取消" ? "cancel" : "pause", address, whole, text: raw.trim() };
   }

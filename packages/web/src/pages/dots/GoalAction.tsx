@@ -121,7 +121,7 @@ export function GoalAction({ request, origin, orders, current, close, done }: {
           ready={active && !m.paused && !m.blockedBy} />
       </>}
     </>)}
-    {intent.action === "chat" && coordinator && (report || coordinationResult) && <CoordinationWorkspace
+    {intent.action === "chat" && coordinator && <CoordinationWorkspace
       key={JSON.stringify([m.goalId, origin.dotId, origin.sessionId, coordinator.contextGeneration])}
       goalId={m.goalId} origin={origin} generation={coordinator.contextGeneration ?? 1}
       orders={orders} d={d} initialPrompt={request.text} disconnected={stale} done={done}

@@ -18,3 +18,14 @@ it("C71 controller retains quote/report/negation protection and explicit emergen
   }
   expect(goalFollowUp("先别继续，为什么还在运行？")).toMatchObject({ intent: { action: "pause" }, stop: { kind: "pause" } });
 });
+
+it("C71 C78 negated configuration edits stay local in both new and selected task composers", () => {
+  for (const raw of ["不要把全局并发改为 8", "不要把全局并发改成 9", "先别把本单巡检改为 45 分钟"]) {
+    const expected = { action: "clarify", message: expect.stringContaining("本条未发送") };
+    expect(goalIntent(raw, "new"), raw).toEqual(expected);
+    expect(goalIntent(raw, "existing"), raw).toEqual(expected);
+    expect(goalFollowUp(raw), raw).toEqual({ intent: expected, stop: null });
+  }
+  expect(goalFollowUp("把全局并发改为 8").intent.action).toBe("config");
+  expect(goalFollowUp("刚才巡检配置改动生效了吗？").intent.action).toBe("config");
+});

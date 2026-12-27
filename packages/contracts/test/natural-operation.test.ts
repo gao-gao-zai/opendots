@@ -41,3 +41,16 @@ it("C71 status plus a standalone restriction stops; placeholders and third-party
   for (const text of ["暂停 A", "暂停另一项任务", "改成刚才那个吧", "他说进度如何？别改文件", "如果停写？别改文件", "其他项目进度如何？别改文件"])
     expect(naturalOperation(text), text).toBeNull();
 });
+
+it("C69 named controls keep UI terms inside a complete task title without widening mixed commands", () => {
+  for (const entry of ["new", "existing"] as const) {
+    for (const title of ["导出流程修复任务", "更新状态图标任务", "修复恢复按钮任务", "目标列表修复任务"]) {
+      expect(naturalOperation("暂停" + title, entry)).toMatchObject({ action: "pause", address: title, whole: false });
+      expect(naturalOperation("恢复" + title, entry)).toMatchObject({ action: "resume", address: title, whole: false });
+    }
+    for (const raw of ["暂停后恢复任务", "暂停按钮", "恢复整个目标的任务", "暂停全部流程任务", "不要暂停导出流程修复任务",
+      "暂停导出流程任务，然后取消", "如果暂停导出流程任务会怎样？", "引用：恢复导出流程任务"]) {
+      expect(naturalOperation(raw, entry), raw).toBeNull();
+    }
+  }
+});

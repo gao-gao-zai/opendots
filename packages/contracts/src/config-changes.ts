@@ -118,7 +118,7 @@ export function configFollowUp(text: string): boolean {
   return /^(?:请|帮我)?(?:查询|查看|核对|检查|看看|看一下)?(?:刚才|刚刚|最近|上次|上一次)(?:的|那次|那项|这次)?(?:巡检(?:间隔)?|全局并发)?配置(?:修改|改动|变更|代改|提议)?(?:的)?(?:回执|状态|结果|生效了吗|改好了吗|保存了吗|是否生效|是否保存|能恢复吗|怎么恢复)[。？?！!]*$/u.test(text.trim().replace(/\s+/gu, ""));
 }
 
-/** A negated edit belongs in the config conversation, never in proposal extraction. */
+/** Recognize an explicit refusal without turning it into a configuration proposal. */
 export function declinedConfigEdit(text: string): boolean {
   const rest = /^(?:请)?(?:先|暂时)?(?:不要|别|禁止|不得|暂不)\s*(.+)$/u.exec(text.trim());
   return !!rest && !!requestedConfigChange(rest[1]!);

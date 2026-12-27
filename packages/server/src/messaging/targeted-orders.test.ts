@@ -67,3 +67,34 @@ it("C68 progress reuses ID index but an external insert, rollback and dropped tr
     other.close(); f.close(); rmSync(root, { recursive: true, force: true });
   }
 });
+
+it("C68 a second connection adding a match during the ID scan cannot leave a unique literal match", () => {
+  const root = mkdtempSync(join(tmpdir(), "od-short-race-"));
+  const file = join(root, "short.sqlite");
+  const f = listFixture({ file, orders: 48, bodyBytes: 4 });
+  const other = openDatabase(file);
+  const all = f.db.all.bind(f.db);
+  const scan = vi.spyOn(f.db, "all");
+  try {
+    const w = f.store.get("workOrders", "wo_000001")!;
+    const added = { ...w, id: "wo_new_concurrent" };
+    const literal = shortCode(added.id);
+    f.projector.upsert("workOrders", { ...w, id: literal });
+    let inserted = false;
+    scan.mockImplementation((sql, ...params) => {
+      const rows = all(sql, ...params);
+      if (!inserted && sql.includes("SELECT work_order_id AS id FROM work_orders")) {
+        inserted = true;
+        new Projector(other).upsert("workOrders", added);
+      }
+      return rows;
+    });
+    const lookup = () => targetedOrders(f.store, [w.dotId], literal, true).map(row => row.id).sort();
+    expect(lookup()).toEqual([literal, added.id].sort());
+    expect(inserted).toBe(true);
+    expect(lookup()).toEqual([literal, added.id].sort());
+  } finally {
+    scan.mockRestore();
+    other.close(); f.close(); rmSync(root, { recursive: true, force: true });
+  }
+});

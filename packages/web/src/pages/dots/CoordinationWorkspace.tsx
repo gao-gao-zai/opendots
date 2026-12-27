@@ -43,11 +43,14 @@ export function CoordinationWorkspace({ goalId, origin, generation, orders, d, i
     if (!sourceRequest.current) throw Error("请核对本目标当前成员、版本及输入长度");
     return api.post<GoalCoordinationAnswer>("/goals/coordinate", { ...sourceRequest.current, receiptOnly });
   } });
+  // The original suggestions stay available for comparison even when the
+  // owner shortens a long draft for the next request.
+  const draftText = needsLoad ? retained : prompt;
   async function saved(action: "coordination-save" | "coordination-read" | "coordination-delete") {
     if (!available || busy) return;
     setBusy(true); setNotice("");
     try {
-      const body = action === "coordination-save" ? { action, source, version, draft: { text: retained,
+      const body = action === "coordination-save" ? { action, source, version, draft: { text: draftText,
         revisions: orders.map(o => ({ workOrderId: o.id, revision: o.managed!.revision })) } } :
         action === "coordination-delete" ? { action, source, version } : { action, source };
       const result = await api.post<{ version?: string; expires?: string; draft?: { text: string } | null; stale?: boolean }>("/goals/drafts", body);
@@ -64,25 +67,29 @@ export function CoordinationWorkspace({ goalId, origin, generation, orders, d, i
   const submitted = sourceRequest.current;
   const sourceMatches = !!submitted && !!report && submitted.revisions.length === report.rows.length &&
     submitted.revisions.every(r => report.rows.some(w => w.id === r.workOrderId && w.revision === r.revision));
+  // A refresh may temporarily return only part of the goal. Keep restored
+  // text mounted, but do not accept new requests or saves at that point.
+  if (!report && !retained && !submitted) return null;
   return <section className="goal-summary" aria-label="总 Dot 持续协调">
     <strong>由总 Dot 协调这个目标</strong>
     <p>下一轮只发送下方输入和当前目标的序号、版本、状态、依赖及验收数量，可能再次计费。建单、派发与批准仍须逐项确认。</p>
-    <Button viewOnly disabled={!available || busy || coordination.isPending} onClick={() => void saved("coordination-read")}>恢复本目标协调草稿</Button>
+    <Button viewOnly disabled={!available || !report || busy || coordination.isPending} onClick={() => void saved("coordination-read")}>恢复本目标协调草稿</Button>
     {available && retained && <>
       <RetainedCoordinationDraft text={retained} resumable />
-      <Button disabled={!report || busy || coordination.isPending} onClick={() => void saved("coordination-save")}>{version ? "更新加密协调草稿" : "加密保存协调草稿"}</Button>
+      <p>{needsLoad ? "保存上方剩余建议的原文。" : "现在保存下方「下一轮协调输入」的最新文字。更新草稿将覆盖上次保存的内容。"}</p>
+      <Button disabled={!report || !draftText.trim() || draftText.trim().length > 600000 || busy || coordination.isPending} onClick={() => void saved("coordination-save")}>{version ? "更新加密协调草稿" : "加密保存协调草稿"}</Button>
       {version && <Button disabled={busy || coordination.isPending} onClick={() => void saved("coordination-delete")}>删除加密协调草稿</Button>}
-      <Button viewOnly disabled={coordination.isPending} onClick={() => {
+      <Button viewOnly disabled={busy || coordination.isPending} onClick={() => {
         setPrompt(retained); setNeedsLoad(false); sourceRequest.current = null; edits.current.clear(); coordination.reset();
         setNotice("已载入下一轮输入，请核对当前版本并明确确认请求。未调用模型。");
-      }}>将剩余建议载入下一轮输入</Button>
+      }}>{needsLoad ? "将剩余建议载入下一轮输入" : "用上方原文替换下一轮输入"}</Button>
     </>}
     {!available && <p role="alert">协调会话、授权或连接已变化，不能展示或续用原建议。</p>}
     {available && !needsLoad && <>
       <label>下一轮协调输入<textarea aria-label="下一轮协调输入" rows={8} value={prompt}
-        disabled={coordination.isPending || coordination.isSuccess || coordination.isError} onChange={event => setPrompt(event.target.value)} /></label>
-      {prompt.trim().length > 6000 && <p role="alert">本轮输入最多 6000 字，请在上方选择本轮需要的内容；完整剩余建议仍保留在草稿区。</p>}
-      <Button disabled={coordination.isPending || coordination.isSuccess ||
+        disabled={busy || coordination.isPending || coordination.isSuccess || coordination.isError} onChange={event => { setPrompt(event.target.value); setNotice(""); }} /></label>
+      {prompt.trim().length > 6000 && <p role="alert">本轮输入最多 6000 字，请在上方选择本轮需要的内容；上方的完整原文仅供对照。</p>}
+      <Button disabled={busy || coordination.isPending || coordination.isSuccess ||
         (!coordination.isError && !nextCoordinationRequest(goalId, origin, generation, orders, prompt))}
         onClick={() => coordination.mutate(coordination.isError)}>{coordination.isError ? "只核对原回执" : "确认请求总 Dot 一次"}</Button>
       {coordination.isError && <p role="alert">送达或结果未确认。仅核对原回执，不重发。关闭后再次请求可能重复计费。</p>}

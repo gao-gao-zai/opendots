@@ -40,7 +40,7 @@ export function goalIntent(raw: string, entry: "new" | "existing" = "existing"):
   // Both the Dot composer and an order's isolated conversation accept “把…改为…”.
   // A configuration request must never seed a revision of the work description.
   if (ambiguousOperation(raw)) return { action: "clarify" };
-  if (declinedConfigEdit(raw)) return { action: "config" };
+  if (declinedConfigEdit(raw)) return { action: "clarify", message: "本条未发送，没有修改配置。如有待批准的提议，请到设置页单独拒绝。" };
   const message = configTargetClarification(raw);
   if (message) return { action: "clarify", message };
   if (configBatch(raw) !== null || requestedConfigChange(raw) || configFollowUp(raw)) return { action: "config" };
