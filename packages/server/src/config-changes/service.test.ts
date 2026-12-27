@@ -94,6 +94,32 @@ async function setup(file = ":memory:") {
 }
 
 describe("配置差异与本人授权", () => {
+  it("C41 多项授权只按明确字段核对本轮，恢复需另批，含混查询不猜选或送给模型", async () => {
+    const { grant, inputs, run, post, send, latest, contexts, dot, store } = await setup();
+    await grant(patrol);
+    await grant("info.maxPages");
+    const read = async (text: string) => {
+      await send(undefined, address, text);
+      await runtime.drain();
+      return contexts.read(dot.id, address).messages.at(-1)?.text;
+    };
+    await run({ field: patrol, value: 37 });
+    const op = latest();
+    await run({ field: "info.maxPages", value: 4 });
+    expect(await read("查看最近的配置回执")).toContain("无法唯一");
+    expect(await read("查看负责本单的 Dot 巡检间隔的最近回执")).toContain(op.id);
+    expect(await read("查看info.maxPages的最近回执")).not.toContain(op.id);
+    expect(await read("核对maxConcurrentAgents的最近回执")).toContain("无法唯一");
+    expect(await post(approve(op))).toBe(200);
+    expect(await post({ action: "restore", id: op.id })).toBe(200);
+    const restore = latest();
+    expect(await read("核对patrolIntervalMin的最近回执")).toContain("尚未批准");
+    expect(store.get("dots", dot.id)?.patrolIntervalMin).toBe(37);
+    expect(await post(approve(restore))).toBe(200);
+    expect(await read("核对patrolIntervalMin的最近回执")).toContain("继承全局值");
+    expect(inputs).toHaveLength(2);
+  });
+
   it("S10 本轮自动核对内嵌指南，最近回执在本地依次核对待批、保存与恢复，不回送模型", async () => {
     const { run, post, inputs, grant, send, latest, contexts, dot, store } = await setup();
     const query = async () => {

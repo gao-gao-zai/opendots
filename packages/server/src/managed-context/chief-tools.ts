@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+import { currentCoordinationEvidence, currentDeliverySummary } from "./delivery-summary.ts";
 import { describeDiagnosis, modelDiagnosis } from "./diagnosis.ts";
 import { z } from "zod";
 import { goalReport, taskCoordination, taskDuties, GoalControl, GoalConversation } from "@opendots/contracts";
@@ -33,18 +34,15 @@ export function chiefActions(store: ReadStore, req: z.infer<typeof ChiefRequest>
     const report = goalReport(orders);
     if (!report || orders.some((o, i) => report.rows[i]?.id !== o.id)) stale();
     // Same authorized exact group as before. No report bodies, unrelated attempts or source lookup by model IDs.
-    const evidence = orders.map(order => {
-      const agentId = order.managed!.agentId;
-      const turn = agentId ? store.find("agentTurns", { agentId }).filter(t => t.workOrderId === order.id)
-        .sort((a, b) => b.ordinal - a.ordinal)[0] : undefined;
-      return { workOrderId: order.id, turn, run: turn?.checkRunId ? store.get("checkRuns", turn.checkRunId) ?? undefined : undefined };
-    });
+    const evidence = orders.map(order => currentCoordinationEvidence(store, order));
     const coordination = taskCoordination(orders, evidence);
     const duties = taskDuties(orders, evidence);
     if (!coordination?.complete) stale();
     // The owner can see the evidence panel. The model receives only a bounded
     // state projection, never work-order content, IDs, paths or proof texts.
     const items = report.rows.map((row, i) => ({
+      deliverySummary: currentDeliverySummary(store, orders[i]!, evidence[i]),
+      summaryDisclosure: currentDeliverySummary(store, orders[i]!, evidence[i]) ? "owner_approved" : "unavailable",
       number: i + 1, revision: row.revision, status: row.status, passed: row.passed, total: row.total,
       dependencies: orders[i]!.managed!.dependsOn.map(id => orders.findIndex(o => o.id === id) + 1),
       next: coordination.rows[i]!.next, blockers: coordination.rows[i]!.reasons,
@@ -52,7 +50,7 @@ export function chiefActions(store: ReadStore, req: z.infer<typeof ChiefRequest>
       followUp: duties.duties.filter(d => d.workOrderId === row.id).map(d => ({ kind: d.kind, state: d.state,
         nextCheck: d.nextCheck, affectedPredecessors: d.sourceIds.map(id => orders.findIndex(o => o.id === id) + 1) })),
     }));
-    const stamp = JSON.stringify([chief.model, orders.map(o => [o, store.get("dots", o.dotId)?.contextGeneration]), evidence]);
+    const stamp = JSON.stringify([chief.model, chief.contextGeneration, chief.currentSessionId, orders.map(o => [o, store.get("dots", o.dotId)?.contextGeneration]), evidence]);
     return { chief, items, report, coordination, duties, stamp };
   };
   const initial = snapshot();
@@ -101,7 +99,7 @@ export function chiefActions(store: ReadStore, req: z.infer<typeof ChiefRequest>
       if (name === "goal_summary" && empty.safeParse(args).success)
         return `${coordinated.status}。共 ${state.total} 项，可复核交付 ${coordinated.delivered}，失败 ${coordinated.rows.filter(r => r.state === "failed" || r.diagnosis.signals.includes("failed")).length}，取消 ${state.canceled}，待核实 ${state.unconfirmed}。\n` +
           ((followUp ? "持续协调待办\n" + followUp + "\n" : "")) + coordinated.rows.map((r, i) => `${i + 1}. 第 ${r.revision} 版 · ${rows[i]!.status}\n` +
-            `通过记录 · ${r.passed.join("、") || "暂无"}\n未通过 · ${r.failed.join("、") || "暂无"}\n未检查 · ${r.unchecked.join("、") || "暂无"}\n` +
+            `可用成果 · ${initial.items[i]!.deliverySummary ?? "本人尚未确认可披露摘要；仅可核对状态与原依据"}\n通过记录 · ${r.passed.join("、") || "暂无"}\n未通过 · ${r.failed.join("、") || "暂无"}\n未检查 · ${r.unchecked.join("、") || "暂无"}\n` +
             `证据与接续 · ${describeDiagnosis(r.diagnosis)}\n下一步 · ${r.next}`).join("\n") +
           (coordinated.conflicts.length ? "\n" + coordinated.conflicts.map(c => c.text).join("\n") : "");
       if (name === "goal_propose") {

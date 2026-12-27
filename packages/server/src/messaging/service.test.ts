@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+import { createHash } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -511,6 +512,27 @@ it.each(["telegram", "qq"])("private %s through real authenticated HTTP, vault, 
     expect(planned.find(o => o.title === "写报告")!.managed!.dependsOn).toEqual([planned.find(o => o.title === "列清单")!.id]);
     const pendingId = planned.find(o => o.title === "写报告")!.id;
     const upstreamId = planned.find(o => o.title === "列清单")!.id;
+    // C37. Group projections must also notice the last item and must not use its text.
+    {
+      const deps: BotDeps = { db: app.db, store: app.store, clock: app.clock, vault: app.vault,
+        bus: app.bus, redact: text => text, open: () => true };
+      const cfg = JSON.parse(app.db.get<{ config: string }>("SELECT config FROM private_bots WHERE platform=?", platform)!.config);
+      const chat = new Conversation(deps, cfg, () => true, () => {});
+      const state = chat.goalProgress(upstreamId)!;
+      const originalMember = app.store.get("workOrders", pendingId)!;
+      const model = new Projector(app.db);
+      try {
+        model.upsert("workOrders", { ...originalMember, status: "input_required" });
+        const fresh = chat.goalProgress(upstreamId)!;
+        expect(fresh.stamp).not.toEqual(state.stamp);
+        expect(fresh.session).toBe(state.session);
+        expect(fresh.waiting).toBe(true);
+        expect(JSON.stringify(fresh.card)).not.toMatch(/列清单|写报告|离线样本/);
+        expect(fresh.card.buttons).toEqual([]);
+        cfg.allow = [];
+        expect(chat.goalProgress(upstreamId)).toBeUndefined();
+      } finally { model.upsert("workOrders", originalMember); }
+    }
     // Both official private channels preserve deferred branches and reject old
     // cards after the chief authorization generation changes.
     faux.setResponses([fauxAssistantMessage(JSON.stringify({ title: "私聊独立分支", questions: [], items: [
@@ -708,6 +730,23 @@ it.each(["telegram", "qq"])("private %s through real authenticated HTTP, vault, 
       expect(app.store.get("requests", choice)?.response).toMatchObject({ optionId: "2" });
       expect((await send(submitAnswer)).card.title).toContain("失效");
     }
+    // C38. Preference changes are scoped to this bot. A replay cannot bill twice.
+    await send("/use " + original);
+    await send("/settings");
+    await send(await plain("问答改为详细"));
+    await send(await plain("确认修改偏好"));
+    const calls = inputs.length;
+    faux.setResponses([fauxAssistantMessage("只答本次")]);
+    const confirmChat = await send("/chat 如何写一份清单");
+    expect(confirmChat.card.lines).toContain("详细回答");
+    expect(inputs).toHaveLength(calls);
+    const confirmed = await plain("确认独立问答");
+    await send(confirmed);
+    await vi.waitFor(() => expect(replyFor()?.card.lines).toContain("只答本次"));
+    await send(confirmed);
+    expect(inputs).toHaveLength(calls + 1);
+    expect(inputs.at(-1)).not.toMatch(/列清单|写报告|离线样本|config_propose/);
+    expect(app.store.find("dotTurns", {}).filter(t => t.purpose === "private_chat")).toHaveLength(1);
     // The clock is isolated to the last command so background owner/model
     // activity cannot cause a real wait or create a new outbound transaction.
     await api({ action: "check" });
@@ -719,6 +758,51 @@ it.each(["telegram", "qq"])("private %s through real authenticated HTTP, vault, 
     try {
       const registered = await send(register);
       const task = app.store.find("workOrders", { title: "末次进度" })[0]!;
+      // C36. Recover only an acknowledged observation, without an executable
+      // card. Stop the secondary service before the originating handler is used.
+      const stored = app.db.all<{ reference: string }>("SELECT reference FROM bot_observations");
+      expect(stored).toHaveLength(1);
+      expect(stored[0]!.reference).not.toMatch(/末次进度|确认建单|检查已完成/);
+      const prior = mock.received.length;
+      const restored = createMessaging({ db: app.db, store: app.store, clock: app.clock, vault: app.vault,
+        bus: app.bus, redact: text => text, open: () => true });
+      try {
+        const originalWatch = JSON.parse(stored[0]!.reference);
+        const digest = (parts: string[]) => createHash("sha256").update(JSON.stringify(parts)).digest("hex");
+        const botId = JSON.parse(app.db.get<{ config: string }>("SELECT config FROM private_bots WHERE platform=?", platform)!.config).botId;
+        const outbox = new StatusOutbox(app.db);
+        // Simulate an acknowledged pre-restart message on an independent topic.
+        for (const thread of ["recovery", "wrong-epoch", "invalid-session", "unknown"]) {
+          const key = digest([platform, botId, "owner", "message", thread]);
+          const ref = { ...originalWatch, thread, key, slot: digest(["progress", thread, task.managed!.goalId]),
+            eventId: thread, kind: "message", stamp: "older", message: "prior",
+            ...(thread === "invalid-session" && { session: "stale" }) };
+          app.db.run("INSERT INTO bot_receipts(key,epoch,thread,at,state,target,revision,message) VALUES(?,?,?,?,?,?,?,?)",
+            key, thread === "wrong-epoch" ? "different" : ref.epoch, thread, Date.now(),
+            thread === "unknown" ? "unknown" : "sent", task.id, ref.revision, ref.message);
+          expect(outbox.observe(ref)).toBe(true);
+        }
+        restored.start();
+        expect(app.db.all("SELECT * FROM bot_observations")).toHaveLength(2);
+        const before = mock.sent.length;
+        // Avoid disturbing the live service's ordinary single-task observation.
+        const beforeState = app.store.get("workOrders", task.id)!;
+        const held = app.db.get<{ reference: string }>("SELECT reference FROM bot_observations WHERE slot=?", originalWatch.slot)!;
+        try {
+          // QQ only releases a waiting/terminal notice; registration here
+          // must not spend that allowance.
+          if (platform === "telegram") {
+            await vi.advanceTimersByTimeAsync(10_001);
+            expect(mock.sent.slice(before)).toHaveLength(1);
+            expect(mock.sent.at(-1)).toMatchObject({ e: { thread: "recovery" }, edit: "prior", card: { buttons: [] } });
+          }
+        } finally {
+          outbox.forget(originalWatch.epoch, digest(["progress", "recovery", task.managed!.goalId]));
+          expect(JSON.parse(held.reference).key).toBe(originalWatch.key);
+          expect(app.store.get("workOrders", task.id)).toEqual(beforeState);
+        }
+        expect(app.db.all("SELECT * FROM bot_observations")).toHaveLength(1);
+      } finally { restored.stop(); mock.received.length = prior; }
       const gate = new Gate();
       const finalAnswer = "本轮已核对，只能查看摘要";
       faux.setResponses([gated(gate, fauxAssistantMessage(finalAnswer))]);
@@ -786,6 +870,7 @@ it.each(["telegram", "qq"])("private %s through real authenticated HTTP, vault, 
         mock.refused.push(outcome);
         await vi.advanceTimersByTimeAsync(10_001);
         expect(mock.refused).toEqual([]);
+        expect(app.db.all("SELECT * FROM bot_observations")).toEqual([]);
         expect(app.db.get<{ state: string }>("SELECT state FROM bot_receipts WHERE target=? ORDER BY rowid DESC LIMIT 1", order.id)?.state).toBe(outcome);
         await send(create);
         const completed = app.store.get("workOrders", order.id)!;

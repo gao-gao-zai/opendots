@@ -5,6 +5,7 @@ import type { StreamFn } from "@earendil-works/pi-agent-core";
 import { Command, goalCandidateProblem, GoalScope, type Dot, type ModelRef } from "@opendots/contracts";
 import type { Hono } from "hono";
 import { z } from "zod";
+import { noSecrets } from "../messaging/render.ts";
 import { costOf } from "../dot/stream.ts";
 import { clientOf, readSessionToken, verifyWebSession } from "./auth.ts";
 import { API_PREFIX, readJsonObject } from "./commands.ts";
@@ -192,19 +193,55 @@ export async function planGoal(
     return draft;
 }
 
-// Both chief surfaces are single-request, metered and never enter an ordinary Dot session.
+export type PrivateChat = (dotId: string, prompt: string, detailed: boolean, command: string,
+  signal: AbortSignal, permitted: () => boolean) => Promise<string>;
+
+// One isolated, explicitly confirmed request. No history, instructions from
+// projects, callable tools, saved answer, or ordinary Dot conversation.
+export function privateChat(deps: Pick<HttpAppDeps, "clock" | "ids" | "sink" | "store" | "gate">,
+    planner: GoalPlanner): PrivateChat {
+  return async (dotId, input, detailed, command, signal, permitted) => {
+    const dot = deps.store.get("dots", dotId);
+    if (!dot || !input.trim() || input.length > 1500 || planner.redact(input) !== input || noSecrets.test(input))
+      throw new HttpError("invalid_state", "请检查问题或移除敏感信息");
+    const check = () => {
+      const d = deps.store.get("dots", dotId);
+      if (!permitted() || signal.aborted || (deps.gate?.() ?? "open") !== "open" || deps.store.platformState("paused") ||
+          !d || d.archivedAt || d.rotating || d.compacting || d.status !== "idle" || d.brain.kind !== "api" ||
+          !d.model || d.role !== dot.role || d.currentSessionId !== dot.currentSessionId ||
+          d.contextGeneration !== dot.contextGeneration || JSON.stringify(d.model) !== JSON.stringify(dot.model))
+        throw new HttpError("conflict", "授权或 Dot 状态已变化");
+    };
+    check();
+    const context = normalizeContext({
+      systemPrompt: "这是一次独立问答。你无法访问任务、历史、文件和任何工具，只能解释问题，不能声称已执行操作。" +
+        (detailed ? "详细解释并给出示例。" : "简明回答，优先给出结论。"),
+      messages: [{ role: "user", content: input, timestamp: deps.clock.nowMs() }],
+    });
+    const reply = await chiefTurn(deps, planner, dot, "chat:" + command, signal, context, check, response => {
+      if (response.stopReason !== "stop" || response.content.some(x => x.type === "toolCall")) throw Error();
+      const text = planner.redact(response.content.filter(x => x.type === "text").map(x => x.text).join("").trim());
+      if (!text || text.length > 8000 || noSecrets.test(text)) throw Error();
+      return text;
+    }, undefined, "private_chat");
+    check();
+    return reply;
+  };
+}
+
+// All isolated requests share the same metering and duplicate protection.
 async function chiefTurn<T>(
     deps: Pick<HttpAppDeps, "clock" | "ids" | "sink">, planner: GoalPlanner, chief: Dot, commandId: string | undefined,
     signal: AbortSignal, context: ReturnType<typeof normalizeContext>, guard: () => void,
-    consume: (response: AssistantMessage) => T, beforeSend?: () => void,
+    consume: (response: AssistantMessage) => T, beforeSend?: () => void, purpose: "goal_preview" | "private_chat" = "goal_preview",
 ) {
     if (!chief.model) throw new HttpError("invalid_state", "请先配置总 Dot 的模型");
     const dotTurnId = commandId ? "preview-" + createHash("sha256").update(commandId).digest("hex") : deps.ids.newId("dotTurn");
-    const sessionId = "managed:preview:" + dotTurnId;
+    const sessionId = (purpose === "private_chat" ? "managed:chat:" : "managed:preview:") + dotTurnId;
     const record = async (phase: "start" | "end", extra = {}) => {
       const outcome = await deps.sink.submit(Command.parse({
         commandId: "cmd:goal-preview:" + dotTurnId + ":" + phase, actor: "runtime", issuedAt: deps.clock.now(),
-        body: { type: "dot.turn.record", payload: { phase, dotId: chief.id, dotTurnId, sessionId, purpose: "goal_preview", ...extra } },
+        body: { type: "dot.turn.record", payload: { phase, dotId: chief.id, dotTurnId, sessionId, purpose, ...extra } },
       }));
       if (outcome.status === "rejected" || outcome.duplicate)
         throw new HttpError("conflict", outcome.status === "rejected" ? outcome.message : "该提案请求已处理，不重复调用");

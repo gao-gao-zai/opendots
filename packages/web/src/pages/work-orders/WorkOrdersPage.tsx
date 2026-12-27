@@ -18,7 +18,7 @@ import { CLOSED_WITHIN, hrefFor, navigate } from "../../lib/router.ts";
 import type { ClosedWithin, Route, WorkOrderFilter } from "../../lib/router.ts";
 import { label, workOrderOrigin, workOrderStatus } from "../../i18n/zh.ts";
 import { AgentPanel } from "../agents/AgentPanel.tsx";
-import { DayTime, DotChip, useWorkOrderNumbers } from "./WorkOrderBits.tsx";
+import { DayTime, DotChip } from "./WorkOrderBits.tsx";
 import { Button } from "../../components/Button.tsx";
 import { ApiRequestError } from "../../api/client.ts";
 import { GoalButton } from "./GoalButton.tsx";
@@ -129,7 +129,6 @@ function DotChipName({ dotId }: { dotId: string }) {
 }
 
 function Board({ filter }: { filter: WorkOrderFilter }) {
-  const nums = useWorkOrderNumbers();
   const [tab, setTab] = useState<BoardTab>("all");
   const [search, setSearch] = useState("");
   const [query, setQuery] = useState("");
@@ -195,7 +194,7 @@ function Board({ filter }: { filter: WorkOrderFilter }) {
             {rows.length ? (
               rows.map((w) => (
                 <div role="listitem" key={w.id}>
-                  <TableRow wo={w} num={nums.get(w.id)} selected={openWo === w.id} onOpen={() => d.open({ kind: "wo", id: w.id })} />
+                  <TableRow wo={w} num={w.number} selected={openWo === w.id} onOpen={() => d.open({ kind: "wo", id: w.id })} />
                 </div>
               ))
             ) : (

@@ -75,7 +75,23 @@ export const OrderReview = z.strictObject({
 });
 const reference = z.strictObject({ ...address, criterionId: id });
 const summary = z.string().trim().min(1).max(1500);
+/** Owner-authored minimum result only. Never derive this text from reports or evidence. */
+export const DeliverySummaryText = z.string().trim().min(1).max(1000).refine(text =>
+  !/(?:[\\/]|```|(?:sk-|ghp_|github_pat_|Bearer\s)[A-Za-z0-9_-]{8,}|-----BEGIN)/im.test(text),
+  "交付摘要不能包含路径、网址、代码块或凭据，请只写可披露的成果和限制");
+const summaryGrant = {
+  sourceSessionId: id, sourceGeneration: revision, coordinatorId: id,
+  coordinatorSessionId: id.nullable(), coordinatorGeneration: revision,
+};
+const DeliverySummary = z.object({
+  ...summaryGrant, version: z.int().positive(), sourceFingerprint: z.string().regex(/^[a-f0-9]{64}$/),
+  summary: DeliverySummaryText, approvedAt: z.string(), clearedAt: z.string().optional(),
+});
 export const OrderControl = z.discriminatedUnion("action", [
+  z.strictObject({ ...address, ...summaryGrant, action: z.literal("approve_summary"),
+    expectedVersion: z.int().nonnegative(), sourceFingerprint: z.string().regex(/^[a-f0-9]{64}$/),
+    summary: DeliverySummaryText, confirmed: z.literal(true) }),
+  z.strictObject({ ...address, action: z.literal("revoke_summary"), expectedVersion: z.int().positive() }),
   z.strictObject({ ...address, action: z.literal("confirm_recovery"), turnId: id, effectId: id,
     expectedSeq: z.int().nonnegative(), checked: z.literal(true) }),
   z.strictObject({ ...address, action: z.literal("workflow"), runtimeId: id, designModel: id, implementationModel: id,
@@ -92,6 +108,7 @@ export const OrderControl = z.discriminatedUnion("action", [
   z.strictObject({ ...address, action: z.literal("pause") }),
   z.strictObject({ ...address, action: z.literal("resume") }),
   z.strictObject({ ...address, action: z.literal("revise"), description, criteria, steps, criterionRules,
+    expectedSourceFingerprint: z.string().regex(/^[a-f0-9]{64}$/).optional(),
     reuseWorkflowId: id.optional(), retireWorkflowId: id.optional() }),
 ]);
 const sha = z.string().regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/);
@@ -148,6 +165,7 @@ export const ManagedOrder = z.object({
     retryTurn: id.optional(), generation: revision.optional(),
   }).optional(),
   coordination: GoalCoordination.optional(),
+  deliverySummaryVersion: z.int().nonnegative().optional(), deliverySummary: DeliverySummary.optional(),
   previousGoal: z.strictObject({ goalId: id, workOrderId: id }).optional(),
   /** 建单时的 SSH 身份、项目与目录指纹。旧单缺失时仍核对接单凭据。 */
   remoteTarget: z.string().length(64).optional(),

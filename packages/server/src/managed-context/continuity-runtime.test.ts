@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+import { taskSourceFingerprint, deliverySummaryFingerprint } from "@opendots/contracts";
 import { fauxAssistantMessage } from "@earendil-works/pi-ai";
 import { managedBinding, decide } from "@opendots/core";
 import { afterEach, expect, it } from "vitest";
@@ -104,6 +105,9 @@ it("本人失败接续请求产生可信重验草案，普通同文回复不冒�
     const drafts = h.contexts.read(h.dot.id, h.address).stepDrafts!;
     expect(drafts).toHaveLength(1);
     const draft = drafts[0]!.draft;
+    expect(draft.sourceFingerprint).toBe(taskSourceFingerprint(h.store.get("workOrders", h.order.id)!, {
+      workOrderId: h.order.id, turn: h.turn, run: h.store.get("checkRuns", "failed-check")!,
+    }));
     expect(draft.proposal.steps[0]!.criteria).toEqual([1, 2]);
     expect(draft.proposal.steps.at(-1)!.kind).toBe("review");
     expect(h.store.get("workOrders", h.order.id)?.description).toBe(h.order.description);
@@ -156,5 +160,103 @@ it("重验建议生成期间撤权会中断原请求，重新授权不能复活�
     expect(h.inputs).toHaveLength(1);
     expect(h.store.find("agents", {})).toHaveLength(1);
     expect(h.store.get("workOrders", h.order.id)?.managed?.revision).toBe(1);
+  } finally { gate.open(); await h.runtime.stop(); }
+});
+
+
+it("C31 C33：已同意摘要进入本单主动请求，中途撤销中止返回且不重试或复活旧摘要", async () => {
+  const h = setup(), gate = new Gate();
+  try {
+    const chief = fx.dot({ id: "summary-chief", role: "chief", currentSessionId: "summary-chief-session" });
+    h.projector.upsert("dots", chief);
+    const binding = managedBinding(h.store, h.dot, h.address)!;
+    const source = { ...h.order, managed: { ...h.order.managed!, coordination: { origin: { dotId: chief.id, sessionId: chief.currentSessionId }, coordinatorId: chief.id, consents: [] },
+      criteria: h.order.managed!.criteria.map(c => ({ ...c, source: "owner" as const, reviewedAt: "now", evidence: "private-evidence-body" })) } };
+    const evidence = { workOrderId: h.order.id, turn: h.turn, run: h.store.get("checkRuns", "failed-check")! };
+    h.projector.upsert("workOrders", { ...source, managed: { ...source.managed!, deliverySummaryVersion: 1, deliverySummary: {
+      version: 1, summary: "导出草案可用，回归仍失败", approvedAt: "now", sourceFingerprint: deliverySummaryFingerprint(source, evidence)!,
+      sourceSessionId: binding.sessionId, sourceGeneration: binding.generation, coordinatorId: chief.id,
+      coordinatorSessionId: chief.currentSessionId, coordinatorGeneration: 1,
+    } } });
+    h.faux.setResponses([gated(gate, fauxAssistantMessage("迟到的旧摘要回答"))]);
+    expect((await h.send("请结合获准摘要说明仍缺哪些检查")).status).toBe("accepted");
+    await gate.entered;
+    expect(h.inputs[0]).toContain("导出草案可用");
+    expect(h.inputs[0]).not.toMatch(/private-evidence-body|raw-report-should-stay-at-source/);
+    expect((await h.bus.submit({ commandId: "revoke-summary", actor: "user", issuedAt: h.clock.now(),
+      body: { type: "work_order.control", payload: { action: "revoke_summary", ...h.address, expectedVersion: 1 } } })).status).toBe("accepted");
+    await h.runtime.drain();
+    expect(gate.aborted).toBe(true);
+    gate.open();
+    expect(h.contexts.read(h.dot.id, h.address).messages.some(m => m.kind === "reply" && m.text.includes("迟到"))).toBe(false);
+    expect(h.store.get("workOrders", h.order.id)?.managed?.deliverySummary).toBeUndefined();
+    expect(h.inputs).toHaveLength(1);
+    expect(h.store.find("agents", {})).toHaveLength(1);
+    expect(h.errors).toEqual([]);
+  } finally { gate.open(); await h.runtime.stop(); }
+});
+
+it("C32 C33：连续检查失败只建议核对新事实，原验收不变、不生成下一轮重验草案", async () => {
+  const h = setup();
+  try {
+    h.projector.upsert("agentTurns", { ...h.turn, ordinal: 2 });
+    h.projector.upsert("agentTurns", { ...h.turn, id: "previous-failed", ordinal: 1, status: "failed", checkRunId: null });
+    h.faux.setResponses([call("goal_retest")]);
+    const before = JSON.stringify(h.store.get("workOrders", h.order.id)?.managed?.criteria);
+    expect((await h.send("连续失败后先给我接续意见，暂不执行")).status).toBe("accepted");
+    await h.runtime.drain();
+    expect(h.inputs[0]).toContain("repeated");
+    expect(h.contexts.read(h.dot.id, h.address).stepDrafts).toEqual([]);
+    expect(h.contexts.read(h.dot.id, h.address).messages.find(m => m.kind === "reply")?.text).toContain("不能生成可采用重验草案");
+    expect(JSON.stringify(h.store.get("workOrders", h.order.id)?.managed?.criteria)).toBe(before);
+    expect(h.inputs).toHaveLength(1);
+    expect(h.store.find("agents", {})).toHaveLength(1);
+  } finally { await h.runtime.stop(); }
+});
+
+
+it("C31 C33：专业 Dot 的摘要引用回复留给本人查阅，撤销后不会从旧回复历史重新注入模型", async () => {
+  const h = setup();
+  try {
+    const chief = fx.dot({ id: "history-chief", role: "chief", currentSessionId: "history-chief-session" });
+    h.projector.upsert("dots", chief);
+    const binding = managedBinding(h.store, h.dot, h.address)!;
+    const source = { ...h.order, managed: { ...h.order.managed!, coordination: { origin: { dotId: chief.id, sessionId: chief.currentSessionId }, coordinatorId: chief.id, consents: [] },
+      criteria: h.order.managed!.criteria.map(c => ({ ...c, source: "owner" as const, reviewedAt: "now", evidence: "原依据" })) } };
+    const evidence = { workOrderId: source.id, turn: h.turn, run: h.store.get("checkRuns", "failed-check")! };
+    h.projector.upsert("workOrders", { ...source, managed: { ...source.managed!, deliverySummaryVersion: 1, deliverySummary: {
+      version: 1, summary: "已生成专属导出成果", approvedAt: "now", sourceFingerprint: deliverySummaryFingerprint(source, evidence)!,
+      sourceSessionId: binding.sessionId, sourceGeneration: 1, coordinatorId: chief.id, coordinatorSessionId: chief.currentSessionId, coordinatorGeneration: 1,
+    } } });
+    h.faux.setResponses([fauxAssistantMessage("已生成专属导出成果，仍需本人核对")]);
+    expect((await h.send("请概述已获准成果")).status).toBe("accepted");
+    await h.runtime.drain();
+    expect(h.contexts.read(h.dot.id, h.address).messages.some(m => m.kind === "reply" && m.text.includes("专属导出成果"))).toBe(true);
+    expect(h.store.find("dotTurns", {}).some(t => t.managedSummarySource)).toBe(true);
+    expect((await h.bus.submit({ commandId: "revoke-history-summary", actor: "user", issuedAt: h.clock.now(), body: {
+      type: "work_order.control", payload: { ...h.address, action: "revoke_summary", expectedVersion: 1 },
+    } })).status).toBe("accepted");
+    h.faux.setResponses([fauxAssistantMessage("当前仅核对失败与待验项")]);
+    expect((await h.send("还有哪些验收待办")).status).toBe("accepted");
+    await h.runtime.drain();
+    expect(h.inputs).toHaveLength(2);
+    expect(h.inputs[1]).not.toContain("专属导出成果");
+    expect(h.store.find("dotTurns", {}).every(t => t.toolCalls === 0)).toBe(true);
+  } finally { await h.runtime.stop(); }
+});
+
+
+it("C32 C33：同版本平台依据在模型请求中变化会丢弃迟到重验草案，不自动再发一轮", async () => {
+  const h = setup(), gate = new Gate();
+  try {
+    h.faux.setResponses([gated(gate, call("goal_retest"))]);
+    expect((await h.send("请先给本版重验草案")).status).toBe("accepted");
+    await gate.entered;
+    const run = h.store.get("checkRuns", "failed-check")!;
+    h.projector.upsert("checkRuns", { ...run, results: [{ ...run.results[0]!, exitCode: 2 }] });
+    gate.open(); await h.runtime.drain();
+    expect(h.contexts.read(h.dot.id, h.address).stepDrafts).toEqual([]);
+    expect(h.inputs).toHaveLength(1);
+    expect(h.store.find("agents", {})).toHaveLength(1);
   } finally { gate.open(); await h.runtime.stop(); }
 });

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { ConfigField, ConsolePermission, Settings, configTargetClarification, requestedConfigChange } from "@opendots/contracts";
+import { BOT_MENU, CONFIG_FIELDS, configReceiptField, ConfigField, ConsolePermission, Settings, configTargetClarification, requestedConfigChange } from "@opendots/contracts";
 import { guideAvailable, guideInput, readGuide } from "./guide.ts";
 import { fingerprint, loadSource, matches, expected, digest } from "./source.ts";
 
@@ -22,6 +22,20 @@ describe("离线 Agent 手册", () => {
     for (const permission of ConsolePermission.options) expect(objects).toContain("`" + permission + "`");
   });
 
+  it("C41 逐字段核对最近回执语法和跨端入口，契约或示例漂移不可继续代改", () => {
+    for (const field of ConfigField.options) {
+      expect(configReceiptField("查看" + field + "的最近回执")).toBe(field);
+      expect(configReceiptField("核对" + CONFIG_FIELDS[field].label + "的最近回执。")).toBe(field);
+      expect(configReceiptField("查看" + field + "的最近回执并恢复")).toBeUndefined();
+      expect(requestedConfigChange("查看" + field + "的最近回执")).toBeNull();
+    }
+    const objects = manual.entries.find(x => x.id === "objects")!.body;
+    for (const command of ["chat", "settings", "ask"] as const) {
+      expect(BOT_MENU[command]).toBeTruthy();
+      expect(objects).toContain("/" + command);
+    }
+    expect(matches({ ...manual, schema: digest(manual.schema + "talk") })).toBe(false);
+  });
   it("核对四个章节、Settings 字段与示例", () => {
     expect(fingerprint(manual)).toBe(expected);
     expect(guideAvailable()).toBe(true);

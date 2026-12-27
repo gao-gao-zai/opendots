@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { stepDraftMatches, stepPlanProblem, type Dot, type ManagedContextView, type StepPlanDraft, type WorkOrder } from "@opendots/contracts";
+import { taskSourceFingerprint, stepDraftMatches, type CoordinationEvidence, stepPlanProblem, type Dot, type ManagedContextView, type StepPlanDraft, type WorkOrder } from "@opendots/contracts";
 import { useServices } from "../../api/services.ts";
 import { Button } from "../../components/Button.tsx";
 import { ErrorBox, Loading } from "../../components/ui.tsx";
@@ -18,16 +18,18 @@ export function stepSuggestionDescription(order: WorkOrder, draft: StepPlanDraft
   ].filter(Boolean).join("\n")).join("\n");
 }
 
-export function usableStepSuggestion(order: WorkOrder, dot: Dot, view: ManagedContextView | undefined, draft: StepPlanDraft): string | null {
+export function usableStepSuggestion(order: WorkOrder, dot: Dot, view: ManagedContextView | undefined, draft: StepPlanDraft, evidence?: CoordinationEvidence): string | null {
   if (!view || view.dotId !== dot.id || view.workOrderId !== order.id || view.revision !== order.managed?.revision ||
       view.generation !== (dot.contextGeneration ?? 1) || !stepDraftMatches(draft, view) ||
       !view.stepDrafts?.some(s => JSON.stringify(s.draft) === JSON.stringify(draft)))
     return "建议来源或会话已变化，请重新核对；原文字仍可查阅";
+  if (!draft.sourceFingerprint || draft.sourceFingerprint !== taskSourceFingerprint(order, evidence))
+    return "建议的来源证据已变化或旧版未记录指纹，请重新生成本版草案";
   return stepPlanProblem(order, draft.proposal);
 }
 
-export function StepSuggestion({ order, dot, conversationId, renderDraft }: {
-  order: WorkOrder; dot: Dot; conversationId: string;
+export function StepSuggestion({ order, dot, conversationId, renderDraft, evidence }: {
+  order: WorkOrder; dot: Dot; conversationId: string; evidence?: CoordinationEvidence;
   renderDraft: (draft: StepPlanDraft, blocked: string | null, done: () => void, messageId: string) => ReactNode;
 }) {
   const [open, setOpen] = useState(false);
@@ -49,7 +51,7 @@ export function StepSuggestion({ order, dot, conversationId, renderDraft }: {
   });
   const view = !context.error && !disconnected && !readOnly ? context.data : undefined;
   const drafts = view?.stepDrafts ?? [];
-  const blocked = selected ? disconnected ? "实时状态中断，请刷新后重新核对" : usableStepSuggestion(order, dot, view, selected.draft) : null;
+  const blocked = selected ? disconnected ? "实时状态中断，请刷新后重新核对" : usableStepSuggestion(order, dot, view, selected.draft, evidence) : null;
   const ask = () => {
     const container = document.getElementById(conversationId);
     const details = container?.querySelector("details");
@@ -77,7 +79,7 @@ export function StepSuggestion({ order, dot, conversationId, renderDraft }: {
           {s.writeArea && <p>预计写入区 · {s.writeArea}（待本人核对）</p>}
           {s.sharedInterface && <p>共享接口 · {s.sharedInterface}</p>}
         </li>)}</ol>
-        <Button disabled={!!usableStepSuggestion(order, dot, view, draft)} onClick={() => setSelected({ messageId, draft })}>载入修订预览</Button>
+        <Button disabled={!!usableStepSuggestion(order, dot, view, draft, evidence)} onClick={() => setSelected({ messageId, draft })}>载入修订预览</Button>
       </section>)}
       {selected && <section className="goal-summary">
         {blocked && <p role="alert">{blocked}</p>}

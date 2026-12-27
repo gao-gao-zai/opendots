@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { taskCoordination, taskDuties, type CoordinationEvidence, type CoordinationRow, type WorkOrder } from "@opendots/contracts";
+import { diagnosisCauseLabel, taskCoordination, taskDuties, type CoordinationEvidence, type CoordinationRow, type WorkOrder } from "@opendots/contracts";
 import { links } from "../../lib/router.ts";
 import { Button } from "../../components/Button.tsx";
 
@@ -50,9 +50,11 @@ export function CoordinationPanel({ orders, evidence, disconnected, currentId, o
           {!!row.steps.length && <details className="fold"><summary>单内步骤与就绪情况</summary>
             <ol className="fold-body">{row.steps.map(step => <li key={step.id}>{step.title} · {stepLabels[step.state]}<p>{step.reason}</p></li>)}</ol>
           </details>}
+          <p>实质成果由本项“最小交付摘要”单独确认后供总 Dot 综合；没有许可时仅核对状态与验收，不转发原报告。</p>
           <p><strong>下一步 · </strong>{row.next}</p>
           <section className="card goal-summary" aria-label={row.title + "的诊断与接续待办"}>
             <strong>本版证据诊断 · {row.diagnosis.summary}</strong>
+            <p>当前卡点分类 · {diagnosisCauseLabel(row.diagnosis.cause)}</p>
             {row.diagnosis.facts.map((fact, i) => <p key={i}>{fact}</p>)}
             {row.diagnosis.uncertainties.map((fact, i) => <p className="notice" key={i}>待核实 · {fact}</p>)}
             {row.diagnosis.execution?.checks.map(check => <p key={check.number}>

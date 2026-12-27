@@ -9,7 +9,13 @@ export const HTML = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-
 <label>主控邀请<input id="invite" type="password" autocomplete="off"></label><button id="apply">申请配对</button>
 <p id="comparison"></p><button id="claim" hidden>主控已确认，领取访问权</button></section>
 <p role="alert" id="notice"></p><button id="check" hidden>核对原命令回执</button>
-<fieldset id="console" hidden><div id="verification"></div><section id="new" hidden><details><summary>规划与登记</summary>
+<fieldset id="console" hidden><div id="verification"></div><section id="privateChat" hidden><details><summary>独立问答</summary>
+<label>选择 Dot<select id="chatDot" autocomplete="off"></select></label>
+<label>本次提问<textarea id="chatInput" rows="3" maxlength="1500" autocomplete="off"></textarea></label>
+<label>本页回答偏好<select id="chatStyle"><option value="brief">简洁</option><option value="detail">详细</option></select></label>
+<button id="chatSend">确认后提问</button><button id="chatClear">清空</button>
+<p>仅发送本次问题，不读取历史或任务。回答仅供参考，刷新后不保留。</p><pre id="chatReply" role="status"></pre></details></section>
+<section id="new" hidden><details><summary>规划与登记</summary>
 <label>当前负责人、项目和执行机<select id="target" autocomplete="off"></select></label>
 <p id="selection" role="status"></p><p id="preferred"></p>
 <button id="saveTarget">设为新任务默认目标</button><button id="useTarget">使用默认目标</button>
@@ -28,6 +34,7 @@ export const HTML = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-
 <div id="composer"><label>向专业 Dot 追问<textarea id="question" maxlength="1500" rows="3" autocomplete="off"></textarea></label>
 <button id="ask">确认提问</button></div>
 <button id="dismiss">关闭问答</button></section>
+<section id="continuations"><h2>保存的分批待办</h2><p>仅在主动保存后保留最小交付清单。接续需要当前授权、原目标版本和再次确认，不会恢复执行批准。</p><button id="listContinuations">查看获准待办</button><div id="continuationList"></div><div id="continuationDetail"></div></section>
 <div id="dotControls"></div><div id="inbox"></div><h2 id="count" aria-live="polite">可见任务</h2>
 <label>查找任务<input id="search" type="search" maxlength="256" placeholder="私聊短号、任务、负责人或执行机" autocomplete="off"></label>
 <label>显示范围<select id="filter">
@@ -83,12 +90,14 @@ function closeThread(){
 }
 function clearDraft(){
   el("proposal").replaceChildren();
+  el("continuationList").replaceChildren();el("continuationDetail").replaceChildren();
   for(const id of ["name","description","criteria","budget","prompt"])el(id).value="";
 }
 function pairing(){
   comparison="";verificationView="";el("verification").replaceChildren();
   currentTarget="";preferred="";text("selection","");text("preferred","");
   targetView="";pendingViews.clear();el("inbox").replaceChildren();el("dotControls").replaceChildren();dotView="";
+  clearChat();el("chatDot").replaceChildren();delete el("chatDot").dataset.key;el("chatStyle").value="brief";
   orderViews.clear();windowInfo=null;clearTimeout(refreshFilter);resetFilters();
   ++seq;clearTimeout(expiry);deviceId=null;closeThread();clearDraft();el("target").replaceChildren();
   online=false;lock();el("console").hidden=true;el("orders").replaceChildren();el("join").hidden=false;
@@ -512,9 +521,18 @@ async function sync(){
     });
     showSelection();
     el("budget").max=String(d.maxUsd);
+    const chatOptions=d.chatDots||[], chat=el("chatDot"), previous=chat.value;
+    el("privateChat").hidden=!chatOptions.length;
+    if(JSON.stringify(chatOptions)!==chat.dataset.key){
+      chat.replaceChildren();chat.dataset.key=JSON.stringify(chatOptions);
+      for(const opt of chatOptions){const item=ui("option",opt.label,chat);item.value=opt.ticket}
+      if(chatOptions.some(opt=>opt.ticket===previous))chat.value=previous;
+      else clearChat();
+    }
     el("registration").hidden=!d.permissions.includes("create");el("planner").hidden=!d.canPlan;
     if(!d.canPlan)el("proposal").replaceChildren();
     el("new").hidden=el("registration").hidden&&!d.canPlan;
+    el("continuations").hidden=!d.permissions.includes("create")||!d.permissions.includes("plan")||!d.canPlan;
     syncVerification(d);syncInbox(d);syncDotControls(d);
     windowInfo=d.page;
     syncOrders(d);
@@ -570,7 +588,11 @@ function outcome(r,id){
   if(r.draft)showProposal(r.draft,id);
   if(r.remaining&&r.remaining.length){
     const p=el("proposal");p.replaceChildren();ui("h2","其余事项尚未登记",p);
-    ui("p","请在主控总 Dot 打开原目标 "+(r.order||"")+"，按原依赖逐项追加。以下清单仅在当前回执保留，不会自动转发问答或执行。",p);
+    ui("p","原目标 "+(r.order||"")+"。可主动保存下面的结构化未办交付；不保存原消息、答案或审批。未保存的清单仅在当前回执保留。",p);
+    for(const shared of [false,true])button(p,shared?"保存并允许其他获准本人端接续":"仅为本设备保存待办",()=>{
+      if(confirm("保留这些未办交付、原序号和依赖七天。"+(shared?"允许当前获准查看完整目标并有登记和总 Dot 权限的本人端读取。":"仅限当前配对设备。重配对后不能沿用。")+"不会保存原聊天或审批，接续仍需再次核对。"))
+        return continuationCall({action:"save",receipt:id,shared,confirmed:true});
+    });
     for(const item of r.registered||[])ui("p","已登记原第 "+(item.index+1)+" 项 · "+item.order,p);
     for(const item of r.remaining){
       ui("h3",(item.index+1)+" · "+item.title,p);ui("p",item.description,p);ui("p","验收 · "+item.criteria.join("；"),p);
@@ -581,6 +603,49 @@ function outcome(r,id){
   }
   if(["accepted","rejected"].includes(r.state))discard(id)
 }
+async function continuationCall(action){
+  if(!online||busy)return;
+  const source=deviceId;++seq;busy=true;lock();
+  try{
+    const result=await api("/continuations",action);
+    if(source!==deviceId)return;
+    if(result.drafts)showContinuations(result.drafts);
+    else if(result.continuation){showContinuation(result.continuation);setNotice(result.state==="accepted"?"本项已追加到原目标。未派发执行器。":"本项未追加，请重新核对。");}
+    else if(result.items){showContinuation(result);setNotice("已重新核对当前权限和完整目标版本。");}
+    else if(result.removed){el("continuationDetail").replaceChildren();el("continuationList").replaceChildren();setNotice("已删除保存的待办。");}
+  }catch(e){if(e.status===401)pairing();else setNotice(e.status?e.message:"结果未知。重新查看保存的待办核对原操作，不要换编号重发。");}
+  finally{busy=false;await sync();lock();}
+}
+function showContinuations(drafts){
+  const list=el("continuationList");list.replaceChildren();el("continuationDetail").replaceChildren();
+  if(!drafts.length)ui("p","当前授权下没有可恢复待办；旧版本或撤权的清单不会显示。",list);
+  for(const d of drafts)button(list,d.title+" · 剩余 "+d.remaining+(d.busy?" · 原操作待核对":""),()=>continuationCall({action:"read",id:d.id}));
+}
+function showContinuation(d){
+  const p=el("continuationDetail");p.replaceChildren();ui("h3",d.title+" · 原目标待办",p);
+  ui("small","保存至 "+new Date(d.expires).toLocaleString()+" · "+d.goalId,p);
+  if(d.busy){ui("p","原操作尚无确定回执；仅核对，不会重放。",p);button(p,"核对原追加结果",()=>continuationCall({action:"read",id:d.id}));return;}
+  const answerField=(q,parent)=>{const input=ui("textarea","",ui("label","重新核对 · "+q,parent));input.maxLength=1000;input.rows=2;return input;};
+  for(const [index,item] of d.items.entries()){
+    if(item.registered){ui("p","原第 "+(index+1)+" 项已登记 · "+item.registered,p);continue;}
+    const section=ui("section","",p);ui("h3","原第 "+(index+1)+" 项 · "+item.title,section);
+    ui("p",item.description,section);ui("p","验收 · "+item.criteria.join("；"),section);
+    ui("p","原前置项 · "+(item.dependsOn.map(i=>i+1).join("、")||"无"),section);
+    if(item.dependsOn.some(i=>!d.items[i]?.registered)){ui("p","请先补办原前置项。",section);continue;}
+    const globalAnswers=d.questions.map(q=>answerField(q,section)),answers=(item.questions||[]).map(q=>answerField(q,section));
+    const target=ui("select","",ui("label","重新选择负责人、范围和执行机",section));
+    for(const t of el("target").options)if(!t.disabled)ui("option",t.textContent,target).value=t.value;
+    const budget=ui("input","",ui("label","本项预算（美元）",section));budget.type="number";budget.step="0.01";budget.min="0.01";budget.max=el("budget").max;
+    button(section,"核对并追加原第 "+(index+1)+" 项",()=>{
+      if(!target.value||!budget.value||!budget.validity.valid||[...answers,...globalAnswers].some(a=>!a.value.trim()))return setNotice("请选择范围，补充答案并填写预算。");
+      const dependency=item.dependsOn.map(i=>"原第 "+(i+1)+" 项 → "+d.items[i].registered).join("；")||"无前置";
+      if(confirm(item.title+" · "+target.selectedOptions[0].textContent+" · USD "+budget.value+"\\n"+dependency+"\\n追加到同一目标，由原总 Dot 协调。不会接单或派发，执行仍需单独批准。"))
+        return continuationCall({action:"append",id:d.id,version:d.version,command:crypto.randomUUID(),index,target:target.value,budget:Number(budget.value),answers:answers.map(a=>a.value.trim()),globalAnswers:globalAnswers.map(a=>a.value.trim()),confirmed:true});
+    });
+  }
+  button(p,"删除这份待办",()=>{if(confirm("只删除未登记清单，已经登记的任务保持原状。确认？"))return continuationCall({action:"remove",id:d.id,version:d.version});});
+}
+el("listContinuations").onclick=guard(()=>continuationCall({action:"list"}));
 async function send(action){
   if(!online||busy)return;
   if(ids().length&&action.op!=="pause")return setNotice("请先核对上次操作的回执，避免重复提交。在线时仍可单独请求暂停。");
@@ -588,6 +653,9 @@ async function send(action){
   ++seq;busy=true;lock();
   const source=deviceId;
   try{const r=await api("/act",{id,action});if(source!==deviceId)return;outcome(r,id);
+  if(action.op==="chat"&&r.reply&&action.ticket===el("chatDot").value){
+    text("chatReply",r.reply);el("chatInput").value="";setNotice("本次独立问答已完成，回答仅供参考。");
+  }
   if(action.op==="ask"&&r.state==="accepted")el("question").value="";
   if(action.op==="register"&&r.state==="accepted"&&!r.remaining?.length)clearDraft();
   if((action.op==="create"||action.op==="register")&&r.state==="accepted"){
@@ -598,6 +666,15 @@ async function send(action){
     else outcome({state:"unknown"},id)}
   finally{busy=false;await sync();lock()}
 }
+function clearChat(){el("chatInput").value="";text("chatReply","")}
+el("chatClear").onclick=clearChat;el("chatDot").onchange=clearChat;
+el("chatSend").onclick=guard(async()=>{
+  const ticket=el("chatDot").value,prompt=el("chatInput").value.trim(),detailed=el("chatStyle").value==="detail";
+  if(!ticket||!prompt)return setNotice("请选择 Dot 并输入问题。");
+  if(confirm(el("chatDot").selectedOptions[0].textContent+" · 将本次问题发给 API 模型，可能计费。不读取任务，不执行操作。")){
+    text("chatReply","");await send({op:"chat",ticket,prompt,detailed,confirmed:true});
+  }
+});
 el("plan").onclick=guard(async()=>{
   const target=el("target").value,prompt=el("prompt").value.trim();
   if(!target||!prompt)return setNotice("请选择目标并填写需求。");

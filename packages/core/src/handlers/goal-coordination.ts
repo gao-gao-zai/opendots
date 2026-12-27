@@ -119,8 +119,13 @@ export function cancelAtRevision(d: Draft, cmd: Command, p: Extract<CommandOf<"w
 
 export const coordinationHandlers: Pick<HandlerMap, "goal.extend"> = {
   "goal.extend"(d, cmd) {
-    requireLocal(d, cmd);
     const p = cmd.body.payload;
+    if (!p.remotePlan) requireLocal(d, cmd);
+    else {
+      const prefix = p.remotePlan.channel === "console" ? /^cmd:console:/ : /^cmd:bot:/;
+      if (d.viaClient || cmd.actor !== "user" || !prefix.test(cmd.commandId) ||
+          p.remotePlan.generation !== p.consent.generation) reject("forbidden", "远程接续须由本人重新核对");
+    }
     const { group, first, members } = currentGroup(d, p.revisions[0]!.workOrderId, p.revisions);
     if (first.goalId !== p.goalId || members.length >= 16) reject("conflict", "目标已变化或达到 16 项上限");
     const prior = first.coordination;
@@ -128,6 +133,10 @@ export const coordinationHandlers: Pick<HandlerMap, "goal.extend"> = {
       reject("conflict", "目标缺少一致的发起会话记录，无法转交");
     const source = conversation(d, p.conversation);
     const chief = chiefFor(d, p.consent);
+    if (p.remotePlan && (!prior.remotePlan || source.id !== prior.coordinatorId || chief.id !== prior.coordinatorId ||
+        prior.origin.dotId !== source.id || prior.origin.sessionId !== p.conversation.sessionId ||
+        prior.remotePlan.generation !== p.remotePlan.generation))
+      reject("forbidden", "原总 Dot 或提案来源已变化，请回主控核对");
     if (source.id !== prior.coordinatorId && !group.some(o => o.dotId === source.id))
       reject("forbidden", "当前会话未参与此目标");
     if (!group.some(o => !WORK_ORDER_TERMINAL.includes(o.status) && !o.managed!.paused && !o.managed!.blockedBy))

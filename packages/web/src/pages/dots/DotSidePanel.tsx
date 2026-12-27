@@ -3,15 +3,15 @@
 // 信息搜集、合并记录（m1-spec 8、m2-spec 8.2）。任务单和 Agent 点了在抽屉里点进去一层（WorkOrderPanel、AgentPanel），
 // 计划、取消任务单这些在那一层里。总 Dot 的另见 ChiefSidePanel.tsx。
 import type { Agent } from "@opendots/contracts";
-import { useAgents, useDotMails, useInfoTasks, useMerges, useWorkOrders } from "../../api/queries.ts";
+import { useAgents, useDotMails, useInfoTasks, useMerges } from "../../api/queries.ts";
 import { DotMailCard } from "../../components/DotMailCard.tsx";
 import { DrawerSection } from "../../components/Drawer.tsx";
 import { Rows } from "../../components/Layout.tsx";
-import { Empty, ErrorBox, Fold } from "../../components/ui.tsx";
+import { Empty, ErrorBox } from "../../components/ui.tsx";
 import { links } from "../../lib/router.ts";
-import { WORK_ORDER_DONE, isUntrackedAgent } from "../../lib/status.ts";
-import { AgentRow, InfoRow, MergeRow, WorkOrderRow } from "./drawer/rows.tsx";
-import { useWorkOrderIndex } from "./drawer/workOrderIndex.ts";
+import { isUntrackedAgent } from "../../lib/status.ts";
+import { AgentRow, InfoRow, MergeRow } from "./drawer/rows.tsx";
+import { PanelOrderRows, usePanelOrderPage } from "./PanelOrders.tsx";
 
 const ACTIVE_FIRST = (a: { status: string; updatedAt: string }, b: { status: string; updatedAt: string }, done: (s: string) => boolean) =>
   Number(done(a.status)) - Number(done(b.status)) || b.updatedAt.localeCompare(a.updatedAt);
@@ -27,17 +27,13 @@ function AgentRows({ agents }: { agents: Agent[] }) {
 }
 
 export function DotSidePanel({ dotId }: { dotId: string }) {
-  const wos = useWorkOrders({ dotId });
+  const wos = usePanelOrderPage({ dotId }, true);
   const agents = useAgents({ dotId });
   const merges = useMerges();
   const mails = useDotMails({ dotId });
   const infos = useInfoTasks({ dotId });
-  const idx = useWorkOrderIndex();
   const agentList = agents.data?.items ?? [];
-  const isDone = (s: string) => (WORK_ORDER_DONE as readonly string[]).includes(s);
-  const sortedWos = [...(wos.data?.items ?? [])].sort((a, b) => ACTIVE_FIRST(a, b, isDone));
-  const openWos = sortedWos.filter((w) => !isDone(w.status));
-  const closedWos = sortedWos.filter((w) => isDone(w.status));
+  const counts = wos.page.data?.counts;
   const liveAgents = agentList.filter((a) => a.status !== "archived");
   const archived = agentList.length - liveAgents.length;
   const sortedAgents = [...liveAgents].sort((a, b) => ACTIVE_FIRST(a, b, (s) => s === "stopped"));
@@ -49,32 +45,8 @@ export function DotSidePanel({ dotId }: { dotId: string }) {
   const myMerges = (merges.data?.items ?? []).filter((m) => m.dotId === dotId).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   return (
     <>
-      <DrawerSection title="任务单" count={openWos.length || null} more={<a className="link" href={links.workOrders({ dotId })}>任务单看板</a>}>
-        <ErrorBox error={wos.error} />
-        {sortedWos.length === 0 ? (
-          <Empty>还没有任务单</Empty>
-        ) : (
-          <>
-            {openWos.length > 0 ? (
-              <Rows>
-                {openWos.map((w) => (
-                  <WorkOrderRow key={w.id} wo={w} idx={idx} />
-                ))}
-              </Rows>
-            ) : (
-              <p className="cv-hint">没有在办的任务单</p>
-            )}
-            {closedWos.length > 0 && (
-              <Fold className="cv-more" summary={<span>已结束的 {closedWos.length} 张</span>}>
-                <Rows>
-                  {closedWos.map((w) => (
-                    <WorkOrderRow key={w.id} wo={w} idx={idx} />
-                  ))}
-                </Rows>
-              </Fold>
-            )}
-          </>
-        )}
+      <DrawerSection title="任务单" count={counts ? counts.all - counts.done || null : null} more={<a className="link" href={links.workOrders({ dotId })}>任务单看板</a>}>
+        <PanelOrderRows view={wos} />
       </DrawerSection>
       <DrawerSection title="Agent" count={tracked.length || null} more={<a className="link" href={links.agents({ dotId })}>全部</a>}>
         <ErrorBox error={agents.error} />

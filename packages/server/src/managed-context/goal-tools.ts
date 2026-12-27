@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { StepPlanProposal, stepPlanProblem, taskDiagnosis, retestProposal, type CoordinationEvidence, type Delivery, type WorkOrder } from "@opendots/contracts";
+import { StepPlanProposal, stepPlanProblem, taskDiagnosis, taskSourceFingerprint, retestProposal, type CoordinationEvidence, type Delivery, type WorkOrder } from "@opendots/contracts";
 import { describeDiagnosis } from "./diagnosis.ts";
 import { z } from "zod";
 import type { managedTools } from "../config-changes/tools.ts";
@@ -12,7 +12,7 @@ const verdict = { passed: "已通过", failed: "未通过", pending: "待检查"
 
 /** 仅限主控本版专业会话。调用端重新核对授权、依赖和会话。这里没有命令总线或其他范围的读取入口。 */
 export function withGoalTools(base: ReturnType<typeof managedTools>, dl: Delivery, current: () => WorkOrder | undefined,
-  options: { evidence?: () => CoordinationEvidence | undefined } = {}) {
+  options: { evidence?: () => CoordinationEvidence | undefined; summary?: () => string | undefined } = {}) {
   const b = dl.managed;
   const read = () => {
     if (!b || b.audience || b.sessionId !== dl.sessionId || b.dotId !== dl.dotId ||
@@ -31,6 +31,7 @@ export function withGoalTools(base: ReturnType<typeof managedTools>, dl: Deliver
   const tools = [
     tool("goal_current", "查看当前任务的目标、版本、范围、步骤与验收清单，不读取其他单。", empty),
     tool("goal_evidence", "查看本版各项验收状态、来源和可核对的证据编号。", empty),
+    tool("goal_summary", "查看本人单独同意的本版最小交付摘要与仍待核对的验收，不读取原报告。", empty),
     tool("goal_diagnose", "核对本版执行、平台检查、验收与证据冲突，区分事实和未知原因，输出受影响验收项及待确认动作；不读取或转发原报告。", empty),
     tool("goal_propose", "仅按用户要求草拟本单变更和原因，保留原有禁止事项，不执行。", change),
   ];
@@ -57,6 +58,9 @@ export function withGoalTools(base: ReturnType<typeof managedTools>, dl: Deliver
       if (!fresh) return denied;
       const { o, m } = fresh;
       const heading = [m.goalTitle, o.title, o.id, "第 " + m.revision + " 版"].join(" · ");
+      if (name === "goal_summary" && empty.safeParse(args).success)
+        return ["可用成果 · " + (options.summary?.() ?? "当前无有效的本人确认摘要，请先在原任务核对"),
+          describeDiagnosis(taskDiagnosis(o, options.evidence?.())), "摘要不代替验收、授权或派发。"].join("\n");
       if (name === "goal_diagnose" && empty.safeParse(args).success)
         return describeDiagnosis(taskDiagnosis(o, options.evidence?.()));
       if (name === "goal_retest" && empty.safeParse(args).success) {
@@ -64,14 +68,14 @@ export function withGoalTools(base: ReturnType<typeof managedTools>, dl: Deliver
         if (!proposal) return "当前不能生成可采用重验草案。请先核对原执行、版本与来源，或沿用专用工作流审批。未修改或派发。";
         return JSON.stringify({ kind: "opendots.step-plan.v1", workOrderId: b!.workOrderId,
           revision: b!.revision, dotId: b!.dotId, goalId: b!.goalId, sessionId: b!.sessionId,
-          generation: b!.generation, scopeId: b!.scopeId, proposal });
+          generation: b!.generation, scopeId: b!.scopeId, sourceFingerprint: taskSourceFingerprint(o, options.evidence?.()), proposal });
       }
       if (name === "step_plan") {
         const p = StepPlanProposal.safeParse(args);
         if (!p.success || !canPlan || stepPlanProblem(o, p.data)) return denied;
         return JSON.stringify({ kind: "opendots.step-plan.v1", workOrderId: b!.workOrderId,
           revision: b!.revision, dotId: b!.dotId, goalId: b!.goalId, sessionId: b!.sessionId,
-          generation: b!.generation, scopeId: b!.scopeId, proposal: p.data });
+          generation: b!.generation, scopeId: b!.scopeId, sourceFingerprint: taskSourceFingerprint(o, options.evidence?.()), proposal: p.data });
       }
       if (name === "goal_current" && empty.safeParse(args).success) {
         return [heading, "仅限本单 · " + JSON.stringify(m.scope),

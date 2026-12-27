@@ -17,6 +17,7 @@ import type { Db, Row } from "../db/database.ts";
 import { SCAN_MAX, canUseFts, ftsQuery, memorySnippet, scanMemories, searchTerms } from "../memory/search.ts";
 import type { DotCommandRecord, MemorySearchOptions, MemorySearchResult, ReadStore, Receipt } from "../types.ts";
 import { TABLES } from "./tables.ts";
+import { ORDER_READ_SPEC } from "./work-order-read-model.ts";
 import { countSql, findSql, sumSql, whereSql } from "./where.ts";
 import { readWorkOrderSummary, readGoalWorkOrders, type SummaryInput } from "./work-order-summary.ts";
 import { readWorkOrderBoard, type WorkOrderBoardInput } from "./work-order-board.ts";
@@ -104,11 +105,13 @@ export class SqliteStore implements ReadStore {
   }
 
   workOrderIndex(where: Where<Entities["workOrders"]>): WorkOrderIndexEntry[] {
-    const q = whereSql(TABLES.workOrders, where);
-    // SQLite extracts the title; do not transfer/JSON.parse descriptions, results or plans.
+    // Preserve the generic StateView contract for uncommon body-field predicates.
+    // Application index reads use only these mapped columns and never read bodies.
+    const scalar = Object.keys(where).every(field => field in ORDER_READ_SPEC.fields);
+    const q = whereSql(scalar ? ORDER_READ_SPEC : TABLES.workOrders, where);
     return this.db.all<WorkOrderIndexEntry>(
-      "SELECT t.work_order_id AS id, json_extract(t.payload_json, '$.title') AS title, t.created_at AS createdAt " +
-      `FROM work_orders t${q.sql} ORDER BY t.work_order_id`, ...q.params);
+      `SELECT t.work_order_id AS id, ${scalar ? "t.title" : "json_extract(t.payload_json, '$.title')"} AS title, t.created_at AS createdAt ` +
+      `FROM ${scalar ? "all_order_summaries" : "work_orders"} t${q.sql} ORDER BY t.work_order_id`, ...q.params);
   }
 
   workOrderSummary(input: SummaryInput) { return readWorkOrderSummary(this.db, input); }

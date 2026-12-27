@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { z } from "zod";
-import { evidenceCleared, ManagedStep, satisfied } from "./goals.ts";
-import type { AgentTurn, CheckRun, WorkOrder } from "./entities.ts";
+import { DeliverySummaryText, evidenceCleared, ManagedStep, satisfied } from "./goals.ts";
+import { sha256Hex } from "./sha256.ts";
+import type { Agent, AgentTurn, CheckRun, WorkOrder } from "./entities.ts";
 import type { ManagedBinding } from "./managed-context.ts";
 
 const note = z.string().trim().min(1).max(500);
@@ -35,6 +36,7 @@ export const StepPlanDraft = z.strictObject({
   kind: z.literal("opendots.step-plan.v1"),
   workOrderId: id, revision: z.int().positive(), dotId: id, goalId: id,
   sessionId: id, generation: z.int().positive(), scopeId: id,
+  sourceFingerprint: z.string().regex(/^[a-f0-9]{64}$/).optional(),
   proposal: StepPlanProposal,
 });
 export type StepPlanDraft = z.infer<typeof StepPlanDraft>;
@@ -75,7 +77,46 @@ export function decodeStepDraft(text: string): StepPlanDraft | null {
   } catch { return null; }
 }
 
-export type CoordinationEvidence = { workOrderId: string; turn?: AgentTurn; run?: CheckRun };
+export type CoordinationEvidence = { workOrderId: string; turn?: AgentTurn; run?: CheckRun;
+  queueReason?: Agent["queuedReason"]; previousFailed?: boolean };
+
+/** Exact source cursor; hashes may use private material, but never expose its body. */
+export function deliverySummaryFingerprint(order: WorkOrder, evidence?: CoordinationEvidence): string | null {
+  const m = order.managed;
+  if (!m || m.supersededBy || m.changedHead || m.blockedBy || m.criteria.some(c => c.evidenceClearedAt) ||
+      m.inputs?.some(i => i.summaryClearedAt) || (m.recovery && !m.recovery.confirmedAt) ||
+      !m.criteria.some(c => c.reviewedAt && c.source && (c.evidence?.trim() || c.checkRunId)) ||
+      ["canceled", "rejected"].includes(order.status)) return null;
+  const t = evidence?.turn, r = evidence?.run;
+  if (m.agentId && (!t || evidence?.workOrderId !== order.id || t.workOrderId !== order.id || t.agentId !== m.agentId ||
+      t.status === "running" || t.finishLost || (t.checkRunId && (!r || r.id !== t.checkRunId || r.turnId !== t.id ||
+      r.agentId !== t.agentId || r.kind !== "check" || m.scope.kind !== "project" || r.workspaceId !== m.scope.workspaceId || r.status === "running")))) return null;
+  return taskSourceFingerprint(order, evidence);
+}
+
+/** Exact bounded task evidence cursor. Never returns the hashed private bodies. */
+export function taskSourceFingerprint(order: WorkOrder, evidence?: CoordinationEvidence): string | null {
+  const m = order.managed;
+  if (!m) return null;
+  const t = evidence?.turn, r = evidence?.run;
+  return sha256Hex(JSON.stringify([order.id, order.dotId, order.status, order.description, order.plan, m.goalId, m.revision,
+    m.scope, m.criteria, m.inputs, m.dependsOn, m.agentId, m.artifactAgentId, m.verifiedHead, m.paused,
+    m.accepted, m.recovery, m.runtimeHash, m.executionSessionId,
+    t && [t.id, t.ordinal, t.status, t.report, t.failure, t.checkRunId, t.checkpointCommit, t.checkpointError, t.scope],
+    r && [r.id, r.status, r.results, r.headCommit, r.tree, r.completedAt]]));
+}
+
+export type DeliverySummaryGrant = { sourceSessionId: string; sourceGeneration: number; coordinatorId: string;
+  coordinatorSessionId: string | null; coordinatorGeneration: number };
+/** All consumers must validate live grants; an old copy or a matching status is insufficient. */
+export function approvedDeliverySummary(order: WorkOrder, grant: DeliverySummaryGrant, evidence?: CoordinationEvidence): string | undefined {
+  const m = order.managed, summary = m?.deliverySummary;
+  if (!m || !summary || summary.clearedAt || summary.version !== m.deliverySummaryVersion ||
+      !(["sourceSessionId", "sourceGeneration", "coordinatorId", "coordinatorSessionId", "coordinatorGeneration"] as const)
+        .every(key => summary[key] === grant[key]) || m.coordination?.coordinatorId !== grant.coordinatorId ||
+      summary.sourceFingerprint !== deliverySummaryFingerprint(order, evidence)) return;
+  return DeliverySummaryText.safeParse(summary.summary).data;
+}
 export type CoordinationStep = { id: string; title: string; state: "done" | "ready" | "waiting" | "running" | "blocked"; reason: string };
 export type CoordinationRow = {
   id: string; title: string; revision: number;
@@ -235,7 +276,8 @@ export function taskCoordination(orders: readonly WorkOrder[], evidence?: Coordi
 
 export type CoordinationDiagnosis = {
   workOrderId: string; revision: number;
-  signals: ("failed" | "conflict" | "paused" | "unknown" | "stale" | "review" | "handoff")[];
+  signals: ("failed" | "conflict" | "paused" | "unknown" | "stale" | "review" | "handoff" | "environment" | "repeated")[];
+  cause: "none" | "check" | "environment" | "execution" | "acceptance" | "source" | "unknown";
   summary: string; facts: string[]; uncertainties: string[]; recheckCriteria: number[];
   criteria: { number: number; title: string; status: string; source?: string; reviewedAt?: string;
     turnId?: string; checkRunId?: string; commit?: string; tree?: string; available: boolean }[];
@@ -247,10 +289,15 @@ export type CoordinationDiagnosis = {
     title: string; reason: string; approval: "owner_review"; criteria: number[] }[];
 };
 
+export function diagnosisCauseLabel(cause: CoordinationDiagnosis["cause"]): string {
+  return { none: "等待本版核对", check: "平台检查失败", environment: "执行环境或前置条件受阻",
+    execution: "执行失败或收尾异常", acceptance: "验收未通过", source: "来源或版本变化", unknown: "原结果未知" }[cause];
+}
+
 /** Metadata only, derived on each read. Report bodies, commands, paths and output never leave the source order. */
 export function taskDiagnosis(order: WorkOrder, evidence?: CoordinationEvidence, blockers: readonly string[] = [], readyForHandoff = false): CoordinationDiagnosis {
   const m = order.managed;
-  if (!m) return { workOrderId: order.id, revision: 0, signals: [], summary: "旧版未记录受管验收", facts: [],
+  if (!m) return { workOrderId: order.id, revision: 0, signals: [], cause: "unknown", summary: "旧版未记录受管验收", facts: [],
     uncertainties: ["缺少当前版本、范围和验收记录"], recheckCriteria: [], criteria: [], actions: [] };
   const signals: CoordinationDiagnosis["signals"] = [];
   const facts: string[] = [], uncertainties = [...blockers];
@@ -277,6 +324,13 @@ export function taskDiagnosis(order: WorkOrder, evidence?: CoordinationEvidence,
   const failed = m.criteria.some(c => c.status === "failed") || ["failed", "rejected"].includes(order.status) ||
     t?.status === "failed" || t?.status === "interrupted" || t?.report?.status === "failed" || checkFailed;
   if (failed) add("failed");
+  if (evidence?.workOrderId === order.id && ["workspace_not_ready", "host_environment", "machine_unavailable", "account_limited", "cost_cap", "work_order_budget"].includes(evidence.queueReason ?? "")) {
+    add("environment"); facts.push("平台记录执行前置条件未满足 · " + evidence.queueReason);
+    uncertainties.push("先核对原机器、工作区、账号可用性或额度；不把环境受阻当成代码错误，不代改设置");
+  }
+  if (t && evidence?.previousFailed && failed) {
+    add("repeated"); uncertainties.push("连续失败，停止追加尝试；先由本人核对可区分原因的新事实与费用，不自动再试");
+  }
   if (t?.report?.status === "done" && checkFailed) {
     add("conflict"); facts.push("Agent 自述完成与关联平台检查冲突，以平台结果为准");
     uncertainties.push("根因尚未定位，先核对同一提交、环境、检查范围与时间，不臆测原因");
@@ -292,6 +346,9 @@ export function taskDiagnosis(order: WorkOrder, evidence?: CoordinationEvidence,
     if (t.status === "completed" && !signals.includes("failed")) add("review");
   }
   if (readyForHandoff && !signals.some(s => ["failed", "conflict", "paused", "unknown", "stale"].includes(s)) && !blockers.length) add("handoff");
+  const cause: CoordinationDiagnosis["cause"] = signals.includes("unknown") ? "unknown" : signals.includes("stale") ? "source" :
+    signals.includes("environment") ? "environment" : checkFailed ? "check" :
+    t && (t.status === "failed" || t.status === "interrupted" || t.checkpointError || t.scope?.outOfScope.length) ? "execution" : failed ? "acceptance" : "none";
   const recheckCriteria = m.criteria.flatMap((c, i) => c.status === "failed" || c.status === "pending" ||
     c.evidenceClearedAt || signals.includes("conflict") || signals.includes("stale") ? [i + 1] : []);
   // A failed execution or incomplete checkpoint can invalidate old passes
@@ -302,18 +359,18 @@ export function taskDiagnosis(order: WorkOrder, evidence?: CoordinationEvidence,
   const action = (kind: CoordinationDiagnosis["actions"][number]["kind"], title: string, reason: string, criteria = recheckCriteria) =>
     actions.push({ kind, title, reason, criteria, approval: "owner_review" });
   if (signals.includes("unknown") || signals.includes("stale")) action("reconcile", "核对原轮次与当前版本", "来源或结果未核实；禁止重发或沿用旧批准");
-  if (signals.includes("failed")) {
+  if (signals.includes("failed") || signals.includes("environment")) {
     action("inspect", "查看失败检查与原始依据", "区分执行失败、检查失败和验收失败，先取得能区分原因的事实");
     const reason = stepPlanUnavailable(order);
     if (reason) uncertainties.push(reason === "任务已结束或改派"
       ? "任务已结束或改派，请查看接替任务或另建关联目标，不能原地重验" : reason);
-    else if (recheckCriteria.length && !signals.includes("unknown") && !signals.includes("stale"))
+    else if (recheckCriteria.length && !signals.includes("unknown") && !signals.includes("stale") && !signals.includes("repeated"))
       action("retest", "预览最小修订与重验", "保留全部原要求，复验失败、未检查项及受影响依赖。新增轮次仍须确认");
   } else if (signals.includes("review") || recheckCriteria.length) action("verify", "逐项核对本版交付", "执行完成不能代替验收；未检查项仍待验");
   if (m.paused) action("resume", "核对暂停后的接续条件", "先核对在途动作和当前授权；恢复不增加付费许可");
   if (signals.includes("handoff")) action("handoff", "为下游确认最小交接", "只分享本人预览并批准的验收摘要，不复制原始报告", []);
   if (m.blockedBy || m.changedHead) action("revise", "修订受影响要求与来源", "新版本重新核对授权、接单和证据，旧批准不继承");
-  return { workOrderId: order.id, revision: m.revision, signals,
+  return { workOrderId: order.id, revision: m.revision, signals, cause,
     summary: `第 ${m.revision} 版：通过 ${m.criteria.filter(c => c.status === "passed").length}，失败 ${m.criteria.filter(c => c.status === "failed").length}，待验 ${m.criteria.filter(c => c.status === "pending").length}`,
     facts, uncertainties: [...new Set(uncertainties)], recheckCriteria,
     criteria: m.criteria.map((c, i) => ({ number: i + 1, title: c.title, status: c.status, available: !c.evidenceClearedAt,
@@ -329,13 +386,17 @@ export function taskDiagnosis(order: WorkOrder, evidence?: CoordinationEvidence,
 /** This is a draft; applying it still uses original owner revision, dispatch and billing gates. */
 export function retestProposal(order: WorkOrder, evidence?: CoordinationEvidence): StepPlanProposal | null {
   const d = taskDiagnosis(order, evidence), m = order.managed;
-  if (!m || !d.recheckCriteria.length || !d.signals.includes("failed") || d.signals.includes("unknown") || d.signals.includes("stale")) return null;
+  if (!m || !d.recheckCriteria.length || !(d.signals.includes("failed") || d.signals.includes("environment")) || d.signals.includes("unknown") || d.signals.includes("stale") || d.signals.includes("repeated")) return null;
+  const focus = d.cause === "environment" ? ["核对原环境、执行器前置与可用性", "环境满足后预览同版本复验", "环境恢复的可观察依据；保留原机器、权限和费用边界，不自动重试"] :
+    d.cause === "check" ? ["核对失败检查与同版本复现条件", "按检查事实最小修正并重验", "匹配提交、环境与失败检查的复现、最小改动和同版本检查结果"] :
+    d.cause === "execution" ? ["核对执行失败及原产物收尾", "确认原进程停止后预览最小修正", "原进程、检查点与外部动作核对结果；执行失败不能当作检查失败"] :
+    ["核对原产物、版本与失败范围", "按失败事实最小修正并重验", "同版本失败复现、最小改动和重验结果；环境不具备时保留未检查并说明条件"];
   const p = StepPlanProposal.parse({ reason: "先核对原版本和失败原因；保留原范围、全部验收项及禁止事项。" + d.summary,
     steps: [
-      { title: "核对原产物、版本与失败范围", kind: "execute", dependsOn: [], criteria: m.criteria.map((_, i) => i + 1),
+      { title: focus[0], kind: "execute", dependsOn: [], criteria: m.criteria.map((_, i) => i + 1),
         expectedEvidence: "本版轮次、检查编号、产物版本及仍有效的验收依据；未核实原因保持未知，不重发" },
-      { title: "按失败事实最小修正并重验", kind: "execute", dependsOn: [0], criteria: d.recheckCriteria,
-        expectedEvidence: "同版本失败复现、最小改动和重验结果；环境不具备时保留未检查并说明条件" },
+      { title: focus[1], kind: "execute", dependsOn: [0], criteria: d.recheckCriteria,
+        expectedEvidence: focus[2] },
       ...(m.scope.kind === "project" ? [{ title: "独立只读复核受影响验收", kind: "review", dependsOn: [1],
         criteria: m.criteria.map((_, i) => i + 1), expectedEvidence: "独立复核当前产物、检查版本、失败项及受影响依赖；不扩大范围或授权" }] : []),
     ] });
@@ -369,6 +430,12 @@ export function taskDuties(orders: readonly WorkOrder[], evidence?: Coordination
     } else if (m.paused) {
       kind = "resume"; title = "核对暂停原因与恢复条件";
       nextCheck = "本人处理暂停或在途结果后复查；不会自动恢复或重发";
+    } else if (signals.includes("repeated")) {
+      kind = "diagnose"; title = "连续失败，等待本人核对新事实";
+      nextCheck = "能区分原因的新依据和费用已由本人核对后复查；不自动追加尝试";
+    } else if (signals.includes("environment")) {
+      kind = "diagnose"; title = "核对原环境和执行前置";
+      nextCheck = "原机器、工作区、账号或额度条件满足后复查；不代改设置或自动再试";
     } else if (signals.includes("failed") || row.state === "failed" || (row.state === "blocked" && !unavailable.length)) {
       kind = "diagnose"; title = "定位卡点并核对最小重验";
       nextCheck = "失败依据、修订或同版本检查发生变化后复查；原因未明时保留待核实";

@@ -11,7 +11,7 @@ import { readCookie, clientOf, readSessionToken, verifyWebSession } from "../htt
 import { API_PREFIX, readJsonObject } from "../http/commands.ts";
 import type { HttpAppDeps } from "../http/deps.ts";
 import { badRequest, HttpError, STATUS_BY_CODE } from "../http/errors.ts";
-import { Access, Intent, Thread, type ConsoleDeps } from "./access.ts";
+import { Access, Intent, Thread, ContinuationAction, type ConsoleDeps } from "./access.ts";
 import { Confirmation, Enrollment } from "./passkey.ts";
 import { WindowRequest } from "./order-window.ts";
 import { HTML, JS, CSS } from "./page.ts";
@@ -108,6 +108,10 @@ export function restrictedApp(origin: string, access: Access) {
   app.post("/impact", async c => {
     const d = auth(c);
     return c.json(access.goalImpact(d, await parse(c, Thread)));
+  });
+  app.post("/continuations", async c => {
+    const d = auth(c);
+    return c.json(await access.continuations(d, await parse(c, ContinuationAction)));
   });
   app.post("/act", async c => {
     const d = auth(c);

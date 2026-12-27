@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+import { revokeSummaryAccess } from "./delivery-summary.ts";
 import type { CommandOf, ManagedOrder, WorkOrder } from "@opendots/contracts";
 import type { Draft } from "../draft.ts";
 import { revokeMerges } from "../managed-merge.ts";
@@ -112,6 +113,7 @@ export function revokeInput(d: Draft, p: Extract<Control, { action: "revoke" }>)
 
 /** A permission change invalidates both sides of a previously authorized handoff. */
 export function revokeDeliveryAccess(d: Draft, dotId: string) {
+  revokeSummaryAccess(d, dotId);
   stopRevokedExecutions(d, dotId);
   const candidates = new Set<string>();
   for (const order of d.find("workOrders", { dotId, "managed.revision": { gte: 1 } })) {

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { goalReport, WorkOrder, type Command } from "@opendots/contracts";
+import { deliverySummaryFingerprint, goalReport, WorkOrder, type Command } from "@opendots/contracts";
 import { decide, dependenciesReady, managedBinding } from "@opendots/core";
 import { afterEach, expect, it } from "vitest";
 import { CommandBus } from "../bus/command-bus.ts";
@@ -7,6 +7,7 @@ import { openDatabase, type Db } from "../db/database.ts";
 import { fx } from "../store/fixtures.ts";
 import { Projector, rebuildProjections } from "../store/projector.ts";
 import { SqliteStore } from "../store/sqlite-store.ts";
+import { currentDeliverySummary } from "../managed-context/delivery-summary.ts";
 import { purgeLeak } from "./purge.ts";
 
 let db: Db;
@@ -156,4 +157,31 @@ it("已交付目标清除后仅原提醒转未读，清除中断重建可接续�
   expect((await audit()).status).toBe("accepted");
   rebuildProjections(db);
   expect(notes().map(n => n.status)).toEqual(["read", "read"]);
+});
+
+
+it("C31：只清除已同意的交付摘要也使摘要失效，事件重建不会恢复，原验收记录保留", async () => {
+  const h = await setup(), chief = fx.dot({ id: "summary-chief", role: "chief", currentSessionId: "summary-chief-session" });
+  new Projector(db).upsert("dots", chief);
+  new Projector(db).upsert("dotSessions", fx.dotSession({ id: chief.currentSessionId!, dotId: chief.id }));
+  const created = await h.run({ type: "goal.create", payload: { title: "摘要清除", origin: { dotId: chief.id, sessionId: chief.currentSessionId }, items: [h.item] } });
+  if (created.status !== "accepted") throw new Error("fixture goal rejected");
+  const id = (created.result as { workOrderIds: string[] }).workOrderIds[0]!;
+  expect((await h.run({ type: "work_order.review", payload: { workOrderId: id, revision: 1, criterionId: "r1-c1", status: "passed", evidence: "独立原依据" } })).status).toBe("accepted");
+  const order = h.store.get("workOrders", id)!, binding = managedBinding(h.store, h.dot, { workOrderId: id, revision: 1 })!;
+  expect((await h.run({ type: "work_order.control", payload: { action: "approve_summary", workOrderId: id, revision: 1,
+    expectedVersion: 0, sourceFingerprint: deliverySummaryFingerprint(order)!, summary: "可用摘要 " + needle, confirmed: true,
+    sourceSessionId: binding.sessionId, sourceGeneration: binding.generation, coordinatorId: chief.id,
+    coordinatorSessionId: chief.currentSessionId, coordinatorGeneration: 1 } })).status).toBe("accepted");
+  expect(currentDeliverySummary(h.store, h.store.get("workOrders", id)!)).toContain(needle);
+  h.purge();
+  const cleared = h.store.get("workOrders", id)!;
+  expect(cleared.managed?.deliverySummary?.clearedAt).toBeTruthy();
+  expect(cleared.managed?.criteria[0]?.status).toBe("passed");
+  expect(currentDeliverySummary(h.store, cleared)).toBeUndefined();
+  expect(JSON.stringify(h.store.eventsAfter(0, 500))).not.toContain(needle);
+  rebuildProjections(db);
+  new Projector(db).upsert("dots", h.dot); new Projector(db).upsert("dots", chief);
+  expect(h.store.get("workOrders", id)?.managed?.deliverySummary?.clearedAt).toBeTruthy();
+  expect(currentDeliverySummary(h.store, h.store.get("workOrders", id)!)).toBeUndefined();
 });

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+import { controlDeliverySummary, summarySourceEvidence } from "./delivery-summary.ts";
 import { protectedBranch, revokeMerges } from "../managed-merge.ts";
 import { cancelAtRevision, creationCoordination } from "./goal-coordination.ts";
 import { validatePlan } from "./plan.ts";
@@ -8,7 +9,7 @@ import { legacyWork } from "../legacy-work.ts";
 import { acceptance, rememberVersion, revokeInput, shareInput } from "./managed-delivery.ts";
 import { dependenciesReady, executionHead, executionProofCurrent, managedBinding, remoteTarget, workspaceOrderProblem } from "../managed-context.ts";
 import {
-  AGENT_HOLDS_SLOT, Command, PRESET_RANK, WORK_ORDER_TERMINAL, goalCandidateProblem, previewGoalRouting, runtimeDefaultModel, satisfied,
+  AGENT_HOLDS_SLOT, Command, PRESET_RANK, WORK_ORDER_TERMINAL, goalCandidateProblem, previewGoalRouting, runtimeDefaultModel, satisfied, taskSourceFingerprint,
   type CommandOf, type CriterionRule, type ManagedStep, type PlanStep,
   type Agent, type GoalScope, type ManagedOrder, type Request, type WorkOrder,
 } from "@opendots/contracts";
@@ -534,6 +535,7 @@ export const goalHandlers: H = {
 
   "work_order.control"(d, cmd) {
     const p = cmd.body.payload;
+    if (p.action === "approve_summary" || p.action === "revoke_summary") return controlDeliverySummary(d, cmd, p);
     if (p.action === "cancel") return cancelAtRevision(d, cmd, p);
     if (p.action === "cancel_merge") {
       const order = must(d, "workOrders", p.workOrderId, "任务单");
@@ -545,6 +547,9 @@ export const goalHandlers: H = {
     if (p.action === "revoke") return revokeInput(d, p);
     const requested = p.action === "pause" ? stopRevision(d, cmd, p.workOrderId, p.revision) : p.revision;
     const { wo, m } = active(d, p.workOrderId, requested, p.action === "pause" || p.action === "confirm_recovery");
+    if (p.action === "revise" && p.expectedSourceFingerprint &&
+        p.expectedSourceFingerprint !== taskSourceFingerprint(wo, summarySourceEvidence(d, wo)))
+      reject("conflict", "建议依据在本版本内已变化，请重新核对来源和草案");
     if (p.action === "confirm_recovery") {
       const turn = must(d, "agentTurns", p.turnId, "原轮次");
       const recovery = m.recovery;

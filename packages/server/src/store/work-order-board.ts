@@ -6,16 +6,16 @@ import type { Where } from "@opendots/core";
 import type { WorkOrder } from "@opendots/contracts";
 import type { Db, SqlValue } from "../db/database.ts";
 import { HttpError } from "../http/errors.ts";
-import { TABLES } from "./tables.ts";
+import { ORDER_READ_SPEC } from "./work-order-read-model.ts";
 import { whereSql } from "./where.ts";
 
 export type BoardTab = "all" | "submitted" | "working" | "input_required" | "done";
 export interface WorkOrderBoardInput {
   where: Where<WorkOrder>; tab: BoardTab; closed: "1d" | "7d" | "30d" | "all";
-  search: string; limit: number; now: string; cursor?: string;
+  search: string; limit: number; now: string; cursor?: string; sort?: "board" | "activity" | "id"; includeSuperseded?: boolean;
 }
 export interface WorkOrderBoardRow {
-  id: string; title: string; dotId: string; status: WorkOrderStatus; createdAt: string; updatedAt: string;
+  id: string; number?: number; title: string; dotId: string; status: WorkOrderStatus; createdAt: string; updatedAt: string;
   deadline: string | null; closedAt: string | null; origin: string; issuerDotId: string | null;
   stall: { count: number; level: number };
   managed: { goalTitle: string; paused: boolean } | null;
@@ -23,7 +23,7 @@ export interface WorkOrderBoardRow {
 }
 export interface WorkOrderBoardPage {
   items: WorkOrderBoardRow[]; nextCursor: string | null; total: number;
-  counts: Record<BoardTab, number>; asOf: string;
+  counts: Record<BoardTab, number>; openByDot?: Record<string, number>; asOf: string;
 }
 const cursorSchema = z.strictObject({ offset: z.number().int().min(1).max(1_000_000_000),
   snapshot: z.string().regex(/^[a-f0-9]{64}$/), filter: z.string().length(64), asOf: z.string().datetime() });
@@ -37,7 +37,7 @@ export function readWorkOrderBoard(db: Db, input: WorkOrderBoardInput): WorkOrde
   const started = !db.inTransaction;
   if (started) db.exec("BEGIN");
   try {
-    const result = read(db, input);
+    const result = read(db, input, started);
     if (started) db.exec("COMMIT");
     return result;
   } catch (error) { if (started && db.inTransaction) db.exec("ROLLBACK"); throw error; }
@@ -56,34 +56,59 @@ function ensureBoardTracker(db: Db) {
   // Connection-local only: no migration or main-database writes. Unrelated audit,
   // session and heartbeat writes never change these task revision counters.
   const before = db.get<{ schema_version: number }>("PRAGMA temp.schema_version")!.schema_version;
-  db.exec(`CREATE TEMP TABLE IF NOT EXISTS opendots_board_clock (revision INTEGER NOT NULL);
-    INSERT INTO opendots_board_clock SELECT 0 WHERE NOT EXISTS (SELECT 1 FROM opendots_board_clock);
+  db.exec(`CREATE TEMP TABLE IF NOT EXISTS opendots_board_clock (revision INTEGER NOT NULL, number_revision INTEGER NOT NULL);
+    INSERT INTO opendots_board_clock SELECT 0, 0 WHERE NOT EXISTS (SELECT 1 FROM opendots_board_clock);
     CREATE TEMP TABLE IF NOT EXISTS opendots_board_changes (id TEXT PRIMARY KEY, revision INTEGER NOT NULL);
     CREATE TEMP TRIGGER IF NOT EXISTS opendots_board_insert AFTER INSERT ON main.work_orders BEGIN
-      UPDATE opendots_board_clock SET revision = revision + 1;
+      UPDATE opendots_board_clock SET revision = revision + 1, number_revision = number_revision + 1;
       INSERT INTO opendots_board_changes VALUES (NEW.work_order_id, (SELECT revision FROM opendots_board_clock))
         ON CONFLICT(id) DO UPDATE SET revision = excluded.revision;
     END;
     CREATE TEMP TRIGGER IF NOT EXISTS opendots_board_update AFTER UPDATE ON main.work_orders BEGIN
-      UPDATE opendots_board_clock SET revision = revision + 1;
+      UPDATE opendots_board_clock SET revision = revision + 1,
+        number_revision = number_revision + CASE WHEN NEW.created_at IS NOT OLD.created_at OR NEW.work_order_id IS NOT OLD.work_order_id THEN 1 ELSE 0 END;
       INSERT INTO opendots_board_changes VALUES (NEW.work_order_id, (SELECT revision FROM opendots_board_clock))
         ON CONFLICT(id) DO UPDATE SET revision = excluded.revision;
     END;
     CREATE TEMP TRIGGER IF NOT EXISTS opendots_board_delete AFTER DELETE ON main.work_orders BEGIN
+      UPDATE opendots_board_clock SET number_revision = number_revision + 1;
       DELETE FROM opendots_board_changes WHERE id = OLD.work_order_id;
     END;`);
   const after = db.get<{ schema_version: number }>("PRAGMA temp.schema_version")!.schema_version;
   // Only the above two tables and three triggers are allowed to extend the
   // bot's pinned TEMP schema. Never trust an earlier, unrelated DDL change.
   if (!db.inTransaction && after === before + 5) schemaTransitions.set(db, { before, after });
+  numberCache.delete(db);
   instances.set(db, randomUUID());
 }
-function read(db: Db, input: WorkOrderBoardInput): WorkOrderBoardPage {
+const numberCache = new WeakMap<Db, { revision: number; external: number; numbers: Map<string, number>; ids: string[] }>();
+function globalNumbers(db: Db, external: number, cacheable: boolean) {
+  const revision = Number(db.get<{ number_revision: number }>("SELECT number_revision FROM temp.opendots_board_clock")!.number_revision);
+  const old = numberCache.get(db);
+  if (old?.revision === revision && old.external === external) return old;
+  // Match the browser's existing localeCompare numbering, including historical
+  // and superseded orders. Only immutable keys cross into JS, never titles/bodies.
+  const rows = db.all<{ id: string; createdAt: string | null }>("SELECT work_order_id AS id, created_at AS createdAt FROM all_order_summaries");
+  rows.sort((a, b) => (a.createdAt ?? "").localeCompare(b.createdAt ?? "") || a.id.localeCompare(b.id));
+  const ids = rows.map(row => row.id);
+  const value = { revision, external, ids, numbers: new Map<string, number>(ids.map((id, index) => [id, index + 1])) };
+  // Never retain keys read from a caller-owned write transaction: a rollback may
+  // later reuse the same transactional counter for a different set of keys.
+  if (cacheable) numberCache.set(db, value);
+  return value;
+}
+function read(db: Db, input: WorkOrderBoardInput, cacheable: boolean): WorkOrderBoardPage {
   const nonce = instances.get(db)!;
+  // Pin the main read snapshot before consulting a warm key cache. BEGIN and
+  // TEMP reads alone do not pin it: an external commit in that gap could make
+  // current rows disagree with cached global numbers. data_version remains fixed
+  // for this main read snapshot and is refreshed by the next read transaction.
+  db.get("SELECT work_order_id FROM all_order_summaries LIMIT 1");
   // TEMP triggers cover this writer. Changes from other connections conservatively
   // invalidate, because their TEMP triggers do not belong to this connection.
   const external = db.get<{ data_version: number }>("PRAGMA data_version")?.data_version ?? 0;
-  const filter = createHash("sha256").update(JSON.stringify([input.where, input.tab, input.closed, input.search, input.limit])).digest("hex");
+  const numbering = globalNumbers(db, external, cacheable);
+  const filter = createHash("sha256").update(JSON.stringify([input.where, input.tab, input.closed, input.search, input.limit, input.sort, input.includeSuperseded])).digest("hex");
   let offset = 0;
   let asOf = input.now;
   let priorSnapshot: string | undefined;
@@ -95,69 +120,70 @@ function read(db: Db, input: WorkOrderBoardInput): WorkOrderBoardPage {
       throw new HttpError("conflict", "列表已变化，请返回第一页重新核对", { boardReset: true });
     offset = cursor.offset; asOf = cursor.asOf; priorSnapshot = cursor.snapshot;
   }
-  const base = whereSql(TABLES.workOrders, input.where);
+  const base = whereSql(ORDER_READ_SPEC, input.where);
   const params: SqlValue[] = [...base.params];
-  const clauses = [base.sql ? base.sql.slice(7) : "1", "json_extract(t.payload_json, '$.managed.supersededBy') IS NULL"];
+  const clauses = [base.sql ? base.sql.slice(7) : "1", input.includeSuperseded ? "1" : "t.current = 1"];
   if (input.closed !== "all") {
     const days = input.closed === "1d" ? 1 : input.closed === "7d" ? 7 : 30;
-    clauses.push(`(t.status NOT IN ${done} OR COALESCE(json_extract(t.payload_json, '$.closedAt'), t.updated_at) >= ?)`);
+    clauses.push(`(t.status NOT IN ${done} OR COALESCE(t.closed_at, t.updated_at) >= ?)`);
     params.push(new Date(Date.parse(asOf) - days * 86_400_000).toISOString());
   }
   const search = input.search.trim().toLowerCase();
   if (search) {
     const numeric = /^#?[1-9]\d*$/.test(search) && Number.isSafeInteger(Number(search.replace(/^#/, ""))) ? Number(search.replace(/^#/, "")) : null;
-    clauses.push("(instr(opendots_board_lower(COALESCE(json_extract(t.payload_json, '$.title'),'')), ?) > 0 OR " +
-      "instr(opendots_board_lower(COALESCE(json_extract(t.payload_json, '$.managed.goalTitle'),'')), ?) > 0 OR " +
+    clauses.push("(instr(opendots_board_lower(COALESCE(t.title,'')), ?) > 0 OR " +
+      "instr(opendots_board_lower(COALESCE(t.goal_title,'')), ?) > 0 OR " +
       "instr(opendots_board_lower(t.work_order_id), ?) > 0" + (numeric !== null ?
-        " OR t.work_order_id = (SELECT work_order_id FROM (SELECT work_order_id, row_number() OVER (ORDER BY created_at, work_order_id) AS n FROM work_orders) WHERE n = ?)" : "") + ")");
-    params.push(search, search, search); if (numeric !== null) params.push(numeric);
+        " OR t.work_order_id = ?" : "") + ")");
+    params.push(search, search, search); if (numeric !== null) params.push(numbering.ids[numeric - 1] ?? null);
   }
-  const from = ` FROM work_orders t WHERE ${clauses.join(" AND ")}`;
+  const from = ` FROM all_order_summaries t WHERE ${clauses.join(" AND ")}`;
   // Include only the filtered task ids and their writer-local revision counters.
   // Updating a different Dot's excluded task cannot invalidate this cursor.
   const version = createHash("sha256").update(JSON.stringify([nonce, external]));
   for (const row of db.all<{ id: string; revision: number }>(
-    "SELECT t.work_order_id AS id, COALESCE(b.revision,0) AS revision FROM work_orders t " +
+    "SELECT t.work_order_id AS id, COALESCE(b.revision,0) AS revision FROM all_order_summaries t " +
     "LEFT JOIN temp.opendots_board_changes b ON b.id = t.work_order_id WHERE " + clauses.join(" AND ") + " ORDER BY t.work_order_id", ...params))
     version.update(JSON.stringify([row.id, row.revision]));
   const snapshot = version.digest("hex");
   if (priorSnapshot && priorSnapshot !== snapshot)
     throw new HttpError("conflict", "列表已变化，请返回第一页重新核对", { boardReset: true });
   const counts: Record<BoardTab, number> = { all: 0, submitted: 0, working: 0, input_required: 0, done: 0 };
-  for (const row of db.all<{ bucket: Exclude<BoardTab, "all">; n: number }>(`SELECT ${bucket} AS bucket, COUNT(*) AS n${from} GROUP BY ${bucket}`, ...params)) {
-    if (row.bucket in counts) counts[row.bucket] = Number(row.n);
+  const openByDot = Object.create(null) as Record<string, number>;
+  for (const row of db.all<{ bucket: Exclude<BoardTab, "all">; dotId: string; n: number }>(
+    `SELECT ${bucket} AS bucket, t.dot_id AS dotId, COUNT(*) AS n${from} GROUP BY ${bucket}, t.dot_id`, ...params)) {
+    if (row.bucket in counts) counts[row.bucket] += Number(row.n);
     counts.all += Number(row.n);
+    if (row.bucket !== "done") openByDot[row.dotId] = (openByDot[row.dotId] ?? 0) + Number(row.n);
   }
   const total = counts[input.tab];
   const selected = input.tab === "all" ? "" : ` AND ${bucket} = ?`;
   const selectedParams = input.tab === "all" ? params : [...params, input.tab];
   // Match the old column order and deadline priority, adding a stable id tie-break.
-  const order = ` ORDER BY CASE ${bucket} WHEN 'submitted' THEN 0 WHEN 'working' THEN 1 WHEN 'input_required' THEN 2 ELSE 3 END,
-    CASE WHEN t.status NOT IN ${done} AND json_extract(t.payload_json, '$.deadline') IS NOT NULL THEN 0 ELSE 1 END,
-    CASE WHEN t.status NOT IN ${done} THEN json_extract(t.payload_json, '$.deadline') ELSE NULL END ASC,
-    CASE WHEN t.status IN ${done} THEN COALESCE(json_extract(t.payload_json, '$.closedAt'), t.updated_at) ELSE t.updated_at END DESC,
+  const order = input.sort === "id" ? " ORDER BY t.work_order_id ASC" : input.sort === "activity"
+    ? ` ORDER BY CASE WHEN t.status IN ${done} THEN 1 ELSE 0 END, t.updated_at DESC, t.work_order_id ASC`
+    : ` ORDER BY CASE ${bucket} WHEN 'submitted' THEN 0 WHEN 'working' THEN 1 WHEN 'input_required' THEN 2 ELSE 3 END,
+    CASE WHEN t.status NOT IN ${done} AND t.deadline IS NOT NULL THEN 0 ELSE 1 END,
+    CASE WHEN t.status NOT IN ${done} THEN t.deadline ELSE NULL END ASC,
+    CASE WHEN t.status IN ${done} THEN COALESCE(t.closed_at, t.updated_at) ELSE t.updated_at END DESC,
     t.work_order_id ASC`;
-  const rows = db.all<Record<string, unknown>>(`WITH selected AS (SELECT t.work_order_id AS id${from}${selected}${order} LIMIT ? OFFSET ?)
-    SELECT t.work_order_id AS id, json_extract(t.payload_json, '$.title') AS title, t.dot_id AS dotId, t.status,
+  const rows = db.all<Record<string, unknown>>(`WITH selected AS (
+    SELECT t.work_order_id AS id${from}${selected}${order} LIMIT ? OFFSET ?)
+    SELECT t.work_order_id AS id, t.title, t.dot_id AS dotId, t.status,
       t.created_at AS createdAt, t.updated_at AS updatedAt, t.origin, t.issuer_dot_id AS issuerDotId,
-      json_extract(t.payload_json, '$.deadline') AS deadline, json_extract(t.payload_json, '$.closedAt') AS closedAt,
-      COALESCE(json_extract(t.payload_json, '$.stall.count'),0) AS stallCount, COALESCE(json_extract(t.payload_json, '$.stall.level'),0) AS stallLevel,
-      json_type(t.payload_json, '$.managed') AS managedType, json_extract(t.payload_json, '$.managed.goalTitle') AS goalTitle,
-      COALESCE(json_extract(t.payload_json, '$.managed.paused'),0) AS paused,
-      CASE WHEN json_type(t.payload_json, '$.managed') = 'object' THEN json_array_length(t.payload_json, '$.managed.criteria') ELSE json_array_length(t.payload_json, '$.plan') END AS progressTotal,
-      CASE WHEN json_type(t.payload_json, '$.managed') = 'object' THEN
-        (SELECT COUNT(*) FROM json_each(t.payload_json, '$.managed.criteria') c WHERE json_extract(c.value, '$.status') = 'passed') ELSE
-        (SELECT COUNT(*) FROM json_each(t.payload_json, '$.plan') p WHERE json_extract(p.value, '$.status') IN ('done','skipped')) END AS progressDone
-      FROM work_orders t JOIN selected s ON s.id = t.work_order_id${order}`,
+      t.deadline, t.closed_at AS closedAt, t.stall_count AS stallCount, t.stall_level AS stallLevel,
+      t.managed AS managedType, t.goal_title AS goalTitle, t.paused,
+      t.progress_total AS progressTotal, t.progress_done AS progressDone
+    FROM all_order_summaries t JOIN selected s ON s.id = t.work_order_id${order}`,
     ...selectedParams, input.limit, offset);
   const items: WorkOrderBoardRow[] = rows.map(row => ({
-    id: String(row.id), title: String(row.title ?? ""), dotId: String(row.dotId), status: row.status as WorkOrderStatus,
+    id: String(row.id), number: numbering.numbers.get(String(row.id)), title: String(row.title ?? ""), dotId: String(row.dotId), status: row.status as WorkOrderStatus,
     createdAt: String(row.createdAt), updatedAt: String(row.updatedAt), origin: String(row.origin ?? "user"),
     issuerDotId: row.issuerDotId == null ? null : String(row.issuerDotId), deadline: row.deadline == null ? null : String(row.deadline),
     closedAt: row.closedAt == null ? null : String(row.closedAt), stall: { count: Number(row.stallCount), level: Number(row.stallLevel) },
-    managed: row.managedType === "object" ? { goalTitle: String(row.goalTitle ?? ""), paused: !!row.paused } : null,
-    progress: { done: Number(row.progressDone ?? 0), total: Number(row.progressTotal ?? 0), kind: row.managedType === "object" ? "criteria" : "plan" },
+    managed: Number(row.managedType) === 1 ? { goalTitle: String(row.goalTitle ?? ""), paused: !!row.paused } : null,
+    progress: { done: Number(row.progressDone ?? 0), total: Number(row.progressTotal ?? 0), kind: Number(row.managedType) === 1 ? "criteria" : "plan" },
   }));
   const nextCursor = offset + rows.length < total ? Buffer.from(JSON.stringify({ offset: offset + rows.length, snapshot, filter, asOf })).toString("base64url") : null;
-  return { items, nextCursor, total, counts, asOf };
+  return { items, nextCursor, total, counts, openByDot, asOf };
 }

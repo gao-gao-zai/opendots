@@ -358,6 +358,8 @@ export const CommandBody = z.discriminatedUnion("type", [
     z.object({
       managedDeliveryId: S.optional(),
       managedReply: S.optional(),
+      managedSummaryVersion: z.int().nonnegative().optional(),
+      managedSummarySource: z.string().regex(/^[a-f0-9]{64}$/).optional(),
       dotId: S,
       sessionId: S,
       dotTurnId: S,

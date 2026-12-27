@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+import { deliverySummaryFingerprint } from "@opendots/contracts";
+import { managedBinding } from "@opendots/core";
 import { afterEach, expect, it } from "vitest";
 import { openDatabase, type Db } from "../db/database.ts";
 import { fx } from "../store/fixtures.ts";
@@ -66,4 +68,38 @@ it("总 Dot 诊断给出失败事实与下游接续，正文不外泄且不自�
   expect(result).toContain("先保留等待，修订或重验后重新确认交接");
   expect(result).not.toContain("private-original-report");
   expect(JSON.stringify(store.find("workOrders", {}))).toBe(before);
+});
+
+
+it("C30 C31：总 Dot 同状态不同成果得到不同获准摘要，未同意、撤销、来源变化和撤权均无正文", () => {
+  const { store, projector, order, worker, chief, req } = setup();
+  const binding = managedBinding(store, worker, { workOrderId: order.id, revision: 1 })!;
+  const source = { ...order, managed: { ...order.managed!, criteria: [{ id: "c", title: "回归", status: "failed" as const,
+    source: "owner" as const, reviewedAt: "now", evidence: "private-report-body" }] } };
+  const summary = (text: string, version: number, proofText = "private-report-body") => {
+    const proof = { ...source, managed: { ...source.managed!, criteria: source.managed!.criteria.map(c => ({ ...c, evidence: proofText })) } };
+    return { ...proof, managed: { ...proof.managed!, deliverySummaryVersion: version,
+      deliverySummary: { version, summary: text, approvedAt: "now", sourceFingerprint: deliverySummaryFingerprint(proof)!,
+        sourceSessionId: binding.sessionId, sourceGeneration: 1, coordinatorId: chief.id,
+        coordinatorSessionId: chief.currentSessionId, coordinatorGeneration: 1 } } };
+  };
+  projector.upsert("workOrders", source);
+  expect(chiefActions(store, req).items[0]!.deliverySummary).toBeUndefined();
+  projector.upsert("workOrders", summary("导出修复草案可用，回归仍失败", 1));
+  const first = chiefActions(store, req);
+  expect(first.items[0]!.deliverySummary).toContain("导出修复草案");
+  expect(JSON.stringify(first.items)).not.toContain("private-report-body");
+  projector.upsert("workOrders", summary("迁移草案已准备，回归仍失败", 2, "private-other-artifact-body"));
+  expect(() => first.invoke("goal_summary", {})).toThrow();
+  expect(chiefActions(store, req).items[0]!.deliverySummary).toContain("迁移草案");
+  expect(chiefActions(store, req).items[0]!.status).toBe(first.items[0]!.status);
+  expect(JSON.stringify(chiefActions(store, req).items)).not.toContain("private-other-artifact-body");
+  expect(chiefActions(store, req).invoke("goal_summary", {})).toContain("迁移草案");
+  projector.upsert("workOrders", { ...source, managed: { ...source.managed!, deliverySummaryVersion: 3 } });
+  expect(chiefActions(store, req).items[0]!.deliverySummary).toBeUndefined();
+  projector.upsert("workOrders", summary("结果可预览", 4));
+  projector.upsert("dots", { ...worker, contextGeneration: 2 });
+  expect(chiefActions(store, req).items[0]!.deliverySummary).toBeUndefined();
+  projector.upsert("dots", { ...worker, projectIds: [] });
+  expect(() => chiefActions(store, req)).toThrow();
 });

@@ -43,6 +43,7 @@ import type { ApiClient } from "./client.ts";
 import { qk, settingsQuery } from "./keys.ts";
 import type { AgentListFilter, ListPage, MemoryListFilter, WorkOrderListFilter, WorkOrderIndexEntry } from "./keys.ts";
 import { useServices } from "./services.ts";
+import { cachedReferences, workOrderReferencesKey, type WorkOrderReference } from "./workOrderReferences.ts";
 import { workOrderSummaryKey, goalWorkOrdersKey, type WorkOrderSummaryQuery, type WorkOrderSummaryPage } from "./workOrderSummary.ts";
 import { workOrderBoardKey, type WorkOrderBoardPage, type WorkOrderBoardQuery } from "./workOrderBoard.ts";
 
@@ -194,10 +195,31 @@ export function useGoalWorkOrders(goalId: string | null, enabled = true) {
 }
 
 /** Owner board: one bounded page, never a full-body list or an auto-loaded feed. */
-export function useWorkOrderBoard(query: WorkOrderBoardQuery) {
+export function useWorkOrderBoard(query: WorkOrderBoardQuery, enabled = true) {
   const { api } = useServices();
   return useQuery({ queryKey: workOrderBoardKey(query),
-    queryFn: () => api.get<WorkOrderBoardPage>("/work-orders", { ...query, managed: 1, view: "board" }), retry: false });
+    queryFn: () => api.get<WorkOrderBoardPage>("/work-orders", { ...query, managed: 1, view: "board" }), enabled, retry: false });
+}
+
+/** A bounded set of historical references, with global numbers computed by SQLite. */
+export function useWorkOrderReferences(ids: readonly string[]) {
+  const { api } = useServices();
+  const qc = useQueryClient();
+  const stableIds = [...new Set(ids)].sort();
+  const source = () => {
+    const state = qc.getQueryState<ListPage<WorkOrderIndexEntry>>(qk.workOrderIndex());
+    if (state?.data && !state.isInvalidated) return state;
+    const full = qc.getQueryState<ListPage<WorkOrder>>(qk.workOrders());
+    return full?.data && !full.isInvalidated ? full : undefined;
+  };
+  return useQuery({ queryKey: workOrderReferencesKey(stableIds),
+    queryFn: async (): Promise<{ items: WorkOrderReference[] }> => {
+      const page = await api.get<WorkOrderBoardPage>("/work-orders", { ids: stableIds.join(","), history: "1", tab: "all", closed: "all", q: "", limit: 100, managed: 1, view: "board" });
+      return { items: page.items.map(({ id, title, number }) => ({ id, title, number })) };
+    }, enabled: stableIds.length > 0, retry: false,
+    initialData: () => { if (!stableIds.length) return undefined; const data = source()?.data; return data ? cachedReferences(data.items, stableIds) : undefined; },
+    initialDataUpdatedAt: () => source()?.dataUpdatedAt,
+  });
 }
 
 /** Shared complete index for display numbers and title links, without task bodies. */

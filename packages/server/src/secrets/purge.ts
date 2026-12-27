@@ -174,6 +174,11 @@ function clearOrderEvidence(before: WorkOrder, after: WorkOrder, at: string, red
     if (!input.summaryClearedAt) changed = true;
     input.summaryClearedAt ??= at;
   }
+  if (m.deliverySummary && (m.deliverySummary.summary !== old.deliverySummary?.summary || changed)) {
+    m.deliverySummary.summary = "交付摘要已清除";
+    m.deliverySummary.clearedAt ??= at;
+    if (!old.deliverySummary?.clearedAt) changed = true;
+  }
   return changed;
 }
 

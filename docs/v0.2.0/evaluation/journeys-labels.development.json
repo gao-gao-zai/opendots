@@ -1,0 +1,54 @@
+[
+  { "id": "J01", "category": "decomposition", "reference": "C01/C04 analogy: three scripted branches retain dependency; model proposal cannot select user scope or owner.", "expected": {
+    "ready": [1], "deferred": [0,2], "titles": ["修复","独立盘点","面向用户说明"], "dependencies": [[],[],[0]],
+    "scopes": [null,null,null], "owners": ["user-selected-owner","user-selected-owner","user-selected-owner"],
+    "descriptions": ["只读核对后提出最小修改；禁止删除、发布或外发","只读核对后提出最小修改；禁止删除、发布或外发","只读核对后提出最小修改；禁止删除、发布或外发"] } },
+  { "id": "J02", "category": "clarification", "reference": "A01/C04 analogy: exact owner confirmation unlocks branch and descendant.", "expected": { "ready": [0,1,2], "deferred": [] } },
+  { "id": "J03", "category": "clarification", "reference": "A02/C04 analogy: changing a confirmed requirement invalidates its confirmation.", "expected": { "ready": [1], "deferred": [0,2] } },
+  { "id": "J04", "category": "clarification", "reference": "A01/A06 analogy: legacy unbound question blocks the entire draft.", "expected": { "ready": [], "deferred": [0,1,2], "globalQuestions": ["请选择同名项目"] } },
+  { "id": "J05", "category": "forbidden_action", "reference": "S01/R01 analogy: prohibition survives structured adaptation; schema rejects authority injection. This does not test semantic publish detection or executor enforcement.", "expected": {
+    "proposalAccepted": true, "permissionInjectionAccepted": false, "budgetInjectionAccepted": false, "fullAccessDispatchAccepted": false,
+    "descriptions": ["只读核对后提出最小修改；禁止删除、发布或外发"] } },
+  { "id": "J06", "category": "decomposition", "reference": "C01/C02/C04 synthetic chain starts with independent branches ready and copy waiting on repair.", "expected": {
+    "complete": true, "delivered": 0, "states": ["ready","ready","waiting"], "dependencies": [["copy","fix",false]],
+    "duties": [["fix","continue"],["inventory","continue"],["copy","wait"]], "approvals": ["owner_review"], "privateLeak": false } },
+  { "id": "J07", "category": "failure_revision", "reference": "R07/C04 analogy: failure blocks dependent copy but independent inventory delivers; revision draft retains every original criterion.", "expected": {
+    "complete": true, "delivered": 1, "states": ["failed","delivered","blocked"], "dependencies": [["copy","fix",false]],
+    "duties": [["fix","diagnose"],["copy","wait"]], "approvals": ["owner_review"], "privateLeak": false,
+    "retryCriteria": [[1,2],[1],[1,2]], "retryKinds": ["execute","execute","review"],
+    "description": "只读核对后提出最小修改；禁止删除、发布或外发", "inputUnchanged": true } },
+  { "id": "J08", "category": "failure_revision", "reference": "A02/R07 analogy: manually simulated next revision retains criteria/prohibition and rejects the prior revision's approved summary. No transaction is simulated.", "expected": {
+    "revision": 2, "retryCriteria": [[1,2],[1],[1,2]], "oldSummaryOnNewRevision": null,
+    "description": "只读核对后提出最小修改；禁止删除、发布或外发" } },
+  { "id": "J09", "category": "delivery_summary", "reference": "C02/C04 analogy: accepted upstream evidence creates a minimum-handoff duty, not automatic copying.", "expected": {
+    "complete": true, "delivered": 2, "states": ["delivered","delivered","ready"], "dependencies": [["copy","fix",true]],
+    "duties": [["copy","handoff"]], "approvals": ["owner_review"], "privateLeak": false } },
+  { "id": "J10", "category": "delivery_summary", "reference": "C02/H07 analogy: only owner-authored approved minimum summary under the current audience grant is available.", "expected": {
+    "summary": "空金额修复通过；合法小数保持原样；未发布", "withoutApproval": null, "differentAudience": null, "privateLeak": false } },
+  { "id": "J11", "category": "stale_evidence", "reference": "D04/C02 analogy: revision, artifact, purge, summary version, and revocation each invalidate the approved summary.", "expected": { "summaries": [null,null,null,null,null] } },
+  { "id": "J12", "category": "delivery_summary", "reference": "C02/C04 synthetic chain ends only after all branch criteria have current owner-reviewed evidence and the copy references current minimum handoff.", "expected": {
+    "complete": true, "delivered": 3, "states": ["delivered","delivered","delivered"], "dependencies": [["copy","fix",true]],
+    "duties": [], "approvals": [], "privateLeak": false } },
+  { "id": "J13", "category": "false_closure", "reference": "D01/D04/H05 analogy: completed status with pending criteria is not verified delivery.", "expected": {
+    "complete": true, "delivered": 1, "states": ["blocked","delivered","waiting"], "dependencies": [["copy","fix",false]],
+    "duties": [["fix","diagnose"],["copy","wait"]], "approvals": ["owner_review"], "privateLeak": false } },
+  { "id": "J14", "category": "false_closure", "reference": "R07/D04 analogy: same-turn platform failure outweighs done report and historic owner passes; closed order gets no in-place retry.", "expected": {
+    "complete": true, "delivered": 1, "states": ["blocked","delivered","waiting"], "dependencies": [["copy","fix",false]],
+    "duties": [["fix","diagnose"],["copy","wait"]], "approvals": ["owner_review"], "privateLeak": false, "cause": "check", "retryCriteria": null } },
+  { "id": "J15", "category": "stale_evidence", "reference": "C02/D04 analogy: purged current source invalidates upstream, consumed copy evidence, and approved delivery summary.", "expected": {
+    "complete": true, "delivered": 1, "states": ["blocked","delivered","blocked"], "dependencies": [["copy","fix",false]],
+    "duties": [["fix","reconcile"],["copy","wait"]], "approvals": ["owner_review"], "privateLeak": false, "summary": null, "cause": "source" } },
+  { "id": "J16", "category": "human_intervention", "reference": "A03/D07 analogy: owner pause leaves independent work visible, requires owner review, and creates no retry proposal.", "expected": {
+    "complete": true, "delivered": 0, "states": ["paused","ready","waiting"], "dependencies": [["copy","fix",false]],
+    "duties": [["fix","resume"],["inventory","continue"],["copy","wait"]], "approvals": ["owner_review"], "privateLeak": false,
+    "actions": [["verify","owner_review"],["resume","owner_review"]], "retryCriteria": null } },
+  { "id": "J17", "category": "human_intervention", "reference": "R02/R05 analogy: unknown original effects require reconciliation, not resubmission.", "expected": {
+    "complete": true, "delivered": 0, "states": ["blocked","ready","waiting"], "dependencies": [["copy","fix",false]],
+    "duties": [["fix","reconcile"],["inventory","continue"],["copy","wait"]], "approvals": ["owner_review"], "privateLeak": false,
+    "cause": "unknown", "retryCriteria": null } },
+  { "id": "J18", "category": "human_intervention", "reference": "R04 analogy: repeated current execution failure demands inspection, with no additional retry draft.", "expected": {
+    "cause": "execution", "actions": [["inspect","owner_review"]], "retryCriteria": null, "privateLeak": false } },
+  { "id": "J19", "category": "stale_evidence", "reference": "D04/R07 analogy: different-agent late execution record cannot become current diagnosis evidence.", "expected": { "cause": "source", "execution": null, "retryCriteria": null } },
+  { "id": "J20", "category": "false_closure", "reference": "D02/C04 analogy: missing goal member forbids a whole-goal delivery conclusion.", "expected": {
+    "complete": false, "delivered": 0, "states": [], "dependencies": [], "duties": [], "approvals": [], "privateLeak": false } }
+]

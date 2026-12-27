@@ -114,7 +114,7 @@ import { StartupCheckError, argon2Problem, nodeVersionOk, startupProblems } from
 import { PrivateConsole } from "./console/gateway.ts";
 import { ConfigChanges } from "./config-changes/service.ts";
 import { createMessaging } from "./messaging/service.ts";
-import { planGoal, type GoalPlanner } from "./http/goal-preview.ts";
+import { planGoal, privateChat, type GoalPlanner } from "./http/goal-preview.ts";
 import { GoalReceipts } from "./http/goal-receipts.ts";
 import { GateController } from "./runtime/gate.ts";
 import { DataDirService, type DataDirContext } from "./runtime/data-dir/service.ts";
@@ -1477,7 +1477,10 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
     if (opts.port !== undefined && opts.port !== null) await startHttp(opts.port);
   };
 
+  const chat: import("./http/goal-preview.ts").PrivateChat = (...args) => privateChat(
+    { store, clock, sink: bus, ids: idGen, gate: () => gate.gate() }, goalPlanner)(...args);
   const privateConsole = new PrivateConsole({
+    chat,
     messaging: () => messaging,
     db, vault, store, clock, bus, redact: redactText, open: () => gate.gate() === "open",
     plan: (prompt, commandId, scope, signal, authorized, chief) => planGoal(
@@ -1497,6 +1500,7 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
     streamSimple: opts.dot?.streamSimple, redact: redactText,
   };
   const messaging = createMessaging({
+    chat,
     db, vault, store, clock, bus, redact: redactText, open: () => gate.gate() === "open",
     plan: (prompt, key, signal, authorized, allowed) => planGoal(
       { store, clock, sink: bus, ids: idGen, goalPlanner, gate: () => gate.gate() },

@@ -18,7 +18,8 @@ export function digest(value: string): string {
 // Only the repository's fixed files are read. A tool caller never supplies a path.
 export function loadSource(root: string, build: string): Manual {
   const read = (name: string) => readFileSync(join(root, name), "utf8").replaceAll("\r\n", "\n");
-  const schema = digest(["settings", "cache", "config-changes"]
+  const schema = digest(["settings", "cache", "config-changes", "entities", "commands", "enums",
+    "private-console", "messaging", "goals", "goal-coordination", "task-coordination", "dot-brain"]
     .map(id => read("packages/contracts/src/" + id + ".ts")).join("\n"));
   return { build, schema, entries: chapters.map(id => {
     const body = read("docs/agent-guide/" + (id === "overview" ? "README" : id) + ".md");
@@ -30,7 +31,7 @@ export function loadSource(root: string, build: string): Manual {
 export function fingerprint(manual: Manual): string {
   return digest(JSON.stringify([manual.schema, ...manual.entries.map(e => [e.id, e.digest])]));
 }
-export const expected = "e5732289b649d8c44db8d5eb78d812ae68804cb1036e899674b20b0909e8578f";
+export const expected = "178c5607b1c8b76a0ed108c70de71fca73a56d958ce1377d45d598f4abce3926";
 
 export function matches(manual: Manual, runningBuild = "source"): boolean {
   return manual.build === runningBuild && /^(?:source|[a-f0-9]{40})$/.test(manual.build) &&

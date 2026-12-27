@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { expect, it } from "vitest";
 import { WorkOrder, type AgentTurn, type CheckRun } from "../src/entities.ts";
-import type { ManagedOrder } from "../src/goals.ts";
-import { StepPlanProposal, stepPlanProblem, taskCoordination, taskDiagnosis, retestProposal } from "../src/task-coordination.ts";
+import { DeliverySummaryText, type ManagedOrder } from "../src/goals.ts";
+import { StepPlanProposal, approvedDeliverySummary, deliverySummaryFingerprint, stepPlanProblem, taskCoordination, taskDiagnosis, retestProposal } from "../src/task-coordination.ts";
 
 const managed = (patch: Partial<ManagedOrder> = {}): ManagedOrder => ({ goalId: "g", goalTitle: "修复与说明", revision: 1,
   scope: { kind: "project", projectId: "p", workspaceId: "ws" }, members: ["a", "b", "c"],
@@ -194,4 +194,56 @@ it("旧验收已通过但新执行或检查点收尾失败，活跃单重验覆�
     expect(retestProposal(a, evidence)?.steps[1]?.criteria).toEqual([1, 2]);
     expect(JSON.stringify(a)).toBe(before);
   }
+});
+
+
+it("C30 C31：同状态的不同实际成果仅由本人摘要区分，来源、修订、授权和清除使旧摘要失效", () => {
+  const grant = { sourceSessionId: "source", sourceGeneration: 1, coordinatorId: "chief", coordinatorSessionId: "chief-session", coordinatorGeneration: 1 };
+  const base = order("a", { status: "completed", managed: managed({ coordination: { origin: { dotId: "chief", sessionId: "chief-session" }, coordinatorId: "chief", consents: [] },
+    criteria: [{ id: "c1", title: "结果", status: "passed", source: "owner", reviewedAt: "now", evidence: "private-source-body" }] }) });
+  const fingerprint = deliverySummaryFingerprint(base)!;
+  const withSummary = (summary: string) => ({ ...base, managed: { ...base.managed!, deliverySummaryVersion: 1,
+    deliverySummary: { ...grant, version: 1, sourceFingerprint: fingerprint, summary, approvedAt: "now" } } });
+  expect(approvedDeliverySummary(withSummary("导出结果可用，仍未检查安装"), grant)).toBe("导出结果可用，仍未检查安装");
+  expect(approvedDeliverySummary(withSummary("文稿草案可预览，尚未认可"), grant)).toBe("文稿草案可预览，尚未认可");
+  expect(approvedDeliverySummary(base, grant)).toBeUndefined();
+  const approved = withSummary("结果可预览");
+  for (const changed of [
+    { ...approved, managed: { ...approved.managed!, revision: 2 } },
+    { ...approved, managed: { ...approved.managed!, deliverySummaryVersion: 2 } },
+    { ...approved, managed: { ...approved.managed!, criteria: [{ ...base.managed!.criteria[0]!, evidence: "changed-private-body" }] } },
+    { ...approved, managed: { ...approved.managed!, criteria: [{ ...base.managed!.criteria[0]!, evidenceClearedAt: "now" }] } },
+    { ...approved, managed: { ...approved.managed!, deliverySummary: { ...approved.managed!.deliverySummary!, clearedAt: "now" } } },
+  ]) expect(approvedDeliverySummary(changed, grant)).toBeUndefined();
+  expect(approvedDeliverySummary(approved, { ...grant, coordinatorGeneration: 2 })).toBeUndefined();
+  expect(approvedDeliverySummary(approved, { ...grant, sourceSessionId: "new-source" })).toBeUndefined();
+  for (const text of ["C:/private/report.txt", "/home/owner/private/report", "\\\\private\\report", "```private report```", "https://private.invalid/report", "Bearer private_secret_value"])
+    expect(DeliverySummaryText.safeParse(text).success).toBe(false);
+});
+
+it("C32 C33：检查、环境、执行、来源与未知结果分别给接续，原验收保留且连续失败不再生成尝试", () => {
+  const base = order("a", { managed: managed({ agentId: "ag", criteria: [{ id: "c1", title: "原验收", status: "failed" }] }) });
+  const turn = { id: "t", workOrderId: "a", agentId: "ag", ordinal: 2, status: "completed", checkRunId: "r", report: { status: "done", summary: "private-report" } } as AgentTurn;
+  const run = { id: "r", turnId: "t", agentId: "ag", workspaceId: "ws", kind: "check", status: "failed", results: [] } as unknown as CheckRun;
+  const check = { workOrderId: "a", turn, run };
+  expect(taskDiagnosis(base, check).cause).toBe("check");
+  expect(retestProposal(base, check)?.steps[0]!.title).toContain("失败检查");
+  const env = { ...check, queueReason: "host_environment" as const };
+  expect(taskDiagnosis(base, env).cause).toBe("environment");
+  expect(retestProposal(base, env)?.steps[1]!.title).toContain("环境满足");
+  const execution = { workOrderId: "a", turn: { ...turn, checkRunId: null, status: "failed" as const } };
+  expect(taskDiagnosis(base, execution).cause).toBe("execution");
+  expect(retestProposal(base, execution)?.steps[0]!.title).toContain("执行失败");
+  const changed = { ...base, managed: { ...base.managed!, changedHead: "new" } };
+  expect(taskDiagnosis(changed, check).cause).toBe("source");
+  expect(retestProposal(changed, check)).toBeNull();
+  const unknown = { ...base, managed: { ...base.managed!, recovery: { turnId: "t", effectId: "fx", detectedAt: "now" } } };
+  expect(taskDiagnosis(unknown, check).cause).toBe("unknown");
+  expect(retestProposal(unknown, check)).toBeNull();
+  const repeated = { ...check, previousFailed: true };
+  expect(taskDiagnosis(base, repeated).signals).toContain("repeated");
+  expect(taskDiagnosis(base, repeated).actions.some(a => a.kind === "retest")).toBe(false);
+  expect(retestProposal(base, repeated)).toBeNull();
+  for (const e of [check, env, execution]) expect(retestProposal(base, e)?.steps[0]!.criteria).toEqual([1]);
+  expect(JSON.stringify(taskDiagnosis(base, check))).not.toContain("private-report");
 });

@@ -16,7 +16,7 @@ import { openDatabase } from "../db/database.ts";
 import { SqliteStore } from "../store/sqlite-store.ts";
 import { CommandBus } from "../bus/command-bus.ts";
 import { createFaux, Gate, gated } from "../dot/testing/faux.ts";
-import { planGoal } from "../http/goal-preview.ts";
+import { planGoal, privateChat as isolatedChat } from "../http/goal-preview.ts";
 import { ManagedRuntime } from "../managed-context/runtime.ts";
 import { ManagedContexts } from "../managed-context/store.ts";
 import { createMessaging } from "../messaging/service.ts";
@@ -64,6 +64,7 @@ async function setup(reportedUsd?: number) {
       dispatchVerifications: () => chats.flatMap(chat => chat.dispatchVerification() ?? []),
       isBotAudienceCurrent: (dotId, audience) => chats.some(chat => chat.isAudienceCurrent(dotId, audience)),
     }),
+    chat: isolatedChat({ store, clock, sink: bus, ids }, planner),
     plan: (prompt, commandId, scope, signal, authorized, chief) => planGoal(
       { store, clock, sink: bus, ids, goalPlanner: planner }, { prompt, commandId, scope }, signal, authorized, id => id === chief),
   }, "测试主控");
@@ -1146,6 +1147,39 @@ describe("独立的私网控制台", () => {
       expect((await post("/thread", thread, laptop.cookie)).status).toBe(403);
       expect(await (await post("/thread", { ...thread, revision: 2 }, laptop.cookie)).json()).toEqual({ messages: [] });
     } finally { gate.open(); await runtime.stop(); close(); }
+  });
+  it("C38 独立问答逐设备授权，脱敏、计费和重复回执不读取历史或执行命令", async () => {
+    const { store, post, pair, projector, inputs, faux, close } = await setup(0.027);
+    try {
+      projector.upsert("dots", fx.dot({ role: "chief", projectIds: [], name: "规划助手" }));
+      projector.upsert("dotSessions", fx.dotSession());
+      const phone = await pair(["talk", "plan"]);
+      const other = await pair(["ask", "plan"]);
+      const desktop = await pair(["talk"]);
+      const list = async (cookie: string) => (await (await post("/snapshot", {}, cookie)).json() as { chatDots: { ticket: string }[] }).chatDots;
+      expect(await list(other.cookie)).toEqual([]);
+      expect(await list(desktop.cookie)).toHaveLength(1);
+      const dots = await list(phone.cookie);
+      expect(dots).toHaveLength(2);
+      expect(JSON.stringify(dots)).not.toContain("不在许可中");
+      for (const { ticket } of dots) {
+        const action = { op: "chat", ticket, prompt: "说明工作流程", detailed: true, confirmed: true };
+        const id = randomUUID();
+        const request = (cookie: string) => post("/act", { id, action }, cookie);
+        expect((await request(other.cookie)).status).toBe(403);
+        expect((await request(desktop.cookie)).status).toBe(403);
+        faux.setResponses([fauxAssistantMessage("回答 SECRET")]);
+        expect(await (await request(phone.cookie)).json()).toEqual({ state: "accepted", reply: "回答 隐藏" });
+        expect(await (await request(phone.cookie)).json()).toEqual({ state: "accepted" });
+        expect(await (await post("/receipt", { id }, phone.cookie)).json()).toEqual({ state: "accepted" });
+      }
+      expect(inputs).toHaveLength(2);
+      expect(inputs.join("")).not.toMatch(/SECRET|不在许可中|config_change|回答 隐藏/);
+      const turns = store.find("dotTurns", {});
+      expect(turns).toHaveLength(2);
+      for (const t of turns) expect(t).toMatchObject({ purpose: "private_chat", modelRequests: 1, costUsd: 0.027 });
+      expect(store.find("workOrders", {})).toHaveLength(0);
+    } finally { close(); }
   });
   it("总 Dot 提案不暴露职责目录、不自动下单，只允许获准原端核对一次调用的结果", async () => {
     const { store, access, post, action, pair, projector, inputs, faux, close } = await setup(0.027);

@@ -17,7 +17,8 @@ import { targetedOrders } from "./targeted-orders.ts";
 import { listReadEpoch, sameListReadEpoch, type ListReadEpoch } from "../store/list-validation.ts";
 import { canRemoteAmend, remoteAmendPayload, remoteStructurePayload, structureSteps, structureCriteria, type RemoteStructure } from "../managed-context/remote-revision.ts";
 import { remoteGoalMembers } from "../managed-context/remote-goal.ts";
-import { remotePlan, selectRemotePlan, type PlanSelection } from "../managed-context/remote-plan.ts";
+import { remotePlan, selectRemotePlan, type PlanSelection, type RemotePlan } from "../managed-context/remote-plan.ts";
+import { RemoteContinuations, botContinuationSource, type ContinuationAccess } from "../managed-context/remote-continuation.ts";
 
 type Context = { e: BotEvent; key: string; follow?: boolean; question?: string };
 interface Output {
@@ -181,7 +182,7 @@ export class Conversation {
       buttons: pending.map(a => ({ label: clip(this.safe(a.label), 46), ref: a.ref })) };
     this.onSend(ctx.e, ctx.key, {
       question: ctx.question,
-      follow: (ctx.follow || ctx.question) && order && !title.startsWith("第 ") ? this.progress(order.id) : undefined,
+      follow: (ctx.follow || ctx.question) && order && !title.startsWith("第 ") ? (ctx.question ? this.progress(order.id) : this.goalProgress(order.id)) : undefined,
       card, visible: valid, target: order?.id, revision: order?.managed?.revision, edit,
       register: (ids, buttons = this.binding.features.buttons) => {
         const now = Date.now();
@@ -193,7 +194,7 @@ export class Conversation {
       },
     });
   }
-  private async execute(ctx: Context, body: CommandBody, valid: () => boolean, remaining?: string[], indices?: number[]) {
+  private async execute(ctx: Context, body: CommandBody, valid: () => boolean, remaining?: string[], indices?: number[], pendingPlan?: RemotePlan) {
     if (!this.current() || !valid()) return this.say(ctx, expired);
     const result = await this.deps.bus.submitGuarded({ actor: "user", issuedAt: this.deps.clock.now(),
       commandId: "cmd:bot:" + this.audience(ctx.e.thread) + ":" + ctx.key, body }, () => this.current() && valid());
@@ -217,12 +218,28 @@ export class Conversation {
     const id = created?.[0] ??
       ("workOrderId" in body.payload ? body.payload.workOrderId : undefined);
     const order = typeof id === "string" ? this.deps.store.get("workOrders", id) : null;
-    if (order && created && remaining?.length && this.readable(order)) return this.say(ctx, "所选项已登记，其余仍待办", [
-      "原目标任一单号 · " + code(order.id),
-      ...created.map((id, i) => "已登记原第 " + ((indices?.[i] ?? i) + 1) + " 项 · " + code(id)),
-      "请在主控总 Dot 按此目标追加其余事项，重新核对原依赖。未登记项不会执行，也不会自动转发私聊原文。",
-      ...remaining,
-    ], [{ label: "查看已登记目标", run: c => this.goal(c, order) }], this.guard(order), order);
+    if (order && created && remaining?.length && this.readable(order)) {
+      const guard = this.guard(order);
+      const registered = created.map((order, i) => ({ index: indices?.[i] ?? i, order }));
+      const actions: Action[] = [{ label: "查看已登记目标", run: c => this.goal(c, order) }];
+      if (pendingPlan) for (const shared of [false, true]) actions.push({
+        label: shared ? "保存并允许获准本人端接续" : "仅为本话题保存待办",
+        run: c => {
+          try {
+            const saved = this.continuationStore().save(pendingPlan, registered, this.continuationAccess(c), shared);
+            return this.say(c, "已保存最小未办清单", ["七天内可用 /pending 查看、/continue " + saved.id + " 接续。",
+              shared ? "允许当前获准查看完整目标的本人端读取。" : "仅原绑定和原话题可读。",
+              "未保存原消息、答案、审批或派发许可。恢复后逐项重选范围并确认。"], [], this.current);
+          } catch { return this.say(c, "待办未保存，请重新核对总 Dot、原目标和授权"); }
+        },
+      });
+      return this.say({ ...ctx, follow: true }, "所选项已登记，其余仍待办", [
+        "原目标任一单号 · " + code(order.id),
+        ...created.map((id, i) => "已登记原第 " + ((indices?.[i] ?? i) + 1) + " 项 · " + code(id)),
+        "未登记项不会执行。可主动保存以下结构化交付、序号和依赖；保存不复制私聊原消息、答案或审批。",
+        ...remaining,
+      ], actions, guard, order);
+    }
     if (order && this.dot(order.dotId)) return this.status({ ...ctx,
       follow: body.type === "goal.create" || body.type === "work_order.dispatch" }, order, "已生效");
     this.say(ctx, "本次决定已提交", ["发送 /inbox 查看其余待办。"]);
@@ -353,7 +370,16 @@ export class Conversation {
       { label: "切换当前 Dot", run: c => this.choose(c, "use", "") },
       { label: "选择默认 Dot", run: c => this.choose(c, "default", "") },
     ];
-    const stamp = () => hash([current(), this.dot(this.binding.defaultDot), this.deps.store.platformState("paused")]);
+    const detailed = !!this.binding.detailed;
+    lines.push("本机器人独立问答 · " + (detailed ? "详细" : "简洁"));
+    const style = detailed ? "简洁" : "详细";
+    actions.push({ label: "问答改为" + style, run: c => this.say(c, "本机器人所有私聊话题改为" + style,
+      ["只影响后续 /chat。不改变模型或任务。"], [{ label: "确认修改偏好", run: next => {
+        this.binding.detailed = !detailed;
+        try { this.persist(); } catch { this.binding.detailed = detailed; throw Error("未保存"); }
+        this.settings(next, "问答偏好已保存");
+      } }], valid) });
+    const stamp = () => hash([!!this.binding.detailed, current(), this.dot(this.binding.defaultDot), this.deps.store.platformState("paused")]);
     const before = stamp();
     const valid = () => this.current() && stamp() === before;
     if (d) {
@@ -375,6 +401,27 @@ export class Conversation {
       } else lines.push("请在主控核对异常、额度或平台暂停状态。私聊不能解除保护。");
     }
     this.say(ctx, title, lines, actions, valid);
+  }
+  private chat(ctx: Context, prompt: string) {
+    const selected = () => this.dot(this.chosen.get(ctx.e.thread) ?? this.binding.defaultDot);
+    const d = selected(), request = this.deps.chat;
+    if (!request || !readyDot(d) || d.status !== "idle" || !d.model || d.brain.kind !== "api")
+      return this.say(ctx, "请先用 /use 选择已授权且空闲的 API Dot");
+    if (!prompt || prompt.length > 900) return this.say(ctx, "请在 /chat 后输入问题，最多 900 字");
+    const stamp = () => {
+      const dot = selected();
+      return hash([dot?.id, dot?.name, dot?.status, dot?.model, dot?.contextGeneration,
+        dot?.currentSessionId, dot?.brain.kind, this.binding.detailed, this.deps.store.platformState("paused")]);
+    };
+    const before = stamp();
+    const valid = () => this.current() && stamp() === before;
+    this.say(ctx, d.name + " · 独立问答", [prompt, "只发送本次问题，不读取历史或执行任务。调用一次模型，可能计费。",
+      this.binding.detailed ? "详细回答" : "简洁回答"], [{ label: "确认独立问答", run: c => {
+      const signal = AbortSignal.any([this.signal, AbortSignal.timeout(60_000)]);
+      void request(d.id, prompt, !!this.binding.detailed, c.key, signal, valid).then(text => {
+        if (valid()) this.say(c, "独立回答 · 仅供参考", [text], [], valid);
+      }).catch(() => { if (valid()) this.say(c, "没有可用的回答，请先核对状态与用量", [], [], valid); });
+    } }], valid);
   }
   private plan(ctx: Context, prompt: string) {
     const chief = this.dot(this.chosen.get(ctx.e.thread) ?? this.binding.defaultDot);
@@ -436,7 +483,7 @@ export class Conversation {
               dotId: chief.id, sessionId: chief.currentSessionId,
               remotePlan: { channel: this.binding.platform, generation: chief.contextGeneration ?? 1, confirmed: true },
               manualItems: items.map((_, i) => i),
-            } } }, once(n), remaining, selections.map(s => s.index)),
+            } } }, once(n), remaining, selections.map(s => s.index), plan),
         }], once(n));
         return;
       }
@@ -505,6 +552,106 @@ export class Conversation {
       }], once(n));
     };
     clarifyGlobal(ctx);
+  }
+  private continuationStore() { return new RemoteContinuations(this.deps.db, this.deps.vault, this.deps.store); }
+  private continuationAccess(ctx: Context): ContinuationAccess {
+    const chiefId = this.chosen.get(ctx.e.thread) ?? this.binding.defaultDot;
+    const chief = this.dot(chiefId);
+    if (!readyDot(chief) || chief.role !== "chief" || chief.brain.kind !== "api" || !chief.model ||
+        ctx.e.account !== this.binding.account) throw new Error("请先切换到原总 Dot");
+    return { source: botContinuationSource(this.binding.platform, this.binding.epoch) + ":" + hash(ctx.e.thread),
+      channel: this.binding.platform, visible: order => this.readable(order),
+      chief: id => this.current() && id === chief.id &&
+        (this.chosen.get(ctx.e.thread) ?? this.binding.defaultDot) === chief.id && !!this.dot(id) };
+  }
+  private continuePlan(ctx: Context, key: string): void {
+    const saved = this.continuationStore();
+    try {
+      const access = this.continuationAccess(ctx);
+      if (!key) {
+        const drafts = saved.list(access);
+        return this.list(ctx, "已保存的分批待办", drafts.map(d => ({ label: clip(d.title, 32) + " · 剩余 " + d.remaining,
+          run: c => this.continuePlan(c, d.id) })), 0, () => { try { this.continuationAccess(ctx); return true; } catch { return false; } });
+      }
+      const view = saved.read(key, access), draft = view.draft;
+      if (view.busy) return this.say(ctx, "原追加操作待核对", ["只查询原命令，不重放。稍后用 /continue " + key + " 核对。"]);
+      const valid = () => { try { return saved.read(key, this.continuationAccess(ctx)).version === view.version; } catch { return false; } };
+      const pending = draft.items.flatMap((item, index) => "registered" in item ? [] : [{ item, index }]);
+      const lines = draft.items.map((item, index) => "原第 " + (index + 1) + " 项 · " +
+        ("registered" in item ? "已登记 " + code(item.registered) : item.title + " · 原前置 " + (item.dependsOn.map(i => i + 1).join("、") || "无")));
+      this.say(ctx, draft.title + " · 原目标接续", ["原总 Dot 继续协调；不恢复原答案、审批或执行许可。", ...lines], [{
+        label: "选择本次补办项", run: c => this.list(c, "选择原序号", pending.map(({ item, index }) => ({
+          label: "原第 " + (index + 1) + " 项 · " + item.title,
+          run: event => {
+            if (item.dependsOn.some(i => !("registered" in draft.items[i]!))) return this.say(event, "请先补办原前置项", [], [], valid);
+            const answers: string[] = [], globalAnswers: string[] = [];
+            const questions = [...draft.questions, ...(item.questions ?? [])];
+            let step = 0;
+            const once = (n: number) => () => n === step && valid();
+            const choose = (e: Context): void => {
+              const n = ++step;
+              const dots = this.binding.allow.map(id => this.dot(id)).filter((d): d is Dot => readyDot(d) && d.role === "specialist");
+              this.list(e, "重新选择负责人", dots.map(dot => ({ label: dot.name + " · " + code(dot.id), run: owner => {
+                const s = ++step;
+                this.list(owner, "重新选择范围 · " + dot.name, this.scopes(dot).map(({ scope, name, expectedRemoteTarget }) => ({
+                  label: name, run: review => {
+                    const r = ++step;
+                    const matches = () => once(r)() && this.scopes(dot).some(t => hash([t.scope, t.name, t.expectedRemoteTarget]) === hash([scope, name, expectedRemoteTarget]));
+                    this.say(review, "确认追加原第 " + (index + 1) + " 项", [dot.name, name, item.description,
+                      "验收 · " + item.criteria.join("；"), ...questions.map((q, i) => q + "：" + [...globalAnswers, ...answers][i]),
+                      "前置单 · " + (item.dependsOn.map(i => code((draft.items[i] as { registered: string }).registered)).join("、") || "无"),
+                      "追加到同一目标，由原总 Dot 协调。未设执行预算，不接单、不派发，执行另行批准。"], [{
+                      label: "确认追加到原目标", run: async confirm => {
+                        if (!matches()) return this.say(confirm, expired);
+                        try {
+                          const currentAccess = this.continuationAccess(confirm);
+                          const payload = saved.prepare(key, view.version, currentAccess, index, answers, globalAnswers,
+                            { dotId: dot.id, scope, expectedRemoteTarget, title: item.title, description: item.description, criteria: item.criteria },
+                            this.dot(dot.id)?.contextGeneration ?? 1);
+                          const command = "cmd:bot:" + this.audience(confirm.e.thread) + ":" + confirm.key;
+                          saved.reserve(key, view.version, command, index, currentAccess);
+                          const out = await this.deps.bus.submitGuarded({ actor: "user", issuedAt: this.deps.clock.now(), commandId: command,
+                            body: { type: "goal.extend", payload } }, () => {
+                              try { return saved.reserved(key, command, this.continuationAccess(confirm)) &&
+                                this.scopes(dot).some(t => hash([t.scope, t.name, t.expectedRemoteTarget]) === hash([scope, name, expectedRemoteTarget])); } catch { return false; }
+                            });
+                          if (out.status === "rejected") saved.rejected(key, command);
+                          if (!this.current()) return;
+                          const updated = saved.read(key, this.continuationAccess(confirm));
+                          const id = out.status === "accepted" ? (out.result as { workOrderId: string }).workOrderId : undefined;
+                          if (id) recordOrderSources(this.deps.db, [id], this.binding.platform);
+                          const order = id ? this.deps.store.get("workOrders", id) : null;
+                          this.say({ ...confirm, follow: !!order }, id ? "已追加到原目标" : "本项未追加", [
+                            ...(id ? ["原第 " + (index + 1) + " 项 · " + code(id)] : []),
+                            "剩余 " + updated.draft.items.filter(i => !("registered" in i)).length + " 项。/continue " + key,
+                            "没有派发执行器或沿用原审批。"], [{ label: "继续核对待办", run: c => this.continuePlan(c, key) }],
+                            order ? this.guard(order) : this.current, order ?? undefined);
+                        } catch { this.say(confirm, "原操作或版本待核对", ["用 /continue " + key + " 查询，不要重复登记。"]); }
+                      },
+                    }], matches);
+                  },
+                })), 0, once(s));
+              } })), 0, once(n));
+            };
+            const clarify = (e: Context): void => {
+              const position = globalAnswers.length + answers.length, question = questions[position];
+              if (!question) return choose(e);
+              const n = ++step;
+              this.say(e, "原第 " + (index + 1) + " 项 · 重新核对", [item.description, question], [{
+                label: "填写答案（引用后加答案）", answer: true, run: (answer, text) => {
+                  if (!once(n)() || !text.trim() || text.length > 1000 || sensitiveAnswer(text)) return this.say(answer, expired);
+                  (position < draft.questions.length ? globalAnswers : answers).push(text.trim()); clarify(answer);
+                },
+              }], once(n));
+            };
+            clarify(event);
+          },
+        })), 0, valid),
+      }, { label: "删除这份待办", run: c => {
+        try { saved.remove(key, view.version, this.continuationAccess(c)); this.say(c, "已删除保存的待办", ["已登记任务保持原状。"]); }
+        catch { this.say(c, expired); }
+      } }], valid);
+    } catch { this.say(ctx, "无法恢复这份待办", ["请先切换到原总 Dot，并核对当前绑定、完整目标权限、原版本与保存期限。未重新调用模型或派发。"]); }
   }
   private begin(ctx: Context, text: string, specialist?: string): void {
     const d = this.dot(specialist ?? this.chosen.get(ctx.e.thread) ?? this.binding.defaultDot);
@@ -785,6 +932,26 @@ export class Conversation {
     const card: BotCard = { title: "任务 " + code(id) + " · 版本 " + m.revision,
       lines, buttons: [] };
     return { id, revision: m.revision, session: binding.sessionId, card, terminal, waiting, stamp: hash(card) };
+  }
+  goalProgress(id: string) {
+    const first = this.progress(id);
+    const w = this.deps.store.get("workOrders", id);
+    if (!w || !first || (w.managed?.members?.length ?? 0) < 2) return first;
+    const members = remoteGoalMembers(this.deps.store, w, item => this.readable(item));
+    if (!members || !goalReport(members)) return first;
+    const states = members.map(item => this.progress(item.id));
+    if (!states.every(x => !!x)) return;
+    const waiting = states.filter(x => x.waiting).length;
+    const terminal = states.every(x => x.terminal);
+    const completed = members.filter(x => x.status === "completed").length;
+    const ended = states.filter(x => x.terminal).length;
+    const card: BotCard = { title: "目标进度 · " + code(id), lines: [
+      "已验收 " + completed + "/" + states.length + " · 其他已结束 " + (ended - completed) + " · 等待本人处理 " + waiting,
+      ...states.map(x => code(x.id) + " · " + x.card.lines.slice(0, 2).join(" · ")),
+      waiting ? "/inbox" : "/goal " + code(id),
+    ], buttons: [] };
+    return { ...first, card, terminal, waiting: waiting > 0,
+      session: hash(states.map(x => [x.id, x.revision, x.session])), stamp: hash(states.map(x => x.stamp)) };
   }
   // A persisted reference can only recover this fixed vocabulary. It cannot
   // recreate model replies, user text, evidence, actions or a previous closure.
@@ -1254,6 +1421,8 @@ export class Conversation {
       dots: !!dots.length, use: !!dots.length, default: !!dots.length,
       new: specialist && selected.every(id => available.some(d => d.id === id)) &&
         available.some(d => d.id === this.binding.defaultDot),
+      chat: !!this.deps.chat && selected.every(id => available.some(d =>
+        d.id === id && d.status === "idle" && d.brain.kind === "api" && d.model)),
       plan: !!this.deps.plan && chief && specialist, tasks: !!dots.length, status: !!dots.length,
       evidence: !!orders.length, open: !!orders.length, goal: orders.some(w => w.managed!.members?.every(id => orderIds.has(id))),
       ask: ready.some(askable), reply: orders.some(askable),
@@ -1267,6 +1436,7 @@ export class Conversation {
       dispatch: ready.some(w => this.dispatchOptions(w, undefined, menu)),
     };
     return { ...Object.fromEntries(Object.entries(BOT_MENU).filter(([k]) => allowed[k as keyof typeof BOT_MENU])),
+      ...(chief ? { pending: "查看已主动保存的分批待办", continue: "按待办编号接续原目标" } : {}),
       ...(active.some(canRemoteAmend) ? { amend: "仅修改要求，保留全部验收规则与步骤" } : {}) };
   }
   async run(e: BotEvent, key: string) {
@@ -1300,7 +1470,9 @@ export class Conversation {
     if (cmd === "settings") return arg ? this.say(ctx, "请单独发送 /settings，不能在聊天中写入配置") : this.settings(ctx);
     if (cmd === "verification") return this.verificationStatus(ctx);
     if (["use", "default", "dots"].includes(cmd)) return this.choose(ctx, cmd, arg);
+    if (cmd === "chat") return this.chat(ctx, arg);
     if (cmd === "plan") return this.plan(ctx, arg);
+    if (cmd === "pending" || cmd === "continue") return this.continuePlan(ctx, cmd === "continue" ? arg : "");
     if (cmd === "inbox") {
       const items = this.deps.store.find("requests", { status: "pending" }).filter(r => this.mayReadRequest(r));
       return this.list(ctx, "待本人处理", items.map(r => ({ label: code(r.id) + " · " + r.title, run: c => this.request(c, r) })),

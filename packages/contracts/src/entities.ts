@@ -378,6 +378,9 @@ export const DotMessage = z.object({
 export type DotMessage = z.infer<typeof DotMessage>;
 
 export const DotTurn = z.object({
+  /** Metadata only: replies that consumed an approved summary never seed future model history. */
+  managedSummaryVersion: z.int().nonnegative().optional(),
+  managedSummarySource: z.string().regex(/^[a-f0-9]{64}$/).optional(),
   id: z.string(),
   sessionId: z.string(),
   dotId: z.string(),

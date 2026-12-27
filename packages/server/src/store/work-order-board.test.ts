@@ -26,7 +26,7 @@ describe("主控轻量看板在 SQLite 的边界", () => {
     expect(first.total).toBe(96);
     expect(JSON.stringify(first)).not.toContain("x".repeat(100));
     for (const row of first.items) {
-      expect(Object.keys(row).sort()).toEqual(["closedAt", "createdAt", "deadline", "dotId", "id", "issuerDotId", "managed", "origin", "progress", "stall", "status", "title", "updatedAt"]);
+      expect(Object.keys(row).sort()).toEqual(["closedAt", "createdAt", "deadline", "dotId", "id", "issuerDotId", "managed", "number", "origin", "progress", "stall", "status", "title", "updatedAt"]);
       expect(row).not.toHaveProperty("plan"); if (row.managed) expect(row.managed).not.toHaveProperty("scope");
     }
     expect(parse).not.toHaveBeenCalled();

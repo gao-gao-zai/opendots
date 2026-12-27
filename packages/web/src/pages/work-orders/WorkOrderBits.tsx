@@ -4,7 +4,7 @@
 import { useMemo } from "react";
 import type { ReactNode } from "react";
 import type { Agent, PlanStep, WorkOrder } from "@opendots/contracts";
-import { useDots, useRequests, useWorkOrder, useWorkOrderIndexRows } from "../../api/queries.ts";
+import { useDots, useRequests, useWorkOrderReferences, useWorkOrderIndexRows } from "../../api/queries.ts";
 import { Icon } from "../../components/icons.tsx";
 import { Avatar } from "../../components/Status.tsx";
 import { Id } from "../../components/ui.tsx";
@@ -100,19 +100,20 @@ export function useWorkOrderNumbers(): Map<string, number> {
 
 /** "#12 标题"：蓝色链接，一行放不下时省略（原单、Agent 和信息搜集挂的单）。读不到标题时写 fallback。 */
 export function WorkOrderRefLink({ id, fallback = "任务单" }: { id: string; fallback?: string }) {
-  const n = useWorkOrderNumbers().get(id);
-  const wo = useWorkOrder(id);
+  const wo = useWorkOrderReferences([id]);
+  const reference = wo.data?.items.find(row => row.id === id);
+  const n = reference?.number;
   return (
-    <a className="link aw-ellipsis" href={links.workOrder(id)} title={wo.data?.title}>
+    <a className="link aw-ellipsis" href={links.workOrder(id)} title={reference?.title}>
       {n !== undefined && `#${n} `}
-      {wo.data?.title ?? fallback}
+      {reference?.title ?? fallback}
     </a>
   );
 }
 
 /** "#12"：弱化色、等宽数字。列表还没读到时不画。 */
 export function WorkOrderNum({ id, className }: { id: string; className?: string }) {
-  const n = useWorkOrderNumbers().get(id);
+  const n = useWorkOrderReferences([id]).data?.items.find(row => row.id === id)?.number;
   if (n === undefined) return null;
   return <span className={className ?? "num"}>#{n}</span>;
 }

@@ -21,7 +21,7 @@ const order = fx.workOrder({ status: "working", plan: [
 it("主控专业 Dot 能查本版目标和证据，只能建议变更并提交待验草稿", () => {
   const before = JSON.stringify(order);
   const { invoke, tools } = withGoalTools(managedTools(dl), dl, () => order);
-  expect(tools.map(t => t.name)).toEqual(["read_guide", "goal_current", "goal_evidence", "goal_diagnose", "goal_propose", "step_submit"]);
+  expect(tools.map(t => t.name)).toEqual(["read_guide", "goal_current", "goal_evidence", "goal_summary", "goal_diagnose", "goal_propose", "step_submit"]);
   expect(invoke("goal_current", {})).toContain("核对交付");
   expect(invoke("goal_evidence", {})).toContain("check_1");
   expect(invoke("goal_evidence", {})).not.toContain("private-erased");

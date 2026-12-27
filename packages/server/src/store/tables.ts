@@ -422,6 +422,8 @@ export const TABLES: { [C in Collection]: TableSpec } = {
 /** 投影写入的所有读模型表（重建时清空，D-129）。web_sessions、api_token_usage 不是投影，不在这里。 */
 export const READ_MODEL_TABLES: readonly string[] = [
   ...Object.values(TABLES).map((t) => t.table),
+  "all_order_summaries",
+  "current_order_summaries",
   "dot_projects",
   "conflict_reports",
   "settings",

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { expect, it } from "vitest";
 import type { ManagedContextView, StepPlanDraft } from "@opendots/contracts";
-import { StepPlanDraft as DraftSchema } from "@opendots/contracts";
+import { taskSourceFingerprint, StepPlanDraft as DraftSchema } from "@opendots/contracts";
 import { dot } from "../../test/fixtures.ts";
 import { workOrder } from "../../test/m2-f-fixtures.ts";
 import { stepSuggestionDescription, usableStepSuggestion } from "./StepSuggestion.tsx";
@@ -13,7 +13,7 @@ const wo = workOrder({ description: "只改本项目，禁止发布，禁止外�
   criteria: [{ id: "c", title: "回归", status: "pending" }], history: [] } });
 const owner = dot();
 const binding = { dotId: owner.id, goalId: "g", workOrderId: wo.id, revision: 1, generation: 1, scopeId: "scope", sessionId: "managed:one" };
-const draft: StepPlanDraft = DraftSchema.parse({ kind: "opendots.step-plan.v1", ...binding, proposal: {
+const draft: StepPlanDraft = DraftSchema.parse({ kind: "opendots.step-plan.v1", ...binding, sourceFingerprint: taskSourceFingerprint(wo), proposal: {
   reason: "先核对失败再修复", steps: [{ title: "复现与修复", kind: "execute", dependsOn: [], criteria: [1],
     expectedEvidence: "同版本回归结果", sharedInterface: "只交接最小修复摘要", writeArea: "许可的项目文件" }],
 } });
@@ -64,4 +64,13 @@ it("协调失败和暂停自动形成可见待办，并提供直接办理入口�
   expect(html).toContain("不启动模型或付费轮次");
   const offline = ssr()(<CoordinationPanel orders={[failed]} disconnected currentId={wo.id} onAction={() => {}} />);
   expect(offline).toContain('disabled');
+});
+
+
+it("C32 C33：同版本实际依据改变后旧重验建议不可采用，旧版无指纹建议只保留文字", () => {
+  const changed = { ...wo, managed: { ...wo.managed!, criteria: [{ ...wo.managed!.criteria[0]!, evidence: "本版新的实际结果" }] } };
+  expect(usableStepSuggestion(changed, owner, view, draft)).toMatch(/来源证据/);
+  const old = { ...draft, sourceFingerprint: undefined };
+  const legacyView = { ...view, stepDrafts: [{ messageId: "legacy", requestId: "old", draft: old }] };
+  expect(usableStepSuggestion(wo, owner, legacyView, old)).toMatch(/旧版/);
 });

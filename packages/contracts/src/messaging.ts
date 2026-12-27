@@ -36,7 +36,8 @@ export interface BotView {
 }
 export const BOT_MENU = {
   help: "查看私聊帮助", dots: "查看获准的 Dot", use: "切换当前 Dot", default: "设为新会话默认",
-  settings: "查看当前和默认 Dot，暂停或申请恢复",
+  settings: "默认 Dot、问答偏好、暂停或申请恢复",
+  chat: "与当前 Dot 独立问答，不读取任务",
   verification: "查看或撤回本话题的待验证操作",
   new: "新建目标", tasks: "列出任务", status: "查看进度", evidence: "查看验收证据",
   ask: "向该任务的 Dot 提问", reply: "查看私聊回复", review: "核对验收项",

@@ -224,8 +224,8 @@ export class ConfigChanges {
   /** 当前授权可核对同一任务会话的旧操作。先核对受众，其他任务和不存在的编号给出相同拒绝。 */
   // Keep a pointer on the live grant only. Re-pairing, re-granting and
   // restarting must never make an older proposal the implicit target.
-  followUp(dl: Delivery): string {
-    const grants = this.allowed(dl);
+  followUp(dl: Delivery, field?: ConfigField): string {
+    const grants = this.allowed(dl).filter(g => !field || field === g.field);
     if (grants.length !== 1 || !grants[0]?.lastProposal)
       return "当前授权无法唯一确定最近的操作。请在主控的配置代改页面按原操作编号核对。未修改配置。";
     const g = grants[0];

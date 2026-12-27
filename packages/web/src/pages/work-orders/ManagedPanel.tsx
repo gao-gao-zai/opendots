@@ -17,6 +17,7 @@ import { WORK_ORDER_DONE } from "../../lib/status.ts";
 import { RecoveryGuide } from "./RecoveryGuide.tsx";
 import { AttemptEvidence, ProofReferences, useAttemptEvidence } from "./AcceptanceChecks.tsx";
 import { Reassign } from "./Reassign.tsx";
+import { DeliverySummary } from "./DeliverySummary.tsx";
 import { DeliveryInputs } from "./DeliveryInputs.tsx";
 import { GoalControls, useGoalDisconnected } from "./GoalControls.tsx";
 import { ManagedConversation } from "./ManagedConversation.tsx";
@@ -214,6 +215,7 @@ export function Revise({ wo, m, initialDescription, suggestion, blockedReason, o
     m.accepted?.revision === m.revision && description === wo.description && !plan.steps?.length;
   const keep = canReuse && reuse;
   const parsed = OrderControl.safeParse({ workOrderId: wo.id, revision: m.revision, action: "revise", description, criteria: lines(text), ...plan,
+    ...(suggestion?.sourceFingerprint && { expectedSourceFingerprint: suggestion.sourceFingerprint }),
     ...(workflowId && (keep ? { reuseWorkflowId: workflowId } : { retireWorkflowId: workflowId })) });
   return <details className="fold" open={initialDescription !== undefined || !!suggestion}>
     <summary>修订或重做</summary>
@@ -401,6 +403,11 @@ export function ManagedPanel({ wo, m, compact = false }: Props & { compact?: boo
     {expired && active && !m.paused && <p role="alert">原接单已过期，请核对当前权限和执行结果后修订。</p>}
     {!compact && !m.supersededBy && <div id={"managed-inputs-" + wo.id}><DeliveryInputs key={"DeliveryInputs:" + version} wo={wo} m={m} d={d} siblings={siblings}
       ready={ready && !d.error && !d.pending} pending={control.isPending} send={control.send} /></div>}
+    {!compact && !m.supersededBy && owner && d.dots.find(dot => dot.id === m.coordination?.coordinatorId && dot.role === "chief") &&
+      <DeliverySummary key={"summary:" + wo.id + ":" + m.revision + ":" + (owner.contextGeneration ?? 1)} order={wo} owner={owner}
+        chief={d.dots.find(dot => dot.id === m.coordination?.coordinatorId && dot.role === "chief")!}
+        evidence={{ workOrderId: wo.id, turn: attempt.turn, run: attempt.run }}
+        disconnected={disconnected || d.pending || !!d.error} pending={control.isPending} send={control.send} />}
     {active && m.recovery && !m.recovery.confirmedAt && <section className="notice" role="alert">
       <h3>上次执行可能已发出，未收到确认</h3>
       <p>原轮次 <code>{m.recovery.turnId}</code> · <DayTime iso={m.recovery.detectedAt} />。核对原进程、实际产物与完整账单后再确认。此操作不会重发、恢复或判定通过。</p>
@@ -447,7 +454,7 @@ export function ManagedPanel({ wo, m, compact = false }: Props & { compact?: boo
       </>}
       {active && !pendingRecovery && !disconnected && <div id={"managed-revise-" + wo.id}><Revise key={"Revise:" + version} wo={wo} m={m} /></div>}
       {active && !pendingRecovery && owner && !disconnected && <StepSuggestion key={"StepSuggestion:" + version}
-        order={wo} dot={owner} conversationId={"managed-conversation-" + wo.id}
+        order={wo} dot={owner} evidence={{ workOrderId: wo.id, turn: attempt.turn, run: attempt.run }} conversationId={"managed-conversation-" + wo.id}
         renderDraft={(draft, blocked, done, messageId) => <Revise key={messageId} wo={wo} m={m} suggestion={draft} blockedReason={blocked} onSaved={done} />} />}
       {active && !disconnected && m.paused && m.members?.includes(wo.id) && !d.error && !d.pending && (
         <Reassign key={"Reassign:" + version} d={d} currentId={wo.dotId} workOrderId={wo.id} revision={m.revision} />

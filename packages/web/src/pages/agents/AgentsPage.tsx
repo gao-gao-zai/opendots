@@ -2,9 +2,10 @@
 // Agent 页（m1-spec 8）：#/agents 是 960 宽的列表页（和任务单列表一个样子：22px 标题、筛选、表格），
 // 点一行进 #/agents/<id> 的 Agent 详情（760 宽一栏，顶栏"Agent / 标题"）；#/agents/new 是新建 Agent 的表单。
 // 里程碑 2（m2-spec 6.1、8.2）：没有 Dot 的 Agent 写"你"（你直接管）；有"没有 Dot 的""未挂任务单的"筛选和"新建 Agent"。
+import { useEffect, useState } from "react";
 import type { Agent } from "@opendots/contracts";
-import { useAgents, useDots, useWorkOrderIndexRows, useWorkOrders } from "../../api/queries.ts";
-import { ButtonLink } from "../../components/Button.tsx";
+import { useAgents, useDots, useWorkOrderBoard, useWorkOrderReferences } from "../../api/queries.ts";
+import { Button, ButtonLink } from "../../components/Button.tsx";
 import { EmptyState, ListLayout } from "../../components/Layout.tsx";
 import { Avatar, Tag } from "../../components/Status.tsx";
 import { ErrorBox, Loading } from "../../components/ui.tsx";
@@ -12,7 +13,7 @@ import { AGENT_STATUSES, isUntrackedAgent } from "../../lib/status.ts";
 import { hrefFor, links, navigate } from "../../lib/router.ts";
 import type { AgentFilter, Route } from "../../lib/router.ts";
 import { agentStatus, label, preset } from "../../i18n/zh.ts";
-import { DayTime, useWorkOrderNumbers } from "../work-orders/WorkOrderBits.tsx";
+import { DayTime } from "../work-orders/WorkOrderBits.tsx";
 import { AgentStatusDot, MachineTag } from "./AgentBits.tsx";
 import { AgentDetail } from "./AgentDetail.tsx";
 import { AgentForm } from "./AgentForm.tsx";
@@ -35,10 +36,6 @@ function withOwner(f: AgentFilter, c: OwnerChoice): AgentFilter {
 
 function Filters({ filter }: { filter: AgentFilter }) {
   const dots = useDots();
-  const index = useWorkOrderIndexRows();
-  const byDot = useWorkOrders({ dotId: filter.dotId }, !!filter.dotId);
-  const wos = filter.dotId ? byDot : index;
-  const nums = useWorkOrderNumbers();
   const go = (next: AgentFilter) => navigate(hrefFor({ page: "agents", agentId: null, filter: next }));
   const owner = ownerChoice(filter);
   return (
@@ -62,21 +59,7 @@ function Filters({ filter }: { filter: AgentFilter }) {
           </option>
         ))}
       </select>
-      <select
-        className="filter ag-filter-wo"
-        aria-label="按任务单筛选"
-        disabled={owner !== ""}
-        value={filter.workOrderId ?? ""}
-        onChange={(e) => go({ ...filter, workOrderId: e.target.value || undefined })}
-      >
-        <option value="">全部任务单</option>
-        {wos.data?.items.map((w) => (
-          <option key={w.id} value={w.id}>
-            {nums.has(w.id) ? `#${nums.get(w.id)} ` : ""}
-            {w.title}
-          </option>
-        ))}
-      </select>
+      <OrderFilter filter={filter} disabled={owner !== ""} onChange={workOrderId => go({ ...filter, workOrderId })} />
       <select className="filter" aria-label="按状态筛选" value={filter.status ?? ""} onChange={(e) => go({ ...filter, status: e.target.value || undefined })}>
         <option value="">全部状态</option>
         {AGENT_STATUSES.map((s) => (
@@ -87,6 +70,35 @@ function Filters({ filter }: { filter: AgentFilter }) {
       </select>
     </>
   );
+}
+
+/** Search and page all historical choices without loading a complete task catalogue. */
+function OrderFilter({ filter, disabled, onChange }: { filter: AgentFilter; disabled: boolean; onChange: (id: string | undefined) => void }) {
+  const [text, setText] = useState("");
+  const [query, setQuery] = useState("");
+  useEffect(() => { const timer = setTimeout(() => setQuery(text.trim()), 250); return () => clearTimeout(timer); }, [text]);
+  const scope = JSON.stringify([filter.dotId, query]);
+  const [paging, setPaging] = useState<{ scope: string; cursors: (string | undefined)[] }>({ scope, cursors: [undefined] });
+  const cursors = paging.scope === scope ? paging.cursors : [undefined];
+  const wos = useWorkOrderBoard({ ...(filter.dotId && { dotId: filter.dotId }), history: "1", sort: "id",
+    tab: "all", closed: "all", q: query, limit: 40, ...(cursors.at(-1) && { cursor: cursors.at(-1) }) }, !disabled);
+  const selected = useWorkOrderReferences(filter.workOrderId ? [filter.workOrderId] : []);
+  const options = wos.data?.items ?? [];
+  const pinned = selected.data?.items.find(row => row.id === filter.workOrderId && !options.some(option => option.id === row.id));
+  return <>
+    <input className="filter" aria-label="搜索可筛选的任务单" placeholder="查找任务单、目标或 #编号" value={text} disabled={disabled} onChange={event => setText(event.target.value)} />
+    <select className="filter ag-filter-wo" aria-label="按任务单筛选" disabled={disabled} value={filter.workOrderId ?? ""} onChange={event => onChange(event.target.value || undefined)}>
+      <option value="">全部任务单</option>
+      {pinned && <option value={pinned.id}>{pinned.number ? `#${pinned.number} ` : ""}{pinned.title}</option>}
+      {options.map(order => <option key={order.id} value={order.id}>{order.number ? `#${order.number} ` : ""}{order.title}</option>)}
+    </select>
+    {!disabled && <>
+      <Button size="sm" viewOnly disabled={cursors.length <= 1 || wos.isFetching} onClick={() => setPaging({ scope, cursors: cursors.slice(0, -1) })}>任务单上一页</Button>
+      <Button size="sm" viewOnly disabled={!wos.data?.nextCursor || wos.isFetching} onClick={() => { if (wos.data?.nextCursor) setPaging({ scope, cursors: [...cursors, wos.data.nextCursor] }); }}>任务单下一页</Button>
+      <ErrorBox error={wos.error} />
+      {wos.error && <Button size="sm" viewOnly onClick={() => { setPaging({ scope, cursors: [undefined] }); if (cursors.length === 1) void wos.refetch(); }}>重新读取任务单</Button>}
+    </>}
+  </>;
 }
 
 /** 标题下面一行：挂的任务单（纯文字，整行已经是链接）。 */
@@ -104,12 +116,15 @@ function WorkOrderText({ a, titles, nums }: { a: Agent; titles: Map<string, stri
 function AgentList({ filter }: { filter: AgentFilter }) {
   const agents = useAgents(filter);
   const dots = useDots();
-  const wos = useWorkOrderIndexRows();
-  const nums = useWorkOrderNumbers();
-  const titles = new Map((wos.data?.items ?? []).map((w) => [w.id, w.title]));
   // 没有 Dot 的 Agent（你直接建的，m2-spec 6.1）写"你"。
   const dotName = (id: string | null) => (id ? (dots.data?.items.find((d) => d.id === id)?.name ?? "") : "你");
-  const items = [...(agents.data?.items ?? [])].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  const all = [...(agents.data?.items ?? [])].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || a.id.localeCompare(b.id));
+  const [requestedPage, setPage] = useState(0);
+  const page = Math.min(requestedPage, Math.max(0, Math.ceil(all.length / 40) - 1));
+  const items = all.slice(page * 40, (page + 1) * 40);
+  const wos = useWorkOrderReferences(items.flatMap(agent => agent.workOrderId ? [agent.workOrderId] : []));
+  const titles = new Map((wos.data?.items ?? []).map(order => [order.id, order.title]));
+  const nums = new Map((wos.data?.items ?? []).flatMap(order => order.number === undefined ? [] : [[order.id, order.number] as const]));
   const filtered = Object.values(filter).some((v) => v !== undefined && v !== "");
   return (
     <ListLayout
@@ -123,7 +138,7 @@ function AgentList({ filter }: { filter: AgentFilter }) {
       <div className="toolbar aw-toolbar">
         <Filters filter={filter} />
         <span className="push" />
-        {agents.data && <span className="ag-count">{items.length} 个</span>}
+        {agents.data && <span className="ag-count">{all.length} 个</span>}
       </div>
       {agents.isPending ? (
         <Loading />
@@ -185,6 +200,11 @@ function AgentList({ filter }: { filter: AgentFilter }) {
           ))}
         </div>
       )}
+      {all.length > 40 && <p className="aw-list-foot">
+        第 {page + 1} 页 · 共 {all.length} 个 · 每页最多 40 个
+        <Button viewOnly disabled={page === 0} onClick={() => setPage(page - 1)}>上一页</Button>
+        <Button viewOnly disabled={(page + 1) * 40 >= all.length} onClick={() => setPage(page + 1)}>下一页</Button>
+      </p>}
     </ListLayout>
   );
 }
@@ -199,5 +219,5 @@ export function AgentsPage({ route }: { route: Extract<Route, { page: "agents" }
     );
   }
   if (agentId) return <AgentDetail key={agentId} agentId={agentId} filter={filter} />;
-  return <AgentList filter={filter} />;
+  return <AgentList key={JSON.stringify(filter)} filter={filter} />;
 }

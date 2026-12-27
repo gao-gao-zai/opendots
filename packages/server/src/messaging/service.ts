@@ -6,6 +6,7 @@ import type { Db } from "../db/database.ts";
 import type { VaultManager } from "../secrets/manager.ts";
 import type { CommandBus } from "../bus/command-bus.ts";
 import { HttpError } from "../http/errors.ts";
+import { invalidateBotContinuations } from "../managed-context/remote-continuation.ts";
 import { Conversation } from "./conversation.ts";
 import { qq } from "./qq.ts";
 import { telegram } from "./telegram.ts";
@@ -20,6 +21,7 @@ export interface BotDeps {
   bus: CommandBus;
   redact: (s: string) => string;
   open: () => boolean;
+  chat?: import("../http/goal-preview.ts").PrivateChat;
   plan?: (prompt: string, key: string, signal: AbortSignal, authorized: () => boolean, allowed: (id: string) => boolean)
     => Promise<import("../http/goal-preview.ts").Proposal>;
 }
@@ -28,6 +30,7 @@ export interface Binding extends Endpoint {
   secretName: string;
   allow: string[];
   defaultDot: string;
+  detailed?: boolean;
   account: string | null;
   epoch: string;
   since: number;
@@ -74,6 +77,7 @@ export function createMessaging(deps: BotDeps) {
       bots.clear();
     },
     invalidateContent() {
+      db.run("DELETE FROM remote_continuations");
       for (const bot of bots.values()) bot.invalidateContent();
     },
     get(platform: BotPlatform) {
@@ -133,6 +137,7 @@ class Bot {
   }
   private reset(next: Binding) {
     this.outbox.invalidate(this.cfg.epoch);
+    invalidateBotContinuations(this.deps.db, this.cfg.platform, this.cfg.epoch);
     this.stop();
     this.cfg = { ...next, epoch: randomUUID(), since: Date.now() };
     this.persist();
@@ -229,14 +234,28 @@ class Bot {
       return chat.recoveryStatus(r.target, r.revision, r.session);
     };
     type Progress = NonNullable<ReturnType<Conversation["progress"]>>;
-    type Watch = { slot: string; question?: string; initial: Progress; event: BotEvent; message: string; key: string; sequence: number; expires: number };
+    type Watch = { slot: string; question?: string; initial: Pick<Progress, "id" | "revision" | "session" | "stamp">; event: BotEvent; message: string; key: string; sequence: number; expires: number };
     const watches = new Map<string, Watch>();
+    const epoch = this.cfg.epoch;
+    const forget = (slot: string) => {
+      watches.delete(slot);
+      this.outbox.forget(epoch, slot);
+    };
+    const slotFor = (id: string, thread: string) => hash(["progress", thread,
+      this.deps.store.get("workOrders", id)?.managed?.goalId ?? id]);
+    const remember = (watch: Watch) => {
+      const { slot, key, event, message, sequence, expires, initial } = watch;
+      if (!watch.question && !this.outbox.observe({ epoch, key, slot, message, sequence, expires,
+        ...statusAnchor(event), target: initial.id, revision: initial.revision,
+        session: initial.session, stamp: initial.stamp })) return forget(slot);
+      watches.set(slot, watch);
+    };
     let timer: ReturnType<typeof setTimeout> | undefined;
     const changed = (watch: Watch) => {
       if (!current() || Date.now() >= watch.expires || watches.get(watch.slot) !== watch ||
           watch.event.account !== this.cfg.account) return;
       const snapshot = watch.question ? chat.replyProgress(watch.initial.id, watch.event.thread, watch.question) :
-        chat.progress(watch.initial.id);
+        chat.goalProgress(watch.initial.id);
       return snapshot?.session === watch.initial.session && snapshot.revision === watch.initial.revision ? snapshot : undefined;
     };
     const schedule = () => {
@@ -248,7 +267,7 @@ class Bot {
           for (const [id, watch] of watches) {
             const next = changed(watch);
             if (!next) {
-              if (watches.get(id) === watch) watches.delete(id);
+              if (watches.get(id) === watch) forget(id);
               continue;
             }
             if (next.stamp === watch.initial.stamp) continue;
@@ -258,8 +277,7 @@ class Bot {
             if (!edit && !next.waiting && !next.terminal) continue;
             const visible = () => changed(watch)?.stamp === next.stamp;
             const key = hash([watch.key, "progress", String(++watch.sequence)]);
-            const ref = referenceFor(watch.event, key, next.id, next.revision);
-            const persisted = !!ref && this.outbox.enqueue(ref);
+            if (!watch.question && !this.outbox.forget(epoch, id)) { watches.delete(id); continue; }
             db.run("INSERT INTO bot_receipts(key,epoch,thread,at,state,target,revision) VALUES(?,?,?,?,'unknown',?,?)",
               key, this.cfg.epoch, watch.event.thread, Date.now(), next.id, next.revision);
             // 只允许同一观察、版本和授权内的终态接替已经开始的 QQ 进度流。
@@ -267,11 +285,7 @@ class Bot {
               const latest = changed(watch);
               return latest?.terminal ? latest.card : undefined;
             };
-            if (persisted && !this.outbox.begin(key)) continue;
-            let sent;
-            try { sent = await transport.send(watch.event, next.card, signal, edit ? watch.message : undefined, visible, latestFinal); }
-            catch (error) { if (persisted) this.outbox.settle(key, "unknown"); throw error; }
-            if (persisted) this.outbox.settle(key, sent.state);
+            const sent = await transport.send(watch.event, next.card, signal, edit ? watch.message : undefined, visible, latestFinal);
             if (!current()) return;
             this.delivery = sent.state;
             db.run("UPDATE bot_receipts SET state=?,message=?,ref=? WHERE key=?", sent.state,
@@ -279,9 +293,9 @@ class Bot {
             if (watches.get(id) !== watch) continue;
             // 限流等待或获取 QQ 令牌期间，任务可能已完成。旧帧确实没发出时保留原额度，
             // 下一轮从投影读最新状态。解绑、过期、已开始的流和送达未知都不能沿用。
-            if (sent.state === "expired" && sent.superseded && changed(watch)) continue;
-            if (sent.state !== "sent" || next.terminal || !edit) watches.delete(id);
-            else watch.initial = next;
+            if (sent.state === "expired" && sent.superseded && changed(watch)) { remember(watch); continue; }
+            if (sent.state !== "sent" || next.terminal || !edit) forget(id);
+            else { watch.initial = next; remember(watch); }
           }
         }).catch(() => {
           watches.clear();
@@ -318,18 +332,33 @@ class Bot {
         const cap = transport.capabilities;
         if (!initial || initial.terminal || !cap || !(cap.edit || cap.replyMs &&
             (event.kind === "message" || (output.question && event.kind === "callback")))) return;
-        const expires = cap.replyMs ? event.at + cap.replyMs : Date.now() + 24 * 3600_000;
-        // Do not retain the command body or callback reference.
-        const anchor: BotEvent = output.question && event.kind === "callback" ?
-          { ...event, ref: "" } : { kind: "message", text: "", account: event.account, thread: event.thread,
-            at: event.at, eventId: event.eventId };
-        if (watches.size >= 32) watches.delete(watches.keys().next().value!);
-        const slot = output.question ? hash(["question", initial.id, event.thread]) : initial.id;
-        watches.set(slot, { slot, question: output.question, initial, event: anchor, key, message: result.id, sequence: 0,
+        const expires = cap.replyMs ? event.at + cap.replyMs : event.at + 24 * 3600_000;
+        // Never retain body text, callback references or model replies.
+        const anchor = statusEvent({ key, epoch, ...statusAnchor(event), target: initial.id,
+          revision: initial.revision, session: initial.session, expires });
+        const slot = output.question ? hash(["question", initial.id, event.thread]) : slotFor(initial.id, event.thread);
+        if (!watches.has(slot) && watches.size >= 32) forget(watches.keys().next().value!);
+        remember({ slot, question: output.question, initial, event: anchor, key, message: result.id, sequence: 0,
           expires: output.question ? Math.min(expires, Date.now() + 180_000) : expires });
         schedule();
       }).catch(() => { if (current()) this.delivery = "unknown"; });
     };
+    if (restore) {
+      for (const r of this.outbox.observations(epoch)) {
+        const cap = transport.capabilities;
+        if (this.cfg.account !== r.account || !cap || r.eventAt + 999 < this.cfg.since ||
+            r.eventAt > Date.now() + 30_000 || r.slot !== slotFor(r.target, r.thread) ||
+            r.key !== hash([this.cfg.platform, this.cfg.botId, r.account, r.kind, r.eventId]) ||
+            (!cap.edit && (!cap.replyMs || r.kind !== "message" || r.expires > r.eventAt + cap.replyMs))) {
+          forget(r.slot); continue;
+        }
+        const watch = { slot: r.slot, event: statusEvent(r), key: r.key, message: r.message,
+          sequence: r.sequence, expires: r.expires, initial: { id: r.target, revision: r.revision, session: r.session, stamp: r.stamp } };
+        watches.set(r.slot, watch);
+        if (!changed(watch)) forget(r.slot);
+      }
+      schedule();
+    }
     if (restore) for (const ref of this.outbox.pending(this.cfg.epoch)) {
       queue = queue.then(async () => {
         const card = recoverable(ref);

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+import { summaryReplyCurrent } from "./delivery-summary.ts";
 import { revokeDeliveryAccess } from "./managed-delivery.ts";
 import { goalHandlers } from "./goals.ts";
 import { dependenciesReady, hasManagedTurn, managedBinding } from "../managed-context.ts";
@@ -797,12 +798,14 @@ export const dotHandlers: H = {
     const p = cmd.body.payload;
     const dot = must(d, "dots", p.dotId, "Dot");
     const managed = p.managedDeliveryId ? d.get("deliveries", p.managedDeliveryId)?.managed : undefined;
-    if (p.purpose === "goal_preview") {
-      if (cmd.actor !== "runtime" || dot.role !== "chief" || managed || p.sessionId !== "managed:preview:" + p.dotTurnId)
-        reject("forbidden", "无效的提案轮次");
+    if (p.purpose === "goal_preview" || p.purpose === "private_chat") {
+      const chat = p.purpose === "private_chat";
+      if (cmd.actor !== "runtime" || (!chat && dot.role !== "chief") || p.managedDeliveryId ||
+          p.sessionId !== (chat ? "managed:chat:" : "managed:preview:") + p.dotTurnId)
+        reject("forbidden", "无效的独立轮次");
       if (p.phase === "start" && (dot.archivedAt || dot.status !== "idle" || dot.rotating || dot.compacting ||
           dot.brain.kind !== "api" || !dot.model || d.platformState("paused") || d.count("dotTurns", { dotId: dot.id, endedAt: null }) ||
-          capStatus(d, dot.id, Date.parse(d.now)))) reject("invalid_state", "请检查总 Dot 的可用性和预算");
+          capStatus(d, dot.id, Date.parse(d.now)))) reject("invalid_state", "请检查 Dot 的可用性和预算");
     } else if (managed) {
       if (cmd.actor !== "runtime" || managed.dotId !== dot.id || managed.sessionId !== p.sessionId ||
           p.dotTurnId !== "managed:" + p.managedDeliveryId) reject("forbidden", "无效的受管轮次");
@@ -847,10 +850,13 @@ export const dotHandlers: H = {
       return;
     }
     const t = must(d, "dotTurns", p.dotTurnId, "Dot 轮次");
-    if ((managed || p.purpose === "goal_preview") && (t.dotId !== dot.id || t.sessionId !== p.sessionId || t.endedAt)) reject("conflict", "轮次已结束或所属会话不匹配");
+    if ((managed || p.purpose === "goal_preview" || p.purpose === "private_chat") && (t.dotId !== dot.id || t.sessionId !== p.sessionId || t.endedAt)) reject("conflict", "轮次已结束或所属会话不匹配");
     d.put("dotTurns", {
       ...t,
       endedAt: d.now,
+      ...(managed && p.managedSummaryVersion !== undefined ? {
+        managedSummaryVersion: p.managedSummaryVersion, managedSummarySource: p.managedSummarySource,
+      } : {}),
       inputTokens: p.inputTokens,
       outputTokens: p.outputTokens,
       cacheReadTokens: p.cacheReadTokens,
@@ -863,7 +869,7 @@ export const dotHandlers: H = {
     });
     if (managed) {
       const order = d.get("workOrders", managed.workOrderId);
-      if (p.managedReply && dot.status === "running" && !d.platformState("paused") && order?.managed &&
+      if (p.managedReply && order && summaryReplyCurrent(d, order, p.managedSummaryVersion, p.managedSummarySource) && dot.status === "running" && !d.platformState("paused") && order?.managed &&
           !order.managed.paused && WORK_ORDER_OPEN.includes(order.status) && dependenciesReady(d, order.managed) &&
           managedBinding(d, dot, managed)?.sessionId === p.sessionId) {
         deliver(d, { dotId: dot.id, managed, kind: "platform_notice", source: "platform", text: p.managedReply,
