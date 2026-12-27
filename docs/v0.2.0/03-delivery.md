@@ -2,6 +2,8 @@
 
 [评审首页](README.md)　[产品需求](01-product.md)　[技术架构](02-architecture.md)　[验收用例](04-acceptance.md)
 
+**功能范围已冻结。** 以下保留原计划、优先级和总工时估算。当前待办见[冻结范围与剩余工作](25-scope-freeze.md)，不按原工时重新估算剩余开发量。
+
 这是评审后的拟实施顺序，实际进展见[实现范围](07-implementation.md)。M8–M15 为责任分组，可交错开发。M11 的隔离基础必须提前，M9 的自动分派最后开放。M13 覆盖 [Telegram 与 QQ 私用控制](06-messaging.md)，M14 覆盖 [浏览器远程操作与执行机](05-remote.md)，M15 覆盖 [Agent 手册](../agent-guide/README.md)与配置代改。
 
 ## 1　交付策略
