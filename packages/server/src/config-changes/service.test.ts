@@ -94,6 +94,54 @@ async function setup(file = ":memory:") {
 }
 
 describe("配置差异与本人授权", () => {
+  it("C65 分项提议逐项批准与拒绝，全局版本冲突后不能重放，恢复另批", async () => {
+    const { grant, inputs, post, send, service, store, latest } = await setup();
+    for (const f of [patrol, global, "info.maxPages"] as const) expect(await grant(f)).toBe(200);
+    const original = store.settings().maxConcurrentAgents;
+    const target = original === 4 ? 3 : 4;
+    await send(undefined, address, "分项提议：本单巡检改为30分钟；全局并发改为" + target + "；info.maxPages设为777");
+    await runtime.drain();
+    expect(inputs).toHaveLength(0);
+    const operations = service.view().operations;
+    expect(operations).toHaveLength(3);
+    expect(operations.every(op => op.status === "pending")).toBe(true);
+    const [page, concurrency, interval] = operations as [ConfigOperation, ConfigOperation, ConfigOperation];
+    expect(store.settings().maxConcurrentAgents).toBe(original);
+    expect(await post({ action: "reject", id: interval.id })).toBe(200);
+    expect(await post(approve(interval))).toBe(409);
+    expect(await post(approve(concurrency))).toBe(403);
+    expect(await post({ ...approve(concurrency), passphrase })).toBe(200);
+    expect(store.settings().maxConcurrentAgents).toBe(target);
+    expect(service.operation(page.id).status).toBe("conflict");
+    expect(await post({ ...approve(page), passphrase })).toBe(409);
+    expect(await post({ action: "restore", id: concurrency.id })).toBe(200);
+    const restore = latest();
+    expect(restore.restoreOf).toBe(concurrency.id);
+    expect(store.settings().maxConcurrentAgents).toBe(target);
+    expect(await post({ ...approve(restore), passphrase })).toBe(200);
+    expect(store.settings().maxConcurrentAgents).toBe(original);
+    expect(store.get("dots", "dot_1")!.patrolIntervalMin).toBeNull();
+  });
+
+  it("C65 缺授权或末项非法，整批预览回滚，原回执不被替换且不调用模型", async () => {
+    const { grant, inputs, send, service, run, latest, contexts, dot } = await setup();
+    await grant(patrol);
+    await run({ field: patrol, value: 37 });
+    const before = latest();
+    const local = async (text: string) => {
+      await send(undefined, address, text);
+      await runtime.drain();
+      return contexts.read(dot.id, address).messages.at(-1)?.text;
+    };
+    const text = "分项提议：本单巡检改为31分钟；workspace.initTimeoutMin设为1441分钟";
+    expect(await local(text)).toContain("逐项授权");
+    await grant("workspace.initTimeoutMin");
+    expect(await local(text)).toContain("未生成任何提议");
+    expect(service.view().operations.map(o => o.id)).toEqual([before.id]);
+    expect(await local("查看负责本单的 Dot 巡检间隔的最近回执")).toContain(before.id);
+    expect(inputs).toHaveLength(1);
+  });
+
   it("C41 多项授权只按明确字段核对本轮，恢复需另批，含混查询不猜选或送给模型", async () => {
     const { grant, inputs, run, post, send, latest, contexts, dot, store } = await setup();
     await grant(patrol);

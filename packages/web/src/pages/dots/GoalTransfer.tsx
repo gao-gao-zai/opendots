@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+import type { CoordinationSource } from "./CoordinationDraft.tsx";
 import { useState } from "react";
 import { GoalExtend, type GoalOrigin, type WorkOrder } from "@opendots/contracts";
 import { useCommand } from "../../api/commands.ts";
@@ -11,14 +12,16 @@ import { ItemFields } from "../work-orders/GoalButton.tsx";
 import { PlanSummary } from "../work-orders/ManagedPlan.tsx";
 import { blankItem, executionTarget, goalPreview, scopeLabel, type Directory } from "../work-orders/goalDraft.ts";
 
-export function GoalTransfer({ d, orders, origin, request, done }: {
+export function GoalTransfer({ d, orders, origin, request, done, initialItem, coordination }: {
   d: Directory; orders: WorkOrder[]; origin: GoalOrigin; request: string; done: (id: string) => void;
+  initialItem?: { title: string; description: string; criteria: string[] }; coordination?: CoordinationSource;
 }) {
   const { queryClient } = useServices();
-  const [item, setItem] = useState({ ...blankItem(), description: request });
+  const [item, setItem] = useState({ ...blankItem(), description: initialItem?.description ?? request,
+    title: initialItem?.title ?? "", criteria: initialItem?.criteria.join("\n") ?? "" });
   const dependsOn = item.waitFor ?? [];
   const [confirm, setConfirm] = useState("");
-  const chief = d.dots.find(x => x.role === "chief" && !x.archivedAt && !x.rotating && ["idle", "running"].includes(x.status));
+  const chief = d.dots.find(x => (!coordination || x.id === coordination.request.origin.dotId) && x.role === "chief" && !x.archivedAt && !x.rotating && ["idle", "running"].includes(x.status));
   const root = orders[0]!.managed!;
   const preview = goalPreview(d, item.title, [item])?.items[0];
   const owner = d.dots.find(x => x.id === preview?.dotId);
@@ -32,7 +35,9 @@ export function GoalTransfer({ d, orders, origin, request, done }: {
   const fingerprint = JSON.stringify([payload, chief?.name, owner?.name, owner?.responsibility?.version,
     preview && executionTarget(d, preview.scope).version]);
   const submit = useCommand(({ goalId, ...body }: GoalExtend) => ({
-    path: "/goals/" + encodeURIComponent(goalId) + "/extend", method: "POST", body,
+    path: coordination ? "/goals/coordinate/adopt" : "/goals/" + encodeURIComponent(goalId) + "/extend", method: "POST",
+    body: coordination ? { request: coordination.request, basis: coordination.basis, confirmed: true,
+      change: { kind: "extend", index: coordination.index, payload: { goalId, ...body } } } : body,
   }), {
     reuseUnknownReceipt: true,
     onSuccess: res => {

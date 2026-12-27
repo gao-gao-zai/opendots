@@ -7,7 +7,7 @@ import type { WatchdogView } from "./view.ts";
 import type { ActivityTracker, Clock, CommandSink } from "../types.ts";
 import { consoleLogger, errorMessage, type Logger } from "../executor/logger.ts";
 import { clampDelay, realScheduler, type Scheduler, type TimerHandle } from "../executor/scheduler.ts";
-import { evaluateWatchdogAsync, watchdogCommand } from "./rules.ts";
+import { iterateWatchdogFires, watchdogCommand } from "./rules.ts";
 
 export interface WatchdogDeps {
   /** 读模型（ReadStore 即可）；花费检查要求和（sum）。 */
@@ -72,38 +72,43 @@ export class Watchdog {
   }
 
   private async runTick(): Promise<void> {
-    let fires;
+    const wanted = new Set<string>();
+    let submitted = 0;
     try {
       const settings = this.deps.settings();
-      fires = await evaluateWatchdogAsync(this.deps.store, {
+      const fires = iterateWatchdogFires(this.deps.store, {
         nowMs: this.deps.clock.nowMs(),
         settings,
         activity: this.deps.activity,
         onPatrolCheck: this.deps.onPatrolCheck,
       });
+      for await (const f of fires) {
+        if (++submitted % 128 === 0) await yieldToLoop();
+        const cmd = watchdogCommand(f, this.deps.clock.now());
+        wanted.add(cmd.commandId);
+        if (this.fired.has(cmd.commandId)) continue;
+        try {
+          const out = await this.deps.sink.submit(cmd);
+          if (out.status === "rejected") {
+            this.logger.warn("watchdog: 命令被拒绝", { commandId: cmd.commandId, code: out.code, message: out.message });
+          }
+          this.fired.add(cmd.commandId);
+        } catch (e) {
+          // 没送到：下一次检查再试
+          this.logger.error("watchdog: 提交失败", { commandId: cmd.commandId, error: errorMessage(e) });
+        }
+      }
     } catch (e) {
+      // A partial scan must not prune deduplication for the unread suffix.
+      // Successfully submitted prefixes remain remembered; failed submits retry.
       this.logger.error("watchdog: 检查失败", { error: errorMessage(e) });
       return;
     }
-    const wanted = new Set<string>();
-    let submitted = 0;
-    for (const f of fires) {
-      if (++submitted % 128 === 0) await yieldToLoop();
-      const cmd = watchdogCommand(f, this.deps.clock.now());
-      wanted.add(cmd.commandId);
-      if (this.fired.has(cmd.commandId)) continue;
-      try {
-        const out = await this.deps.sink.submit(cmd);
-        if (out.status === "rejected") {
-          this.logger.warn("watchdog: 命令被拒绝", { commandId: cmd.commandId, code: out.code, message: out.message });
-        }
-        this.fired.add(cmd.commandId);
-      } catch (e) {
-        // 没送到：下一次检查再试
-        this.logger.error("watchdog: 提交失败", { commandId: cmd.commandId, error: errorMessage(e) });
-      }
-    }
     // 条件不再成立的忘掉，集合不会一直长
-    for (const id of this.fired) if (!wanted.has(id)) this.fired.delete(id);
+    let checked = 0;
+    for (const id of this.fired) {
+      if (++checked % 128 === 0) await yieldToLoop();
+      if (!wanted.has(id)) this.fired.delete(id);
+    }
   }
 }

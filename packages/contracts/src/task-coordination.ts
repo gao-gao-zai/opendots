@@ -592,3 +592,55 @@ export function taskContinuation(order: WorkOrder, evidence?: CoordinationEviden
     constraints: "当前要求和禁止事项以本版记录为准。修订前请本人比较旧版约束；未确认解除的限制不得静默丢弃。旧版本正文不自动进入模型上下文。",
     authority: "跨日或重启不增加授权。重新核对当前会话、范围、来源和剩余额度；恢复、改派、重验和新增费用仍由原入口逐次确认。" };
 }
+
+/** A local, editable investigation worksheet, never an executable step-plan envelope.
+ * No raw report, command, previous requirement body or grant is copied into it. */
+export function taskInvestigation(order: WorkOrder, evidence?: CoordinationEvidence) {
+  const m = order.managed, d = taskDiagnosis(order, evidence);
+  if (!m || m.supersededBy || ["completed", "canceled", "rejected"].includes(order.status) ||
+      !d.signals.some(s => ["failed", "environment", "unknown", "stale", "conflict", "repeated"].includes(s))) return null;
+  const steps: { question: string; inspect: string; expected: string; releaseWhen: string }[] = [];
+  const add = (question: string, inspect: string, expected: string, releaseWhen: string) =>
+    steps.push({ question, inspect, expected, releaseWhen });
+  if (d.signals.includes("unknown") || d.signals.includes("stale"))
+    add("原动作是否已发生，依据是否仍属本版？", "只读核对原轮次、进程、产物、检查归属和费用回执；不再发送相同动作。",
+      "原轮次终态、当前产物版本、外部动作及费用是否确定；读不到就记录未知。",
+      "本人核实原动作及本版来源；未知结果未消除前保持禁止重发。");
+  if (d.cause === "environment")
+    add("是执行前置受阻还是产物失败？", "只读查看原机器、工作区、账号限制与额度记录；不改配置或换号。",
+      "具体未满足的前置条件，以及恢复条件的当前可观察记录。",
+      "本人核对原前置已满足；额度恢复也不等于批准新增费用。");
+  else if (d.cause === "check" || d.signals.includes("conflict"))
+    add("失败检查是否检验了同一产物？", "只读比较轮次检查点、检查提交、范围、环境和失败子项；区分自述与平台结果。",
+      "失败子项编号、版本匹配或差异；列出能区分产物缺陷与检查条件问题的事实。",
+      "产物与检查版本匹配且失败范围有依据；否则保留冲突，不把最后发言当结论。");
+  else if (d.cause === "execution")
+    add("执行失败是否留下未收尾动作？", "只读核对原进程终态、检查点、越界记录及已发生的外部动作。",
+      "已结束与未确定的动作清单；执行失败不能直接归因代码缺陷。",
+      "本人确认在途动作和产物收尾，才能另行讨论修正。");
+  else if (d.signals.includes("failed"))
+    add("失败验收对应哪个可证伪的差异？", "只读对照本版原验收与关联产物，分别记录已证实差异和原因假设。",
+      "失败或未检查验收项编号、当前依据、最可能改变结论的缺失事实。",
+      "本人核对失败范围和新依据，保留未检查项，不先标通过。");
+  if (d.signals.includes("repeated"))
+    add("与上次失败相比新增了什么可区分原因的事实？", "只读比较连续失败的分类、产物版本、检查条件和已计费用；没有新事实时停止尝试。",
+      "相同点、差异、新事实及其排除的解释；无法比较时明确缺失的原轮次。",
+      "本人确认有实质新事实并修订任务；仅过了一天、重启或修改本工作表不能解除连续失败拦截。");
+  add("是否具备申请下一步的材料？", "保留本版所有原要求、禁止事项和验收；到原任务核对旧版差异、现有许可、剩余额度及未知费用。",
+    "拟采用的最小动作、依据编号、仍未知项、影响的原验收项、费用是否已核实；不填入账号或执行命令。",
+    "本人在原入口逐项确认修订、来源、派发和费用；工作表及勾选结果不构成批准。");
+  const sourceFingerprint = sha256Hex(JSON.stringify([taskSourceFingerprint(order, evidence), order.budget,
+    order.executionPolicy, m.changedHead, m.blockedBy, m.history,
+    evidence?.workOrderId === order.id && [evidence.turn?.spend, evidence.related?.map(e => e.turn.spend)]]));
+  const criteria = m.criteria.map((_, i) => i + 1);
+  const text = [`本单 ${order.id} · 第 ${m.revision} 版 · 只读调查核对清单（可编辑，未执行）`,
+    `原验收项全部保留：${criteria.join("、")}。旧版 ${m.history.length} 个，正文与批准不自动继承。`,
+    ...steps.flatMap((step, i) => [`\n${i + 1}. ${step.question}`, `核对方式：${step.inspect}`,
+      `应取得的依据：${step.expected}`, `解除条件：${step.releaseWhen}`, "核对结果与依据编号：[待本人填写]"]),
+    "\n申请下一步（仅草稿）：", "新事实及排除的原因：[待填写]", "最小动作与受影响原验收项：[待填写]",
+    "仍未知的结果、费用与阻塞：[待填写]", "原禁止事项与旧版差异核对：[待填写]",
+    "费用及剩余额度核对：[待填写；未知不能视作零费用]", "拟到原任务请求的确认：[待填写]",
+    "跨日或重启不增加授权。来源、要求、证据或预算变化后重建清单；不能将本清单直接作为派发或验收依据。"].join("\n");
+  return { kind: "opendots.investigation.v1" as const, workOrderId: order.id, revision: m.revision,
+    sourceFingerprint, criteria, steps, text, approval: "owner_review" as const };
+}

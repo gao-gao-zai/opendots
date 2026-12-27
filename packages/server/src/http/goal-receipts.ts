@@ -49,17 +49,18 @@ export class GoalReceipts {
     };
     const row = this.db.get<Row>("SELECT * FROM goal_receipts WHERE request_hash = ?", id);
     let result: string | undefined;
+    const expiresAt = row?.expires_ms ?? this.clock.nowMs() + 180_000;
     if (row) {
       if (row.session_hash !== session || row.expires_ms <= this.clock.nowMs()) throw expired();
       try { result = Buffer.from(crypt(row.nonce, row.expires_ms, "decrypt", row.ciphertext)).toString("utf8"); }
       catch { throw expired(); }
     } else if (only) throw expired();
     return {
-      valid: () => this.generation === generation,
+      valid: () => this.generation === generation && this.clock.nowMs() < expiresAt,
       result,
       save: (value: string) => {
         if (this.generation !== generation) throw expired();
-        const expires = this.clock.nowMs() + 180_000;
+        const expires = expiresAt;
         const nonce = randomBytes(NONCE_BYTES);
         const ciphertext = crypt(nonce, expires, "encrypt", Buffer.from(value));
         this.prune();

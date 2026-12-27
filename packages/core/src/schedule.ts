@@ -235,7 +235,7 @@ function steerAgents(d: Draft): void {
   // 全局暂停期间（m6-spec 4.7 第 5 点）只在你这一次暂停里直接对它做过事时插，而且只插你发的话、你回答的提问；
   // 别的（Dot 暂停那一刻还在路上的工具调用发的）留在待发列表里，这一轮被打断以后随继续以后的新一轮发出，不插进正在被打断的这一轮。
   const paused = platformPaused(d);
-  for (const a of d.find("agents", { status: "running", sessionLoaded: true })) {
+  for (const a of d.steeringAgents()) {
     if (!a.currentTurnId) continue;
     // 不能中途插话的（m4-spec 6.2）：消息在 agent.message.send 里已经改成排队，待送答案也等这一轮结束、随新一轮发出。
     if (a.capabilities.turns.steering === "none") continue;

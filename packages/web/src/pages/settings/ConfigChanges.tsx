@@ -105,6 +105,8 @@ function Changes({ initialOrder }: { initialOrder: string | null }) {
   return <>
     <Section title="配置代改" actions={<Button viewOnly disabled={busy || (!view && !error)} onClick={() => send()}>刷新提议和回执</Button>}>
       <p>先允许指定任务的 API 专业 Dot 在 15 分钟内查阅一个字段并提出修改。用同一浏览器回到本单的隔离会话说明要求，再到这里刷新、核对差异。只有你在提议有效期内批准后主控才会写入。</p>
+      <p>也可分别授权 2 至 4 个字段，在本单发送「分项提议：本单巡检改为 30 分钟；全局并发改为 4」。
+        主控在本地生成差异，不调用模型。每项独立批准或拒绝。若上一项写入改变了版本，请重新预览其余项。</p>
       {error && <p role="alert">{error}</p>}
       {view && !view.compatible && <p role="alert">手册或配置契约不匹配，已停用代改。</p>}
       <TextField label="搜索可用任务" value={search} onChange={value => { setSearch(value); setCursor(undefined); }} />

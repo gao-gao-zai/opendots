@@ -173,6 +173,18 @@ it.each(["telegram", "qq"])("private %s through real authenticated HTTP, vault, 
     expect((await send(setDefault)).card.title).toContain("失效");
     await send("/default " + original);
     await send(button("设为默认"));
+    // C55: without a task card, conversational text must not open task intake.
+    {
+      const before = JSON.stringify(app.store.find("workOrders", {}));
+      const calls = inputs.length;
+      for (const text of ["你好", "今天怎么样？", "请解释一下方案", "现在已经改成只打包了", "他说先别继续", "举例：修改按钮", "不要创建任务", "分项提议：本单巡检改为 30 分钟；全局并发改为 4"]) {
+        const result = await send(text);
+        expect(result.card.title, text).not.toMatch(/选择目标|确认登记|确认请求总 Dot/);
+        expect(result.card.buttons.some(b => /建单|保存修订|生成提案/.test(b.label)), text).toBe(false);
+        expect(JSON.stringify(app.store.find("workOrders", {})), text).toBe(before);
+        expect(inputs, text).toHaveLength(calls);
+      }
+    }
     await send("核对分页 | " + "😀".repeat(499) + " | 末项不得截断");
     const firstPage = await send(await plain("资料任务"));
     expect(firstPage.card.buttons.map(b => b.label)).toEqual(["继续查看下一页"]);
@@ -255,6 +267,22 @@ it.each(["telegram", "qq"])("private %s through real authenticated HTTP, vault, 
       expect(read.card.title).toContain(short);
       expect(read.card.lines.join(" ")).toContain(dots[0]!.name);
       expect(read.card.lines.join(" ")).toContain(text.includes("证据") ? "说明未验证项" : "已计量 USD");
+    }
+    // C54: even a remotely revisable card is not implicit permission to revise.
+    {
+      const before = JSON.stringify(app.store.get("workOrders", id));
+      const calls = inputs.length;
+      const agents = app.store.find("agents", {}).length;
+      const requests = JSON.stringify(app.store.find("requests", {}));
+      for (const text of ["为什么失败？", "解释一下这个报错", "请解释一下方案", "刚才那个版本发了吗？", "修复为什么这么慢？", "现在已经改成只打包了", "修改按钮已经完成", "不要修改要求", "他说修改要求", "引用：把发布改成只打包", "改派还是暂停？", "分项提议：本单巡检改为 30 分钟；全局并发改为 4"]) {
+        const result = await send({ ...event(text), replyTo: accepted.id });
+        if (text === "为什么失败？") expect(result.card.buttons.map(b => b.label)).toContain("确认提问");
+        expect(result.card.buttons.some(b => /保存修订|保存要求修订|生成提案|确认建单/.test(b.label)), text).toBe(false);
+        expect(JSON.stringify(app.store.get("workOrders", id)), text).toBe(before);
+        expect(inputs, text).toHaveLength(calls);
+        expect(app.store.find("agents", {}), text).toHaveLength(agents);
+        expect(JSON.stringify(app.store.find("requests", {})), text).toBe(requests);
+      }
     }
     expect((await send({ ...event("进度如何？"), thread: "other", replyTo: accepted.id })).card.title).toContain("无法确认引用");
     const locator = await send("/open " + short.toLowerCase());
@@ -475,11 +503,31 @@ it.each(["telegram", "qq"])("private %s through real authenticated HTTP, vault, 
     expect(revision.card.buttons.some(b => b.label.includes("保存修订"))).toBe(false);
     expect(app.store.get("workOrders", redirect.id)?.managed).toMatchObject({ revision: 2, paused: true });
     expect(app.store.get("workOrders", redirect.id)?.description).toBe("测试");
+    // C54: a deliberate revision still opens the existing save confirmation.
+    {
+      const card = await send("/status " + redirect.id);
+      const before = JSON.stringify(app.store.get("workOrders", redirect.id));
+      const revised = await send({ ...event("把发布改成只打包"), replyTo: card.id });
+      expect(revised.card.title).toContain("确认修订");
+      expect(revised.card.buttons.some(b => b.label === "保存修订")).toBe(true);
+      expect(JSON.stringify(app.store.get("workOrders", redirect.id))).toBe(before);
+    }
     await send("/use " + chiefId);
     await vi.waitFor(() => expect(app.store.get("dots", chiefId)?.rotating).toBe(false));
     const item = { title: "列清单", description: "列出事实", criteria: ["有来源"], candidate: 0, dependsOn: [] };
     faux.setResponses([fauxAssistantMessage(JSON.stringify({ title: "两项交付", questions: [],
       items: [item, { ...item, title: "写报告", dependsOn: [0] }] }))]);
+    // C56: direct multi-item language reuses the existing explicit planning gate.
+    {
+      const before = JSON.stringify(app.store.find("workOrders", {}));
+      const calls = inputs.length;
+      const preview = await send("请帮我修复导出错误，并整理一份离线检查报告，先不要发布");
+      expect(preview.card.title).toBe("确认请求总 Dot 拆解");
+      expect(preview.card.buttons.map(b => b.label)).toEqual(["生成提案"]);
+      expect(preview.card.lines.join(" ")).toContain("先不要发布");
+      expect(JSON.stringify(app.store.find("workOrders", {}))).toBe(before);
+      expect(inputs).toHaveLength(calls);
+    }
     const beforePlanning = inputs.length;
     const beforeOrders = app.store.find("workOrders", {}).length;
     expect((await send("/pla")).card.lines).toContain("/plan");

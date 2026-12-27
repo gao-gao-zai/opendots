@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import type { WorkOrderCostParts } from "@opendots/core";
 import type { Db } from "../db/database.ts";
-import type { WatchdogOrder, WatchdogRequest } from "../watchdog/view.ts";
+import type { WatchdogAgent, WatchdogOrder, WatchdogPage, WatchdogPageOptions, WatchdogRequest } from "../watchdog/view.ts";
 
 const open = "status NOT IN ('completed','partially_completed','failed','canceled','rejected')";
 
@@ -68,4 +68,58 @@ export function readWatchdogWorkOrderCosts(db: Db, ids: readonly string[]): Map<
   }
   for (const value of parts.values()) value.total = value.agents + value.info + value.review;
   return parts;
+}
+
+/** No migration: materialize a key-only primary-key window BEFORE filtering,
+ * joining or extracting JSON. LIMIT after a candidate sort would remain unbounded. */
+function physicalPage(table: "agents" | "requests", key: string, options: WatchdogPageOptions) {
+  return { sql: `WITH page AS MATERIALIZED (SELECT ${key} FROM ${table} WHERE ${key}<=?` +
+      (options.afterId === undefined ? "" : ` AND ${key}>?`) + ` ORDER BY ${key} LIMIT ?) `,
+    params: [options.throughId, ...(options.afterId === undefined ? [] : [options.afterId]), Math.max(1, Math.min(128, Math.floor(options.limit)))] };
+}
+export function readWatchdogScanLastId(db: Db, collection: "agents" | "requests"): string | null {
+  const key = collection === "agents" ? "agent_id" : "request_id";
+  return db.get<{ id: string }>(`SELECT ${key} AS id FROM ${collection} ORDER BY ${key} DESC LIMIT 1`)?.id ?? null;
+}
+function pageResult<T>(rows: ({ cursor: string; id: string | null } & Record<string, unknown>)[], options: WatchdogPageOptions,
+  map: (row: Record<string, unknown>) => T): WatchdogPage<T> {
+  return { items: rows.filter(row => row.id !== null).map(row => map(row)), afterId: rows.at(-1)?.cursor,
+    done: rows.length < Math.max(1, Math.min(128, Math.floor(options.limit))) || rows.at(-1)?.cursor === options.throughId };
+}
+export function readWatchdogRequestPage(db: Db, kind: "agent_approval" | "agent_question", createdThrough: string,
+  options: WatchdogPageOptions): WatchdogPage<WatchdogRequest> {
+  const page = physicalPage("requests", "request_id", options);
+  const rows = db.all<{ cursor: string; id: string | null; createdAt: string; isBlocking: number }>(page.sql +
+    "SELECT p.request_id AS cursor, r.request_id AS id, r.created_at AS createdAt, " +
+    (kind === "agent_question" ? "COALESCE(json_extract(r.payload_json,'$.isBlocking'),0)" : "0") +
+    " AS isBlocking FROM page p LEFT JOIN requests r ON r.request_id=p.request_id AND r.status='pending' AND r.kind=? AND r.created_at<=? ORDER BY p.request_id",
+    ...page.params, kind, createdThrough);
+  return pageResult(rows, options, row => ({ id: String(row.id), createdAt: String(row.createdAt), isBlocking: !!row.isBlocking }));
+}
+export function readWatchdogAgentPage(db: Db, statuses: readonly WatchdogAgent["status"][], options: WatchdogPageOptions,
+  dotId?: string): WatchdogPage<WatchdogAgent> {
+  const page = physicalPage("agents", "agent_id", options);
+  const rows = db.all<{ cursor: string; id: string | null } & Record<string, unknown>>(page.sql +
+    `SELECT p.agent_id AS cursor, a.agent_id AS id, a.status, a.dot_id AS dotId, a.updated_at AS updatedAt,
+      json_extract(a.payload_json,'$.version') AS version,
+      json_extract(a.payload_json,'$.lastActivityAt') AS lastActivityAt,
+      json_extract(a.payload_json,'$.stopping') AS stopping,
+      json_extract(a.payload_json,'$.finishing') AS finishing,
+      json_extract(a.payload_json,'$.sessionLoaded') AS sessionLoaded,
+      json_extract(a.payload_json,'$.idleSince') AS idleSince,
+      COALESCE(NULLIF(json_extract(a.payload_json,'$.runningSince'),''), t.started_at, a.updated_at) AS runningSince,
+      (COALESCE(o.managed,0) OR COALESCE(json_extract(w.payload_json,'$.managedRevision'),0)<>0) AS patrolManaged
+    FROM page p LEFT JOIN agents a ON a.agent_id=p.agent_id AND a.status IN (SELECT value FROM json_each(?))` +
+    (dotId === undefined ? "" : " AND a.dot_id=?") +
+    ` LEFT JOIN agent_turns t ON t.turn_id=json_extract(a.payload_json,'$.currentTurnId')
+      LEFT JOIN all_order_summaries o ON o.work_order_id=a.work_order_id
+      LEFT JOIN workflows w ON w.workflow_id=json_extract(a.payload_json,'$.workflowId') ORDER BY p.agent_id`,
+    ...page.params, JSON.stringify(statuses), ...(dotId === undefined ? [] : [dotId]));
+  return pageResult(rows, options, row => ({ id: String(row.id), status: row.status as WatchdogAgent["status"],
+    dotId: row.dotId as string, version: Number(row.version), updatedAt: String(row.updatedAt),
+    lastActivityAt: row.lastActivityAt as string | null,
+    stopping: row.stopping == null ? null : JSON.parse(String(row.stopping)) as WatchdogAgent["stopping"],
+    finishing: row.finishing == null ? null : JSON.parse(String(row.finishing)) as WatchdogAgent["finishing"],
+    sessionLoaded: !!row.sessionLoaded, idleSince: row.idleSince as string | null,
+    runningSince: String(row.runningSince), patrolManaged: !!row.patrolManaged }));
 }

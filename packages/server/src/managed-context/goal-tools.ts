@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { StepPlanProposal, stepPlanProblem, taskContinuation, taskDiagnosis, taskSourceFingerprint, retestProposal, type CoordinationEvidence, type Delivery, type WorkOrder } from "@opendots/contracts";
+import { StepPlanProposal, stepPlanProblem, taskContinuation, taskDiagnosis, taskInvestigation, taskSourceFingerprint, retestProposal, type CoordinationEvidence, type Delivery, type WorkOrder } from "@opendots/contracts";
 import { describeDiagnosis } from "./diagnosis.ts";
 import { z } from "zod";
 import type { managedTools } from "../config-changes/tools.ts";
@@ -60,16 +60,19 @@ export function withGoalTools(base: ReturnType<typeof managedTools>, dl: Deliver
       const { o, m } = fresh;
       const heading = [m.goalTitle, o.title, o.id, "第 " + m.revision + " 版"].join(" · ");
       if (name === "goal_continue" && empty.safeParse(args).success) {
-        const brief = taskContinuation(o, options.evidence?.());
+        const evidence = options.evidence?.();
+        const brief = taskContinuation(o, evidence);
         return [heading, "已修订旧版数 · " + brief.previousVersions.length,
           "下一步 · " + brief.next, brief.constraints, brief.authority,
-          describeDiagnosis(taskDiagnosis(o, options.evidence?.()))].join("\n");
+          describeDiagnosis(taskDiagnosis(o, evidence)), taskInvestigation(o, evidence)?.text].filter(Boolean).join("\n");
       }
       if (name === "goal_summary" && empty.safeParse(args).success)
         return ["可用成果 · " + (options.summary?.() ?? "当前无有效的本人确认摘要，请先在原任务核对"),
           describeDiagnosis(taskDiagnosis(o, options.evidence?.())), "摘要不代替验收、授权或派发。"].join("\n");
-      if (name === "goal_diagnose" && empty.safeParse(args).success)
-        return describeDiagnosis(taskDiagnosis(o, options.evidence?.()));
+      if (name === "goal_diagnose" && empty.safeParse(args).success) {
+        const evidence = options.evidence?.();
+        return [describeDiagnosis(taskDiagnosis(o, evidence)), taskInvestigation(o, evidence)?.text].filter(Boolean).join("\n");
+      }
       if (name === "goal_retest" && empty.safeParse(args).success) {
         const proposal = retestProposal(o, options.evidence?.());
         if (!proposal) return "当前不能生成可采用重验草案。请先核对原执行、版本与来源，或沿用专用工作流审批。未修改或派发。";

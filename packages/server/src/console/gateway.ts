@@ -3,7 +3,7 @@ import { X509Certificate } from "node:crypto";
 import { createServer, type Server } from "node:https";
 import { isIPv4 } from "node:net";
 import { getRequestListener } from "@hono/node-server";
-import { type ConsoleInfo, ConsoleAdmin, type Delivery } from "@opendots/contracts";
+import { naturalIntent, naturalLookup, type ConsoleInfo, ConsoleAdmin, type Delivery } from "@opendots/contracts";
 import { Hono, type Context } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { z } from "zod";
@@ -77,6 +77,13 @@ export function restrictedApp(origin: string, access: Access) {
     return c.json({ pending: false });
   });
   app.post("/snapshot", c => c.json(access.snapshot(auth(c))));
+  // Navigation only. Return no target, stored data, approval or executable action.
+  app.post("/intent", async c => {
+    auth(c);
+    const { text } = await parse(c, z.strictObject({ text: z.string().trim().min(1).max(1500) }));
+    const lookup = naturalLookup(text);
+    return c.json(lookup ?? { kind: naturalIntent(text, "new").kind });
+  });
   app.post("/orders", async c => {
     const device = auth(c);
     return c.json(access.snapshot(device, await parse(c, WindowRequest)));

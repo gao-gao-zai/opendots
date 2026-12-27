@@ -80,7 +80,7 @@ try {
   // 仅在旧库已关闭的条件下复制。独立保留升级前副本，绝不在它上面试开新程序。
   copyFileSync(original, backup);
   copyFileSync(backup, current);
-  // Abort the last migration after its DDL, before its receipt. The new process
+  // Abort migration 031 after its DDL, before its receipt. The new process
   // must see 030, with the original effect ledger unclaimed and no partial 031.
   const interrupted = openDatabase(current, { migrate: false });
   try {
@@ -93,6 +93,15 @@ try {
     verify(recovery, new SqliteStore(recovery), 30);
     assert.equal(recovery.get("SELECT type FROM sqlite_master WHERE name='current_order_summaries'").type, "table");
   } finally { recovery.close(); }
+  const steering = openDatabase(current, { migrate: false });
+  try {
+    steering.exec("CREATE TEMP TRIGGER interrupt_steering BEFORE INSERT ON schema_migrations " +
+      "WHEN NEW.version = 32 BEGIN SELECT RAISE(ABORT, 'C64 interrupted steering index'); END");
+    assert.throws(() => runMigrations(steering), /C64 interrupted steering index/);
+    verify(steering, new SqliteStore(steering), 31);
+    assert.equal(steering.all("SELECT name FROM sqlite_master WHERE name='agents_pending_steer'").length, 0);
+    console.log("PASS C64 interrupted 032, retained 031, no partial steering index");
+  } finally { steering.close(); }
   const fallback = join(dir, "interrupted-restore.db");
   copyFileSync(backup, fallback);
   const prior = openOld(fallback);
@@ -104,12 +113,13 @@ try {
       assert.equal(rebuildProjections(db), 7);
       assert.equal(ensureProjections(db), false);
       const store = new SqliteStore(db);
-      verify(db, store, 31);
+      verify(db, store, 32);
+      assert.ok(db.get("SELECT 1 FROM sqlite_master WHERE type='index' AND name='agents_pending_steer'"));
       assert.equal(store.get("workOrders", "wo_1").managed, undefined);
       assert.ok(legacyWork(store, "dot_1").length >= 3);
       const indexes = db.all("PRAGMA index_list(work_orders)").map((row) => row.name);
       for (const index of ["work_orders_by_updated", "work_orders_by_dot_updated", "work_orders_by_goal"]) assert.ok(indexes.includes(index));
-      console.log("PASS schema 31, projection rebuild", round);
+      console.log("PASS schema 32, projection rebuild", round);
     } finally { db.close(); }
   }
   assert.throws(() => openOld(current), /数据库比程序新/);
@@ -120,7 +130,7 @@ try {
     verify(rollback, new OldStore(rollback), 18);
   } finally { rollback.close(); }
   assert.ok(readFileSync(original).equals(readFileSync(backup)));
-  console.log("PASS 18 → 31, old app refused migrated database, restored 18, effects unchanged");
+  console.log("PASS 18 → 32, old app refused migrated database, restored 18, effects unchanged");
 } finally {
   rmSync(dir, { recursive: true, force: true });
 }

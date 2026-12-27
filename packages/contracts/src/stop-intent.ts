@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { configTargetClarification, requestedConfigChange } from "./config-changes.ts";
+import { configBatch, configTargetClarification, requestedConfigChange } from "./config-changes.ts";
 
 export type ManagedStopIntent =
   | { kind: "pause"; whole: boolean }
@@ -37,7 +37,7 @@ export function managedStopIntent(raw: string): ManagedStopIntent {
     return { kind: "change", reason: "restriction", whole: false };
   // Uncertainty in a follow-up question cannot negate an unquoted first
   // instruction. Only infer less specific changes after these exclusions.
-  if (configTargetClarification(raw) || requestedConfigChange(raw)) return { kind: "none" };
+  if (configBatch(raw)?.length || configTargetClarification(raw) || requestedConfigChange(raw)) return { kind: "none" };
   if (!text || /[「」“”"'‘’\x60]|例如|示例|举例|引用|假设|如果|假如|能否|可否|能不能|是否/u.test(text)) return { kind: "none" };
   if (/^(?:顺便|另外)(?:让|请|找).{1,30}(?:助手|Dot)|^(?:追加|顺便|另外).*(?:另一个|其他|新的)(?:任务|项目|目标)/iu.test(text))
     return { kind: "none" };

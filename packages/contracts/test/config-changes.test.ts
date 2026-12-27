@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { expect, it } from "vitest";
-import { configFollowUp, CONFIG_FIELDS, configTargetClarification, ConfigChange, ConfigField, requestedConfigChange } from "../src/index.ts";
+import { configBatch, configFollowUp, CONFIG_FIELDS, configTargetClarification, ConfigChange, ConfigField, requestedConfigChange } from "../src/index.ts";
 
 it("T51 不能按助手名字或泛称猜对象，明确指向本单的变更保留原语义", () => {
   expect(configTargetClarification("把开发助手的巡检改为半小时")).toContain("请先确认");
@@ -78,4 +78,15 @@ it("S10 配置回执追问要求完整短句，不吞掉撤销、停止、反问
   }
   for (const text of ["不要查看刚才的配置回执", "暂停，查看刚才的配置状态", "刚才的配置怎么恢复，改成 4", "上次的配置改为 4"])
     expect(configFollowUp(text)).toBe(false);
+});
+
+it("C65 分项提议要有明确前缀，限制数量、重复字段、引文和歧义", () => {
+  expect(configBatch("本单巡检改为30分钟；全局并发改为4")).toBeNull();
+  expect(configBatch("不要分项提议：本单巡检改为30分钟；全局并发改为4")).toBeNull();
+  expect(configBatch("请分项提议：本单巡检改为 30 分钟\n全局并发改为 4")).toEqual([
+    { field: "patrolIntervalMin", value: 30 }, { field: "maxConcurrentAgents", value: 4 },
+  ]);
+  for (const item of ["巡检改为20分钟", "全局并发改为3？", "‘全局并发改为3’", "请关闭审批", "如果全局并发改为3",
+    "全局并发改为4；本机并发改为2；info.maxPages设为3；info.maxQueuedPerDot设为2"])
+    expect(configBatch("分项提议：本单巡检改为30分钟；" + item)).toEqual([]);
 });

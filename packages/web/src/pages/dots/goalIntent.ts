@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { configFollowUp, configTargetClarification, dependentOrderIds, evidenceCleared, managedStopIntent, requestedConfigChange, type WorkOrder } from "@opendots/contracts";
+import { configFollowUp, configTargetClarification, dependentOrderIds, evidenceCleared, naturalIntent, configBatch, requestedConfigChange, type WorkOrder } from "@opendots/contracts";
 
 export type GoalIntent =
   | { action: "pause" | "resume" | "cancel"; whole: boolean }
@@ -10,9 +10,13 @@ export type GoalIntent =
 /** The safety decision is separate from approval of a revision, reassignment or addition. */
 export function goalFollowUp(raw: string) {
   const intent = goalIntent(raw);
-  const stop = managedStopIntent(raw);
+  if (configBatch(raw) !== null) return { intent, stop: null };
+  const natural = naturalIntent(raw);
+  const stop = natural.kind === "pause" || natural.kind === "change" || natural.kind === "clarify" ? natural : { kind: "none" } as const;
   if (stop.kind === "pause") return { intent: { action: "pause", whole: stop.whole } as GoalIntent, stop };
-  if (stop.kind === "clarify" && intent.action !== "cancel") return { intent: { action: "clarify" } as GoalIntent, stop: null };
+  if (stop.kind === "clarify" && intent.action === "create" && intent.text && /^(?:请)?新建目标[：:]/u.test(raw.trim()))
+    return { intent, stop: null };
+  if (stop.kind === "clarify" && intent.action !== "cancel" && intent.action !== "config") return { intent: intent.action === "clarify" ? intent : { action: "clarify" } as GoalIntent, stop: null };
   if (stop.kind === "change") {
     const next: GoalIntent = (intent.action === "chat" || intent.action === "clarify" || intent.action === "query") &&
       (stop.reason === "restriction" || stop.reason === "addition") ?
@@ -29,8 +33,12 @@ export function goalIntent(raw: string, entry: "new" | "existing" = "existing"):
   // A configuration request must never seed a revision of the work description.
   const message = configTargetClarification(raw);
   if (message) return { action: "clarify", message };
-  if (requestedConfigChange(raw) || configFollowUp(raw)) return { action: "config" };
+  if (configBatch(raw) !== null || requestedConfigChange(raw) || configFollowUp(raw)) return { action: "config" };
   const text = raw.trim().replace(/[。！!]+$/u, "").replace(/^(?:请|麻烦)(?:帮我)?\s*/u, "");
+  const natural = naturalIntent(raw, entry);
+  // Shared report/question exclusions also apply in the controller composer.
+  if (natural.kind === "query" && !/^(?:追加|再加|加一项|顺便|新建目标)/u.test(text)) return { action: "query" };
+
   // Preserve prohibitions in drafts. They are part of the new requirement.
   const append = /^(?:追加(?:一项)?|再加(?:一项)?|加一项|顺便|新建目标)[：:\s]*(.*)$/su.exec(text);
   if (append) return { action: text.startsWith("新建目标") ? "create" : "extend", text: append[1]!.trim() };
@@ -43,17 +51,22 @@ export function goalIntent(raw: string, entry: "new" | "existing" = "existing"):
   const query = question.test(text) || status.test(text);
   const uncertain = /[「」“”"'‘’\x60]|例如|示例|引用|假设|如果|假如|能否|可否/u;
   if (uncertain.test(text) && (query || text.split(uncertain).some(part => task.test(part.trim())))) return { action: "clarify" };
-  const actionRequest = entry === "new" && task.test(text);
+  const actionRequest = entry === "new" && natural.kind !== "change" && task.test(text);
   if (query && ((signal.test(text) && !actionRequest) ||
       text.split(/[，,。？?；;\n]|然后|同时|以及/u).slice(1).some(part =>
         task.test(part.trim()) || (actionRequest && question.test(part))))) return { action: "clarify" };
   if (query && (!task.test(text) || /(?:吗|没|没有|么|如何|怎么样|到哪|完成了)[了呢]?[?？]?$/u.test(text) ||
       /^(?:检查(?:一下)?|发布|打包|部署)(?:任务)?(?:进度|状态|进展)[?？]?$/u.test(text))) return { action: "query" };
+  if (entry === "new" && natural.kind === "clarify" && actionRequest) return { action: "clarify" };
+  if (natural.kind === "create" && /同时|以及|\||^(?:列出|核对|核验|只做)/u.test(text)) return { action: "create", text: raw.trim() };
   if (actionRequest && !/^(?:修改|改成)(?:本单|这项任务|当前任务|要求|计划)/u.test(text)) {
     if (uncertain.test(text) || /[？?]|是否|暂停|停止|取消|改派|然后|以及|同时/u.test(text)) return { action: "clarify" };
     return { action: "create", text: raw.trim() };
   }
-  if (!signal.test(text)) return { action: "chat" };
+  if (natural.kind === "pause") return { action: "pause", whole: natural.whole };
+  if (natural.kind === "change" && natural.reason === "addition") return { action: "extend", text };
+  if (natural.kind === "change" && natural.reason === "restriction") return { action: "clarify" };
+  if (!signal.test(text)) return natural.kind === "clarify" ? { action: "clarify" } : { action: "chat" };
   if (/[?？\n「」“”"'‘’\x60]|例如|示例|引用|假设|如果|假如|能否|可否|是否|不要|不用|不必|别暂停|别取消|然后|以及|同时/u.test(text))
     return { action: "clarify" };
   const stop = /^(?:先)?(别继续|别再继续|别做|暂停|停下|停止|取消|恢复|继续执行)(?:一下)?\s*(整个目标|全部任务|这个目标|该目标|这项任务|当前任务|这个任务|这项|本单|任务)?(?:吧)?$/u.exec(text);

@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import type { Db } from "../db/database.ts";
-import { orderSourceLabel } from "./order-summary.ts";
+import type { ManagedProcess, WorkOrder, AgentTurn } from "@opendots/contracts";
+import { readWatchdogWorkOrderCosts } from "../store/watchdog-read.ts";
+import type { ReadStore } from "../types.ts";
+import { executionState, orderSourceLabel } from "./order-summary.ts";
 
 // These are fresh probes of already-authorized rows, not an authorization cache.
 // Keep only identifiers and display sources; load existing history through the
@@ -41,4 +44,45 @@ export function listSummary(db: Db, authorizedIds: readonly string[]) {
     source: (id: string) => sources.get(id),
     channel: (id: string) => orderSourceLabel(channels.get(id)),
   };
+}
+
+// Only hydrate the current authorized batch. A row may refer to a missing or
+// unrelated Agent. Resolve ownership before loading processes, and keep orphan
+// turns in accounting. No state here survives a snapshot or authorizes a write.
+export function listExecution(db: Db, store: ReadStore, visible: readonly { w: WorkOrder; t: { machine: string } }[],
+  summary: ReturnType<typeof listSummary>) {
+  const rows = new Map<string, ReturnType<typeof executionState> & { spent: number }>();
+  for (let from = 0; from < visible.length; from += CHUNK) {
+    const batch = visible.slice(from, from + CHUNK);
+    const ids = batch.map(({ w }) => w.id);
+    const costs = readWatchdogWorkOrderCosts(db, ids.filter(summary.hasCost));
+    const orders = ids.filter(summary.hasTurns);
+    const turns = new Map<string, AgentTurn[]>();
+    if (orders.length) for (const turn of store.find("agentTurns", { workOrderId: orders })) {
+      if (turn.workOrderId) add(turns, turn.workOrderId, turn);
+    }
+    const selected = batch.flatMap(({ w }) => w.managed?.agentId ? [w.managed.agentId] : []);
+    const agents = new Map((selected.length ? store.find("agents", { id: selected }) : []).map(a => [a.id, a]));
+    const active = batch.flatMap(({ w }) => {
+      const a = w.managed?.agentId && agents.get(w.managed.agentId);
+      return a && a.workOrderId === w.id && a.dotId === w.dotId ? [a.id] : [];
+    });
+    const processes = new Map<string, ManagedProcess[]>();
+    if (active.length) for (const proc of store.find("processes", { agentId: active })) {
+      if (proc.agentId) add(processes, proc.agentId, proc);
+    }
+    for (const { w, t } of batch) {
+      const id = w.managed?.agentId;
+      const state = executionState(store, w, t.machine, turns.get(w.id) ?? [],
+        { agent: id ? agents.get(id) ?? null : null, processes: id ? processes.get(id) ?? [] : [] });
+      rows.set(w.id, { ...state, spent: costs.get(w.id)?.total ?? 0 });
+    }
+  }
+  return rows;
+}
+
+function add<T>(index: Map<string, T[]>, id: string, value: T) {
+  const group = index.get(id);
+  if (group) group.push(value);
+  else index.set(id, [value]);
 }

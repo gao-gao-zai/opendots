@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { normalizeContext, type Usage } from "@earendil-works/pi-ai";
-import { configReceiptField, configFollowUp, configTargetClarification, taskContinuation, taskDiagnosis, taskSourceFingerprint, deliverySummaryFingerprint, type CoordinationEvidence, ids, WORK_ORDER_OPEN, type Command, type Delivery } from "@opendots/contracts";
+import { configBatch, configReceiptField, configFollowUp, configTargetClarification, taskContinuation, taskDiagnosis, taskSourceFingerprint, deliverySummaryFingerprint, type CoordinationEvidence, ids, WORK_ORDER_OPEN, type Command, type Delivery } from "@opendots/contracts";
 import type { CommandBus } from "../bus/command-bus.ts";
 import { capStatus, dependenciesReady, managedBinding } from "@opendots/core";
 import type { DotRuntimeDeps } from "../dot/deps.ts";
@@ -183,6 +183,12 @@ export class ManagedRuntime {
       const current = this.current(dl);
       if (!current || signal.aborted) return;
       if (!b.audience) {
+        if (configBatch(dl.text) !== null) {
+          toolCalls = 1;
+          const preview = this.deps.configChanges?.previewBatch(dl) ?? "此会话不支持配置提议。";
+          reply = this.deps.redactText?.(preview) ?? preview;
+          return;
+        }
         const field = configReceiptField(dl.text);
         if (this.deps.configChanges && (field || configFollowUp(dl.text))) {
           const local = this.deps.configChanges.followUp(dl, field);

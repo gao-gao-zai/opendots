@@ -97,6 +97,22 @@ export function requestedConfigChange(raw: string): { field: ConfigField; value:
   return Number.isSafeInteger(value) ? { field, value } : null;
 }
 
+/** null 非分项请求，空数组表示格式有误。仅允许完整、无重复的白名单字段。 */
+export function configBatch(text: string): { field: ConfigField; value: number | null }[] | null {
+  const prefix = /^(?:请)?分项提议\s*[：:]\s*/u;
+  const raw = text.trim();
+  if (!prefix.test(raw)) return null;
+  const parts = raw.replace(prefix, "").split(/(?:[;；]|\r?\n)/u);
+  if (parts.length < 2 || parts.length > 4) return [];
+  const changes: { field: ConfigField; value: number | null }[] = [];
+  for (const part of parts) {
+    const change = requestedConfigChange(part);
+    if (!change || changes.some(c => c.field === change.field)) return [];
+    changes.push(change);
+  }
+  return changes;
+}
+
 /** 只读追问由本地平台核实。不能由模型代填操作号，也不能在多个最近字段中猜测。 */
 export function configFollowUp(text: string): boolean {
   return /^(?:请|帮我)?(?:查询|查看|核对|检查|看看|看一下)?(?:刚才|刚刚|最近|上次|上一次)(?:的|那次|那项|这次)?配置(?:修改|变更|代改|提议)?(?:的)?(?:回执|状态|结果|生效了吗|改好了吗|保存了吗|是否生效|是否保存|能恢复吗|怎么恢复)[。？?！!]*$/u.test(text.trim().replace(/\s+/gu, ""));

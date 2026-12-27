@@ -2,7 +2,7 @@
 import { createHash } from "node:crypto";
 import { normalizeContext, type AssistantMessage, type Model } from "@earendil-works/pi-ai";
 import type { StreamFn } from "@earendil-works/pi-agent-core";
-import { Command, goalCandidateProblem, GoalScope, type Dot, type ModelRef } from "@opendots/contracts";
+import { Command, GoalCoordinationAdoption, GoalCoordinationAnswer, goalCandidateProblem, GoalScope, type Dot, type ModelRef } from "@opendots/contracts";
 import type { Hono } from "hono";
 import { z } from "zod";
 import { noSecrets } from "../messaging/render.ts";
@@ -10,7 +10,7 @@ import { costOf } from "../dot/stream.ts";
 import { clientOf, readSessionToken, verifyWebSession } from "./auth.ts";
 import { API_PREFIX, readJsonObject } from "./commands.ts";
 import type { HttpAppDeps } from "./deps.ts";
-import { badRequest, HttpError } from "./errors.ts";
+import { badRequest, HttpError, normalizeCode } from "./errors.ts";
 import { chiefActions, ChiefRequest } from "../managed-context/chief-tools.ts";
 
 export interface GoalPlanner {
@@ -79,6 +79,54 @@ export function registerGoalPreview(app: Hono, deps: HttpAppDeps) {
       () => verifyWebSession(deps.sessions, deps.clock, token), () => true, { token, receiptOnly: !!receiptOnly });
     return c.json(proposal);
   });
+  app.post(API_PREFIX + "/goals/coordinate/adopt", async c => {
+    if (clientOf(c)) throw new HttpError("web_only", "需要主控网页");
+    const parsed = GoalCoordinationAdoption.safeParse(await readJsonObject(c));
+    if (!parsed.success) throw badRequest("请核对草案与本人确认");
+    const { request, basis, change, commandId } = parsed.data;
+    const token = readSessionToken(c.req.header("cookie"));
+    const planner = deps.goalPlanner;
+    if (!planner?.receipts || !deps.sink.submitGuarded) throw new HttpError("invalid_state", "主控草案采用不可用");
+    const authorized = () => !!token && verifyWebSession(deps.sessions, deps.clock, token) &&
+      !c.req.raw.signal.aborted && (deps.gate?.() ?? "open") === "open" && !deps.store.platformState("paused");
+    if (!authorized()) throw new HttpError("conflict", "请重新核对主控会话");
+    const receipt = planner.receipts.open(token, "coordinate:" + request.commandId, [request, basis], true);
+    const saved = GoalCoordinationAnswer.safeParse(JSON.parse(receipt.result!));
+    if (!saved.success || saved.data.basis !== basis || !saved.data.draft || saved.data.draft.kind !== change.kind)
+      throw new HttpError("conflict", "原草案已失效，请重新核对");
+    const draft = saved.data.draft;
+    // One stable command per paid draft, regardless of HTTP retry command IDs.
+    const id = "cmd:goal-coordination-adopt:" + request.commandId;
+    let body: unknown;
+    if (change.kind === "revise" && draft.kind === "revise") {
+      if (change.payload.workOrderId !== draft.workOrderId || change.payload.revision !== draft.revision)
+        throw new HttpError("conflict", "修订对象或版本与原草案不同");
+      body = { type: "work_order.control", payload: { ...change.payload, action: "revise" } };
+    } else if (change.kind === "extend" && draft.kind === "extend") {
+      const p = change.payload;
+      if (!draft.additions[change.index] || p.goalId !== request.goalId || p.remotePlan ||
+          p.revisions.length !== request.revisions.length || p.revisions.some(r => !request.revisions.some(v =>
+            v.workOrderId === r.workOrderId && v.revision === r.revision)) ||
+          JSON.stringify(p.conversation) !== JSON.stringify(request.origin) ||
+          p.consent.chiefId !== request.origin.dotId || p.consent.generation !== request.generation)
+        throw new HttpError("conflict", "追加来源、成员或协调者已变化");
+      body = { type: "goal.extend", payload: p };
+    } else throw badRequest("草案类型不同");
+    const cmd = Command.parse({ commandId: id, actor: "user", issuedAt: deps.clock.now(), body });
+    const guard = () => {
+      if (!authorized() || !receipt.valid()) return false;
+      // Recovery is read-only; the bus still checks the entire body fingerprint.
+      if (deps.store.receipt(id)) return true;
+      try {
+        const current = chiefActions(deps.store, request);
+        return createHash("sha256").update(current.stamp).digest("hex") === basis;
+      } catch { return false; }
+    };
+    c.header("Cache-Control", "no-store");
+    const outcome = await deps.sink.submitGuarded(cmd, guard);
+    if (outcome.status !== "accepted") throw new HttpError(normalizeCode(outcome.code), outcome.message);
+    return c.json({ commandId, sequence: outcome.sequence, result: outcome.result ?? null });
+  });
   app.post(API_PREFIX + "/goals/coordinate", async c => {
     if (clientOf(c)) throw new HttpError("web_only", "需要主控网页");
     const parsed = ChiefRequest.extend({ receiptOnly: z.boolean().optional() }).safeParse(await readJsonObject(c));
@@ -90,7 +138,9 @@ export function registerGoalPreview(app: Hono, deps: HttpAppDeps) {
     if (!planner) throw new HttpError("invalid_state", "未配置规划模型");
     const actions = chiefActions(deps.store, req);
     if (!planner.receipts) throw new HttpError("invalid_state", "主控回执不可用");
-    const receipt = planner.receipts.open(token, "coordinate:" + req.commandId, [req, actions.stamp], !!receiptOnly);
+    const basis = createHash("sha256").update(actions.stamp).digest("hex");
+    const receipt = planner.receipts.open(token, "coordinate:" + req.commandId, [req, basis], !!receiptOnly);
+    c.header("Cache-Control", "no-store");
     const guard = () => {
       if (!receipt.valid() || signal.aborted || (deps.gate?.() ?? "open") !== "open" ||
           !verifyWebSession(deps.sessions, deps.clock, token) || deps.store.platformState("paused"))
@@ -98,7 +148,10 @@ export function registerGoalPreview(app: Hono, deps: HttpAppDeps) {
       actions.check();
     };
     guard();
-    if (receipt.result !== undefined) return c.json({ result: planner.redact(receipt.result) });
+    if (receipt.result !== undefined) {
+      if (planner.redact(receipt.result) !== receipt.result) throw new HttpError("conflict", "原草案包含已清除内容，请重新核对");
+      return c.json(GoalCoordinationAnswer.parse(JSON.parse(receipt.result)));
+    }
     const context = normalizeContext({
       systemPrompt: "协助本人协调这一个目标。只选择一个工具。交付项从 1 编号。追问失败、冲突或下游影响时选 goal_diagnose，按现有依据区分已知和待核实；总结交付时选 goal_summary。仅可起草，不得声称执行、批准或验收。",
       tools: actions.tools as unknown as Parameters<typeof normalizeContext>[0]["tools"],
@@ -111,8 +164,11 @@ export function registerGoalPreview(app: Hono, deps: HttpAppDeps) {
       return planner.redact(actions.invoke(calls[0]!.name, calls[0]!.arguments));
     });
     guard();
-    receipt.save(result);
-    return c.json({ result });
+    const answer = GoalCoordinationAnswer.parse({ result, basis, draft: actions.draft });
+    if (planner.redact(JSON.stringify(answer)) !== JSON.stringify(answer) || noSecrets.test(JSON.stringify(answer)))
+      throw new HttpError("invalid_state", "草案含敏感内容，请手动核对");
+    receipt.save(JSON.stringify(answer));
+    return c.json(answer);
   });
 }
 

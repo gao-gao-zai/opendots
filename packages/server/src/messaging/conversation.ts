@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { dependenciesReady, managedBinding, readBotReply, remoteTarget, workOrderCost } from "@opendots/core";
 import { listRuntimes, remoteRuntimeVersion } from "../http/runtimes.ts";
-import { BOT_MENU, managedStopIntent, type CommandBody, goalReport, runtimeDefaultModel, WORK_ORDER_TERMINAL, type BotCard, type BotEvent, type BotView,
+export { naturalLookup } from "@opendots/contracts";
+import { BOT_MENU, quotedQuery, naturalLookup, configBatch, managedStopIntent, naturalIntent, type CommandBody, goalReport, runtimeDefaultModel, WORK_ORDER_TERMINAL, type BotCard, type BotEvent, type BotView,
   type Dot, type GoalScope, type Request, type WorkOrder } from "@opendots/contracts";
 import { hash as cryptoHash, randomBytes } from "node:crypto";
 import { noSecrets, remoteQuestion, sensitiveAnswer, pages as splitPages } from "./render.ts";
@@ -65,15 +66,6 @@ const readyDot = (dot: Dot | null): dot is Dot => !!dot && !dot.rotating && !dot
   (dot.status === "idle" || dot.status === "running");
 const clip = (s: string, n = 64) => s.length > n ? Array.from(s).slice(0, n).join("") + "…" : s;
 
-// 只匹配整句，避免“进度如何？别改文件”被当成查询，漏掉停写要求。
-function quotedQuery(text: string) {
-  const query = text.replace(/[？?！!。\s]+$/u, "").replace(/^(?:请|麻烦)?(?:查看|看看|查一下|看一下|看下|查)?(?:当前|现在)?(?:任务)?/, "");
-  if (/^(?:进度|状态|费用|预算)(?:如何|怎样了?|怎么样了?|呢|多少|是多少|到哪了|到哪一步了)?$/.test(query) ||
-      /^(?:到哪一步了|做完了吗|完成了吗|怎么样了|花了多少钱)$/.test(query)) return "status";
-  if (/^(?:验收依据|验收证据|验收结果|证据)$/.test(query)) return "evidence";
-  return "";
-}
-
 // 引用分步任务或受限任务的卡片时，只识别明确停写分句。普通步骤的修订另走 /revise。
 function privateStop(text: string, quoted: boolean): "pause" | "clarify" | "none" {
   const intent = managedStopIntent(text);
@@ -101,17 +93,6 @@ function privateStop(text: string, quoted: boolean): "pause" | "clarify" | "none
 
 export function quotedStop(text: string) {
   return privateStop(text, true) === "pause";
-}
-
-export function naturalLookup(text: string): { kind: "status" | "evidence"; search: string } | null {
-  const query = text.trim().replace(/[？?！!。]+$/u, "");
-  const simple = quotedQuery(query);
-  if (simple) return { kind: simple, search: "" };
-  if (/^(?:请|麻烦)?(?:看看|查看|查一下|看下|看一下)?(?:当前|现在|我的|这些|已有)?(?:有哪些任务|任务列表|任务进度|任务状态|任务完成了吗|任务做完了吗|有什么进展|进展如何|进行得怎么样了|这个任务怎么样了)$/u.test(query))
-    return { kind: "status", search: "" };
-  const named = /^(?:请|麻烦)?(?:看看|查看|查一下|看下|看一下)?(.{1,80}?)(?:的)?(?:进度|状态|验收证据|验收结果)(?:如何|怎么样了?|怎样了?|呢|到哪了|到哪一步了)?$/u.exec(query);
-  if (!named || /[，,；;\n]|(?:别|不要|停止|暂停|取消|改为|改成)/u.test(named[1]!)) return null;
-  return { kind: /验收证据|验收结果/u.test(query) ? "evidence" : "status", search: named[1]!.replace(/的$/u, "").trim() };
 }
 
 // 只渲染已完成的字段。分片先合并再做密钥匹配，拒绝从模型或日志直接转发流。
@@ -422,8 +403,9 @@ export class Conversation {
       return this.say(ctx, "请先用 /use 选择已授权且空闲的 API Dot");
     const help = () => this.say(ctx, "独立与临时问答", [
       "/chat 问题 · 只问一次，不留上下文", "/chat + 问题 · 新建临时问答", "/chat > 问题 · 追问",
-      "/chat last · 重查上次临时回答", "/chat clear · 删除", "/chat share · 签发一次性交接码",
-      "/chat take 交接码 · 本人另一端接收", "仅在主控内存保留最近三轮，最长 15 分钟。仅提问调用模型。"]);
+      "/chat last · 重查上次临时回答", "/chat history · 回看保留的三轮", "/chat extend · 核对并延长保留",
+      "/chat clear · 删除", "/chat share · 签发一次性交接码", "/chat take 交接码 · 本人另一端接收",
+      "默认仅在主控内存保留最近三轮、15 分钟。每次主动延长最多 15 分钟，总共不超过一小时；副本不超来源时限。仅提问调用模型。"]);
     if (!prompt || prompt.length > 900 || /^(?:help|take|[+>])$/i.test(prompt)) return help();
     const stamp = () => {
       const dot = selected();
@@ -437,18 +419,39 @@ export class Conversation {
       live: () => !this.signal.aborted && valid() && !this.deps.store.platformState("paused") };
     const unavailable = (c: Context) => this.say(c, "临时问答不可用，请核对 Dot、话题与时限。已有问答请先重查或删除。");
     const local = (c: Context, action: () => void) => { try { action(); } catch { unavailable(c); } };
-    if (/^take\s/i.test(prompt)) return this.say(ctx, "接收临时问答", [d.name, "仅接收同一 Dot 的最近三轮，不调用模型。"], [
-      { label: "确认接收副本", run: next => local(next, () => {
-        slots.take(access, prompt.slice(4).trim());
-        this.say(next, "已接收 · 用 /chat last 查看或 /chat > 问题 追问");
-      }) }], valid);
+    if (/^take\s/i.test(prompt)) return local(ctx, () => {
+      const code = prompt.slice(4).trim(), offer = slots.inspect(access, code);
+      const fresh = () => {
+        try { return valid() && slots.inspect(access, code).version === offer.version; } catch { return false; }
+      };
+      this.say(ctx, "接收临时问答", [d.name, "当前 " + offer.turns + " 轮 · 保留至 " + new Date(offer.expires).toLocaleTimeString(),
+        "只接收此刻的临时副本，不包含另一端之后的新问答。来源删除、撤权或到期后副本失效，不能再次转交。不调用模型。"], [
+        { label: "确认接收副本", run: next => local(next, () => {
+          slots.take(access, code, offer.version);
+          this.say(next, "已接收 · 用 /chat history 回看或 /chat > 问题 追问");
+        }) }], fresh);
+    });
     if (!access.live()) return unavailable(ctx);
     const window = slots.read(access);
-    if (/^(last|share|clear)$/i.test(prompt)) {
+    if (/^(last|history|share|clear|extend)$/i.test(prompt)) {
       if (!window) return unavailable(ctx);
       const fresh = () => access.live() && slots.read(access)?.version === window.version;
       if (/^last$/i.test(prompt)) return this.say(ctx, window.busy ? "正在处理，稍后重查" : "最近一次临时问答",
         window.latest ? [window.latest.question, window.latest.answer] : [], [], fresh);
+      if (/^history$/i.test(prompt)) return this.say(ctx, "当前保留的 " + window.turns + " 轮临时问答",
+        ["仅包含当前内存中的最近三轮，不调用模型。至 " + new Date(window.expires).toLocaleTimeString(),
+          ...slots.history(access, window.version).flatMap((pair, i) => ["第 " + (i + 1) + " 轮 · 问：" + pair.question, "答：" + pair.answer])], [], fresh);
+      if (/^extend$/i.test(prompt)) {
+        if (window.busy || window.extensionExpires <= window.expires) return this.say(ctx, "暂不能延长临时问答", [
+          "正在处理或已到来源、设备或一小时时限。副本需要原端先主动延长。过期问答无法恢复。"], [], fresh);
+        return this.say(ctx, "延长临时问答保留", [d.name,
+          "从 " + new Date(window.expires).toLocaleTimeString() + " 延长至 " + new Date(window.extensionExpires).toLocaleTimeString(),
+          "仍只保留最近三轮，不调用模型。未使用的交接码会失效。其他端的副本不会自动延长。"], [
+          { label: "确认延长保留", run: next => local(next, () => {
+            slots.extend(access, window.version);
+            this.say(next, "已主动延长 · 用 /chat last 核对，/chat clear 随时删除");
+          }) }], fresh);
+      }
       const share = /^share$/i.test(prompt);
       if (share && (!window.canShare || window.busy)) return unavailable(ctx);
       return this.say(ctx, share ? "交接临时问答" : "删除临时问答", [d.name, "当前 " + window.turns + " 轮",
@@ -715,9 +718,8 @@ export class Conversation {
     if (d.role === "chief") {
       const options = this.binding.allow.map(id => this.dot(id)).filter((v): v is Dot => readyDot(v) && v.role === "specialist");
       if (!options.length) return this.say(ctx, "没有可用的专业负责人，未建单");
-      return this.list(ctx, "总 Dot 无权直接执行 · 请选择获准的专业负责人", options.map(v => ({
-        label: v.name + " · " + code(v.id), run: c => this.begin(c, text, v.id),
-      })));
+      if (!text) return this.say(ctx, "请发送交给总 Dot 的需求", ["先核对规划请求，点击生成提案后才调用模型。"]);
+      return this.plan(ctx, text);
     }
     if (!text) return this.say(ctx, "请发送需求", ["用「需求 | 验收条件」描述工作，开头可加「预算 1 」，单位美元。发送 /use 可更换负责人。"]);
     const budget = /^预算\s*(\d+(?:\.\d{1,2})?)\s+/.exec(text);
@@ -1426,8 +1428,11 @@ export class Conversation {
       agent.machineId && this.deps.store.get("machines", agent.machineId),
     ]) : null;
     const before = resources();
+    const approval = w && agent && r.kind === "spawn_approval" ?
+      remoteSpawnApproval(this.deps.store, this.deps.clock.now(), w, r, agent) : null;
     const valid = () => this.mayReadRequest(r) && hash(this.dot(r.dotId!)) === hash(owner) &&
-      hash(this.deps.store.get("requests", r.id)) === hash(r) && resources() === before && guard();
+      hash(this.deps.store.get("requests", r.id)) === hash(r) && resources() === before && guard() &&
+      (!approval || !!w && !!agent && hash(remoteSpawnApproval(this.deps.store, this.deps.clock.now(), w, r, agent)) === hash(approval));
     if (!valid()) return this.say(ctx, expired);
     const lines = [r.kind, code(r.id), r.title, "负责人 · " + owner!.name];
     if (w) lines.push("任务 · " + code(w.id) + (w.managed ? " · 版本 " + w.managed.revision : ""));
@@ -1435,7 +1440,6 @@ export class Conversation {
     const respond = (optionId: string | null, text: string | null): CommandBody =>
       ({ type: "request.respond", payload: { requestId: r.id, by: "user", optionId, text } });
     if (r.kind === "spawn_approval" && agent && agent.dotId === r.dotId && agent.spawnApprovalRequestId === r.id && agent.status === "queued") {
-      const approval = w && remoteSpawnApproval(this.deps.store, this.deps.clock.now(), w, r, agent);
       if (approval) {
         lines.push(approval.summary);
         if (lines.every(s => !noSecrets.test(s) && this.deps.redact(s) === s)) {
@@ -1580,8 +1584,19 @@ export class Conversation {
     const pause = stop === "pause";
     if (pause && stopId) id = stopId[1] ?? stopId[4]!;
     const lookup = !cmd && !quoted ? naturalLookup(text) : null;
-    const change = !cmd && !quoted && (managedStopIntent(text).kind === "change" || /(?:改成|改为|修改.{0,12}(?:要求|步骤|验收)|调整.{0,12}(?:要求|步骤|验收))/u.test(text));
-    if (!cmd && !quoted && !pause && !wholePause && !lookup && !change) return this.begin(ctx, text);
+    const natural = !cmd ? naturalIntent(text, quoted ? "existing" : "new") : null;
+    const change = !cmd && !quoted && natural?.kind === "change";
+    if (!cmd && !quoted && !pause && !wholePause && !lookup && !change) {
+      if (configBatch(text) !== null) return this.say(ctx, "请在主控的本版任务会话核对分项配置提议", ["未修改配置、暂停任务或调用模型。"]);
+      if (natural?.kind === "create") return this.begin(ctx, text);
+      // Free questions use the same explicit billing gate as /chat. Never
+      // interpret natural text as a window management command.
+      if (natural?.kind === "query" && /[?？]|解释|为什么|为何|如何|什么|怎么/u.test(text) &&
+          !/^(?:take\b|last\b|history\b|extend\b|clear\b|share\b|[+>])/i.test(text)) return this.chat(ctx, text);
+      return this.say(ctx, natural?.kind === "clarify" ? "未执行，请明确本次要求" : "收到普通消息，未执行操作", [
+        "查询已有任务请用 /tasks 或回复任务卡；自由提问请用 /chat 问题。明确交办可直接描述，或用 /new 填写需求。",
+      ]);
+    }
     // Filter authorized Dot candidates in SQL; keep the original readable check,
     // global ordering and all-candidate guards for cross-page invalidation.
     const sessions = new Map<string, string>();
@@ -1644,7 +1659,13 @@ export class Conversation {
       "已配对的私网浏览器可搜索短号 " + code(w.id) + "，核对名称和执行机后再操作。"], [], this.guard(w), w);
     const query = !cmd && quoted && quotedQuery(text);
     if (query) return this.status(ctx, w, "任务", query === "evidence");
-    if (!cmd && quoted && (w.plan.length || !this.canRevise(w))) return this.status(ctx, w);
+    if (!cmd && quoted) {
+      if (configBatch(text) !== null) return this.say(ctx, "请在主控的本版任务会话核对分项配置提议", ["未修改配置、暂停任务或调用模型。"]);
+      if (natural?.kind === "query" && /解释|为什么|为何|怎么回事|什么原因|帮我分析/u.test(text) &&
+          !w.managed!.paused && !WORK_ORDER_TERMINAL.includes(w.status)) return this.ask(ctx, w, text);
+      if (natural?.kind !== "change") return this.status(ctx, w);
+      if (natural.reason !== "revision" || w.plan.length || !this.canRevise(w)) return this.suggestRevision(ctx, w);
+    }
     if (cmd === "dispatch") return this.dispatch(ctx, w, args);
     if (cmd === "goal") {
       if (args.length > 1 || args.length && !["pause", "resume", "cancel"].includes(args[0]!))

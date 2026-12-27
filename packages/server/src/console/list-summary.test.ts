@@ -124,3 +124,54 @@ it("probes fee-only rows independently and ignores reviews that never started", 
     expect(executionState(f.store, w, "local", [])).toEqual(executionState(f.store, w, "local"));
   }
 });
+
+it("C63 batches active rows for multiple devices without sharing turns or process ownership", async () => {
+  const f = setup(480);
+  const devices = [f.pair(["dot_1", "dot_4"]), f.pair(["dot_2", "dot_5"])];
+  const orders = f.store.find("workOrders", {});
+  for (const w of orders) {
+    if (!w.managed) continue;
+    const agentId = "ag_" + w.id;
+    f.projector.upsert("workOrders", { ...w, managed: { ...w.managed, agentId } });
+    f.projector.upsert("agents", fx.agent({ id: agentId, dotId: w.dotId, workOrderId: w.id, status: "running" }));
+    f.projector.upsert("agentTurns", fx.agentTurn({ id: "turn_" + w.id, agentId, dotId: w.dotId,
+      workOrderId: w.id, spend: spend(0.125) }));
+    f.projector.upsert("processes", fx.process({ id: "proc_" + w.id, ownerId: agentId, agentId, abandoned: true }));
+  }
+  const find = vi.spyOn(f.store, "find"), sum = vi.spyOn(f.store, "sum");
+  const seen = new Set<string>();
+  for (const device of devices) {
+    find.mockClear();
+    sum.mockClear();
+    const snapshot = await (await device.snapshot()).json() as Snapshot;
+    const ids = new Set(snapshot.orders.map(w => w.id));
+    expect(ids.size).toBeGreaterThan(50);
+    for (const row of snapshot.orders) {
+      expect(seen.has(row.id)).toBe(false);
+      expect(row).toMatchObject({ agent: "running", needsCheck: true, spent: 0.125 });
+      seen.add(row.id);
+    }
+    const queries = find.mock.calls.filter(([key]) => key === "agentTurns");
+    expect(queries.length).toBeGreaterThan(0);
+    expect(queries.length).toBeLessThanOrEqual(Math.ceil(ids.size / 256) + 1);
+    expect(queries.flatMap(([, where]) => (where as { workOrderId: string[] }).workOrderId).sort()).toEqual([...ids].sort());
+    expect(sum).not.toHaveBeenCalled();
+  }
+});
+
+it("C56 private browser accepts the same plain lookup, plan and hold without issuing any command", async () => {
+  const f = setup();
+  const device = f.pair(["dot_1"]);
+  const count = () => f.db.get("SELECT COUNT(*) AS n FROM events");
+  const before = count();
+  for (const [text, kind] of [
+    ["查看导出任务的进度", "status"], ["看看验收证据", "evidence"], ["为什么失败？", "query"],
+    ["请帮我修复导出错误，并整理一份离线检查报告，先不要发布", "create"],
+    ["修复导出，同时整理说明", "create"], ["先别继续，是否已经发出？", "pause"],
+    ["把发布改成只打包", "change"], ["修复导出然后发布", "clarify"],
+  ] as const) expect(await (await device.intent(text)).json(), text).toMatchObject({ kind });
+  expect((await device.intent(" ")).status).toBe(400);
+  expect(count()).toEqual(before);
+  f.access.revoke(device.id);
+  expect((await device.intent("查看进度")).status).toBe(401);
+});

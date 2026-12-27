@@ -2,15 +2,12 @@
 import { currentCoordinationEvidence, currentDeliverySummary } from "./delivery-summary.ts";
 import { describeDiagnosis, modelDiagnosis } from "./diagnosis.ts";
 import { z } from "zod";
-import { goalReport, taskContinuation, taskCoordination, taskDuties, GoalControl, GoalConversation } from "@opendots/contracts";
+import { goalReport, taskContinuation, taskCoordination, taskDuties, GoalCoordinationRequest, type GoalCoordinationDraft } from "@opendots/contracts";
 import { managedBinding } from "@opendots/core";
 import type { ReadStore } from "../types.ts";
 import { HttpError } from "../http/errors.ts";
 
-export const ChiefRequest = GoalControl.omit({ action: true }).extend({
-  origin: GoalConversation, generation: z.int().positive(), commandId: z.string().uuid(),
-  prompt: z.string().trim().min(1).max(6000),
-});
+export const ChiefRequest = GoalCoordinationRequest;
 
 function stale(): never {
   throw new HttpError("conflict", "协调者、授权或任务状态已变化，请重新核对");
@@ -59,7 +56,7 @@ export function chiefActions(store: ReadStore, req: z.infer<typeof ChiefRequest>
   const empty = z.strictObject({});
   const note = z.string().trim().min(1).max(1000);
   const change = z.strictObject({ item: z.int().min(1).max(initial.items.length), proposal: note, reason: note });
-  const draft = z.strictObject({ additions: z.array(z.strictObject({ title: note, criterion: note })).min(1).max(16) });
+  const draft = z.strictObject({ additions: z.array(z.strictObject({ title: z.string().trim().min(1).max(160), criterion: note })).min(1).max(16) });
   const tool = (name: string, description: string, schema: z.ZodType) => ({
     name, description, parameters: z.toJSONSchema(schema, { target: "draft-7" }),
   });
@@ -73,6 +70,7 @@ export function chiefActions(store: ReadStore, req: z.infer<typeof ChiefRequest>
   ];
   return {
     chief: initial.chief, items: initial.items, stamp: initial.stamp, tools, check,
+    draft: undefined as GoalCoordinationDraft | undefined,
     invoke(name: string, args: unknown) {
       check();
       const { rows, state } = initial.report;
@@ -107,11 +105,14 @@ export function chiefActions(store: ReadStore, req: z.infer<typeof ChiefRequest>
           (coordinated.conflicts.length ? "\n" + coordinated.conflicts.map(c => c.text).join("\n") : "");
       if (name === "goal_propose") {
         const p = change.parse(args);
+        const row = rows[p.item - 1]!;
+        this.draft = { kind: "revise", workOrderId: row.id, revision: row.revision, proposal: p.proposal, reason: p.reason };
         return `第 ${p.item} 项变更草稿 · ${p.proposal}\n原因 · ${p.reason}\n未修改任务，请本人另行核对。`;
       }
       if (name === "goal_draft") {
         const { additions } = draft.parse(args);
         if (additions.length + rows.length > 16) throw new HttpError("invalid_state", "追加后将超过 16 项上限");
+        this.draft = { kind: "extend", additions: additions.map(x => ({ title: x.title, description: req.prompt + "\n\n追加草案 · " + x.title + "\n验收要求 · " + x.criterion, criteria: [x.criterion] })) };
         return "跨单草稿，未建单、未授权或派发。\n" + additions.map(x => x.title + " · 验收要求 " + x.criterion).join("\n");
       }
       throw new HttpError("invalid_state", "只允许核对本目标或起草变更");

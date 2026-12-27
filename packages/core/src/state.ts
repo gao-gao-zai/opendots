@@ -259,6 +259,8 @@ export interface EffectWhere {
 export type WorkOrderIndexEntry = Pick<WorkOrder, "id" | "title" | "createdAt">;
 
 export interface StateView {
+  /** Optional prefilter. Draft adds pending writes and checks each candidate again. */
+  pendingSteerIds?(): readonly string[];
   /** Ephemeral origin grants are unavailable in replay and after a restart. */
   permitCurrent?(commandId: string, dotId: string): boolean;
   get<C extends Collection>(c: C, id: string): Entities[C] | null;

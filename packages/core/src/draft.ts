@@ -172,6 +172,20 @@ export class Draft implements StateView {
     return sortAndLimit(out, opts, (e) => keyOf(c, e));
   }
 
+  steeringAgents(): Entities["agents"][] {
+    if (!this.base.pendingSteerIds) return this.find("agents", { status: "running", sessionLoaded: true });
+    // Include every dirty agent, including starts and answers in this command.
+    const ids = new Set(this.base.pendingSteerIds());
+    for (const key of this.writes.get("agents")?.keys() ?? []) ids.add(key);
+    const rows: Entities["agents"][] = [];
+    for (const id of ids) {
+      const agent = this.get("agents", id);
+      if (agent && agent.status === "running" && agent.sessionLoaded &&
+          (agent.pendingAnswerRequestIds.length || agent.outbox.length)) rows.push(agent);
+    }
+    return sortAndLimit(rows, undefined, agent => agent.id);
+  }
+
   count<C extends Collection>(c: C, where: Where<Entities[C]>): number {
     let n = this.base.count(c, where);
     const w = this.writes.get(c) as Map<string, Entities[C]> | undefined;

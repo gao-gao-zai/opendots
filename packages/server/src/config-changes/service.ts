@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { randomUUID } from "node:crypto";
 import {
-  CACHE_TTL_MARGIN_MIN, cacheTtlMin, CONFIG_FIELDS, configRuntimeMessage, PATROL_MIN_INTERVAL_MIN, patrolIntervalProblem, WORK_ORDER_OPEN,
+  configBatch, CACHE_TTL_MARGIN_MIN, cacheTtlMin, CONFIG_FIELDS, configRuntimeMessage, PATROL_MIN_INTERVAL_MIN, patrolIntervalProblem, WORK_ORDER_OPEN,
   type CommandBody, type ConfigChange, type ConfigField, type ConfigGrant, type ConfigOperation, type ConfigView,
   type Agent, type Delivery, type ManagedAddress, type Settings,
 } from "@opendots/contracts";
@@ -253,6 +253,35 @@ export class ConfigChanges {
       "，当前读回 " + label(actual.value, actual.effective) + "。" + check + "。" + follow;
   }
 
+  /** Only the original local text can specify fields. The batch is a preview, never a write grant. */
+  previewBatch(dl: Delivery): string {
+    const changes = configBatch(dl.text);
+    if (!changes?.length) return "请逐项写明 2 至 4 个不同的字段和目标值。未生成提议。";
+    const grants = this.allowed(dl);
+    if (!changes.every(({ field }) => grants.some(g => g.field === field)))
+      return "请在主控为本单逐项授权全部字段后重新预览。未生成提议。";
+    // Do not advance in-memory receipt pointers until the entire preview commits.
+    const prepared: [Grant, string][] = [];
+    try {
+      const lines = this.deps.db.tx(() => changes.map(({ field, value }) => {
+        const g = grants.find(g => g.field === field)!;
+        const s = this.snapshot(g);
+        const label = CONFIG_FIELDS[field].label;
+        if (s.value === value || (s.value === null && value === s.effective))
+          return label + " 已为该值，不生成提议。";
+        const p = this.propose(g, value, dl.id, null, false);
+        prepared.push([g, p.id]);
+        return label + " · " + p.effectiveBefore + " → " + p.effectiveAfter + CONFIG_FIELDS[field].unit +
+          " · 提议 " + p.id + "。" + CONFIG_FIELDS[field].impact;
+      }));
+      for (const [g, id] of prepared) g.lastProposal = id;
+      return [...lines, "尚未更改配置。可在主控逐项批准或拒绝，版本变化后须重新预览剩余项。"].join("\n");
+    } catch (e) {
+      if (!(e instanceof HttpError)) throw e;
+      return "未生成任何提议。请核对各项取值和授权。" + e.message;
+    }
+  }
+
   tool(dl: Delivery, field: ConfigField, after?: number | null): string {
     const g = this.allowed(dl).find(g => g.field === field);
     if (!g) return conflict();
@@ -270,7 +299,7 @@ export class ConfigChanges {
       "。" + CONFIG_FIELDS[field].impact + "尚未更改配置，请在主控的配置代改页面核对并单独批准。";
   }
 
-  private propose(g: Grant, after: number | null, deliveryId: string | null, restoreOf: string | null) {
+  private propose(g: Grant, after: number | null, deliveryId: string | null, restoreOf: string | null, remember = true) {
     const s = this.snapshot(g);
     if (!this.compatible() || after === s.value || (after === null && !dotOverride(g.field)) ||
         (after !== null && ((!Number.isSafeInteger(after) && !(restoreOf && interval(g.field) && Number.isFinite(after))) || after < s.min))) return conflict();
@@ -292,7 +321,7 @@ export class ConfigChanges {
       ...(g.field === "patrol.intervalMin" ? { dotConfigVersion: this.dotConfigVersion() } : {}),
     };
     this.deps.db.run("INSERT INTO config_changes (id,proposal) VALUES (?,?)", p.id, JSON.stringify(p));
-    g.lastProposal = p.id;
+    if (remember) g.lastProposal = p.id;
     return p;
   }
 

@@ -21,7 +21,8 @@ import { ORDER_READ_SPEC } from "./work-order-read-model.ts";
 import { countSql, findSql, sumSql, whereSql } from "./where.ts";
 import { readWorkOrderSummary, readGoalWorkOrders, type SummaryInput } from "./work-order-summary.ts";
 import { readWorkOrderBoard, type WorkOrderBoardInput } from "./work-order-board.ts";
-import { readWatchdogWorkOrders, readWatchdogWorkOrderCosts, readWatchdogWorkOrderLastId, readWatchdogPendingRequests } from "./watchdog-read.ts";
+import { readWatchdogWorkOrders, readWatchdogWorkOrderCosts, readWatchdogWorkOrderLastId, readWatchdogPendingRequests, readWatchdogScanLastId, readWatchdogAgentPage, readWatchdogRequestPage } from "./watchdog-read.ts";
+import type { WatchdogAgent, WatchdogPageOptions } from "../watchdog/view.ts";
 
 /** settings 表里的保留键（以 $ 开头，不属于 Settings）。 */
 export const SYSTEM_STATUS_KEY = "$system";
@@ -88,6 +89,14 @@ export class SqliteStore implements ReadStore {
     return row ? (spec.fromRow(row) as Entities[C]) : null;
   }
 
+  pendingSteerIds(): string[] {
+    // Matches the partial index in 032. Eligibility is still decided by core.
+    return this.db.all<{ agent_id: string }>(
+      "SELECT agent_id FROM agents INDEXED BY agents_pending_steer WHERE status='running' AND json_extract(payload_json,'$.sessionLoaded')=1 " +
+      "AND (json_array_length(payload_json,'$.pendingAnswerRequestIds')>0 OR json_array_length(payload_json,'$.outbox')>0) ORDER BY agent_id",
+    ).map(row => row.agent_id);
+  }
+
   find<C extends Collection>(c: C, where: Where<Entities[C]>, opts?: FindOptions<Entities[C]>): Entities[C][] {
     const spec = TABLES[c];
     const q = findSql(spec, where as Record<string, unknown>, opts as FindOptions<unknown> | undefined);
@@ -121,6 +130,16 @@ export class SqliteStore implements ReadStore {
 
   workOrderBoard(input: WorkOrderBoardInput) {
     return readWorkOrderBoard(this.db, input);
+  }
+
+  watchdogScanLastId(collection: "agents" | "requests") { return readWatchdogScanLastId(this.db, collection); }
+
+  watchdogAgentPage(statuses: readonly WatchdogAgent["status"][], options: WatchdogPageOptions, dotId?: string) {
+    return readWatchdogAgentPage(this.db, statuses, options, dotId);
+  }
+
+  watchdogRequestPage(kind: "agent_approval" | "agent_question", createdThrough: string, options: WatchdogPageOptions) {
+    return readWatchdogRequestPage(this.db, kind, createdThrough, options);
   }
 
   watchdogWorkOrders(options?: { afterId?: string; throughId?: string; limit?: number }) { return readWatchdogWorkOrders(this.db, options); }

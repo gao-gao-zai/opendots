@@ -32,10 +32,10 @@ export function describeDiagnosis(d: CoordinationDiagnosis) {
 
 /** Constant vocabulary only: safe for the model and rebuilt each turn from this revision. */
 export function diagnosisFollowUp(d: CoordinationDiagnosis) {
-  if (d.signals.includes("repeated"))
-    return { kind: "连续失败，等待本人核对新事实", nextCheck: "先取得能区分原因的新依据并核对费用；不自动追加尝试" };
   if (d.cause === "unknown" || d.cause === "source")
     return { kind: "核实原轮次与来源", nextCheck: "原轮次、来源或本版修订变化后核对；不重发" };
+  if (d.signals.includes("repeated"))
+    return { kind: "连续失败，等待本人核对新事实", nextCheck: "先取得能区分原因的新依据并核对费用；不自动追加尝试" };
   if (d.signals.includes("paused"))
     return { kind: "跟进暂停条件", nextCheck: "本人处理暂停和在途结果后核对；不自动恢复" };
   if (d.cause === "environment")

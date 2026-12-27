@@ -787,9 +787,9 @@ export const goalHandlers: H = {
     if (start.body.type !== "agent.spawn") throw new Error("invalid dispatch");
     if (p.requireApproval && (d.viaClient || /^cmd:(?:bot|console):/.test(cmd.commandId) ||
         m.scope.kind !== "project" || d.get("projects", m.scope.projectId)?.machineId !== null ||
-        step || !["read_only", "workspace_write"].includes(p.preset) || p.repair || m.inputs?.length ||
+        !["read_only", "workspace_write"].includes(p.preset) || p.repair || m.inputs?.length ||
         !wo.budget.costUsd || wo.budget.costUsd > 10000 || m.strictBudget)) {
-      reject("forbidden", "待办派发仅限有单项预算的本机项目单项任务，不接受返工授权或前置摘要");
+      reject("forbidden", "待办派发仅限有单项预算的本机项目原任务或原步骤，不接受返工授权或前置摘要");
     }
     d.requireOwnerApproval = !!p.requireApproval;
     agentHandlers["agent.spawn"](d, { ...start, body: start.body });

@@ -234,12 +234,12 @@ export function idleHostWritersToSuspend(view: StateView): Agent[] {
     if (mode === "exclusive") exclusiveWaiting.add(machine);
   }
   for (const a of waitingExclusive(view, null, ANY_MACHINE)) exclusiveWaiting.add(agentMachine(a));
-  for (const a of view.find("agents", {})) {
+  for (const a of view.find("agents", { status: ["queued", ...RESTING] })) {
     if (agentMode(view, a) && (a.status === "queued" || (isResting(a) && (a.outbox.length > 0 || a.pendingAnswerRequestIds.length > 0)))) writableWaiting.add(agentMachine(a));
   }
   if (exclusiveWaiting.size === 0 && writableWaiting.size === 0) return [];
   const waiting = (set: Set<MachineKey>, machine: MachineKey) => set.has(ANY_MACHINE) || set.has(machine);
-  return view.find("agents", {}).filter((a) => {
+  return view.find("agents", { status: ["queued", ...RESTING] }).filter((a) => {
     if (!isResting(a)) return false;
     const machine = agentMachine(a);
     const mode = agentMode(view, a);

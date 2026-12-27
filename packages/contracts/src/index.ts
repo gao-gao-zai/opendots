@@ -35,3 +35,4 @@ export * from "./messaging.ts";
 export * from "./private-console.ts";
 export * from "./config-changes.ts";
 export * from "./stop-intent.ts";
+export * from "./natural-intent.ts";

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { diagnosisCauseLabel, taskContinuation, taskCoordination, taskDuties, type CoordinationEvidence, type CoordinationRow, type WorkOrder } from "@opendots/contracts";
+import { useId, useState } from "react";
+import { diagnosisCauseLabel, taskContinuation, taskCoordination, taskDuties, taskInvestigation, type CoordinationEvidence, type CoordinationRow, type WorkOrder } from "@opendots/contracts";
 import { links } from "../../lib/router.ts";
 import { Button } from "../../components/Button.tsx";
 
@@ -8,6 +9,40 @@ const labels: Record<CoordinationRow["state"], string> = {
   waiting: "等待前置项", paused: "已暂停", ready: "依赖就绪，待人工确认", running: "已派发，待核对", review: "步骤已核对，待逐项验收",
 };
 const stepLabels = { done: "已核对", ready: "依赖就绪", waiting: "等待前置步骤", running: "执行中", blocked: "受阻" };
+
+/** Local editing and copying only. This component has no mutation or dispatch service. */
+function InvestigationWorksheet({ order, evidence, disconnected }: {
+  order: WorkOrder; evidence?: CoordinationEvidence; disconnected: boolean;
+}) {
+  const worksheet = taskInvestigation(order, evidence);
+  const fieldId = useId();
+  const [draft, setDraft] = useState<{ source: string; text: string } | null>(null);
+  const [notice, setNotice] = useState("");
+  if (!worksheet) return null;
+  const stale = !!draft && draft.source !== worksheet.sourceFingerprint;
+  const blocked = disconnected || stale;
+  const text = draft?.text ?? worksheet.text;
+  const reset = () => { setDraft({ source: worksheet.sourceFingerprint, text: worksheet.text }); setNotice(""); };
+  const copy = async () => {
+    if (blocked) return;
+    try { await navigator.clipboard.writeText(text); setNotice("已复制核对清单和下一步申请材料；尚未发送或修改任务。"); }
+    catch { setNotice("未能自动复制，请选中清单文字手动复制。"); }
+  };
+  return <details className="fold">
+    <summary>只读调查清单与下一步申请材料 · 可编辑复制</summary>
+    <div className="fold-body goal-summary">
+      <p>先核对能区分原因的事实。填写结果和依据编号后，可复制到原任务讨论或修订。编辑、复制和跨日接续均不解除连续失败拦截，也不启动付费轮次。</p>
+      {stale && <p role="alert">要求、证据或预算已变化。原填写内容仅供比较，不能复制为当前清单；请重建后核对。</p>}
+      <label htmlFor={fieldId}>本版调查清单（仅本页草稿，刷新后按当前记录重建）</label>
+      <textarea id={fieldId} rows={18} value={text} disabled={blocked} onChange={event => {
+        setDraft({ source: worksheet.sourceFingerprint, text: event.target.value }); setNotice("");
+      }} />
+      <Button viewOnly size="sm" disabled={blocked} onClick={() => { void copy(); }}>复制清单及申请材料</Button>
+      <Button viewOnly size="sm" disabled={disconnected} onClick={reset}>按当前证据重建清单</Button>
+      {notice && <p role="status">{notice}</p>}
+    </div>
+  </details>;
+}
 
 export function CoordinationPanel({ orders, evidence, disconnected, currentId, onAction }: {
   orders: readonly WorkOrder[]; evidence?: CoordinationEvidence | readonly CoordinationEvidence[]; disconnected: boolean;
@@ -72,6 +107,8 @@ export function CoordinationPanel({ orders, evidence, disconnected, currentId, o
               平台检查子项 {check.number} · {check.status}{check.exitCode !== null && <> · 退出码 {check.exitCode}</>}
             </p>)}
             {!!row.diagnosis.recheckCriteria.length && <p>需重新核对的原验收项 · {row.diagnosis.recheckCriteria.join("、")}</p>}
+            <InvestigationWorksheet order={orders.find(o => o.id === row.id)!}
+              evidence={evidences.find(e => e.workOrderId === row.id)} disconnected={disconnected} />
             <ul>{row.diagnosis.actions.map(action => <li key={action.kind}>
               <strong>{action.title}</strong><p>{action.reason}</p>
               {onAction && currentId === row.id && action.kind !== "handoff" ? <Button viewOnly size="sm" disabled={disconnected}

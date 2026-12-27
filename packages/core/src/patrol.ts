@@ -86,9 +86,14 @@ export function patrolDueAt(
   if (dot.compacting) return "正在压缩";
   const agents = view.find("agents", { dotId: dot.id, status: [...AGENT_RUNNING] }, { orderBy: "createdAt" }).filter(a => !managedRecord(view, a));
   if (agents.length === 0) return "没有运行中的 Agent";
-  const starts = agents.map((a) => ms(runStartOf(view, a))).filter((t) => !Number.isNaN(t));
-  if (starts.length === 0) return "取不到运行中的 Agent 开始运行的时间";
-  const earliest = Math.min(...starts);
+  // A large same-Dot population must not become a function argument list.
+  // Keep the identical valid-date minimum without allocating another two arrays.
+  let earliest = Number.POSITIVE_INFINITY;
+  for (const agent of agents) {
+    const started = ms(runStartOf(view, agent));
+    if (!Number.isNaN(started) && started < earliest) earliest = started;
+  }
+  if (earliest === Number.POSITIVE_INFINITY) return "取不到运行中的 Agent 开始运行的时间";
   const lastAt = dot.patrol?.lastAt ? ms(dot.patrol.lastAt) : Number.NaN;
   const base = Number.isNaN(lastAt) ? earliest : Math.max(lastAt, earliest);
   const interval = patrolIntervalMs(dot, defaultIntervalMin);

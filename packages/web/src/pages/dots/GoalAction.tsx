@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { useEffect, useRef, useState } from "react";
 import { useMutation } from "@tanstack/react-query";
-import { goalReport, WORK_ORDER_TERMINAL, type GoalOrigin, type WorkOrder } from "@opendots/contracts";
+import { goalReport, WORK_ORDER_TERMINAL, type GoalOrigin, type GoalCoordinationAnswer, type GoalCoordinationRequest, type WorkOrder } from "@opendots/contracts";
 import { useCommand, type CommandSpec } from "../../api/commands.ts";
 import { useWorkOrder } from "../../api/queries.ts";
 import { useServices } from "../../api/services.ts";
@@ -14,6 +14,7 @@ import { ManagedConversation } from "../work-orders/ManagedConversation.tsx";
 import { Revise } from "../work-orders/ManagedPanel.tsx";
 import { Reassign } from "../work-orders/Reassign.tsx";
 import { scopeLabel } from "../work-orders/goalDraft.ts";
+import { CoordinationDraft } from "./CoordinationDraft.tsx";
 import { GoalTransfer } from "./GoalTransfer.tsx";
 import { controlPreview, goalVersion, samePauseTarget, statusAnswer, type GoalIntent } from "./goalIntent.ts";
 
@@ -43,13 +44,15 @@ export function GoalAction({ request, origin, orders, current, close, done }: {
   const coordinator = d.dots.find(dot => dot.id === origin.dotId && dot.id === m.coordination?.coordinatorId &&
     dot.role === "chief" && dot.brain.kind === "api" && dot.model);
   const [requestId] = useState(() => crypto.randomUUID());
+  const sourceRequest = useRef<GoalCoordinationRequest | null>(null);
   const coordination = useMutation({
     retry: false,
-    mutationFn: (receiptOnly: boolean) => api.post<{ result: string }>("/goals/coordinate", {
-      commandId: requestId, receiptOnly, origin, generation: coordinator?.contextGeneration ?? 1,
-      goalId: m.goalId, prompt: request.text,
-      revisions: report!.rows.map(row => ({ workOrderId: row.id, revision: row.revision })),
-    }),
+    mutationFn: (receiptOnly: boolean) => {
+      sourceRequest.current ??= { commandId: requestId, origin, generation: coordinator?.contextGeneration ?? 1,
+        goalId: m.goalId, prompt: request.text,
+        revisions: report!.rows.map(row => ({ workOrderId: row.id, revision: row.revision })) };
+      return api.post<GoalCoordinationAnswer>("/goals/coordinate", { ...sourceRequest.current, receiptOnly });
+    },
   });
   const [frozenAt, setFrozenAt] = useState<number | null>(request.pausedRevision ?? null);
   const versionChanged = frozenAt === null ? request.version !== goalVersion(orders) :
@@ -131,6 +134,8 @@ export function GoalAction({ request, origin, orders, current, close, done }: {
         {coordination.isError && <p role="alert">送达或结果未确认。可在此核对三分钟内的回执。关闭后再次发起可能重复计费。</p>}
         <ErrorBox error={coordination.error} />
         {coordination.data && <p className="msg-text" role="status">{coordination.data.result}</p>}
+        {coordination.data && sourceRequest.current && <CoordinationDraft answer={coordination.data}
+          source={sourceRequest.current} orders={orders} d={d} done={(message, id) => { refresh(); done(message, id); }} />}
       </section>}
       {(intent.action === "chat" || intent.action === "config") && owner && <>
         <p>单独追问「{owner.name}」时，只会发送到该项的本版隔离会话。请在下方确认内容后发送。</p>

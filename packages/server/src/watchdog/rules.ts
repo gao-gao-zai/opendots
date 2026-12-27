@@ -20,7 +20,7 @@ import {
 } from "@opendots/core";
 import type { ActivityTracker } from "../types.ts";
 import { apiTokenFires } from "./rules-api-token.ts";
-import type { WatchdogOrder, WatchdogView } from "./view.ts";
+import type { WatchdogOrder, WatchdogPage, WatchdogView } from "./view.ts";
 export type { WatchdogView } from "./view.ts";
 
 export type WatchdogFire = CommandPayload<"watchdog.fire">;
@@ -53,7 +53,7 @@ function parseMs(iso: string | null | undefined): number | null {
  * 最后一次有动静的时间：内存里的追踪器、快照里的 lastActivityAt、updatedAt 取最晚的。
  * 带上 updatedAt，是为了刚进入 running 的 Agent 不会因为上一轮留下的旧时间立即误报。
  */
-export function lastActivityMs(agent: Agent, activity: ActivityTracker): number | null {
+export function lastActivityMs(agent: Pick<Agent, "id" | "lastActivityAt" | "updatedAt">, activity: ActivityTracker): number | null {
   let best: number | null = null;
   for (const t of [activity.lastActivity(agent.id), parseMs(agent.lastActivityAt), parseMs(agent.updatedAt)]) {
     if (t !== null && (best === null || t > best)) best = t;
@@ -196,23 +196,141 @@ export function evaluateWatchdog(view: WatchdogView, input: WatchdogInput): Watc
  */
 export async function evaluateWatchdogAsync(view: WatchdogView, input: WatchdogInput,
   yieldControl: () => Promise<unknown> = yieldToLoop): Promise<WatchdogFire[]> {
-  if (!view.watchdogWorkOrders || !view.watchdogWorkOrderCosts || !view.watchdogWorkOrderLastId) return evaluateWatchdog(view, input);
-  const base = evaluateOtherRules(view, input);
-  // A fixed high watermark bounds a tick even while tasks are continuously created.
-  const throughId = view.watchdogWorkOrderLastId();
-  if (throughId === null) return base.out;
-  const deadlines: WatchdogFire[] = [], budgets: WatchdogFire[] = [];
-  const limit = 128;
+  const out: WatchdogFire[] = [];
+  for await (const fire of iterateWatchdogFires(view, input, yieldControl)) out.push(fire);
+  return out;
+}
+
+/** Backpressure reaches the scanner: the production consumer awaits each submit
+ * before requesting another fire. Rule groups and primary-key order stay fixed.
+ * No SQLite transaction spans a yield; command handlers recheck current state. */
+export async function* iterateWatchdogFires(view: WatchdogView, input: WatchdogInput,
+  yieldControl: () => Promise<unknown> = yieldToLoop): AsyncGenerator<WatchdogFire> {
+  if (!view.watchdogWorkOrders || !view.watchdogWorkOrderCosts || !view.watchdogWorkOrderLastId ||
+      !view.watchdogScanLastId || !view.watchdogAgentPage || !view.watchdogRequestPage) {
+    yield* evaluateWatchdog(view, input);
+    return;
+  }
+  // Capture all high watermarks before the first await. Newly appended keys do
+  // not extend this tick; edits behind the cursor are reconsidered next tick.
+  const orderThrough = view.watchdogWorkOrderLastId();
+  const agentThrough = view.watchdogScanLastId("agents");
+  const requestThrough = view.watchdogScanLastId("requests");
+  const s = input.settings.watchdog;
+  if (agentThrough !== null) {
+    for (const statuses of [["running"], ["stopping"], ["finishing"], ["idle", "completed", "limited"]] as const) {
+      for await (const agents of scanPages(options => view.watchdogAgentPage!(statuses, options), agentThrough, yieldControl)) {
+        for (const agent of agents) yield* agentFires(agent, input);
+      }
+    }
+  }
+  if (requestThrough !== null) {
+    const firstMs = s.approvalRemindMin * MINUTE_MS, repeatMs = s.approvalRepeatMin * MINUTE_MS;
+    for (const kind of ["agent_approval", "agent_question"] as const) {
+      const earliest = kind === "agent_approval" ? firstMs : Math.min(s.blockingQuestionMin, s.asyncQuestionMin) * MINUTE_MS;
+      const through = new Date(input.nowMs - earliest).toISOString();
+      for await (const requests of scanPages(options => view.watchdogRequestPage!(kind, through, options), requestThrough, yieldControl)) {
+        for (const request of requests) {
+          const created = parseMs(request.createdAt);
+          if (created === null) continue;
+          const age = input.nowMs - created;
+          if (kind === "agent_approval") {
+            if (age >= firstMs) yield { rule: "approval_waiting", objectId: request.id, version: 0, repeat: 1 + Math.floor((age - firstMs) / repeatMs) };
+          } else if (age >= (request.isBlocking ? s.blockingQuestionMin : s.asyncQuestionMin) * MINUTE_MS) {
+            yield { rule: "question_waiting", objectId: request.id, version: 0, repeat: null };
+          }
+        }
+      }
+    }
+  }
+  if (agentThrough !== null) {
+    let scannedDots = 0;
+    for (const dot of view.find("dots", { status: ["idle", "running"] })) {
+      if (++scannedDots % 16 === 0) await yieldControl();
+      let due = false, observed: number | undefined;
+      const activity: Record<string, string> = {};
+      for await (const page of scanPages(options => view.watchdogAgentPage!(["starting", "running", "finishing"], options, dot.id), agentThrough, yieldControl)) {
+        // SQL projects the same managed work-order/workflow exclusions used by
+        // managedRecord, plus runStartOf's current-turn fallback. The core timing
+        // predicate still owns the decision, now over at most 128 agents.
+        const agents = page.filter(agent => !agent.patrolManaged);
+        const patrolView = { find: () => agents, get: () => null } as unknown as Pick<StateView, "find" | "get">;
+        const result = patrolDueAt(patrolView, dot, input.nowMs, input.settings.patrol.intervalMin, ms => { observed = ms; });
+        if (typeof result !== "string") due = true;
+        for (const agent of agents) {
+          let last = input.activity.lastActivity(agent.id);
+          const recorded = parseMs(agent.lastActivityAt);
+          if (recorded !== null && (last === null || recorded > last)) last = recorded;
+          if (last !== null) activity[agent.id] = new Date(last).toISOString();
+        }
+      }
+      if (observed !== undefined) input.onPatrolCheck?.(dot.id, observed / MINUTE_MS, dot.patrolIntervalMin == null);
+      if (due) yield { rule: "model_patrol", objectId: dot.id, version: dot.patrol?.seq ?? 0, repeat: null, extra: { activity } };
+    }
+  }
+  // Budget candidates retain the original single cost read per order page and
+  // core money comparisons. Only this later rule group needs a holding buffer.
+  const budgets: WatchdogFire[] = [];
+  if (orderThrough !== null) {
+    let afterId: string | undefined;
+    for (;;) {
+      await yieldControl();
+      const orders = view.watchdogWorkOrders({ afterId, throughId: orderThrough, limit: 128 });
+      const deadlines: WatchdogFire[] = [];
+      workOrderFires(orders, input, fire => deadlines.push(fire));
+      workOrderBudgetFires(view, input, fire => budgets.push(fire), orders);
+      yield* deadlines;
+      if (orders.length < 128) break;
+      afterId = orders.at(-1)!.id;
+    }
+  }
+  const tail: WatchdogFire[] = [];
+  scheduleFires(view, input, fire => tail.push(fire));
+  budgetPeriodFires(view, input, fire => tail.push(fire));
+  yield* tail;
+  yield* budgets;
+  const tokens: WatchdogFire[] = [];
+  apiTokenFires(view, input, fire => tokens.push(fire));
+  yield* tokens;
+}
+
+async function* scanPages<T>(read: (options: { afterId?: string; throughId: string; limit: number }) => WatchdogPage<T>,
+  throughId: string, yieldControl: () => Promise<unknown>): AsyncGenerator<T[]> {
   let afterId: string | undefined;
   for (;;) {
-    await yieldControl();
-    const orders = view.watchdogWorkOrders({ afterId, throughId, limit });
-    workOrderFires(orders, input, f => deadlines.push(f));
-    workOrderBudgetFires(view, input, f => budgets.push(f), orders);
-    if (orders.length < limit) break;
-    afterId = orders.at(-1)!.id;
+    // A single short page must not defer an ordinary patrol by another
+    // scheduling tick per rule and Dot. Yield between bounded pages instead.
+    if (afterId !== undefined) await yieldControl();
+    const page = read({ afterId, throughId, limit: 128 });
+    if (afterId === undefined && !page.done) await yieldControl();
+    yield page.items;
+    if (page.done) return;
+    if (page.afterId === undefined || page.afterId === afterId) throw new Error("看门狗分页游标未前进");
+    afterId = page.afterId;
   }
-  return withOrderFires(base, deadlines, budgets);
+}
+
+function* agentFires(agent: Pick<Agent, "id" | "status" | "version" | "updatedAt" | "lastActivityAt" | "stopping" | "finishing" | "sessionLoaded" | "idleSince">,
+  input: WatchdogInput): Generator<WatchdogFire> {
+  const s = input.settings.watchdog;
+  const fire = (rule: WatchdogRule): WatchdogFire => ({ rule, objectId: agent.id, version: agent.version, repeat: null });
+  if (agent.status === "running") {
+    const last = lastActivityMs(agent, input.activity);
+    if (last !== null && input.nowMs - last >= s.runningSilentMin * MINUTE_MS) yield fire("running_silent");
+  } else if (agent.status === "stopping" && agent.stopping && !agent.stopping.timedOut) {
+    const started = parseMs(agent.stopping.terminateIssuedAt);
+    if (started !== null && input.nowMs - started >= s.stoppingTimeoutMin * MINUTE_MS) yield fire("stopping_timeout");
+  } else if (agent.status === "finishing" && agent.finishing) {
+    const started = parseMs(agent.finishing.startedAt);
+    if (started !== null) {
+      const age = input.nowMs - started;
+      if (agent.finishing.step === 1 && !agent.finishing.drainForced && age >= s.drainCommandsMin * MINUTE_MS) yield fire("drain_commands");
+      if (age >= s.finishingStuckMin * MINUTE_MS) yield fire("finishing_stuck");
+    }
+  } else if (["idle", "completed", "limited"].includes(agent.status) && agent.sessionLoaded) {
+    const started = parseMs(agent.idleSince);
+    if (started !== null && input.nowMs - started >= s.idleCloseMin * MINUTE_MS) yield fire("idle_close");
+  }
 }
 
 function evaluateOtherRules(view: WatchdogView, input: WatchdogInput): { out: WatchdogFire[]; deadlineIndex: number; budgetIndex: number } {

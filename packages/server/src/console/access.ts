@@ -22,7 +22,7 @@ import { HttpError } from "../http/errors.ts";
 import { executionState, recoveryPending, reviewProof, shortCode, recordOrderSources, initOrderSources, questionPhase } from "./order-summary.ts";
 import { dispatchBudgetAvailable, fingerprint, inScope, listBudget, listView, resources, type Target } from "./resources.ts";
 import { matchesWindow, orderBatches, PAGE_SIZE, type OrderBatch, type WindowRequest } from "./order-window.ts";
-import { listSummary } from "./list-summary.ts";
+import { listExecution, listSummary } from "./list-summary.ts";
 import { remotePlan, selectRemotePlan, type RemotePlan } from "../managed-context/remote-plan.ts";
 import { dialogues } from "../managed-context/private-dialogue.ts";
 import { RemoteContinuations, type ContinuationAccess } from "../managed-context/remote-continuation.ts";
@@ -43,8 +43,10 @@ const criteria = z.array(z.string().trim().min(1).max(600)).min(1).max(12);
 const address = { id: uid, revision: z.int().positive() };
 export const ChatWindow = z.discriminatedUnion("action", [
   z.strictObject({ ticket: uid, action: z.literal("read") }),
-  z.strictObject({ ticket: uid, action: z.literal("take"), code: uid, confirmed: z.literal(true) }),
-  z.strictObject({ ticket: uid, action: z.enum(["clear", "share"]), version: z.uuid(), confirmed: z.literal(true) }),
+  z.strictObject({ ticket: uid, action: z.literal("history"), version: z.uuid() }),
+  z.strictObject({ ticket: uid, action: z.literal("inspect"), code: uid }),
+  z.strictObject({ ticket: uid, action: z.literal("take"), code: uid, version: z.uuid().optional(), confirmed: z.literal(true) }),
+  z.strictObject({ ticket: uid, action: z.enum(["clear", "share", "extend"]), version: z.uuid(), confirmed: z.literal(true) }),
 ]);
 export const Thread = z.strictObject({ ...address, target: uid });
 export const Intent = z.discriminatedUnion("op", [
@@ -98,7 +100,7 @@ type Approval = {
   body: CommandBody; valid(): boolean; target: Target; action: Decision; context: string;
 };
 type Draft = RemotePlan & { target: string };
-type Result = { reply?: string; chatVersion?: string; state: "accepted" | "pending" | "planning" | "rejected" | "unknown"; order?: string; draft?: Draft;
+type Result = { reply?: string; chatVersion?: string; chatExpires?: number; state: "accepted" | "pending" | "planning" | "rejected" | "unknown"; order?: string; draft?: Draft;
   registered?: { index: number; order: string }[];
   remaining?: NonNullable<ReturnType<typeof selectRemotePlan>>["remaining"] };
 const anonymous = { id: "-", label: "未配对" };
@@ -360,14 +362,15 @@ export class Access {
     let needsVerification = false;
     if (r.kind === "spawn_approval") {
       const approval = remoteSpawnApproval(store, this.deps.clock.now(), w, r, a);
-      if (!approval || approval.target.id !== t.id || a.preset === "workspace_write" && !this.canWrite(d, t)) return;
+      if (!approval || approval.target.id !== t.id || w.plan.length && !d.permissions.includes("steps") ||
+          a.preset === "workspace_write" && !this.canWrite(d, t)) return;
       summary = approval.summary;
       needsVerification = approval.needsVerification;
     } else if (remoteQuestion(store, a, r)) {
       summary = r.body;
     } else return;
     if (!summary || summary.length > 4000 || [summary, w.title, t.label].some(v => noSecrets.test(v) || redact(v) !== v)) return;
-    const stamp = fingerprint([this.ticketKey, expires, d.id, t.id, t.label, w, r, a, store.get("dots", w.dotId)?.status,
+    const stamp = fingerprint([this.ticketKey, expires, d.id, t.id, t.label, summary, needsVerification, w, r, a, store.get("dots", w.dotId),
       remoteRuntimeVersion(this.deps, a.runtimeId)]);
     return { id, revision: m.revision, request: r.id, ticket: expires + "." + stamp, target: t.id,
       title: w.title, budget: w.budget.costUsd, summary, approval: r.kind === "spawn_approval", needsVerification };
@@ -418,6 +421,7 @@ export class Access {
     const labels = new Map(targets.map(t => [t.id, redact(this.targetLabel(t, d))]));
     const makeRows = ({ visible, view }: OrderBatch) => {
       const summary = listSummary(this.deps.db, visible.map(({ w }) => w.id));
+      const execution = listExecution(this.deps.db, store, visible, summary);
       return visible.map(({ w, t }) => {
         const m = w.managed!;
         const source = summary.source(w.id);
@@ -442,10 +446,10 @@ export class Access {
             turnId: s.managed?.proof?.turnId, proofHead: s.managed?.proof?.proofHead, checkRunId: s.managed?.proof?.checkRunId,
           })) : [],
           attempt: showSteps ? remoteStepAttempt(store, w) : null,
-          closed: WORK_ORDER_TERMINAL.includes(w.status), spent: summary.hasCost(w.id) ? workOrderCost(store, w.id) : 0, budget: w.budget.costUsd,
+          closed: WORK_ORDER_TERMINAL.includes(w.status), budget: w.budget.costUsd,
           source: source ? redact(source.label) + " · " + source.device.slice(0, 8) : summary.channel(w.id),
           canAsk: d.permissions.includes("ask") && dot?.brain.kind === "api" && !!dot.model,
-          ...executionState(store, w, t.machine, summary.hasTurns(w.id) ? undefined : []),
+          ...execution.get(w.id)!,
           accepted: !!m.accepted, blocked: !!m.blockedBy,
           ready: !m.blockedBy && dependenciesReady(view, m), reserve: m.goalBudgetUsd !== undefined, strict: !!m.strictBudget,
           criteria: m.criteria.map(c => ({ id: c.id, title: redact(c.title), status: c.status,
@@ -723,16 +727,20 @@ export class Access {
   private chatAccess(d: Device, ticket: string) {
     const dotId = this.chatDots(d).find(t => t.ticket === ticket)?.id;
     if (!dotId) deny();
-    return { audience: "console:" + d.id, dotId, redact: this.deps.redact,
+    return { audience: "console:" + d.id, dotId, expires: d.expires, redact: this.deps.redact,
       live: () => this.chatDots(d).some(t => t.ticket === ticket && t.id === dotId) };
   }
   chatWindow(d: Device, action: z.infer<typeof ChatWindow>) {
     const access = this.chatAccess(d, action.ticket), slots = dialogues(this.deps.db);
+    if (action.action === "inspect") return { window: null, offer: slots.inspect(access, action.code) };
     if (action.action === "clear") slots.clear(access, action.version);
-    if (action.action === "take") slots.take(access, action.code);
+    // Older clients without a preview version receive a conflict and must review the offer again.
+    if (action.action === "take") slots.take(access, action.code, action.version ?? "");
+    if (action.action === "extend") slots.extend(access, action.version);
+    const history = action.action === "history" ? slots.history(access, action.version) : undefined;
     const code = action.action === "share" ? slots.share(access, action.version) : undefined;
     this.audit(d, "chat." + action.action, "accepted");
-    return { window: slots.read(access) ?? null, code };
+    return { window: slots.read(access) ?? null, code, history };
   }
   private async talk(d: Device, command: string, action: Extract<Intent, { op: "chat" }>): Promise<Result> {
     if (!this.deps.chat || !action.confirmed) deny();
@@ -747,7 +755,7 @@ export class Access {
       const chatVersion = current?.finish(reply);
       this.audit(d, "chat", "accepted", command);
       this.finish(command, { state: "accepted" });
-      return { state: "accepted", reply, chatVersion };
+      return { state: "accepted", reply, chatVersion, chatExpires: current ? dialogues(this.deps.db).read(access)?.expires : undefined };
     } catch { return deny("未得到可用回答，请核对权限和用量。"); }
     finally { current?.cancel(); }
   }

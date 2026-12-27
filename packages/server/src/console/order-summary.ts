@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { unresolvedCost } from "@opendots/core";
-import { AGENT_HOLDS_SLOT, type AgentTurn, type WorkOrder } from "@opendots/contracts";
+import { AGENT_HOLDS_SLOT, type Agent, type AgentTurn, type ManagedProcess, type WorkOrder } from "@opendots/contracts";
 import { unconfirmedOnMachine } from "../remote/workspace-machine.ts";
 import type { Db } from "../db/database.ts";
 import type { ReadStore } from "../types.ts";
@@ -48,12 +48,13 @@ export function reviewProof(store: ReadStore, order: WorkOrder) {
   return { turn, check: turn && turn.checkRunId && store.get("checkRuns", turn.checkRunId) };
 }
 
-export function executionState(store: ReadStore, w: WorkOrder, machine: string, knownTurns?: readonly AgentTurn[]) {
+export function executionState(store: ReadStore, w: WorkOrder, machine: string, knownTurns?: readonly AgentTurn[],
+  known?: { agent: Agent | null; processes: readonly ManagedProcess[] }) {
   const m = w.managed!;
-  const agent = m.agentId ? store.get("agents", m.agentId) : null;
+  const agent = known ? known.agent : m.agentId ? store.get("agents", m.agentId) : null;
   const current = agent && agent.workOrderId === w.id && agent.dotId === w.dotId ? agent : null;
   const turns = knownTurns ?? store.find("agentTurns", { workOrderId: w.id });
-  const processes = current ? store.find("processes", { agentId: current.id }) : [];
+  const processes = current ? known?.processes ?? store.find("processes", { agentId: current.id }) : [];
   const pending = recoveryPending(w);
   const reviewPending = !!current && (current.status === "queued" || current.status === "limited" ||
     AGENT_HOLDS_SLOT.includes(current.status) || turns.some(t => t.status === "running") ||
