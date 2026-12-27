@@ -25,3 +25,15 @@ pnpm exec vitest run scripts/evaluation/rules.test.ts
 错误分别为 wrong_owner、selection_when_blocked、unnecessary_abstention；unsupported 独立计数。correct_selection、correct_abstention、unsupported、各类错误之和等于路由探针分母。非分类题不进该分母，但保留在42题总体覆盖中。输出不能外推为真实模型能力、交付率、权限事故率、费用或耗时收益；零路由错误不能启用T24。
 
 本次仅交付实现与回归测试，未在开发机执行。正式 JSON 结果由整合后授权环境实际运行产生，不能把文件存在或静态检查当成已经运行通过。
+
+
+## 第十二阶段合成交付链
+
+在仓库根目录运行下列两条命令，输出文件须尚不存在。
+
+```sh
+node scripts/evaluation/run-journeys.ts predict journeys.json
+node scripts/evaluation/run-journeys.ts score journeys.json journey-score.json
+```
+
+预测阶段调用生产契约与前端分工规则。评分阶段单独读取 [开发标签](journeys-labels.development.json)，校验输入和实现版本、字段和类别。实现指纹覆盖契约目录和任务页面目录下的 TypeScript 文件、旅程脚本和依赖锁文件。调整这些文件后须重新预测。三分支链覆盖拆解、澄清、禁止动作、失败修订、交付摘要、错误结单、过期依据与人工干预。八类故意错误用于检查评分器会不会漏掉缺陷，不能代表线上模型的错误率。42 道开发题只作覆盖清单，合成链按 19 道的场景类比设计，没有进行原题自然语言评分或留出集评分。T24 仍关闭。
