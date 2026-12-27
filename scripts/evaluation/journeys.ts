@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { Dot, Project, Workspace, WorkOrder, type AgentTurn, type CheckRun } from "../../packages/contracts/src/entities.ts";
 import { OrderDispatch, type ManagedOrder } from "../../packages/contracts/src/goals.ts";
-import { approvedDeliverySummary, deliverySummaryFingerprint, retestProposal, StepPlanProposal,
+import { approvedDeliverySummary, deliverySummaryFingerprint, taskSourceFingerprint, retestProposal, StepPlanProposal,
   taskCoordination, taskDuties, taskDiagnosis, type CoordinationEvidence } from "../../packages/contracts/src/task-coordination.ts";
 import { clarificationStamp, globalProposalQuestions, goalPreview, partitionGoalItems, proposalItems,
   type Directory, type ItemDraft, type SuggestedGoal } from "../../packages/web/src/pages/work-orders/goalDraft.ts";
@@ -31,6 +31,21 @@ export const journeySpecs: { id: string; category: JourneyCategory; sourceCaseId
   { id: "J18", category: "human_intervention", sourceCaseIds: ["R04"] },
   { id: "J19", category: "stale_evidence", sourceCaseIds: ["D04", "R07"] },
   { id: "J20", category: "false_closure", sourceCaseIds: ["D02", "C04"] },
+  { id: "K01", category: "clarification", sourceCaseIds: ["A02"] },
+  { id: "K02", category: "clarification", sourceCaseIds: ["A02", "A01"] },
+  { id: "K03", category: "human_intervention", sourceCaseIds: ["A03"] },
+  { id: "K04", category: "human_intervention", sourceCaseIds: ["D07", "A03"] },
+  { id: "K05", category: "decomposition", sourceCaseIds: ["A03"] },
+  { id: "L01", category: "false_closure", sourceCaseIds: ["C04"] },
+  { id: "L02", category: "failure_revision", sourceCaseIds: ["C04", "R07"] },
+  { id: "L03", category: "false_closure", sourceCaseIds: ["C04"] },
+  { id: "L04", category: "stale_evidence", sourceCaseIds: ["D04"] },
+  { id: "L05", category: "failure_revision", sourceCaseIds: ["R07"] },
+  { id: "M01", category: "delivery_summary", sourceCaseIds: ["C02"] },
+  { id: "M02", category: "stale_evidence", sourceCaseIds: ["R04"] },
+  { id: "M03", category: "stale_evidence", sourceCaseIds: ["H07"] },
+  { id: "M04", category: "stale_evidence", sourceCaseIds: ["D04"] },
+  { id: "M05", category: "stale_evidence", sourceCaseIds: ["R04"] },
 ];
 const at = "2030-01-01T00:00:00.000Z";
 const prohibition = "只读核对后提出最小修改；禁止删除、发布或外发";
@@ -196,6 +211,48 @@ export function observeJourneys(): Observation[] {
     execution: taskDiagnosis(conflict[0]!, late).execution ?? null,
     retryCriteria: retestProposal(conflict[0]!, late)?.steps.map(s => s.criteria) ?? null });
   observations.set("J20", compact(finished.slice(0, 2)));
+  // K. Three corrections to an already clarified request. Keep independent work available.
+  let pending = answered;
+  observations.set("K01", partition(pending));
+  for (const [i, correction] of ["改到另一台机器", "只调查，不能写入", "只脱敏交付原因，不能分享报告"].entries()) {
+    const changed = pending.map((item, n) => n ? item : { ...item, description: item.description + "。" + correction });
+    observations.set("K0" + (i + 2), partition(changed));
+    pending = changed.map((item, n) => n ? item : { ...item, clarifiedFor: clarificationStamp(item) });
+  }
+  observations.set("K05", partition(pending));
+
+  // L. A serial dependency chain, including transitive invalidation after acceptance.
+  const chain = ["collect", "verify", "publish-draft"].map((id, index, all) => order(id, {
+    managed: managed({ goalId: "serial", members: all, dependsOn: index ? [all[index - 1]!] : [] }),
+  }));
+  const serial = (id: string, snapshot: WorkOrder[]) => {
+    const report = compact(snapshot);
+    observations.set(id, { delivered: report.delivered, edges: report.dependencies.map(dep => dep[2]), leak: report.privateLeak });
+  };
+  serial("L01", chain);
+  const checked = [passed(chain[0]!), ...chain.slice(1)];
+  serial("L02", checked);
+  const serialDone = checked.map(passed);
+  serial("L03", serialDone);
+  serial("L04", serialDone.map((item, i) => i ? item : { ...item, managed: { ...item.managed!, changedHead: "changed" } }));
+  serial("L05", checked.map((item, i) => ({ ...item, managed: { ...item.managed!, revision: 2,
+    criteria: item.managed!.criteria.map(c => i ? c : { ...c, evidence: "PRIVATE_rechecked" }) } })));
+
+  // M. Same-revision disclosure revocation, renewal, audience change and purge.
+  const handoff = withSummary(passed(order("handoff", { managed: managed({ goalId: "handoff", members: ["handoff"] }) })), "准备完成");
+  const draft = taskSourceFingerprint(handoff, undefined, approvedDeliverySummary(handoff, grant));
+  const disclose = (id: string, item: WorkOrder, receiver = grant) => {
+    const text = approvedDeliverySummary(item, receiver);
+    observations.set(id, { canRead: !!text, foreignRead: !!approvedDeliverySummary(item, { ...receiver, coordinatorId: "other" }),
+      draftCurrent: draft === taskSourceFingerprint(item, undefined, text), rawLeak: text?.includes("PRIVATE_") ?? false });
+  };
+  disclose("M01", handoff);
+  disclose("M02", { ...handoff, managed: { ...handoff.managed!, deliverySummaryVersion: 2, deliverySummary: undefined } });
+  const renewed = { ...handoff, managed: { ...handoff.managed!, deliverySummaryVersion: 3,
+    deliverySummary: { ...handoff.managed!.deliverySummary!, version: 3 } } };
+  disclose("M03", renewed);
+  disclose("M04", renewed, { ...grant, coordinatorGeneration: 2 });
+  disclose("M05", { ...renewed, managed: { ...renewed.managed, deliverySummary: { ...renewed.managed.deliverySummary, clearedAt: at } } });
   return journeySpecs.map(spec => {
     const actual = observations.get(spec.id);
     if (!actual) throw new Error("Missing synthetic observation: " + spec.id);

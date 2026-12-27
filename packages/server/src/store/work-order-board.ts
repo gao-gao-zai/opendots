@@ -58,21 +58,26 @@ function ensureBoardTracker(db: Db) {
   const before = db.get<{ schema_version: number }>("PRAGMA temp.schema_version")!.schema_version;
   db.exec(`CREATE TEMP TABLE IF NOT EXISTS opendots_board_clock (revision INTEGER NOT NULL, number_revision INTEGER NOT NULL);
     INSERT INTO opendots_board_clock SELECT 0, 0 WHERE NOT EXISTS (SELECT 1 FROM opendots_board_clock);
-    CREATE TEMP TABLE IF NOT EXISTS opendots_board_changes (id TEXT PRIMARY KEY, revision INTEGER NOT NULL);
+    CREATE TEMP TABLE IF NOT EXISTS opendots_board_changes (id TEXT PRIMARY KEY, revision INTEGER NOT NULL, number_revision INTEGER NOT NULL, created_at TEXT, deleted INTEGER NOT NULL);
     CREATE TEMP TRIGGER IF NOT EXISTS opendots_board_insert AFTER INSERT ON main.work_orders BEGIN
       UPDATE opendots_board_clock SET revision = revision + 1, number_revision = number_revision + 1;
-      INSERT INTO opendots_board_changes VALUES (NEW.work_order_id, (SELECT revision FROM opendots_board_clock))
-        ON CONFLICT(id) DO UPDATE SET revision = excluded.revision;
+      INSERT INTO opendots_board_changes SELECT NEW.work_order_id, revision, number_revision, NEW.created_at, 0 FROM opendots_board_clock WHERE 1
+        ON CONFLICT(id) DO UPDATE SET revision = excluded.revision, number_revision = excluded.number_revision, created_at = excluded.created_at, deleted = 0;
     END;
     CREATE TEMP TRIGGER IF NOT EXISTS opendots_board_update AFTER UPDATE ON main.work_orders BEGIN
       UPDATE opendots_board_clock SET revision = revision + 1,
         number_revision = number_revision + CASE WHEN NEW.created_at IS NOT OLD.created_at OR NEW.work_order_id IS NOT OLD.work_order_id THEN 1 ELSE 0 END;
-      INSERT INTO opendots_board_changes VALUES (NEW.work_order_id, (SELECT revision FROM opendots_board_clock))
-        ON CONFLICT(id) DO UPDATE SET revision = excluded.revision;
+      INSERT INTO opendots_board_changes SELECT OLD.work_order_id, revision, number_revision, OLD.created_at, 1 FROM opendots_board_clock WHERE OLD.work_order_id<>NEW.work_order_id
+        ON CONFLICT(id) DO UPDATE SET revision = excluded.revision, number_revision = excluded.number_revision, deleted = 1;
+      INSERT INTO opendots_board_changes SELECT NEW.work_order_id, revision, number_revision, NEW.created_at, 0 FROM opendots_board_clock WHERE 1
+        ON CONFLICT(id) DO UPDATE SET revision = excluded.revision,
+          number_revision = CASE WHEN NEW.created_at IS NOT OLD.created_at OR NEW.work_order_id IS NOT OLD.work_order_id THEN excluded.number_revision ELSE opendots_board_changes.number_revision END,
+          created_at = excluded.created_at, deleted = 0;
     END;
     CREATE TEMP TRIGGER IF NOT EXISTS opendots_board_delete AFTER DELETE ON main.work_orders BEGIN
-      UPDATE opendots_board_clock SET number_revision = number_revision + 1;
-      DELETE FROM opendots_board_changes WHERE id = OLD.work_order_id;
+      UPDATE opendots_board_clock SET revision = revision + 1, number_revision = number_revision + 1;
+      INSERT INTO opendots_board_changes SELECT OLD.work_order_id, revision, number_revision, OLD.created_at, 1 FROM opendots_board_clock WHERE 1
+        ON CONFLICT(id) DO UPDATE SET revision = excluded.revision, number_revision = excluded.number_revision, deleted = 1;
     END;`);
   const after = db.get<{ schema_version: number }>("PRAGMA temp.schema_version")!.schema_version;
   // Only the above two tables and three triggers are allowed to extend the
@@ -81,22 +86,53 @@ function ensureBoardTracker(db: Db) {
   numberCache.delete(db);
   instances.set(db, randomUUID());
 }
-const numberCache = new WeakMap<Db, { revision: number; external: number; numbers: Map<string, number>; ids: string[] }>();
-function globalNumbers(db: Db, external: number, cacheable: boolean) {
+interface Numbering {
+  revision: number; external: number; numbers: Map<string, number>; ids: string[]; created: Map<string, string>;
+}
+const numberCache = new WeakMap<Db, Numbering>();
+function globalNumbers(db: Db, external: number, cacheable: boolean): Numbering {
   const revision = Number(db.get<{ number_revision: number }>("SELECT number_revision FROM temp.opendots_board_clock")!.number_revision);
   const old = numberCache.get(db);
   if (old?.revision === revision && old.external === external) return old;
-  // Match the browser's existing localeCompare numbering, including historical
-  // and superseded orders. Only immutable keys cross into JS, never titles/bodies.
-  const rows = db.all<{ id: string; createdAt: string | null }>("SELECT work_order_id AS id, created_at AS createdAt FROM all_order_summaries");
-  rows.sort((a, b) => (a.createdAt ?? "").localeCompare(b.createdAt ?? "") || a.id.localeCompare(b.id));
-  const ids = rows.map(row => row.id);
-  const value = { revision, external, ids, numbers: new Map<string, number>(ids.map((id, index) => [id, index + 1])) };
-  // Never retain keys read from a caller-owned write transaction: a rollback may
-  // later reuse the same transactional counter for a different set of keys.
-  if (cacheable) numberCache.set(db, value);
+  let ids: string[], created: Map<string, string>;
+  if (cacheable && old && old.external === external && revision > old.revision) {
+    // This writer knows exactly which immutable keys changed. Churn must not
+    // reread and locale-sort every historical key after each single insertion.
+    const changes = db.all<{ id: string; created_at: string | null; deleted: number }>(
+      "SELECT id, created_at, deleted FROM temp.opendots_board_changes WHERE number_revision > ?", old.revision);
+    const changed = new Set(changes.map(row => row.id));
+    ids = old.ids.filter(id => !changed.has(id));
+    created = new Map(old.created);
+    for (const row of changes) {
+      created.delete(row.id);
+      if (row.deleted) continue;
+      const key = row.created_at ?? "";
+      created.set(row.id, key);
+      let low = 0, high = ids.length;
+      while (low < high) {
+        const middle = (low + high) >>> 1, other = ids[middle]!;
+        const compare = key.localeCompare(created.get(other)!) || row.id.localeCompare(other) || Buffer.compare(Buffer.from(row.id), Buffer.from(other));
+        if (compare < 0) high = middle; else low = middle + 1;
+      }
+      ids.splice(low, 0, row.id);
+    }
+  } else {
+    // External commits and caller-owned write transactions conservatively reload.
+    // Keep the browser's localeCompare ordering, including historical tasks.
+    const rows = db.all<{ id: string; createdAt: string | null }>("SELECT work_order_id AS id, created_at AS createdAt FROM all_order_summaries ORDER BY created_at, work_order_id");
+    rows.sort((a, b) => (a.createdAt ?? "").localeCompare(b.createdAt ?? "") || a.id.localeCompare(b.id) || Buffer.compare(Buffer.from(a.id), Buffer.from(b.id)));
+    ids = rows.map(row => row.id);
+    created = new Map(rows.map(row => [row.id, row.createdAt ?? ""]));
+  }
+  const value = { revision, external, ids, created, numbers: new Map(ids.map((id, index) => [id, index + 1])) };
+  // A rolled-back transaction can reuse its counters with different task keys.
+  if (cacheable) {
+    numberCache.set(db, value);
+    db.run("DELETE FROM temp.opendots_board_changes WHERE deleted=1 AND number_revision<=?", revision);
+  }
   return value;
 }
+
 function read(db: Db, input: WorkOrderBoardInput, cacheable: boolean): WorkOrderBoardPage {
   const nonce = instances.get(db)!;
   // Pin the main read snapshot before consulting a warm key cache. BEGIN and
@@ -138,24 +174,26 @@ function read(db: Db, input: WorkOrderBoardInput, cacheable: boolean): WorkOrder
     params.push(search, search, search); if (numeric !== null) params.push(numbering.ids[numeric - 1] ?? null);
   }
   const from = ` FROM all_order_summaries t WHERE ${clauses.join(" AND ")}`;
-  // Include only the filtered task ids and their writer-local revision counters.
-  // Updating a different Dot's excluded task cannot invalidate this cursor.
+  // Keep the same filtered revision set, but aggregate it with counts in SQLite.
+  // A row per task and a JS->crypto call per task made every append/query cycle
+  // pay O(n) object allocation and native crossings before returning 40 items.
   const version = createHash("sha256").update(JSON.stringify([nonce, external]));
-  for (const row of db.all<{ id: string; revision: number }>(
-    "SELECT t.work_order_id AS id, COALESCE(b.revision,0) AS revision FROM all_order_summaries t " +
-    "LEFT JOIN temp.opendots_board_changes b ON b.id = t.work_order_id WHERE " + clauses.join(" AND ") + " ORDER BY t.work_order_id", ...params))
-    version.update(JSON.stringify([row.id, row.revision]));
-  const snapshot = version.digest("hex");
-  if (priorSnapshot && priorSnapshot !== snapshot)
-    throw new HttpError("conflict", "列表已变化，请返回第一页重新核对", { boardReset: true });
   const counts: Record<BoardTab, number> = { all: 0, submitted: 0, working: 0, input_required: 0, done: 0 };
   const openByDot = Object.create(null) as Record<string, number>;
-  for (const row of db.all<{ bucket: Exclude<BoardTab, "all">; dotId: string; n: number }>(
-    `SELECT ${bucket} AS bucket, t.dot_id AS dotId, COUNT(*) AS n${from} GROUP BY ${bucket}, t.dot_id`, ...params)) {
+  for (const row of db.all<{ bucket: Exclude<BoardTab, "all">; dotId: string; n: number; revisions: string }>(
+    `SELECT ${bucket} AS bucket, t.dot_id AS dotId, COUNT(*) AS n,
+      json_group_array(json_array(t.work_order_id, COALESCE(b.revision,0)) ORDER BY t.work_order_id) AS revisions
+      FROM all_order_summaries t LEFT JOIN temp.opendots_board_changes b ON b.id=t.work_order_id
+      WHERE ${clauses.join(" AND ")} GROUP BY ${bucket}, t.dot_id ORDER BY ${bucket}, t.dot_id`, ...params)) {
+    version.update(JSON.stringify([row.bucket, row.dotId, Number(row.n)]));
+    version.update(row.revisions);
     if (row.bucket in counts) counts[row.bucket] += Number(row.n);
     counts.all += Number(row.n);
     if (row.bucket !== "done") openByDot[row.dotId] = (openByDot[row.dotId] ?? 0) + Number(row.n);
   }
+  const snapshot = version.digest("hex");
+  if (priorSnapshot && priorSnapshot !== snapshot)
+    throw new HttpError("conflict", "列表已变化，请返回第一页重新核对", { boardReset: true });
   const total = counts[input.tab];
   const selected = input.tab === "all" ? "" : ` AND ${bucket} = ?`;
   const selectedParams = input.tab === "all" ? params : [...params, input.tab];

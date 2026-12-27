@@ -96,13 +96,15 @@ function downgradeToM3(dataDir: string): void {
           db.run("UPDATE events SET payload_json = ? WHERE sequence = ?", JSON.stringify(p), r.sequence);
         }
       }
-      // 在合成库上撤销新结构。重跑 020 至 030 时应与真正的旧库一样。
+      // 在合成库上撤销新结构。重跑 020 至 031 时应与真正的旧库一样。
       db.exec("DROP TRIGGER all_order_insert; DROP TRIGGER all_order_update; DROP TRIGGER all_order_delete");
+      db.exec("DROP VIEW current_order_summaries");
       db.exec("DROP TABLE all_order_summaries; DROP VIEW all_order_fields; DROP TABLE remote_continuations");
       db.exec("DROP TABLE purge_follow_up");
-      // Remove the same-transaction summary projection before re-creating the M3 database.
-      // The summary triggers were dropped with their owner table above.
-      db.exec("DROP TABLE current_order_summaries");
+      // The current summary is a view over the single scalar projection.
+      // Restore the pre-031 narrow task-stop index for the synthetic M3 schema.
+      db.exec("DROP INDEX info_tasks_by_work_order");
+      db.exec("CREATE INDEX info_tasks_by_work_order ON info_tasks(work_order_id) WHERE work_order_id IS NOT NULL");
       db.exec("DROP VIEW current_order_fields");
       db.exec("DROP INDEX processes_by_agent");
       db.exec("DROP INDEX work_orders_by_goal");
@@ -266,7 +268,7 @@ test("场景 104：里程碑 3 的老事件重放成 rt:codex、Codex 的能力�
   expect(columns(raw, "command_receipts")).toContain("managed_request_hash");
   expect(raw.all("SELECT * FROM purge_follow_up")).toEqual([]);
   expect(raw.all("SELECT name FROM sqlite_master WHERE name IN ('managed_memories', 'managed_memory_receipts', 'deliveries_by_session_time')")).toHaveLength(3);
-  expect(raw.all<{ version: number }>("SELECT version FROM schema_migrations ORDER BY version").map((r) => Number(r.version))).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30]);
+  expect(raw.all<{ version: number }>("SELECT version FROM schema_migrations ORDER BY version").map((r) => Number(r.version))).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31]);
   expect(projectionMeta(raw)?.schemaVersion).toBe(PROJECTION_SCHEMA_VERSION);
 
   // ---- 老 Agent 投影成 rt:codex、Codex 的能力常量 ----

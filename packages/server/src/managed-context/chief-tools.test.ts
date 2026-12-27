@@ -103,3 +103,34 @@ it("C30 C31：总 Dot 同状态不同成果得到不同获准摘要，未同意�
   projector.upsert("dots", { ...worker, projectIds: [] });
   expect(() => chiefActions(store, req)).toThrow();
 });
+
+it("C45 C46：总 Dot 以同产物冲突和本版改口游标汇总，独立审查变化使旧汇总失效", () => {
+  const { store, projector, order, req } = setup();
+  const head = "a".repeat(40);
+  const revised = { ...order, plan: [{ id: "review", title: "审查", status: "blocked" as const,
+    agentIds: ["reviewer"], dependsOn: [], notes: null, managed: { kind: "review" as const } }], managed: {
+    ...order.managed!, revision: 4, agentId: "writer", scope: { kind: "project" as const, projectId: "p", workspaceId: "ws" },
+    history: [1, 2, 3].map(revision => ({ revision, description: "private-old-version-" + revision,
+      changedAt: "2026-11-15T00:00:00Z", criteria: order.managed!.criteria })),
+  } };
+  projector.upsert("workspaces", fx.workspace({ id: "ws", projectId: "p" }));
+  projector.upsert("workOrders", revised);
+  projector.upsert("agents", fx.agent({ id: "writer", dotId: order.dotId, workOrderId: order.id, workspaceId: "ws" }));
+  projector.upsert("agentTurns", fx.agentTurn({ id: "writer-turn", agentId: "writer", workOrderId: order.id,
+    status: "completed", checkpointCommit: head, report: { status: "done", summary: "private-writer", changes: "", openIssues: "", decisionsNeeded: "" } }));
+  const review = fx.agentTurn({ id: "review-turn", agentId: "reviewer", workOrderId: order.id,
+    status: "completed", checkpointUnchangedHead: head, report: { status: "failed", summary: "private-reviewer", changes: "", openIssues: "", decisionsNeeded: "" } });
+  projector.upsert("agentTurns", review);
+  const revisedReq = { ...req, revisions: [{ workOrderId: "a", revision: 4 }, { workOrderId: "b", revision: 1 }] };
+  const actions = chiefActions(store, revisedReq);
+  expect(actions.items[0]!.diagnosis.comparisons?.[0]?.verdict).toBe("conflict");
+  expect(actions.items[0]!.continuation.previousVersions).toHaveLength(3);
+  expect(JSON.stringify(actions.items)).not.toContain("private-");
+  const result = actions.invoke("goal_summary", {});
+  expect(result).toContain("结论冲突");
+  expect(result).toContain("3 个旧版");
+  expect(result).not.toContain("private-");
+  projector.upsert("agentTurns", { ...review, checkpointUnchangedHead: "b".repeat(40) });
+  expect(() => actions.invoke("goal_summary", {})).toThrow();
+  expect(chiefActions(store, revisedReq).items[0]!.diagnosis.comparisons?.[0]?.verdict).toBe("unverified");
+});

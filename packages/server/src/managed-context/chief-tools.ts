@@ -2,7 +2,7 @@
 import { currentCoordinationEvidence, currentDeliverySummary } from "./delivery-summary.ts";
 import { describeDiagnosis, modelDiagnosis } from "./diagnosis.ts";
 import { z } from "zod";
-import { goalReport, taskCoordination, taskDuties, GoalControl, GoalConversation } from "@opendots/contracts";
+import { goalReport, taskContinuation, taskCoordination, taskDuties, GoalControl, GoalConversation } from "@opendots/contracts";
 import { managedBinding } from "@opendots/core";
 import type { ReadStore } from "../types.ts";
 import { HttpError } from "../http/errors.ts";
@@ -47,6 +47,7 @@ export function chiefActions(store: ReadStore, req: z.infer<typeof ChiefRequest>
       dependencies: orders[i]!.managed!.dependsOn.map(id => orders.findIndex(o => o.id === id) + 1),
       next: coordination.rows[i]!.next, blockers: coordination.rows[i]!.reasons,
       diagnosis: modelDiagnosis(coordination.rows[i]!.diagnosis),
+      continuation: taskContinuation(orders[i]!, evidence[i]),
       followUp: duties.duties.filter(d => d.workOrderId === row.id).map(d => ({ kind: d.kind, state: d.state,
         nextCheck: d.nextCheck, affectedPredecessors: d.sourceIds.map(id => orders.findIndex(o => o.id === id) + 1) })),
     }));
@@ -92,7 +93,7 @@ export function chiefActions(store: ReadStore, req: z.infer<typeof ChiefRequest>
       if (name === "goal_current" && empty.safeParse(args).success)
         return rows.map((r, i) => `${i + 1}. ${r.title} · 第 ${r.revision} 版 · ${r.status}\n` +
           coordinated.rows[i]!.dependencies.map(d => `前置${d.ready ? "已就绪" : "未就绪"} · ${d.title}`).join("\n") +
-          `\n下一步 · ${coordinated.rows[i]!.next}`).join("\n");
+          `\n下一步 · ${initial.items[i]!.continuation.next}\n协调办理 · ${coordinated.rows[i]!.next}`).join("\n");
       if (name === "goal_evidence" && empty.safeParse(args).success)
         return rows.map((r, i) => `${i + 1}. ${r.status} · 通过 ${r.passed}/${r.total} · 平台检查 ${r.checks} · 未通过 ${r.failed.length} · 待核对 ${r.unchecked.length}\n` +
           describeDiagnosis(coordinated.rows[i]!.diagnosis)).join("\n");
@@ -100,7 +101,9 @@ export function chiefActions(store: ReadStore, req: z.infer<typeof ChiefRequest>
         return `${coordinated.status}。共 ${state.total} 项，可复核交付 ${coordinated.delivered}，失败 ${coordinated.rows.filter(r => r.state === "failed" || r.diagnosis.signals.includes("failed")).length}，取消 ${state.canceled}，待核实 ${state.unconfirmed}。\n` +
           ((followUp ? "持续协调待办\n" + followUp + "\n" : "")) + coordinated.rows.map((r, i) => `${i + 1}. 第 ${r.revision} 版 · ${rows[i]!.status}\n` +
             `可用成果 · ${initial.items[i]!.deliverySummary ?? "本人尚未确认可披露摘要；仅可核对状态与原依据"}\n通过记录 · ${r.passed.join("、") || "暂无"}\n未通过 · ${r.failed.join("、") || "暂无"}\n未检查 · ${r.unchecked.join("、") || "暂无"}\n` +
-            `证据与接续 · ${describeDiagnosis(r.diagnosis)}\n下一步 · ${r.next}`).join("\n") +
+            `证据与接续 · ${describeDiagnosis(r.diagnosis)}\n下一步 · ${initial.items[i]!.continuation.next}\n协调办理 · ${r.next}\n` +
+            `修订记录 · ${initial.items[i]!.continuation.previousVersions.length} 个旧版，仅供本人在原任务比较约束\n` +
+            initial.items[i]!.continuation.authority).join("\n") +
           (coordinated.conflicts.length ? "\n" + coordinated.conflicts.map(c => c.text).join("\n") : "");
       if (name === "goal_propose") {
         const p = change.parse(args);

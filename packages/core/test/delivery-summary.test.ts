@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { expect, it } from "vitest";
-import { CommandBody, taskSourceFingerprint, deliverySummaryFingerprint } from "@opendots/contracts";
+import { CommandBody, coordinationEvidence, taskSourceFingerprint, deliverySummaryFingerprint, type AgentTurn } from "@opendots/contracts";
 import { Draft } from "../src/draft.ts";
-import { summaryReplyCurrent } from "../src/handlers/delivery-summary.ts";
+import { summaryReplyCurrent, summarySourceEvidence } from "../src/handlers/delivery-summary.ts";
 import { managedBinding } from "../src/managed-context.ts";
 import { setupA } from "./m2-a-helpers.ts";
 
@@ -93,4 +93,24 @@ it.each(["revoke", "replace", "rotate"])("C31 C33 同版摘要变化拒绝旧草
   expect(s.try("user", revise(old))).toMatchObject({ ok: false, code: "conflict" });
   expect(s.get("workOrders", id).managed!.revision).toBe(1);
   expect(s.try("user", revise()).ok).toBe(true);
+});
+
+it("C45：核心落库复验与协调投影使用相同的专业 Agent 来源，审查变化拒绝旧回复", () => {
+  const { s, id } = fixture(true), original = s.get("workOrders", id), head = "a".repeat(40);
+  const order = { ...original, managed: { ...original.managed!, agentId: "writer" }, plan: [
+    { id: "review", title: "审查", status: "blocked" as const, dependsOn: [], agentIds: ["reviewer"], notes: null, managed: { kind: "review" as const } },
+  ] };
+  s.state.applyEvent({ type: "work_order.updated", payload: order });
+  const turns = [
+    { id: "writer-turn", agentId: "writer", workOrderId: id, ordinal: 0, status: "completed", checkpointCommit: head, report: { status: "done" } },
+    { id: "reader-turn", agentId: "reviewer", workOrderId: id, ordinal: 0, status: "completed", checkpointUnchangedHead: head, report: { status: "failed" } },
+  ] as AgentTurn[];
+  for (const turn of turns) s.state.applyEvent({ type: "agent_turn.updated", payload: turn });
+  const draft = () => new Draft(s.state, { now: "2026-12-26T00:00:00Z", newId: kind => "s13-" + kind });
+  const collected = summarySourceEvidence(draft(), order);
+  expect(collected).toEqual(coordinationEvidence(order, turns.map(t => s.get("agentTurns", t.id)), []));
+  const source = taskSourceFingerprint(order, collected)!;
+  expect(summaryReplyCurrent(draft(), order, undefined, undefined, source)).toBe(true);
+  s.state.applyEvent({ type: "agent_turn.updated", payload: { ...turns[1]!, checkpointUnchangedHead: "b".repeat(40) } });
+  expect(summaryReplyCurrent(draft(), order, undefined, undefined, source)).toBe(false);
 });

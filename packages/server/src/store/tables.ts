@@ -423,7 +423,6 @@ export const TABLES: { [C in Collection]: TableSpec } = {
 export const READ_MODEL_TABLES: readonly string[] = [
   ...Object.values(TABLES).map((t) => t.table),
   "all_order_summaries",
-  "current_order_summaries",
   "dot_projects",
   "conflict_reports",
   "settings",

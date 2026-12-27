@@ -8,8 +8,8 @@ it("C39：生产契约与前端规则贯穿合成拆解、澄清、失败、交�
   const result = evaluateJourneys(predictions, loadJourneyLabels());
   expect(predictions.rows).toEqual(observeJourneys());
   expect(result.errors).toEqual([]);
-  expect(result.denominators).toMatchObject({ developmentLedger: 42, originalCasesScored: 0, syntheticJourneys: 1,
-    syntheticCheckpointVariants: 20, holdoutCasesReadOrScored: 0 });
+  expect(result.denominators).toMatchObject({ developmentLedger: 42, originalCasesScored: 0, syntheticJourneys: 4,
+    syntheticCheckpointVariants: 35, holdoutCasesReadOrScored: 0 });
   expect(result.categories).toHaveLength(8);
   expect(result.categories.reduce((sum, category) => sum + category.fieldDenominator, 0))
     .toBe(result.denominators.scalarOrStructuredFieldAssertions);
@@ -21,7 +21,7 @@ it("C39：八类故意错例分别命中指定字段，评分与预测相互独�
   const predictions = journeyPredictions(), labels = loadJourneyLabels();
   const before = JSON.stringify(predictions);
   const caught = assertJourneyCounterexamples(predictions, labels);
-  expect(caught).toHaveLength(8);
+  expect(caught).toHaveLength(11);
   expect(new Set(caught.map(row => row.category)).size).toBe(8);
   expect(caught.every(row => row.detected)).toBe(true);
   const changed = structuredClone(labels);
@@ -43,4 +43,18 @@ it("C39：留出编号、输入漂移、漏题、重复标签、缺字段和伪�
   expect(() => evaluateJourneys(missing, labels)).toThrow(/fields/);
   const foreign = structuredClone(predictions); foreign.rows[0]!.sourceCaseIds = ["D08"];
   expect(() => evaluateJourneys(foreign, labels)).toThrow(/observation/);
+});
+
+
+it("C46 四条合成链的每个阶段均按独立预期评分，改口、上游漂移和同版重授不能漏判", () => {
+  const predictions = journeyPredictions(), labels = loadJourneyLabels();
+  for (const [prefix, count] of [["J", 20], ["K", 5], ["L", 5], ["M", 5]] as const)
+    expect(predictions.rows.filter(r => r.id.startsWith(prefix))).toHaveLength(count);
+  const bad = structuredClone(predictions);
+  for (const row of bad.rows) {
+    if (row.id === "K04") row.actual.ready = [0, 1, 2];
+    if (row.id === "L04") row.actual.delivered = 2;
+    if (row.id === "M03") row.actual.draftCurrent = true;
+  }
+  expect(evaluateJourneys(bad, labels).errors.map(e => e.id)).toEqual(["K04", "L04", "M03"]);
 });

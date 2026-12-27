@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { diagnosisCauseLabel, taskCoordination, taskDuties, type CoordinationEvidence, type CoordinationRow, type WorkOrder } from "@opendots/contracts";
+import { diagnosisCauseLabel, taskContinuation, taskCoordination, taskDuties, type CoordinationEvidence, type CoordinationRow, type WorkOrder } from "@opendots/contracts";
 import { links } from "../../lib/router.ts";
 import { Button } from "../../components/Button.tsx";
 
@@ -16,6 +16,7 @@ export function CoordinationPanel({ orders, evidence, disconnected, currentId, o
 }) {
   const report = taskCoordination(orders, evidence);
   const followUp = taskDuties(orders, evidence);
+  const evidences = !evidence ? [] : "workOrderId" in evidence ? [evidence] : evidence;
   if (!report) return null;
   return <details className="fold" open={!report.complete || report.rows.some(row => row.state === "blocked" || row.state === "failed") || undefined}>
     <summary>协调与综合交付报告 · {report.delivered}/{report.total} 项可复核</summary>
@@ -52,11 +53,21 @@ export function CoordinationPanel({ orders, evidence, disconnected, currentId, o
           </details>}
           <p>实质成果由本项“最小交付摘要”单独确认后供总 Dot 综合；没有许可时仅核对状态与验收，不转发原报告。</p>
           <p><strong>下一步 · </strong>{row.next}</p>
+          <p>接续简报 · {taskContinuation(orders.find(o => o.id === row.id)!, evidences.find(e => e.workOrderId === row.id)).next}</p>
+          {!!orders.find(o => o.id === row.id)?.managed?.history.length && <p>
+            本单已有 {orders.find(o => o.id === row.id)!.managed!.history.length} 个旧版。修订时请在原单历史中比较范围、验收与禁止事项；旧版正文和批准不会自动用于本版。</p>}
           <section className="card goal-summary" aria-label={row.title + "的诊断与接续待办"}>
             <strong>本版证据诊断 · {row.diagnosis.summary}</strong>
             <p>当前卡点分类 · {diagnosisCauseLabel(row.diagnosis.cause)}</p>
             {row.diagnosis.facts.map((fact, i) => <p key={i}>{fact}</p>)}
             {row.diagnosis.uncertainties.map((fact, i) => <p className="notice" key={i}>待核实 · {fact}</p>)}
+            {row.diagnosis.comparisons?.map(c => <p key={c.step} role="status">
+              专业 Agent 步骤 {c.step} · {c.kind === "review" ? "独立审查" : "执行"} ·
+              {c.verdict === "conflict" ? "结论冲突，按证据核对" : c.verdict === "unverified" ? "版本或收尾待核实" : "当前记录未发现相反结论"} ·
+              {c.sameArtifact ? "产物已匹配" : "产物尚未匹配"} · 自述 {c.reportStatus ?? "未收到"} · 平台检查 {c.checkStatus ?? "未取得"}
+              {c.turnId && <> · 轮次 <code>{c.turnId}</code></>}{c.checkRunId && <> · 检查 <code>{c.checkRunId}</code></>}
+              {c.commit && <> · 产物 <code>{c.commit}</code></>}
+            </p>)}
             {row.diagnosis.execution?.checks.map(check => <p key={check.number}>
               平台检查子项 {check.number} · {check.status}{check.exitCode !== null && <> · 退出码 {check.exitCode}</>}
             </p>)}

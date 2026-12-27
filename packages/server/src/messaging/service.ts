@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+import { dialogues } from "../managed-context/private-dialogue.ts";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { BotPlatform, type BotChange, type BotEvent, type BotView } from "@opendots/contracts";
 import type { Clock, ReadStore } from "../types.ts";
@@ -77,6 +78,7 @@ export function createMessaging(deps: BotDeps) {
       bots.clear();
     },
     invalidateContent() {
+      dialogues(db).invalidate();
       db.run("DELETE FROM remote_continuations");
       for (const bot of bots.values()) bot.invalidateContent();
     },

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { normalizeContext, type Usage } from "@earendil-works/pi-ai";
-import { configReceiptField, configFollowUp, configTargetClarification, taskDiagnosis, taskSourceFingerprint, deliverySummaryFingerprint, type CoordinationEvidence, ids, WORK_ORDER_OPEN, type Command, type Delivery } from "@opendots/contracts";
+import { configReceiptField, configFollowUp, configTargetClarification, taskContinuation, taskDiagnosis, taskSourceFingerprint, deliverySummaryFingerprint, type CoordinationEvidence, ids, WORK_ORDER_OPEN, type Command, type Delivery } from "@opendots/contracts";
 import type { CommandBus } from "../bus/command-bus.ts";
 import { capStatus, dependenciesReady, managedBinding } from "@opendots/core";
 import type { DotRuntimeDeps } from "../dot/deps.ts";
@@ -49,7 +49,7 @@ export class ManagedRuntime {
         } else this.deps.configChanges?.bind(dl, commandId);
         this.enqueue(dl);
       } else if (!["dot.updated", "dot.turn.updated", "work_order.updated", "platform.paused", "machine.updated", "machine.deleted",
-        "workspace.updated", "project.updated", "agent_turn.updated", "check_run.updated", "leak.purged"].includes(body.type)) return;
+        "workspace.updated", "project.updated", "agent.updated", "agent_turn.updated", "check_run.updated", "leak.purged"].includes(body.type)) return;
       for (const entry of this.active.values()) if (!this.current(entry.delivery) || entry.guard?.() === false) entry.abort.abort();
       for (const dotId of this.waiting.keys()) this.pump(dotId);
     });
@@ -204,6 +204,10 @@ export class ManagedRuntime {
       // 重新从投影读原文，避免清除泄露后使用队列里旧的字符串。只取本会话的有限后缀。
       // 工具回显只给本人看。依据持久化轮次判定，不依靠文本标记或当前授权，重启后也不回送旧配置。
       const eligible = view.messages.slice(0, view.messages.indexOf(input)).filter(m => {
+        // Never revive an old revision through ordinary conversation history.
+        const delivery = store.get("deliveries", m.id);
+        if (!delivery?.managed || delivery.managed.revision !== b.revision ||
+            delivery.managed.generation !== b.generation || delivery.managed.scopeId !== b.scopeId) return false;
         if (m.kind !== "reply") return true;
         const request = store.get("deliveries", m.id)?.attrs.reply_to;
         const turn = request ? store.get("dotTurns", "managed:" + request) : null;
@@ -240,6 +244,7 @@ export class ManagedRuntime {
         criteria: order.managed!.criteria.map(c => ({ title: c.title, status: c.status })),
         fieldGuide: base?.guidance,
         diagnosis: diagnosis && modelDiagnosis(diagnosis),
+        continuation: taskContinuation(order, evidence()),
         deliverySummary: currentDeliverySummary(store, order),
         executionScope: { kind: order.managed!.scope.kind,
           fixedWorkspace: order.managed!.scope.kind === "project" && !!order.managed!.scope.workspaceId,
@@ -250,7 +255,7 @@ export class ManagedRuntime {
       const limited = base ? withGoalTools(base, dl, () => this.current(dl)?.order, { evidence, summary: () => {
         const o = this.current(dl)?.order; return o ? currentDeliverySummary(store, o) : undefined;
       } }) : null;
-      const context = normalizeContext({ systemPrompt: SYSTEM,
+      const context = normalizeContext({ systemPrompt: SYSTEM + "接续时同时核对 continuation：连续失败停止追加尝试并请求本人提供新事实；跨日或多次重启仍需核实原结果，不重发。多名 Agent 结论冲突时比较同一产物和平台依据，不多数表决。连续改口只以本版记录回应，旧版约束由本人在原任务比较，不能从旧历史恢复已撤回内容。需要接续简报时使用 goal_continue。",
         ...(limited ? { tools: limited.tools as unknown as Parameters<typeof normalizeContext>[0]["tools"] } : {}),
         messages: [{ role: "user", content: [{ type: "text", text }], timestamp: clock.nowMs() }] });
       requested = true;

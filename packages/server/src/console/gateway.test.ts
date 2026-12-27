@@ -25,7 +25,7 @@ import { Conversation } from "../messaging/conversation.ts";
 import { Projector } from "../store/projector.ts";
 import { fx } from "../store/fixtures.ts";
 import type { VaultManager } from "../secrets/manager.ts";
-import { Access } from "./access.ts";
+import { Access, Intent } from "./access.ts";
 import { privateIp, restrictedApp } from "./gateway.ts";
 import { JS } from "./page.ts";
 
@@ -57,6 +57,7 @@ async function setup(reportedUsd?: number) {
     }) satisfies typeof streamSimple };
   let available = true;
   const deps = { db, store, bus, clock, open: () => available, redact,
+    chat: isolatedChat({ store, clock, sink: bus, ids }, planner),
     vault: { mode: () => "passphrase", verifyBotOwner: async (v: string) => { if (v !== "test") throw new Error("rejected"); } } as VaultManager };
   const chats: Conversation[] = [];
   const access = new Access({ ...deps,
@@ -64,7 +65,6 @@ async function setup(reportedUsd?: number) {
       dispatchVerifications: () => chats.flatMap(chat => chat.dispatchVerification() ?? []),
       isBotAudienceCurrent: (dotId, audience) => chats.some(chat => chat.isAudienceCurrent(dotId, audience)),
     }),
-    chat: isolatedChat({ store, clock, sink: bus, ids }, planner),
     plan: (prompt, commandId, scope, signal, authorized, chief) => planGoal(
       { store, clock, sink: bus, ids, goalPlanner: planner }, { prompt, commandId, scope }, signal, authorized, id => id === chief),
   }, "测试主控");
@@ -1684,4 +1684,296 @@ it("C38 页面等待慢问答和规划覆盖服务端 60 秒窗口，普通查�
   }) as (path: string, body: object) => Promise<unknown>;
   for (const op of ["chat", "plan"]) await expect(send("/act", { action: { op } })).resolves.toEqual({ reply: "慢回答" });
   await expect(send("/snapshot", {})).rejects.toThrow("timeout");
+});
+
+
+it("C44 工作区写入待办拒绝缺权设备，独立验证之前不启动也不附带自动返工", async () => {
+  const env = await setup();
+  try {
+    const { w, dot, run } = await localTask(env);
+    env.projector.upsert("dots", { ...dot, permissionCeiling: "workspace_write" });
+    const target = env.access.info(origin).targets.find(t => t.label.includes("ws_1"))!.id;
+    const limited = await env.pair(["inbox", "request"], target);
+    const trusted = await env.pair(["inbox", "request", "write"], target);
+    await run("user", { type: "work_order.dispatch", payload: { workOrderId: w.id, revision: 1,
+      runtimeId: "rt:codex", preset: "workspace_write", requireApproval: true } });
+    const cards = async (cookie: string) => ((await (await env.post("/snapshot", {}, cookie)).json()) as {
+      inbox: { ticket: string; request: string; needsVerification: boolean }[] }).inbox;
+    expect(await cards(limited.cookie)).toEqual([]);
+    const card = (await cards(trusted.cookie))[0]!;
+    expect(card.needsVerification).toBe(true);
+    const request = env.store.find("requests", { kind: "spawn_approval", status: "pending" })[0]!;
+    expect(request.title).toContain("工作区写入");
+    const action = { op: "respond", request: request.id, id: w.id, revision: 1, choice: "approve", ticket: card.ticket };
+    const send = (cookie: string) => env.post("/act", { id: randomUUID(), action }, cookie);
+    expect((await send(limited.cookie)).status).toBe(403);
+    expect(await (await send(trusted.cookie)).json()).toMatchObject({ state: "pending" });
+    expect(env.store.effects({ type: ["agent.start"] })).toHaveLength(0);
+    const approval = env.access.info(origin).approvals[0]!;
+    expect(approval.summary).toContain("允许工作区写入");
+    await env.access.verify(approval.id, "test", () => true);
+    expect(env.store.effects({ type: ["agent.start"] })).toHaveLength(1);
+    expect(env.store.get("workOrders", w.id)?.managed?.repair).toBeFalsy();
+  } finally { env.close(); }
+});
+
+for (const platform of ["qq", "telegram"] as const) {
+  it("C49 " + platform + " 断线取回临时回答、旧回执防重，跨端接收仅一次，清除来源同步失效", async () => {
+    const env = await setup(0.05);
+    const { pair, post, store, faux, inputs } = env;
+    try {
+      const owner = store.find("dots", {}).find(d => d.name === "项目助手")!;
+      const bot = privateChat(env, platform, owner.id);
+      const { cookie } = await pair(["talk"]);
+      const other = await pair(["talk"]);
+      const ticketFor = async (auth: string) => (await (await post("/snapshot", {}, auth)).json() as {
+        chatDots: { ticket: string }[] }).chatDots[0]!.ticket;
+      const ticket = await ticketFor(cookie), secondTicket = await ticketFor(other.cookie);
+      const window = (action: object) => post("/dialogue", { ticket, ...action }, cookie);
+      const id = randomUUID(), action = { op: "chat", ticket, prompt: "想一个简短标题", detailed: false, context: "new", confirmed: true };
+      faux.setResponses([fauxAssistantMessage("第一条问答记录")]);
+      // Simulate a lost HTTP response after the request was accepted.
+      expect((await post("/act", { id, action }, cookie)).status).toBe(200);
+      expect(await (await post("/act", { id, action }, cookie)).json()).toEqual({ state: "accepted" });
+      expect(await (await post("/receipt", { id }, cookie)).json()).toEqual({ state: "accepted" });
+      expect(await (await post("/dialogue", { ticket: secondTicket, action: "read" }, other.cookie)).json()).toEqual({ window: null });
+      expect((await post("/dialogue", { ticket, action: "read" }, other.cookie)).status).toBe(403);
+      const state = await (await window({ action: "read" })).json() as { window: { version: string; latest: { answer: string } } };
+      expect(state.window.latest.answer).toBe("第一条问答记录");
+      const { version } = state.window;
+      await bot.send("/chat last");
+      expect(JSON.stringify(bot.cards)).not.toContain("第一条问答记录");
+      const { code } = await (await window({ action: "share", version, confirmed: true })).json() as { code: string };
+      expect(code).toMatch(/^odchat-/);
+      await bot.send("/plan 转发 " + code);
+      expect(bot.cards.at(-1)?.title).toContain("交接码只能");
+      expect((await post("/act", { id: randomUUID(), action: { ...action, prompt: code } }, cookie)).status).toBe(403);
+      await bot.send("/chat take " + code);
+      await bot.click("确认接收副本");
+      await bot.send("/chat last");
+      expect(bot.cards.at(-1)?.lines).toContain("第一条问答记录");
+      expect((await post("/dialogue", { ticket: secondTicket, action: "take", code, confirmed: true }, other.cookie)).status).toBe(409);
+      expect(inputs).toHaveLength(1);
+      faux.setResponses([fauxAssistantMessage("第二条问答记录")]);
+      await bot.send("/chat > 改短一点");
+      await bot.click("确认临时问答");
+      await vi.waitFor(() => expect(bot.cards.at(-1)?.lines).toContain("第二条问答记录"));
+      expect(inputs[1]).toContain("第一条问答记录");
+      expect(inputs[1]).not.toContain(code);
+      const turns = store.find("dotTurns", {}).filter(t => t.purpose === "private_chat");
+      expect(turns).toHaveLength(2);
+      expect(JSON.stringify(turns)).not.toMatch(/问答记录|一个简短标题/);
+      expect((await window({ action: "clear", version, confirmed: true })).status).toBe(200);
+      await bot.send("/chat last");
+      expect(bot.cards.at(-1)?.title).toContain("不可用");
+      expect(await (await window({ action: "read" })).json()).toEqual({ window: null });
+      expect(inputs).toHaveLength(2);
+    } finally { env.close(); }
+  });
+}
+
+async function remoteGroup(env: Env) {
+  const { dot, target } = await localTask(env);
+  const other = env.store.find("dots", { name: "不在许可中" })[0]!;
+  const secondTarget = env.access.info(origin).targets.find(t => t.label.startsWith(other.name) && t.label.includes("资料整理"))!.id;
+  const terminalTarget = env.access.info(origin).targets.find(t => t.label.startsWith(dot.name) && t.label.includes("资料整理"))!.id;
+  await runCommand(env, "user", { type: "goal.create", payload: { title: "跨端整目标", items: [
+    { dotId: dot.id, title: "原执行", description: "仅本机只读核对", criteria: ["有依据"], budgetUsd: 1,
+      scope: { kind: "project", projectId: "prj_1", workspaceId: "ws_1" } },
+    { dotId: other.id, title: "依赖交付", description: "等待原执行", criteria: ["保留前置"], budgetUsd: 1,
+      dependsOn: [0], scope: { kind: "materials" } },
+    { dotId: dot.id, title: "已经交付", description: "单独人工核对", criteria: ["本人确认"], budgetUsd: 1,
+      scope: { kind: "materials" } },
+  ] } });
+  const first = env.store.find("workOrders", { title: "原执行" })[0]!;
+  const orders = first.managed!.members!.map(id => env.store.get("workOrders", id)!);
+  const terminal = orders[2]!;
+  await runCommand(env, "user", { type: "work_order.review", payload: { workOrderId: terminal.id, revision: 1,
+    criterionId: terminal.managed!.criteria[0]!.id, status: "passed", evidence: "本人核对结果" } });
+  return { first, orders, dot, other, target, targets: [target, secondTarget, terminalTarget] };
+}
+
+type RemoteImpactTest = { ticket: string; revisions: { workOrderId: string; revision: number }[]; actions: string[] };
+
+it.each(["console", "telegram", "qq"] as const)("P13-01 %s 完整版本确认后整目标恢复和取消，重放不重复变更", async platform => {
+  const env = await setup();
+  try {
+    const { first, orders, dot, other, target, targets } = await remoteGroup(env);
+    const browser = await env.pair(["control"], targets);
+    const chat = platform === "console" ? null : privateChat(env, platform, dot.id);
+    if (chat) chat.bot.binding.allow.push(other.id);
+    for (const [i, action] of (["pause", "resume", "cancel"] as const).entries()) {
+      const revision = i + 1;
+      if (chat) {
+        await chat.send("/goal " + first.id + " " + action);
+        const label = { pause: "确认暂停整个目标", resume: "确认恢复整个目标", cancel: "确认取消整个目标" }[action]!;
+        await chat.click(label);
+      } else {
+        const address = { id: first.id, revision, target };
+        const response = await env.post("/impact", address, browser.cookie);
+        expect(response.status).toBe(200);
+        const impact = await response.json() as RemoteImpactTest;
+        const command = { id: randomUUID(), action: { op: "goalControl", ...address, action,
+          ticket: impact.ticket, revisions: impact.revisions, confirmed: true } };
+        expect(await (await env.post("/act", command, browser.cookie)).json()).toMatchObject({ state: "accepted" });
+        expect(await (await env.post("/act", command, browser.cookie)).json()).toMatchObject({ state: "accepted" });
+      }
+      expect(env.store.get("workOrders", orders[2]!.id)).toMatchObject({ status: "completed", managed: { revision: 1 } });
+      for (const order of orders.slice(0, 2)) {
+        const current = env.store.get("workOrders", order.id)!;
+        if (action === "cancel") expect(current.status).toBe("canceled");
+        else expect(current.managed).toMatchObject({ revision: revision + 1, paused: action === "pause" });
+      }
+    }
+    expect(env.store.find("agents", {})).toHaveLength(0);
+  } finally { env.close(); }
+});
+
+it("C42 QQ 整目标暂停由浏览器核对在途，终态保留、旧版本与只读设备均不能控制", async () => {
+  const env = await setup();
+  try {
+    const { first, orders, dot, other, target, targets } = await remoteGroup(env);
+    const phone = await env.pair(["control"], targets);
+    const reader = await env.pair([], targets);
+    const address = { id: first.id, revision: 1, target };
+    const beforeResponse = await env.post("/impact", address, phone.cookie);
+    expect(beforeResponse.status).toBe(200);
+    const before = await beforeResponse.json() as RemoteImpactTest;
+    await runCommand(env, "user", { type: "work_order.dispatch", payload: { workOrderId: first.id, revision: 1,
+      runtimeId: "rt:codex", preset: "read_only" } });
+    const started = await startOnce(env);
+    const qq = privateChat(env, "qq", dot.id);
+    qq.bot.binding.allow.push(other.id);
+    await qq.send(first.id + " 暂停整个目标");
+    const confirm = qq.cards.at(-1)!.buttons.find(b => b.label.includes("确认暂停整个目标"))!;
+    expect(confirm).toBeDefined();
+    const paused = qq.send("/do " + confirm.ref);
+    await paused;
+    for (const order of orders.slice(0, 2)) expect(env.store.get("workOrders", order.id)!.managed).toMatchObject({ paused: true, revision: 2 });
+    expect(env.store.get("workOrders", orders[2]!.id)).toMatchObject({ status: "completed", managed: { revision: 1 } });
+    expect(env.store.get("agents", started.agentId)!.status).toBe("stopping");
+    const response = await env.post("/impact", { ...address, revision: 2 }, phone.cookie);
+    expect(response.status).toBe(200);
+    const impact = await response.json() as RemoteImpactTest;
+    expect(impact).toMatchObject({ readonly: true, members: [{ inFlight: true, stopping: true }, { paused: true }, { status: "completed" }] });
+    expect(JSON.stringify(impact)).not.toMatch(/nativeThreadId|验收要求|\/repo\/demo/);
+    expect((await env.post("/impact", address, phone.cookie)).status).toBe(403);
+    const stale = { op: "goalControl", ...address, ticket: before.ticket, revisions: before.revisions, action: "pause", confirmed: true };
+    expect((await env.post("/act", { id: randomUUID(), action: stale }, phone.cookie)).status).toBe(403);
+    await qq.send("/do " + confirm.ref);
+    expect(env.store.get("workOrders", first.id)!.managed!.revision).toBe(2);
+    const readonly = await (await env.post("/impact", { ...address, revision: 2 }, reader.cookie)).json() as { actions: string[] };
+    expect(readonly.actions).toEqual([]);
+    expect((await env.post("/act", { id: randomUUID(), action: { ...stale, revision: 2, ticket: impact.ticket,
+      revisions: impact.revisions, action: "cancel" } }, reader.cookie)).status).toBe(403);
+  } finally { env.close(); }
+});
+
+it("C43 Telegram 恢复整目标前部分撤权，旧确认与事务出队都拒绝且不局部恢复", async () => {
+  const env = await setup();
+  try {
+    const { first, orders, dot, other, target, targets } = await remoteGroup(env);
+    const tg = privateChat(env, "telegram", dot.id);
+    tg.bot.binding.allow.push(other.id);
+    await tg.send("/goal " + first.id + " pause");
+    await tg.click("确认暂停整个目标");
+    await tg.send("/goal " + first.id + " resume");
+    const resume = tg.cards.at(-1)!.buttons.find(b => b.label.includes("确认恢复整个目标"))!;
+    expect(resume).toBeDefined();
+    tg.bot.binding.allow = [dot.id];
+    await tg.send("/do " + resume.ref);
+    expect(tg.cards.at(-1)!.title).toContain("失效");
+    expect(orders.slice(0, 2).map(o => env.store.get("workOrders", o.id)!.managed!.paused)).toEqual([true, true]);
+    await tg.send("/goal " + first.id);
+    expect(tg.cards.at(-1)!.title).toContain("授权不完整");
+    expect(JSON.stringify(tg.cards.at(-1))).not.toContain("依赖交付");
+
+    const browser = await env.pair(["control"], targets);
+    const partial = await env.pair(["control"], target);
+    const address = { id: first.id, revision: 2, target };
+    expect((await env.post("/impact", address, partial.cookie)).status).toBe(403);
+    const response = await env.post("/impact", address, browser.cookie);
+    expect(response.status).toBe(200);
+    const impact = await response.json() as RemoteImpactTest;
+    const device = env.access.authenticate(browser.cookie.split("=")[1]!);
+    const pending = env.access.submit(device, randomUUID(), Intent.parse({ op: "goalControl", ...address,
+      action: "resume", ticket: impact.ticket, revisions: impact.revisions, confirmed: true }));
+    const owner = env.store.get("dots", other.id)!;
+    env.projector.upsert("dots", { ...owner, contextGeneration: (owner.contextGeneration ?? 1) + 1 });
+    expect(await pending).toMatchObject({ state: "rejected" });
+    for (const order of orders.slice(0, 2)) expect(env.store.get("workOrders", order.id)!.managed).toMatchObject({ paused: true, revision: 2 });
+  } finally { env.close(); }
+});
+
+it.each([false, true])("C44 浏览器、QQ、Telegram 同一原派发审批只生效一次，独立验证=%s", async high => {
+  const env = await setup();
+  try {
+    const { w, dot, target, dispatch } = await localTask(env);
+    if (high) env.projector.upsert("workOrders", { ...w, budget: { ...w.budget, costUsd: 2 } });
+    const agent = await dispatch(true), request = agent.spawnApprovalRequestId!;
+    const browser = await env.pair(["inbox"], target);
+    const chats = [privateChat(env, "telegram", dot.id), privateChat(env, "qq", dot.id)];
+    env.store.permitCurrent = (command, dotId) => command.startsWith("cmd:bot:") ?
+      env.chats.some(chat => chat.isAudienceCurrent(dotId, /^cmd:bot:(bot:[a-f0-9]{64}):/.exec(command)?.[1] ?? "")) :
+      env.access.permitCurrent(command, dotId);
+    const choices: string[] = [];
+    for (const chat of chats) {
+      await chat.send("/inbox");
+      await chat.click("本机检查");
+      const choice = chat.cards.at(-1)!.buttons.find(b => b.label.includes(high ? "验证派出" : "允许派出"))!;
+      expect(choice).toBeDefined();
+      choices.push(choice.ref);
+    }
+    const snapshot = await (await env.post("/snapshot", {}, browser.cookie)).json() as { inbox: { ticket: string; needsVerification: boolean }[] };
+    expect(snapshot.inbox[0]!.needsVerification).toBe(high);
+    const action = { op: "respond", id: w.id, revision: 1, request, ticket: snapshot.inbox[0]!.ticket, choice: "approve" };
+    if (high) {
+      await Promise.all(chats.map((chat, i) => chat.send("/do " + choices[i])));
+      expect(env.store.get("requests", request)!.status).toBe("pending");
+      expect(await (await env.post("/act", { id: randomUUID(), action }, browser.cookie)).json()).toMatchObject({ state: "pending" });
+      const approval = env.access.info(origin).approvals[0]!.id;
+      await Promise.allSettled([...chats.map(chat => chat.bot.verify(chat.bot.pending()!.challenge, "test", () => true)),
+        env.access.verify(approval, "test", () => true)]);
+    } else {
+      await Promise.all([...chats.map((chat, i) => chat.send("/do " + choices[i])),
+        env.post("/act", { id: randomUUID(), action }, browser.cookie)]);
+    }
+    expect(env.store.get("requests", request)).toMatchObject({ status: "resolved", response: { decision: "approve" } });
+    expect(env.store.effects({ type: ["agent.start"] })).toHaveLength(1);
+    expect((await env.post("/act", { id: randomUUID(), action }, browser.cookie)).status).toBe(403);
+    for (const chat of chats) await chat.send("/do " + choices[chats.indexOf(chat)]);
+    expect(env.store.effects({ type: ["agent.start"] })).toHaveLength(1);
+  } finally { env.close(); }
+});
+
+it("P13-02 原私聊审批可由获准可信设备验证；改参数、无收件权限与旧验证均拒绝", async () => {
+  const env = await setup();
+  try {
+    const { w, dot, target, dispatch } = await localTask(env);
+    const agent = await dispatch(true), request = agent.spawnApprovalRequestId!;
+    await runCommand(env, "user", { type: "work_order.set_budget", payload: { workOrderId: w.id, costUsd: 2 } });
+    const chat = privateChat(env, "telegram", dot.id);
+    await chat.send("/inbox"); await chat.click("本机检查"); await chat.click("验证派出");
+    const owner = await trusted(env, ["inbox"], target);
+    const limited = await trusted(env, ["request"], target);
+    const view = async (cookie: string) => (await env.post("/snapshot", {}, cookie)).json() as Promise<{
+      passkey: { approvals: { id: string }[] };
+    }>;
+    expect(await view(limited.cookie)).toMatchObject({ passkey: { approvals: [] } });
+    const current = await view(owner.cookie);
+    const id = current.passkey.approvals[0]!.id;
+    expect(id).toMatch(/^telegram\./);
+    expect(JSON.stringify(current.passkey.approvals)).not.toMatch(/owner|private-topic|nativeParams/);
+    const proof = await owner.sign(id);
+    env.projector.upsert("agents", { ...agent, network: true });
+    expect((await env.post("/confirm", { action: id, proof }, owner.cookie)).status).toBe(403);
+    expect(env.store.get("requests", request)!.status).toBe("pending");
+    env.projector.upsert("agents", agent);
+    await chat.send("/inbox"); await chat.click("本机检查"); await chat.click("验证派出");
+    const fresh = (await view(owner.cookie)).passkey.approvals[0]!.id;
+    const confirm = { action: fresh, proof: await owner.sign(fresh) };
+    expect(await (await env.post("/confirm", confirm, owner.cookie)).json()).toMatchObject({ state: "accepted" });
+    expect((await env.post("/confirm", confirm, owner.cookie)).status).toBe(403);
+    expect(env.store.effects({ type: ["agent.start"] })).toHaveLength(1);
+  } finally { env.close(); }
 });

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { deliverySummaryFingerprint, taskSourceFingerprint, type Command, type CommandOf, type CoordinationEvidence, type WorkOrder } from "@opendots/contracts";
+import { coordinationAgentIds, coordinationEvidence, deliverySummaryFingerprint, taskSourceFingerprint, type Command, type CommandOf, type CoordinationEvidence, type WorkOrder } from "@opendots/contracts";
 import type { Draft } from "../draft.ts";
 import { managedBinding } from "../managed-context.ts";
 import { must, reject } from "./helpers.ts";
@@ -7,9 +7,11 @@ import { must, reject } from "./helpers.ts";
 type SummaryControl = Extract<CommandOf<"work_order.control">["payload"], { action: "approve_summary" | "revoke_summary" }>;
 export function summarySourceEvidence(d: Pick<Draft, "find" | "get">, order: WorkOrder): CoordinationEvidence {
   const agentId = order.managed?.agentId;
-  const turn = agentId ? d.find("agentTurns", { agentId }).filter(t => t.workOrderId === order.id)
-    .sort((a, b) => b.ordinal - a.ordinal)[0] : undefined;
-  return { workOrderId: order.id, turn, run: turn?.checkRunId ? d.get("checkRuns", turn.checkRunId) ?? undefined : undefined };
+  const agent = agentId ? d.get("agents", agentId) : undefined;
+  const turns = coordinationAgentIds(order).flatMap(agentId => d.find("agentTurns", { agentId })
+    .filter(t => t.workOrderId === order.id).sort((a, b) => b.ordinal - a.ordinal || b.id.localeCompare(a.id)).slice(0, 2));
+  const runs = turns.flatMap(t => { const run = t.checkRunId ? d.get("checkRuns", t.checkRunId) : null; return run ? [run] : []; });
+  return coordinationEvidence(order, turns, runs, agent?.workOrderId === order.id ? agent.queuedReason : undefined);
 }
 /** Owner-only local preview. This creates neither a delivery nor an execution permission. */
 export function controlDeliverySummary(d: Draft, cmd: Command, p: SummaryControl) {

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { expect, it } from "vitest";
-import { WorkOrder } from "@opendots/contracts";
+import { WorkOrder, type AgentTurn } from "@opendots/contracts";
 import { Draft } from "../src/draft.ts";
 import { MemoryState } from "../src/memory.ts";
 import { reconcileTaskDuties } from "../src/task-duties.ts";
@@ -43,4 +43,30 @@ it("全部交付后关闭原通知，不生成新提醒、投递或模型请求"
   ] } }); reconcileTaskDuties(d); state.apply(d.output(), "complete", now);
   expect(state.find("notifications", {})[0]!.status).toBe("read");
   expect(state.find("deliveries", {})).toEqual([]); expect(d.output().effects).toEqual([]);
+});
+
+it("C47 C48：平台连续失败更新同一职责提醒，跨日重建不恢复尝试或重复通知", () => {
+  const state = new MemoryState();
+  const original = order();
+  const active = { ...original, managed: { ...original.managed!, agentId: "ag", criteria: [
+    { id: "c1", title: "private-criterion", status: "failed" as const },
+  ] } };
+  state.applyEvent({ type: "work_order.updated", payload: active });
+  const first = { id: "first", agentId: "ag", workOrderId: active.id, ordinal: 0, status: "failed",
+    report: null, startedAt: now, completedAt: now } as AgentTurn;
+  state.applyEvent({ type: "agent_turn.updated", payload: first });
+  const second = draft(state);
+  second.put("agentTurns", { ...first, id: "second", ordinal: 1 }); reconcileTaskDuties(second);
+  expect(second.output().events.filter(e => e.type === "notification.updated")).toHaveLength(1);
+  expect(second.output().effects).toEqual([]);
+  state.apply(second.output(), "second-failure", now);
+  for (const date of ["2026-11-16T00:00:00Z", "2026-11-18T00:00:00Z", "2026-11-21T00:00:00Z"]) {
+    const reload = new Draft(state, { now: date, newId: () => { throw new Error("No effects expected"); } });
+    reload.put("workOrders", active); reconcileTaskDuties(reload);
+    expect(reload.output().events.filter(e => e.type === "notification.updated")).toEqual([]);
+    expect(reload.output().effects).toEqual([]);
+  }
+  expect(state.find("notifications", {})).toHaveLength(1);
+  expect(JSON.stringify(state.find("notifications", {}))).not.toContain("private-");
+  expect(state.find("deliveries", {})).toEqual([]);
 });

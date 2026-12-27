@@ -16,8 +16,10 @@ import { taskWindow } from "./task-window.ts";
 import { targetedOrders } from "./targeted-orders.ts";
 import { listReadEpoch, sameListReadEpoch, type ListReadEpoch } from "../store/list-validation.ts";
 import { canRemoteAmend, remoteAmendPayload, remoteStructurePayload, structureSteps, structureCriteria, type RemoteStructure } from "../managed-context/remote-revision.ts";
-import { remoteGoalMembers } from "../managed-context/remote-goal.ts";
+import { remoteGoalControl, remoteGoalMembers, type RemoteGoalAction } from "../managed-context/remote-goal.ts";
+import { remoteSpawnApproval } from "../managed-context/remote-approval.ts";
 import { remotePlan, selectRemotePlan, type PlanSelection, type RemotePlan } from "../managed-context/remote-plan.ts";
+import { dialogues } from "../managed-context/private-dialogue.ts";
 import { RemoteContinuations, botContinuationSource, type ContinuationAccess } from "../managed-context/remote-continuation.ts";
 
 type Context = { e: BotEvent; key: string; follow?: boolean; question?: string };
@@ -47,11 +49,13 @@ type Pending = NonNullable<BotView["verification"]> & {
 };
 type Control = Extract<CommandBody, { type: "work_order.control" }>;
 type DeviceDecision = Extract<CommandBody, { type: "work_order.dispatch" | "work_order.review" | "dot.resume" }> |
-  { type: "work_order.control"; payload: Extract<Control["payload"], { action: "confirm_step" }> };
+  { type: "work_order.control"; payload: Extract<Control["payload"], { action: "confirm_step" }> } |
+  Extract<CommandBody, { type: "request.respond" }>;
 function deviceDecision(body: CommandBody): body is DeviceDecision {
   return body.type === "dot.resume" || body.type === "work_order.dispatch" ||
     (body.type === "work_order.review" && ["passed", "failed"].includes(body.payload.status)) ||
-    (body.type === "work_order.control" && body.payload.action === "confirm_step");
+    (body.type === "work_order.control" && body.payload.action === "confirm_step") ||
+    (body.type === "request.respond" && body.payload.by === "user" && body.payload.optionId === "approve" && body.payload.text === null);
 }
 const ref = () => randomBytes(12).toString("base64url");
 const hash = (value: unknown) => cryptoHash("sha256", JSON.stringify(value), "hex");
@@ -213,6 +217,13 @@ export class Conversation {
         [{ label: "查看回复", run: c => this.ask(c, order, "") }], valid, order);
       return;
     }
+    if (body.type === "goal.control") {
+      const order = this.deps.store.get("workOrders", body.payload.revisions[0]!.workOrderId);
+      if (order && this.readable(order)) return this.goal(ctx, order, undefined,
+        body.payload.action === "pause" ? "整个目标已暂停新派发；停止请求已发出，在途结果仍需核实。" :
+        body.payload.action === "resume" ? "整个目标已提交恢复；后续执行仍按当前授权和前置条件。" : "整个目标已取消；已发生费用和改动保留，在途结果仍需核实。");
+      return this.say(ctx, "整目标操作已受理，请在获准入口重新查询");
+    }
     const created = (result.result as { workOrderIds?: string[] } | null)?.workOrderIds;
     if (body.type === "goal.create" && created) recordOrderSources(this.deps.db, created, this.binding.platform);
     const id = created?.[0] ??
@@ -283,7 +294,8 @@ export class Conversation {
     const body = v.body;
     const { platform, botId, account, epoch } = this.binding;
     const audience = this.audience(v.ctx.e.thread);
-    const dotId = body.type === "dot.resume" ? body.payload.dotId :
+    const request = body.type === "request.respond" ? this.deps.store.get("requests", body.payload.requestId) : null;
+    const dotId = body.type === "dot.resume" ? body.payload.dotId : body.type === "request.respond" ? request?.dotId :
       this.deps.store.get("workOrders", body.payload.workOrderId)?.dotId;
     if (!dotId) return;
     const active = () => this.current() && this.binding.epoch === epoch && this.binding.account === account &&
@@ -303,10 +315,11 @@ export class Conversation {
           if (!this.current()) return;
           if (!ok) return this.say(ctx, "未确认操作生效，请查询当前状态，勿重复提交");
           if (body.type === "dot.resume") return this.settings(ctx, "本人验证已生效 · 已提交恢复");
-          const w = this.deps.store.get("workOrders", body.payload.workOrderId);
+          const orderId = body.type === "request.respond" ? request?.agentId && this.deps.store.get("agents", request.agentId)?.workOrderId : body.payload.workOrderId;
+          const w = orderId ? this.deps.store.get("workOrders", orderId) : null;
           const dispatch = body.type === "work_order.dispatch";
           if (w && this.readable(w)) this.status({ ...ctx, follow: dispatch }, w,
-            "本人验证已生效 · " + (dispatch ? "派发" : body.type === "work_order.review" ? "人工验收" : "步骤核对"));
+            "本人验证已生效 · " + (dispatch ? "派发" : body.type === "request.respond" ? "原派发审批" : body.type === "work_order.review" ? "人工验收" : "步骤核对"));
           else this.say(ctx, "核验完成，请查询当前任务状态");
         };
       },
@@ -407,7 +420,11 @@ export class Conversation {
     const d = selected(), request = this.deps.chat;
     if (!request || !readyDot(d) || d.status !== "idle" || !d.model || d.brain.kind !== "api")
       return this.say(ctx, "请先用 /use 选择已授权且空闲的 API Dot");
-    if (!prompt || prompt.length > 900) return this.say(ctx, "请在 /chat 后输入问题，最多 900 字");
+    const help = () => this.say(ctx, "独立与临时问答", [
+      "/chat 问题 · 只问一次，不留上下文", "/chat + 问题 · 新建临时问答", "/chat > 问题 · 追问",
+      "/chat last · 重查上次临时回答", "/chat clear · 删除", "/chat share · 签发一次性交接码",
+      "/chat take 交接码 · 本人另一端接收", "仅在主控内存保留最近三轮，最长 15 分钟。仅提问调用模型。"]);
+    if (!prompt || prompt.length > 900 || /^(?:help|take|[+>])$/i.test(prompt)) return help();
     const stamp = () => {
       const dot = selected();
       return hash([dot?.id, dot?.name, dot?.status, dot?.model, dot?.contextGeneration,
@@ -415,13 +432,52 @@ export class Conversation {
     };
     const before = stamp();
     const valid = () => this.current() && stamp() === before;
-    this.say(ctx, d.name + " · 独立问答", [prompt, "只发送本次问题，不读取历史或执行任务。调用一次模型，可能计费。",
-      this.binding.detailed ? "详细回答" : "简洁回答"], [{ label: "确认独立问答", run: c => {
+    const slots = dialogues(this.deps.db);
+    const access = { dotId: d.id, audience: this.audience(ctx.e.thread), redact: this.deps.redact,
+      live: () => !this.signal.aborted && valid() && !this.deps.store.platformState("paused") };
+    const unavailable = (c: Context) => this.say(c, "临时问答不可用，请核对 Dot、话题与时限。已有问答请先重查或删除。");
+    const local = (c: Context, action: () => void) => { try { action(); } catch { unavailable(c); } };
+    if (/^take\s/i.test(prompt)) return this.say(ctx, "接收临时问答", [d.name, "仅接收同一 Dot 的最近三轮，不调用模型。"], [
+      { label: "确认接收副本", run: next => local(next, () => {
+        slots.take(access, prompt.slice(4).trim());
+        this.say(next, "已接收 · 用 /chat last 查看或 /chat > 问题 追问");
+      }) }], valid);
+    if (!access.live()) return unavailable(ctx);
+    const window = slots.read(access);
+    if (/^(last|share|clear)$/i.test(prompt)) {
+      if (!window) return unavailable(ctx);
+      const fresh = () => access.live() && slots.read(access)?.version === window.version;
+      if (/^last$/i.test(prompt)) return this.say(ctx, window.busy ? "正在处理，稍后重查" : "最近一次临时问答",
+        window.latest ? [window.latest.question, window.latest.answer] : [], [], fresh);
+      const share = /^share$/i.test(prompt);
+      if (share && (!window.canShare || window.busy)) return unavailable(ctx);
+      return this.say(ctx, share ? "交接临时问答" : "删除临时问答", [d.name, "当前 " + window.turns + " 轮",
+        share ? "交接码可让另一个对同一 Dot 有独立问答权限的本人端接收最近三轮问答。请勿转发。" : "来源删除后，已接收的副本也失效。"], [
+        { label: share ? "生成交接码" : "确认删除问答", run: next => local(next, () => {
+          if (share) this.say(next, "本人交接码 · 三分钟内一次有效", [slots.share(access, window.version)], [], fresh);
+          else { slots.clear(access, window.version); this.say(next, "已删除临时问答"); }
+        }) }], fresh);
+    }
+    const op = /^([+>])\s+/.exec(prompt);
+    const question = op ? prompt.slice(op[0].length).trim() : prompt;
+    if (!question || /\bodchat-/i.test(question) || sensitiveAnswer(question)) return this.say(ctx, "请移除敏感信息和交接码");
+    if (op && (op[1] === "+" ? !!window : !window?.latest || window.busy)) return unavailable(ctx);
+    const expected = op && (op[1] === "+" ? "new" : window!.version);
+    this.say(ctx, d.name + (op ? " · 临时问答" : " · 独立问答"), [question,
+      op ? (expected === "new" ? "新建临时问答，最近三轮在主控内存保留最多 15 分钟。" : "将连同最近三轮临时问答发送。") + "不执行任务。调用一次模型，可能计费。" :
+        "只发送本次问题，不读取历史或执行任务。调用一次模型，可能计费。",
+      this.binding.detailed ? "详细回答" : "简洁回答"], [{ label: op ? "确认临时问答" : "确认独立问答", run: c => local(c, () => {
+      const slot = expected ? slots.begin(access, expected, question) : undefined;
       const signal = AbortSignal.any([this.signal, AbortSignal.timeout(60_000)]);
-      void request(d.id, prompt, !!this.binding.detailed, c.key, signal, valid).then(text => {
-        if (valid()) this.say(c, "独立回答 · 仅供参考", [text], [], valid);
-      }).catch(() => { if (valid()) this.say(c, "没有可用的回答，请先核对状态与用量", [], [], valid); });
-    } }], valid);
+      const permitted = () => !signal.aborted && valid() && (!slot || slot.valid());
+      void request(d.id, question, !!this.binding.detailed, c.key, signal, permitted, slot?.history).then(text => {
+        if (!permitted()) return;
+        const version = slot?.finish(text);
+        this.say(c, op ? "临时回答 · /chat > 问题 可追问" : "独立回答 · 仅供参考", [text], [],
+          () => access.live() && (!version || slots.read(access)?.version === version));
+      }).catch(() => { if (valid()) this.say(c, "没有可用的回答，请先核对状态与用量", [], [], valid); })
+        .finally(() => slot?.cancel());
+    }) }], valid);
   }
   private plan(ctx: Context, prompt: string) {
     const chief = this.dot(this.chosen.get(ctx.e.thread) ?? this.binding.defaultDot);
@@ -892,19 +948,44 @@ export class Conversation {
     }
     this.say(ctx, prefix + " " + key, lines, actions, this.guard(w), w, edit);
   }
-  private goal(ctx: Context, w: WorkOrder) {
-    const ids = w.managed?.members;
-    if (!ids || w.managed?.supersededBy) return this.say(ctx, expired);
-    const orders = remoteGoalMembers(this.deps.store, w, o => this.readable(o));
-    const report = orders && goalReport(orders);
-    if (!report || !orders) return this.say(ctx, "成员或授权不完整，请在主控查看完整目标，未执行整目标操作");
-    const guards = orders.map(o => this.guard(o));
+  private goalPreview(w: WorkOrder) {
+    return remoteGoalControl(this.deps.store, w, o => this.readable(o), o => {
+      const dot = this.dot(o.dotId);
+      return !!dot && readyDot(dot) && !this.execution(o).uncertain && !!o.budget.costUsd &&
+        !o.budget.reached && workOrderCost(this.deps.store, o.id) < o.budget.costUsd;
+    });
+  }
+  private goal(ctx: Context, w: WorkOrder, action?: RemoteGoalAction, notice?: string): void {
+    const preview = this.goalPreview(w), report = preview && goalReport(preview.orders);
+    if (!preview || !report) return this.say(ctx, "成员、依赖或授权不完整，请在主控查看完整目标，未执行整目标操作");
+    const authorization = hash([this.binding.epoch, this.binding.account, this.binding.allow]);
+    const valid = () => this.current() && hash([this.binding.epoch, this.binding.account, this.binding.allow]) === authorization &&
+      this.goalPreview(w)?.version === preview.version && hash(this.goalPreview(w)?.actions) === hash(preview.actions);
     const lines = report.rows.map(row => [code(row.id), clip(row.title, 40), row.status, "验收 " + row.passed + "/" + row.total].join(" · "));
-    lines.push("整目标暂停/取消影响预览（只读）：所有成员及依赖都会受影响，已发生费用和改动保留；运行中的停止结果需另行核实。");
-    for (const order of orders) lines.push([code(order.id), "版本 " + order.managed!.revision, this.execution(order).location,
-      "前置 " + (order.managed!.dependsOn.map(code).join("、") || "无"), order.managed!.agentId ? "存在执行器，请核实在途动作" : "无已登记执行器"].join(" · "));
-    lines.push("请在主控核对完整影响后暂停或取消整个目标，此处未发出操作。");
-    this.say(ctx, "已验收 " + report.state.completed + "/" + report.state.total, lines, [], () => guards.every(g => g()), w);
+    if (notice) lines.unshift(notice);
+    lines.push("整目标控制影响全部成员及依赖；已发生费用和改动保留。暂停冻结新派发并请求停止，在途动作仍需另行核实。");
+    for (const order of preview.orders) {
+      const impact = preview.impact.get(order.id)!;
+      lines.push([code(order.id), "版本 " + order.managed!.revision, this.execution(order).location,
+        "前置 " + (order.managed!.dependsOn.map(code).join("、") || "无"),
+        impact.agents + " 个排队或在途执行器、" + impact.processes + " 个运行进程、" + impact.merges + " 个待完成合并",
+        impact.stopping ? "正在停止，等待回执" : "", impact.applying ? "合并应用可能已发出，需主控核实" : ""].filter(Boolean).join(" · "));
+    }
+    const labels = { pause: "暂停整个目标", resume: "恢复整个目标", cancel: "取消整个目标" };
+    const safe = lines.every(line => this.safe(line) === line);
+    const actions: Action[] = [];
+    if (action) {
+      const body = preview.command(action);
+      if (!body) lines.push("当前无法整目标执行此操作，请在主控核对；未执行。");
+      else if (safe) {
+        lines.push("请逐项核对以上版本、依赖和在途影响。恢复会重查全部成员授权，不沿用过期派发或批准。");
+        actions.push({ label: "确认" + labels[action], run: c => this.execute(c, body, valid) });
+      }
+    } else if (safe) for (const op of preview.actions) actions.push({ label: labels[op], run: c => this.goal(c, w, op) });
+    if (!safe) lines.push("无法完整显示影响，整目标操作请在主控核对。");
+    lines.push("文本路径 /goal " + code(w.id) + " pause、resume 或 cancel，随后确认原影响卡。");
+    this.say(ctx, notice?.startsWith("未执行") ? "未执行 · 整目标影响预览" :
+      "已验收 " + report.state.completed + "/" + report.state.total + " · 整目标", lines, actions, valid, w);
   }
   // Reconstruct from the current projection, never from a delayed event payload.
   // The status projection deliberately contains no user, agent or tool text.
@@ -1354,22 +1435,13 @@ export class Conversation {
     const respond = (optionId: string | null, text: string | null): CommandBody =>
       ({ type: "request.respond", payload: { requestId: r.id, by: "user", optionId, text } });
     if (r.kind === "spawn_approval" && agent && agent.dotId === r.dotId && agent.spawnApprovalRequestId === r.id && agent.status === "queued") {
-      const risk = (r.data as { noSandboxRisk?: unknown } | null)?.noSandboxRisk;
-      lines.push(agent.id, agent.title, agent.preset, agent.runtimeId, agent.machineId ?? "本机",
-        agent.workspaceId ?? "电脑任务", agent.network || agent.effectiveNetwork ? "联网" : "断网",
-        "预算 USD " + (w?.budget.costUsd ?? "未设置"));
-      if (risk) lines.push("沙箱不可用，请回主控核验风险。");
-      const low = !risk &&
-        agent.preset === "read_only" && !agent.machineId && !!agent.workspaceId && !agent.network && !agent.effectiveNetwork &&
-        w?.managed?.agentId === agent.id && w.dotId === r.dotId && !!w.budget.costUsd && w.budget.costUsd <= 1;
-      // 仅有受管目标时能把派活绑定到当前任务版本、设备及授权，原始执行器简报不出主控。
-      if (w?.managed?.agentId === agent.id && !w.plan.length && w.status === "working" && !w.managed.paused && !risk &&
-          !agent.effectiveNetwork && !agent.network && agent.preset !== "full_access" && !agent.allowSharedWrite) {
-        lines.push(w.description, "验收 · " + w.managed.criteria.map(c => c.title).join("；"));
+      const approval = w && remoteSpawnApproval(this.deps.store, this.deps.clock.now(), w, r, agent);
+      if (approval) {
+        lines.push(approval.summary);
         if (lines.every(s => !noSecrets.test(s) && this.deps.redact(s) === s)) {
-          actions.push({ label: (low ? "允许派出 " : "验证派出 ") + code(agent.id),
-            run: c => low ? this.execute(c, respond("approve", null), valid) :
-              this.challenge(c, lines.join(" · "), respond("approve", null), valid) });
+          actions.push({ label: (approval.needsVerification ? "验证派出 " : "允许派出 ") + code(agent.id),
+            run: c => approval.needsVerification ? this.challenge(c, lines.join(" · "), respond("approve", null), valid) :
+              this.execute(c, respond("approve", null), valid) });
         }
       }
       if (!actions.length) lines.push("无法在此完整核验本次派发，请回主控批准。");
@@ -1450,6 +1522,8 @@ export class Conversation {
       return this.say(ctx, "本话题当前不可用，请发送 /help");
     const text = e.kind === "callback" ? "/do " + e.ref : e.kind === "menu" ? "/" + e.command : e.text.trim();
     if (this.deps.redact(text) !== text || noSecrets.test(text)) return this.say(ctx, "请勿在聊天中发送密钥或口令");
+    if (/odchat-[a-f0-9-]{30,}/i.test(text) && !/^\/chat\s+take\s+odchat-[a-f0-9-]{36}$/i.test(text))
+      return this.say(ctx, "交接码只能用于接收临时问答");
     const match = /^\/(\w+)(?:\s+([\s\S]*))?$/.exec(text);
     const cmd = match?.[1] ?? "";
     const arg = match?.[2]?.trim() ?? "";
@@ -1493,17 +1567,21 @@ export class Conversation {
     // A natural-language stop is control, never a new goal or an implicit
     // description revision. Resolve only an explicit ID, verified card or a
     // single eligible task; multiple candidates require a deliberate choice.
-    const stopId = !cmd && /^(?:([A-Fa-f0-9]{8}|wo[:_][\w:-]+)\s+([\s\S]+)|([\s\S]+?)\s+([A-Fa-f0-9]{8}|wo[:_][\w:-]+))[。！! ]*$/.exec(text);
+    const stopId = !cmd && /^(?:([A-Fa-f0-9]{8}|(?:wo[:_]|workOrder_)[\w:-]+)\s+([\s\S]+)|([\s\S]+?)\s+([A-Fa-f0-9]{8}|(?:wo[:_]|workOrder_)[\w:-]+))[。！! ]*$/.exec(text);
     const stopText = stopId ? stopId[2] ?? stopId[3]! : text;
-    const stop = cmd ? "none" : privateStop(stopText, !!quoted);
+    const wholeIntent = !cmd && managedStopIntent(stopText);
+    const wholePause = !!wholeIntent && wholeIntent.kind === "pause" && wholeIntent.whole;
+    const wholePreviewOnly = wholePause && /[，,。！!；;\n]/u.test(stopText.trim().replace(/[。！!]+$/u, ""));
+    const stop = wholePause ? "none" : cmd ? "none" : privateStop(stopText, !!quoted);
+    if (wholePause && stopId) id = stopId[1] ?? stopId[4]!;
     if (stop === "clarify") return this.say(ctx, "未执行，请明确操作对象", [
-      "使用 /tasks 选择单项，再发 /pause 任务编号。整项目标请在主控核对。未暂停或修订任务。",
+      "使用 /tasks 选择单项，再发 /pause 任务编号。整目标使用 /goal 任务编号 pause 核对全部影响。未暂停或修订任务。",
     ]);
     const pause = stop === "pause";
     if (pause && stopId) id = stopId[1] ?? stopId[4]!;
     const lookup = !cmd && !quoted ? naturalLookup(text) : null;
     const change = !cmd && !quoted && (managedStopIntent(text).kind === "change" || /(?:改成|改为|修改.{0,12}(?:要求|步骤|验收)|调整.{0,12}(?:要求|步骤|验收))/u.test(text));
-    if (!cmd && !quoted && !pause && !lookup && !change) return this.begin(ctx, text);
+    if (!cmd && !quoted && !pause && !wholePause && !lookup && !change) return this.begin(ctx, text);
     // Filter authorized Dot candidates in SQL; keep the original readable check,
     // global ordering and all-candidate guards for cross-page invalidation.
     const sessions = new Map<string, string>();
@@ -1534,6 +1612,12 @@ export class Conversation {
       const entries = candidates.map(w => this.listEntry(w, sessions.get(w.id)!));
       return this.listTasks(ctx, entries, initial, change ? "选择要修改的任务，随后使用 /structure；未新建或修改" : "选择要查询的任务，未新建任务");
     }
+    if (wholePause && !id && !quoted) {
+      const goals = [...new Map(orders.filter(w => this.goalPreview(w)).map(w => [w.managed!.goalId, w])).values()];
+      return this.list(ctx, "未执行，选择要暂停的整个目标，随后核对全部影响", goals.map(w => ({
+        label: code(w.id) + " · " + w.managed!.goalTitle, run: c => this.goal(c, w, "pause"),
+      })), 0, this.current);
+    }
     if (pause && !id && !quoted) {
       const eligible = orders.filter(w => !w.managed!.supersededBy && !w.managed!.paused && !WORK_ORDER_TERMINAL.includes(w.status));
       if (eligible.length === 1) return this.control(ctx, eligible[0]!, "pause", "");
@@ -1550,6 +1634,8 @@ export class Conversation {
     const w = matches[0]!;
     if (quoted && (quoted.target !== w.id || quoted.revision !== w.managed!.revision))
       return this.say(ctx, "引用或版本不一致，请重新查询 /status " + code(w.id));
+    if (wholePause) return wholePreviewOnly ? this.goal(ctx, w, undefined,
+      "未执行：这条消息包含其他要求，请先核对完整目标，再用明确动作卡确认。") : this.goal(ctx, w, "pause");
     if (pause) {
       if (w.managed!.paused || WORK_ORDER_TERMINAL.includes(w.status)) return this.status(ctx, w);
       return this.control(ctx, w, "pause", "");
@@ -1560,7 +1646,11 @@ export class Conversation {
     if (query) return this.status(ctx, w, "任务", query === "evidence");
     if (!cmd && quoted && (w.plan.length || !this.canRevise(w))) return this.status(ctx, w);
     if (cmd === "dispatch") return this.dispatch(ctx, w, args);
-    if (cmd === "goal") return this.goal(ctx, w);
+    if (cmd === "goal") {
+      if (args.length > 1 || args.length && !["pause", "resume", "cancel"].includes(args[0]!))
+        return this.say(ctx, "请使用 /goal 任务编号，或在编号后填写 pause、resume、cancel");
+      return this.goal(ctx, w, args[0] as RemoteGoalAction | undefined);
+    }
     if (cmd === "amend") return this.amend(ctx, w, args.join(" "));
     if (cmd === "structure") return args.length ? this.say(ctx, "请只发送 /structure 任务编号，随后按模板填写") : this.structure(ctx, w);
     if (cmd === "review") return this.review(ctx, w, args);

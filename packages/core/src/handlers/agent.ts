@@ -733,7 +733,7 @@ export const agentHandlers: H = {
         responseCapability: "platform",
         dotId: dot.id,
         agentId: id,
-        title: d.requireOwnerApproval ? `本人确认后派出只读 Agent：${title}` :
+        title: d.requireOwnerApproval ? `本人确认后派出${plan.level === "read_only" ? "只读" : "工作区写入"} Agent：${title}` :
           `批准派出 Agent：${title}（${spawnApprovalText(plan, p.network)}${hostMachineText(d, target, machineId)}）`,
         body: noSandboxRisk !== null ? `【风险】${noSandboxRisk}\n\n${p.brief}` : p.brief,
         options: [

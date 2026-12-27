@@ -124,12 +124,12 @@ function Dispatch({ wo, m, d, step }: Props & { d: Directory; step?: WorkOrderDe
   const valid = !m.strictBudget && (!m.goalBudgetUsd || (Number.isFinite(reserveUsd) && reserveUsd > 0)) && !!rt &&
     (model ? rt.status.models.includes(model) : !defaultIssue) && (canWrite || preset === "read_only");
   const canDefer = !step && s.kind === "project" && d.projects.some(p => p.id === s.projectId && p.machineId === null)
-    && preset === "read_only" && !m.inputs?.length && !!wo.budget.costUsd && wo.budget.costUsd <= 1;
+    && !m.strictBudget && !m.inputs?.length && !!wo.budget.costUsd && wo.budget.costUsd <= 10000;
   const requireApproval = canDefer && defer;
   const checks = selectChecks(configs.data?.items.filter(c => c.status === "approved") ?? [],
     { when: "after_report", preset });
   const check = checks.length === 1 ? checks[0] : undefined;
-  const offer = !step && !m.repairUsed && !m.repair && !m.allowMerge && !m.inputs?.length && !m.strictBudget &&
+  const offer = !requireApproval && !step && !m.repairUsed && !m.repair && !m.allowMerge && !m.inputs?.length && !m.strictBudget &&
     !m.goalBudgetUsd && !!wo.budget.costUsd && preset === "workspace_write" && rt?.kind === "codex" &&
     s.kind === "project" && d.workspaces.some(w => w.id === s.workspaceId && w.kind === "worktree" && !w.machineId);
   const canRepair = offer && check && !configs.error && m.criteria.some(c => c.rule?.checkName === check.name && !c.rule.applicableWhen);
@@ -188,7 +188,7 @@ function Dispatch({ wo, m, d, step }: Props & { d: Directory; step?: WorkOrderDe
         <p>{rt?.name} · {model || defaultModel || "驱动默认模型"} · {preset === "read_only" ? "只读" : "允许写入此工作区"} · 禁止联网</p>
         {m.inputs?.map(i => <p className="msg-text" key={i.workOrderId}>同时发送获准摘要 · {i.workOrderId} 第 {i.revision} 版 · {i.summary}</p>)}
         {repair && <p>授权 30 分钟 · {check?.name} 退出码 1 时允许一次{repair.strategy === "compatibility" ? "兼容修复" : "实现修正"}。单项预算 {repair.budgetUsd} 美元，在途费用可能超出。超时、余额不足、计量不明或执行环境变化时不返工。</p>}
-        {requireApproval && <p>本次只生成待办，不启动执行器。可在主控或获准的私网设备核对。</p>}
+        {requireApproval && <p>本次只生成待办，不启动执行器或授权返工。可在主控、获准私网设备或本人私聊核对。远程批准写入或单项预算超过 1 美元须独立验证。</p>}
         <p>会将本项要求与验收清单交给执行器，可能产生费用。沿用任务单、Dot 和平台预算，仍需满足平台审批。</p>
         {confirm !== fingerprint && <p role="alert">配置已变化，请返回核对。</p>}
       </ConfirmDialog>
@@ -336,7 +336,7 @@ export function ManagedPanel({ wo, m, compact = false }: Props & { compact?: boo
   const disconnected = useGoalDisconnected();
   const machineProblem = !d.pending && !d.error && executionTarget(d, m.scope).blocked;
   const orders = useGoalWorkOrders(m.goalId);
-  const attempt = useAttemptEvidence(m, wo.id);
+  const attempt = useAttemptEvidence(wo);
   const workflowId = wo.executionPolicy.strategy === "workflow" ? wo.executionPolicy.workflowId : null;
   const workflow = useWorkflow(workflowId);
   const workflowStarted = !!workflowId && (!!m.agentId || !!workflow.data?.operations.length);
@@ -375,7 +375,7 @@ export function ManagedPanel({ wo, m, compact = false }: Props & { compact?: boo
     <ErrorBox error={control.error ?? d.error ?? orders.error} />
     <p>{scopeLabel(d, m.scope)}</p>
     {!compact && <CoordinationPanel orders={siblings.length ? siblings : [wo]} disconnected={disconnected || orders.isPending || !!orders.error}
-      evidence={{ workOrderId: wo.id, turn: attempt.turn, run: attempt.run }} currentId={wo.id}
+      evidence={attempt.evidence} currentId={wo.id}
       onAction={(row: CoordinationRow, kind) => {
         if (row.id !== wo.id || row.revision !== m.revision || disconnected) return;
         const destination = kind === "handoff" ? "managed-inputs-" : ["revise", "retest"].includes(kind) ? "managed-revise-" : "managed-evidence-";
@@ -406,7 +406,7 @@ export function ManagedPanel({ wo, m, compact = false }: Props & { compact?: boo
     {!compact && !m.supersededBy && owner && d.dots.find(dot => dot.id === m.coordination?.coordinatorId && dot.role === "chief") &&
       <DeliverySummary key={"summary:" + wo.id + ":" + m.revision + ":" + (owner.contextGeneration ?? 1)} order={wo} owner={owner}
         chief={d.dots.find(dot => dot.id === m.coordination?.coordinatorId && dot.role === "chief")!}
-        evidence={{ workOrderId: wo.id, turn: attempt.turn, run: attempt.run }}
+        evidence={attempt.evidence}
         disconnected={disconnected || d.pending || !!d.error} pending={control.isPending} send={control.send} />}
     {active && m.recovery && !m.recovery.confirmedAt && <section className="notice" role="alert">
       <h3>上次执行可能已发出，未收到确认</h3>
@@ -454,7 +454,7 @@ export function ManagedPanel({ wo, m, compact = false }: Props & { compact?: boo
       </>}
       {active && !pendingRecovery && !disconnected && <div id={"managed-revise-" + wo.id}><Revise key={"Revise:" + version} wo={wo} m={m} /></div>}
       {active && !pendingRecovery && owner && !disconnected && <StepSuggestion key={"StepSuggestion:" + version}
-        chief={d.dots.find(dot => dot.id === m.coordination?.coordinatorId)} order={wo} dot={owner} evidence={{ workOrderId: wo.id, turn: attempt.turn, run: attempt.run }} conversationId={"managed-conversation-" + wo.id}
+        chief={d.dots.find(dot => dot.id === m.coordination?.coordinatorId)} order={wo} dot={owner} evidence={attempt.evidence} conversationId={"managed-conversation-" + wo.id}
         renderDraft={(draft, blocked, done, messageId) => <Revise key={messageId} wo={wo} m={m} suggestion={draft} blockedReason={blocked} onSaved={done} />} />}
       {active && !disconnected && m.paused && m.members?.includes(wo.id) && !d.error && !d.pending && (
         <Reassign key={"Reassign:" + version} d={d} currentId={wo.dotId} workOrderId={wo.id} revision={m.revision} />

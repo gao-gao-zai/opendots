@@ -11,7 +11,7 @@ import { readCookie, clientOf, readSessionToken, verifyWebSession } from "../htt
 import { API_PREFIX, readJsonObject } from "../http/commands.ts";
 import type { HttpAppDeps } from "../http/deps.ts";
 import { badRequest, HttpError, STATUS_BY_CODE } from "../http/errors.ts";
-import { Access, Intent, Thread, ContinuationAction, type ConsoleDeps } from "./access.ts";
+import { Access, ChatWindow, Intent, Thread, ContinuationAction, type ConsoleDeps } from "./access.ts";
 import { Confirmation, Enrollment } from "./passkey.ts";
 import { WindowRequest } from "./order-window.ts";
 import { HTML, JS, CSS } from "./page.ts";
@@ -100,6 +100,10 @@ export function restrictedApp(origin: string, access: Access) {
   app.post("/confirm", async c => {
     const device = auth(c);
     return c.json(await access.confirm(device, origin, await parse(c, Confirmation)));
+  });
+  app.post("/dialogue", async c => {
+    const d = auth(c);
+    return c.json(access.chatWindow(d, await parse(c, ChatWindow)));
   });
   app.post("/thread", async c => {
     const d = auth(c);

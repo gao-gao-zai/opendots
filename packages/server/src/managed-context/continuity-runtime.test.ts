@@ -48,16 +48,18 @@ function setup() {
   const contexts = new ManagedContexts(db, store, text => text);
   const { faux, streamSimple } = createFaux();
   const inputs: string[] = [], errors: string[] = [];
-  const runtime = new ManagedRuntime({ contexts, clock, store, sink: bus, feed: bus,
+  const runtimeDeps = { contexts, clock, store, sink: bus, feed: bus,
     streamSimple: (model, context, options) => { inputs.push(JSON.stringify(context)); return streamSimple(model, context, options); },
     resolveModel: async () => ({ model: faux.getModel() }), enabled: () => true,
     onError: () => { errors.push("unexpected runtime failure"); },
-  });
+  } satisfies ConstructorParameters<typeof ManagedRuntime>[0];
+  const runtime = new ManagedRuntime(runtimeDeps);
   const address = { workOrderId: order.id, revision: 1 };
   const send = (text: string) => bus.submit({ commandId: "ask-" + ++n, actor: "user", issuedAt: clock.now(),
     body: { type: "dot.message.send", payload: { dotId: dot.id, managed: address, text } } });
   runtime.start();
-  return { store, projector, dot, order, turn, contexts, runtime, faux, inputs, errors, clock, bus, address, send };
+  return { store, projector, dot, order, turn, contexts, runtime, faux, inputs, errors, clock, bus, address, send,
+    restart: () => new ManagedRuntime(runtimeDeps), advance: (ms: number) => { time += ms; } };
 }
 
 it("失败追问经实际受管轮次取得匹配平台诊断，工具反馈不再送给模型或触发执行", async () => {
@@ -282,4 +284,86 @@ it("C33 无摘要时同版本核验先于已生成的结束命令落库，丢弃
     expect(h.contexts.read(h.dot.id, h.address).messages.some(m => m.kind === "reply")).toBe(false);
     expect(h.errors).toEqual([]);
   } finally { await h.runtime.stop(); }
+});
+
+it("C46：三次改口后本版简报不带旧版正文、旧批准或同会话伪装的旧消息", async () => {
+  const h = setup();
+  try {
+    const history = [1, 2, 3].map(revision => ({ revision, description: "private-old-version-" + revision,
+      changedAt: `2026-11-${11 + revision}T00:00:00Z`, criteria: h.order.managed!.criteria }));
+    h.projector.upsert("workOrders", { ...h.order, description: "仅打包，禁止发布，禁止外发", managed: {
+      ...h.order.managed!, revision: 4, history, agentId: undefined } });
+    const address = { ...h.address, revision: 4 }, binding = managedBinding(h.store, h.dot, address)!;
+    h.projector.upsert("deliveries", fx.delivery({ id: "old-same-session-message", dotId: h.dot.id,
+      sessionId: binding.sessionId, managed: { ...binding, revision: 3 }, status: "delivered", userInputSource: "user",
+      text: "private-old-message-and-approval", createdAt: "2026-11-15T00:00:00Z", deliveredAt: "2026-11-15T00:00:00Z" }));
+    h.faux.setResponses([call("goal_continue")]);
+    expect((await h.bus.submit({ commandId: "c46-current", actor: "user", issuedAt: h.clock.now(), body: {
+      type: "dot.message.send", payload: { dotId: h.dot.id, managed: address, text: "三次改口后核对下一步，保留本版禁止事项" },
+    } })).status).toBe("accepted");
+    await h.runtime.drain();
+    const context = JSON.parse(h.inputs[0]!);
+    const input = JSON.parse(context.messages.find((m: { role: string }) => m.role === "user").content[0].text);
+    expect(input.description).toBe("仅打包，禁止发布，禁止外发");
+    expect(input.continuation.previousVersions).toHaveLength(3);
+    expect(h.inputs[0]).not.toContain("private-old-");
+    expect(h.contexts.read(h.dot.id, address).messages.find(m => m.kind === "reply")?.text).toContain("已修订旧版数 · 3");
+    expect(h.store.find("agents", {})).toHaveLength(1);
+    expect(h.errors).toEqual([]);
+  } finally { await h.runtime.stop(); }
+});
+
+it("C47：连续失败后的普通 step_plan 也请求本人核对新事实，不产生绕过重验的可信草案", async () => {
+  const h = setup();
+  try {
+    h.projector.upsert("agentTurns", { ...h.turn, ordinal: 2 });
+    h.projector.upsert("agentTurns", { ...h.turn, id: "c47-previous", ordinal: 1, status: "failed", checkRunId: null });
+    h.faux.setResponses([{ ...call("step_plan"), content: [{ type: "toolCall", id: "new-attempt", name: "step_plan", arguments: {
+      reason: "再试一次", steps: [{ title: "再执行", kind: "execute", dependsOn: [], criteria: [1, 2], expectedEvidence: "再试结果" }],
+    } }] }]);
+    expect((await h.send("失败后生成普通步骤建议")).status).toBe("accepted");
+    await h.runtime.drain();
+    const view = h.contexts.read(h.dot.id, h.address);
+    expect(view.stepDrafts).toEqual([]);
+    expect(view.messages.find(m => m.kind === "reply")?.text).toContain("停止生成追加尝试");
+    expect(h.inputs).toHaveLength(1);
+    expect(h.store.find("agents", {})).toHaveLength(1);
+  } finally { await h.runtime.stop(); }
+});
+
+it("C48：跨日三次重建只响应新请求，部分授权撤销后拒绝旧范围，重新授权不恢复旧回复", async () => {
+  const h = setup();
+  let current = h.runtime;
+  try {
+    for (let day = 0; day < 3; day++) {
+      if (day) { await current.stop(); h.advance(86_400_000); current = h.restart(); current.start(); }
+      h.faux.setResponses([call("goal_continue")]);
+      expect((await h.send("跨日核对当前简报 " + day)).status).toBe("accepted");
+      await current.drain();
+      expect(h.inputs).toHaveLength(day + 1);
+      expect(h.store.find("agents", {})).toHaveLength(1);
+      expect(h.store.find("dotTurns", {}).filter(t => t.modelRequests)).toHaveLength(day + 1);
+    }
+    const oldBinding = managedBinding(h.store, h.dot, h.address)!;
+    expect((await h.bus.submit({ commandId: "c48-remove-project", actor: "user", issuedAt: h.clock.now(), body: {
+      type: "dot.update", payload: { dotId: h.dot.id, projectIds: [] },
+    } })).status).toBe("accepted");
+    expect((await h.send("撤权后不能继续原项目")).status).toBe("rejected");
+    expect(h.inputs).toHaveLength(3);
+    await current.stop(); h.advance(86_400_000); current = h.restart(); current.start();
+    expect((await h.bus.submit({ commandId: "c48-restore-project", actor: "user", issuedAt: h.clock.now(), body: {
+      type: "dot.update", payload: { dotId: h.dot.id, projectIds: ["p"] },
+    } })).status).toBe("accepted");
+    h.faux.setResponses([call("goal_continue")]);
+    expect((await h.send("重新授权后只核对当前简报")).status).toBe("accepted");
+    await current.drain();
+    expect(h.inputs).toHaveLength(4);
+    expect(h.contexts.read(h.dot.id, h.address).sessionId).not.toBe(oldBinding.sessionId);
+    const ctx = JSON.parse(h.inputs[3]!);
+    const input = JSON.parse(ctx.messages.find((m: { role: string }) => m.role === "user").content[0].text);
+    expect(input.history).toEqual([]);
+    expect(input.continuation.authority).toContain("不增加授权");
+    expect(h.store.find("agents", {})).toHaveLength(1);
+    expect(h.errors).toEqual([]);
+  } finally { await current.stop(); await h.runtime.stop(); }
 });

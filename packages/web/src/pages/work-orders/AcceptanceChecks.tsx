@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import type { AgentTurn, CheckRun, ManagedOrder } from "@opendots/contracts";
-import { useAgentTurns, useCheckRun } from "../../api/queries.ts";
+import { coordinationAgentIds, coordinationEvidence, type AgentTurn, type CheckRun, type ManagedOrder, type WorkOrder } from "@opendots/contracts";
+import { useQueries } from "@tanstack/react-query";
+import { qk, type ListPage } from "../../api/keys.ts";
+import { useAgent } from "../../api/queries.ts";
 import { useServices } from "../../api/services.ts";
 import { ErrorBox } from "../../components/ui.tsx";
 import { label, checkRunStatus, reportStatus, turnStatus } from "../../i18n/zh.ts";
@@ -30,16 +32,25 @@ function blockReason(turn?: AgentTurn, run?: CheckRun) {
 }
 
 // UI 只做拦截和提示。服务端会在用户提交核对结论时再次检查本版执行与授权。
-export function useAttemptEvidence(m: ManagedOrder, workOrderId: string) {
-  const turns = useAgentTurns(m.agentId ?? "");
-  const latest = turns.data?.items.filter((t) => t.agentId === m.agentId).sort((a, b) => b.ordinal - a.ordinal)[0];
-  const turn = !turns.error && latest?.workOrderId === workOrderId ? latest : undefined;
-  const check = useCheckRun(turn?.checkRunId ?? null);
-  const r = check.data;
-  const run = !check.error && r && r.id === turn?.checkRunId && r.turnId === turn.id && r.agentId === m.agentId
-    && m.scope.kind === "project" && r.workspaceId === m.scope.workspaceId ? r : undefined;
+export function useAttemptEvidence(order: WorkOrder) {
+  const { api } = useServices();
+  const m = order.managed!;
+  const agent = useAgent(m.agentId ?? null);
+  const queries = useQueries({ queries: coordinationAgentIds(order).map(agentId => ({
+    queryKey: qk.agentTurns(agentId), queryFn: () => api.get<ListPage<AgentTurn>>("/agents/" + encodeURIComponent(agentId) + "/turns"),
+  })) });
+  const turns = queries.flatMap(q => q.error ? [] : (q.data?.items ?? []).filter(t => t.workOrderId === order.id)
+    .sort((a, b) => b.ordinal - a.ordinal || b.id.localeCompare(a.id)).slice(0, 2));
+  const checkIds = [...new Set(turns.map(t => t.checkRunId).filter((id): id is string => !!id))];
+  const checks = useQueries({ queries: checkIds.map(id => ({ queryKey: qk.checkRun(id),
+    queryFn: () => api.get<CheckRun>("/check-runs/" + encodeURIComponent(id)),
+  })) });
+  const evidence = coordinationEvidence(order, turns, checks.flatMap(q => q.error || !q.data ? [] : [q.data]),
+    !agent.error && agent.data?.workOrderId === order.id ? agent.data.queuedReason : undefined);
+  const { turn, run } = evidence;
   const blocked = m.agentId ? blockReason(turn, run) : null;
-  return { turn, run, blocked, error: turns.error ?? check.error };
+  return { turn, run, blocked, evidence, pending: queries.some(q => q.isPending) || checks.some(q => q.isPending),
+    error: agent.error ?? queries.find(q => q.error)?.error ?? checks.find(q => q.error)?.error };
 }
 
 export function AttemptEvidence({ agentId, attempt }: { agentId: string; attempt: ReturnType<typeof useAttemptEvidence> }) {

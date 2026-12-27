@@ -65,12 +65,16 @@ try {
       assert(page.body.items.length <= (page === refs ? 100 : 40));
       assert(page.body.items.every(row => Number.isInteger(row.number) && !('description' in row) && !('plan' in row)));
     }
-    let orderFinds = 0;
+    let orderFinds = 0, scalarReads = 0;
+    const scalar = f.store.watchdogWorkOrders.bind(f.store);
+    f.store.watchdogWorkOrders = (...args) => { scalarReads++; const rows = scalar(...args); assert.equal(rows.length, 1000); return rows; };
     const find = f.store.find.bind(f.store);
     f.store.find = (...args) => { if (args[0] === "workOrders") orderFinds++; return find(...args); };
     const watchdog = timed(() => evaluateWatchdog(f.store, { settings: DEFAULT_SETTINGS, nowMs: Date.parse("2026-11-15T00:00:00.000Z"), activity }));
     f.store.find = find;
-    assert.equal(orderFinds, 1);
+    f.store.watchdogWorkOrders = scalar;
+    assert.equal(orderFinds, 0, "watchdog must not read full order bodies");
+    assert.equal(scalarReads, 1, "one complete scalar scan per synchronous compatibility evaluation");
     assert(watchdog.result.some(fire => fire.rule === "work_order_deadline"));
     // Each call commits separately under WAL/FULL. No group commit or relaxed durability.
     const beforeWal = walBytes();
@@ -91,7 +95,7 @@ try {
     assert.equal(stale.status, 409);
     assert.equal(f.db.get("PRAGMA synchronous").synchronous, 2);
     if (round) samples.push({ ...Object.fromEntries(Object.entries({ first, second, search, number, sidebar, refs, index, afterWrites }).map(([name, value]) => [name, { ms: value.ms, bytes: value.bytes }])),
-      watchdog: { ms: watchdog.ms, orderFinds, fires: watchdog.result.length }, progressWrites });
+      watchdog: { ms: watchdog.ms, orderFinds, scalarReads, fires: watchdog.result.length }, progressWrites });
   }
   f.close(); f = undefined;
   const reopened = openDatabase(file);

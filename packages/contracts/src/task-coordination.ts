@@ -78,7 +78,45 @@ export function decodeStepDraft(text: string): StepPlanDraft | null {
 }
 
 export type CoordinationEvidence = { workOrderId: string; turn?: AgentTurn; run?: CheckRun;
-  queueReason?: Agent["queuedReason"]; previousFailed?: boolean };
+  queueReason?: Agent["queuedReason"]; previousFailed?: boolean;
+  related?: { stepId: string; turn: AgentTurn; run?: CheckRun }[] };
+
+/** Current plan participants only; never historical or unrelated agents. */
+export function coordinationAgentIds(order: WorkOrder): string[] {
+  const m = order.managed;
+  if (!m) return [];
+  return [...new Set([m.agentId, ...order.plan.filter(s => s.managed &&
+    (s.managed.proof ? s.managed.proof.revision === m.revision : s.status !== "done"))
+    .map(s => s.agentIds[0])].filter((id): id is string => !!id))];
+}
+
+/** Shared collector for core, server and owner UI. Bodies stay on the source order. */
+export function coordinationEvidence(order: WorkOrder, turns: readonly AgentTurn[], runs: readonly CheckRun[],
+  queueReason?: Agent["queuedReason"]): CoordinationEvidence {
+  const m = order.managed;
+  const latest = (agentId?: string) => turns.filter(t => agentId && t.agentId === agentId && t.workOrderId === order.id)
+    .sort((a, b) => b.ordinal - a.ordinal || b.id.localeCompare(a.id));
+  const check = (t: AgentTurn | undefined) => t?.checkRunId ? runs.find(r => r.id === t.checkRunId &&
+    r.turnId === t.id && r.agentId === t.agentId && r.kind === "check" && m?.scope.kind === "project" &&
+    r.workspaceId === m.scope.workspaceId) : undefined;
+  const failed = (t?: AgentTurn) => {
+    const r = check(t);
+    return !!t && (t.status === "failed" || t.status === "interrupted" || t.report?.status === "failed" ||
+      !!t.checkpointError || !!t.scope?.outOfScope.length || !!r &&
+      (["failed", "timed_out", "cancelled"].includes(r.status) || r.results.some(c => c.status !== "passed")));
+  };
+  const current = latest(m?.agentId), turn = current[0];
+  const participants = coordinationAgentIds(order);
+  const related = order.plan.flatMap(step => {
+    const agentId = step.agentIds[0];
+    if (!agentId || agentId === m?.agentId || !participants.includes(agentId)) return [];
+    const t = latest(agentId)[0];
+    return t ? [{ stepId: step.id, turn: t, run: check(t) }] : [];
+  });
+  return { workOrderId: order.id, turn, run: check(turn), queueReason,
+    previousFailed: participants.some(id => { const attempts = latest(id); return attempts.length > 1 && failed(attempts[0]) && failed(attempts[1]); }),
+    ...(related.length && { related }) };
+}
 
 /** Exact source cursor; hashes may use private material, but never expose its body. */
 export function deliverySummaryFingerprint(order: WorkOrder, evidence?: CoordinationEvidence): string | null {
@@ -109,8 +147,14 @@ function taskEvidenceFingerprint(order: WorkOrder, evidence?: CoordinationEviden
   return sha256Hex(JSON.stringify([order.id, order.dotId, order.status, order.description, order.plan, m.goalId, m.revision,
     m.scope, m.criteria, m.inputs, m.dependsOn, m.agentId, m.artifactAgentId, m.verifiedHead, m.paused,
     m.accepted, m.recovery, m.runtimeHash, m.executionSessionId,
-    t && [t.id, t.ordinal, t.status, t.report, t.failure, t.checkRunId, t.checkpointCommit, t.checkpointError, t.scope],
-    r && [r.id, r.status, r.results, r.headCommit, r.tree, r.completedAt]]));
+    t && [t.id, t.agentId, t.workOrderId, t.ordinal, t.status, t.report, t.failure, t.checkRunId, t.checkpointCommit,
+      t.checkpointUnchangedHead, t.finishLost, t.checkpointError, t.scope, t.startedAt, t.completedAt],
+    r && [r.id, r.status, r.results, r.headCommit, r.tree, r.completedAt], !!evidence?.previousFailed, evidence?.queueReason ?? undefined,
+    evidence?.related?.map(({ stepId, turn, run }) => [stepId, turn.id, turn.agentId, turn.workOrderId, turn.ordinal,
+      turn.status, turn.report, turn.failure, turn.finishLost, turn.checkpointError, turn.checkpointCommit,
+      turn.checkpointUnchangedHead, turn.startedAt, turn.completedAt,
+      turn.checkRunId, turn.scope, run && [run.id, run.turnId, run.agentId, run.workspaceId, run.status,
+        run.results, run.headCommit, run.tree, run.completedAt]])]));
 }
 
 export type DeliverySummaryGrant = { sourceSessionId: string; sourceGeneration: number; coordinatorId: string;
@@ -162,12 +206,14 @@ export function taskCoordination(orders: readonly WorkOrder[], evidence?: Coordi
   const failedExecution = (o: WorkOrder): boolean => {
     const m = o.managed!, e = evidences.find(e => e.workOrderId === o.id), t = e?.turn, r = e?.run;
     if (!t || t.workOrderId !== o.id || !m.agentId || t.agentId !== m.agentId) return false;
-    if (t.status === "failed" || t.status === "interrupted" || t.finishLost || t.checkpointError || t.scope?.outOfScope.length) return true;
+    if (t.status === "failed" || t.status === "interrupted" || t.report?.status === "failed" || t.finishLost || t.checkpointError || t.scope?.outOfScope.length) return true;
     return !!(r && r.id === t.checkRunId && r.turnId === t.id && r.agentId === t.agentId && r.kind === "check" &&
       m.scope.kind === "project" && r.workspaceId === m.scope.workspaceId &&
       (["failed", "timed_out", "cancelled"].includes(r.status) || r.results.some(c => c.status !== "passed") ||
         (r.headCommit && t.checkpointCommit && r.headCommit !== t.checkpointCommit)));
   };
+  const participantProblem = (o: WorkOrder) => taskDiagnosis(o, evidences.find(e => e.workOrderId === o.id))
+    .signals.some(s => ["failed", "conflict", "stale", "unknown"].includes(s));
   const hasRecordedEvidence = (c: NonNullable<WorkOrder["managed"]>["criteria"][number]) => c.status !== "passed" ||
     !!(c.source && c.reviewedAt && (c.source === "check" ? c.checkRunId : c.evidence?.trim()));
   const inputProblem = (o: WorkOrder): boolean => (o.managed!.inputs ?? []).some(input => {
@@ -188,7 +234,7 @@ export function taskCoordination(orders: readonly WorkOrder[], evidence?: Coordi
     const o = index.get(id), m = o?.managed;
     const valid = !!(o && m && o.status === "completed" && m.criteria.length && m.criteria.every(satisfied) && m.criteria.every(hasRecordedEvidence) &&
       !m.changedHead && !m.blockedBy && !m.paused && !(m.recovery && !m.recovery.confirmedAt) && !evidenceCleared(m, lookup) &&
-      !platformConflict(o) && !failedExecution(o) && !inputProblem(o) && new Set(m.dependsOn).size === m.dependsOn.length &&
+      !platformConflict(o) && !failedExecution(o) && !participantProblem(o) && !inputProblem(o) && new Set(m.dependsOn).size === m.dependsOn.length &&
       o.plan.every(s => s.status === "done" && s.managed?.proof?.revision === m.revision) &&
       m.dependsOn.every(parent => upstreamReady(parent, nextPath)));
     ready.set(id, valid);
@@ -231,6 +277,11 @@ export function taskCoordination(orders: readonly WorkOrder[], evidence?: Coordi
     if (platformConflict(o))
       reasons.push("Agent 自述完成与关联平台检查不通过冲突，以平台结果为准；先核对同一版本、环境和时间，再作最小复查");
     else if (failedExecution(o)) reasons.push("本版执行、收尾或平台检查失败，原通过记录不能替代本轮结果；请核对失败与原始依据");
+    const participantDiagnosis = taskDiagnosis(o, evidences.find(e => e.workOrderId === o.id));
+    if (participantDiagnosis.comparisons?.some(c => c.verdict === "conflict"))
+      reasons.push("本版多名 Agent 的结论有冲突，先核对相同产物和检查依据，不按人数或最后发言判定通过");
+    if (participantDiagnosis.comparisons?.some(c => c.verdict === "unverified"))
+      reasons.push("专业 Agent 的版本或收尾待核实，不能把不同产物的结论合并为通过");
     const waiting = dependencies.some(d => !d.ready);
     const dependencyFailure = dependencies.some(d => {
       const parent = index.get(d.id);
@@ -247,7 +298,8 @@ export function taskCoordination(orders: readonly WorkOrder[], evidence?: Coordi
     else if (steps.some(s => s.state === "running") || (!o.plan.length && !!m.agentId)) state = "running";
     else if (steps.length && steps.every(s => s.state === "done")) state = "review";
     else state = "ready";
-    const next = state === "delivered" ? "打开验收依据，按已授权的最小摘要交接；不自动外发" : state === "canceled" ? "保留历史及实际费用；下游需要改口时另行修订" :
+    const next = participantDiagnosis.signals.includes("repeated") ? "连续失败，停止追加尝试；请本人先核对能区分原因的新事实与实际费用，再决定修订" :
+      state === "delivered" ? "打开验收依据，按已授权的最小摘要交接；不自动外发" : state === "canceled" ? "保留历史及实际费用；下游需要改口时另行修订" :
       state === "blocked" ? (m.recovery && !m.recovery.confirmedAt ? "先打开原轮次，核实进程、产物与账单；不要重发" : "在本单核对冲突或缺失依据；先暂停受影响动作，再修订并重验") :
       state === "failed" ? "核对失败原因，只修正相关问题；修订后重验失败项和依赖项，新增轮次需本人确认" :
       state === "paused" ? "核实在途动作后，由本人决定恢复；恢复不会自动重派" :
@@ -288,6 +340,9 @@ export type CoordinationDiagnosis = {
   summary: string; facts: string[]; uncertainties: string[]; recheckCriteria: number[];
   criteria: { number: number; title: string; status: string; source?: string; reviewedAt?: string;
     turnId?: string; checkRunId?: string; commit?: string; tree?: string; available: boolean }[];
+  comparisons?: { step: number; kind: "execute" | "review"; verdict: "consistent" | "conflict" | "unverified";
+    reportStatus?: string; checkStatus?: string; sameArtifact: boolean;
+    turnId?: string; checkRunId?: string; commit?: string; startedAt?: string; completedAt?: string }[];
   execution?: { turnId: string; status: string; reportStatus?: string; failureKind?: string;
     checkRunId?: string; checkStatus?: string; commit?: string; tree?: string;
     startedAt?: string; completedAt?: string; checkStartedAt?: string; checkCompletedAt?: string; checkCommit?: string;
@@ -320,6 +375,9 @@ export function taskDiagnosis(order: WorkOrder, evidence?: CoordinationEvidence,
   }
   if (!cleared && evidence?.turn && !t) { add("stale"); uncertainties.push("迟到或其他归属的执行记录不作为本版证据，需核对原轮次"); }
   if (!cleared && evidence?.run && !r) { add("stale"); uncertainties.push("检查与本轮或工作区不匹配，未采信其结果"); }
+  if (!cleared && evidence?.workOrderId === order.id && m.agentId && !t && !evidence.turn) {
+    add("unknown"); uncertainties.push("本版执行记录尚未读到，请先核实原轮次，不能按旧汇总判定交付");
+  }
   if (m.paused) { add("paused"); facts.push("本单已暂停，恢复不会自动重派"); }
   if ((m.recovery && !m.recovery.confirmedAt) || t?.finishLost) {
     add("unknown"); uncertainties.push("原执行可能已发生，先核对进程、产物与费用，不自动重发");
@@ -328,14 +386,61 @@ export function taskDiagnosis(order: WorkOrder, evidence?: CoordinationEvidence,
     add("stale"); uncertainties.push("产物、交接材料或证据已变化，原批准和旧结论不能放行新动作");
   }
   const checkFailed = !!r && (["failed", "timed_out", "cancelled"].includes(r.status) || r.results.some(c => c.status !== "passed"));
+  const comparisons: NonNullable<CoordinationDiagnosis["comparisons"]> = [];
+  if (!cleared && evidence?.workOrderId === order.id) for (const entry of (evidence.related ?? []).slice(0, 16)) {
+    const stepIndex = order.plan.findIndex(s => s.id === entry.stepId), step = order.plan[stepIndex];
+    const other = entry.turn, proof = step?.managed?.proof;
+    if (!step?.managed || step.agentIds[0] !== other.agentId || other.workOrderId !== order.id ||
+        !coordinationAgentIds(order).includes(other.agentId)) continue;
+    const check = entry.run && entry.run.id === other.checkRunId && entry.run.turnId === other.id &&
+      entry.run.agentId === other.agentId && entry.run.kind === "check" && m.scope.kind === "project" &&
+      entry.run.workspaceId === m.scope.workspaceId ? entry.run : undefined;
+    const head = other.checkpointCommit ?? other.checkpointUnchangedHead;
+    const mainHead = t?.checkpointCommit ?? t?.checkpointUnchangedHead ?? m.verifiedHead;
+    const proofMismatch = !!proof && (proof.revision !== m.revision || proof.turnId !== other.id ||
+      proof.checkRunId !== (other.checkRunId ?? undefined) || !!proof.proofHead && proof.proofHead !== head ||
+      !!proof.checkpointCommit && proof.checkpointCommit !== other.checkpointCommit || !!proof.checkTree && proof.checkTree !== check?.tree);
+    // Earlier writers intentionally produce earlier commits. Their verified proof
+    // remains part of the chain; only compare peers assessing the final artifact.
+    const laterWriter = order.plan.slice(stepIndex + 1).some(s => s.managed?.kind === "execute");
+    if (step.managed.kind === "execute" && laterWriter && step.status === "done" && !proofMismatch && proof?.revision === m.revision &&
+        proof.turnId === other.id && proof.checkRunId === (other.checkRunId ?? undefined) && other.status === "completed" &&
+        other.report?.status === "done" && !other.finishLost && !other.checkpointError && !other.scope?.outOfScope.length &&
+        (!other.checkRunId || check?.status === "passed" && check.results.every(c => c.status === "passed"))) continue;
+    const sameArtifact = !!head && !!mainHead && head === mainHead && (!check?.headCommit || check.headCommit === head);
+    const unverified = proofMismatch || !other.report ||
+      other.finishLost || other.checkpointError || other.status === "running" || !sameArtifact ||
+      (other.checkRunId && (!check || check.status === "running"));
+    const otherFailed = other.status === "failed" || other.status === "interrupted" || other.report?.status === "failed" ||
+      !!other.scope?.outOfScope.length || !!check && (["failed", "timed_out", "cancelled"].includes(check.status) || check.results.some(c => c.status !== "passed"));
+    const mainFailed = t?.report?.status === "failed" || t?.status === "failed" || checkFailed;
+    const conflict = !unverified && ((t?.report?.status === "done" && (otherFailed || other.report?.status !== "done")) ||
+      (other.report?.status === "done" && (mainFailed || !!t?.report && t.report.status !== "done")));
+    const verdict = unverified ? "unverified" as const : conflict ? "conflict" as const : "consistent" as const;
+    comparisons.push({ step: stepIndex + 1, kind: step.managed.kind, verdict,
+      reportStatus: other.report?.status, checkStatus: check?.status, sameArtifact,
+      turnId: other.id, checkRunId: check?.id, commit: head,
+      startedAt: other.startedAt, completedAt: other.completedAt ?? undefined });
+    if (unverified) { add("stale"); uncertainties.push("专业 Agent 记录的版本、原轮次或收尾尚未核实，不能比较不同产物的结论"); }
+    if (otherFailed) add("failed");
+    if (conflict) { add("conflict"); uncertainties.push("同一产物上多名 Agent 的结论冲突；先查看可区分原因的检查与验收依据，不多数表决或采信最后发言"); }
+  }
+  if (!cleared && evidence?.workOrderId === order.id) for (const [stepIndex, step] of order.plan.entries()) {
+    const agentId = step.agentIds[0];
+    if (!agentId || agentId === m.agentId || !coordinationAgentIds(order).includes(agentId) ||
+        (evidence.related ?? []).some(e => e.stepId === step.id && e.turn.workOrderId === order.id && e.turn.agentId === agentId)) continue;
+    add("stale");
+    comparisons.push({ step: stepIndex + 1, kind: step.managed!.kind, verdict: "unverified", sameArtifact: false });
+    uncertainties.push("本版专业 Agent 的原轮次未读到，先核实原编号，不沿用旧汇总");
+  }
   const failed = m.criteria.some(c => c.status === "failed") || ["failed", "rejected"].includes(order.status) ||
-    t?.status === "failed" || t?.status === "interrupted" || t?.report?.status === "failed" || checkFailed;
+    t?.status === "failed" || t?.status === "interrupted" || t?.report?.status === "failed" || checkFailed || signals.includes("failed");
   if (failed) add("failed");
   if (evidence?.workOrderId === order.id && ["workspace_not_ready", "host_environment", "machine_unavailable", "account_limited", "cost_cap", "work_order_budget"].includes(evidence.queueReason ?? "")) {
     add("environment"); facts.push("平台记录执行前置条件未满足 · " + evidence.queueReason);
     uncertainties.push("先核对原机器、工作区、账号可用性或额度；不把环境受阻当成代码错误，不代改设置");
   }
-  if (t && evidence?.previousFailed && failed) {
+  if (evidence?.workOrderId === order.id && evidence.previousFailed && failed) {
     add("repeated"); uncertainties.push("连续失败，停止追加尝试；先由本人核对可区分原因的新事实与费用，不自动再试");
   }
   if (t?.report?.status === "done" && checkFailed) {
@@ -343,6 +448,10 @@ export function taskDiagnosis(order: WorkOrder, evidence?: CoordinationEvidence,
     uncertainties.push("根因尚未定位，先核对同一提交、环境、检查范围与时间，不臆测原因");
   }
   if (t) {
+    if (t.status === "completed" && t.report?.status !== "done" && t.report?.status !== "failed" &&
+        !t.checkpointError && !t.scope?.outOfScope.length && !checkFailed) {
+      add("unknown"); uncertainties.push("本轮汇报仍为部分、受阻或未收到，先核对原结果，不能视为完成");
+    }
     facts.push(`本版关联轮次 ${t.id} · ${t.status} · 自述 ${t.report?.status ?? "未收到"}`);
     if (t.failure) facts.push("平台失败分类 · " + t.failure.kind);
     if (t.checkpointError || t.scope?.outOfScope.length) {
@@ -350,7 +459,7 @@ export function taskDiagnosis(order: WorkOrder, evidence?: CoordinationEvidence,
     }
     if (t.checkRunId && !r) uncertainties.push("尚未取得本轮匹配的平台检查，不能判断通过");
     if (r) facts.push(`关联平台检查 ${r.id} · ${r.status} · ${r.results.filter(c => c.status === "passed").length}/${r.results.length} 子项通过`);
-    if (t.status === "completed" && !signals.includes("failed")) add("review");
+    if (t.status === "completed" && !signals.includes("failed") && !signals.includes("unknown")) add("review");
   }
   if (readyForHandoff && !signals.some(s => ["failed", "conflict", "paused", "unknown", "stale"].includes(s)) && !blockers.length) add("handoff");
   const cause: CoordinationDiagnosis["cause"] = signals.includes("unknown") ? "unknown" : signals.includes("stale") ? "source" :
@@ -366,7 +475,7 @@ export function taskDiagnosis(order: WorkOrder, evidence?: CoordinationEvidence,
   const action = (kind: CoordinationDiagnosis["actions"][number]["kind"], title: string, reason: string, criteria = recheckCriteria) =>
     actions.push({ kind, title, reason, criteria, approval: "owner_review" });
   if (signals.includes("unknown") || signals.includes("stale")) action("reconcile", "核对原轮次与当前版本", "来源或结果未核实；禁止重发或沿用旧批准");
-  if (signals.includes("failed") || signals.includes("environment")) {
+  if (signals.includes("failed") || signals.includes("environment") || signals.includes("conflict")) {
     action("inspect", "查看失败检查与原始依据", "区分执行失败、检查失败和验收失败，先取得能区分原因的事实");
     const reason = stepPlanUnavailable(order);
     if (reason) uncertainties.push(reason === "任务已结束或改派"
@@ -380,6 +489,7 @@ export function taskDiagnosis(order: WorkOrder, evidence?: CoordinationEvidence,
   return { workOrderId: order.id, revision: m.revision, signals, cause,
     summary: `第 ${m.revision} 版：通过 ${m.criteria.filter(c => c.status === "passed").length}，失败 ${m.criteria.filter(c => c.status === "failed").length}，待验 ${m.criteria.filter(c => c.status === "pending").length}`,
     facts, uncertainties: [...new Set(uncertainties)], recheckCriteria,
+    ...(comparisons.length && { comparisons }),
     criteria: m.criteria.map((c, i) => ({ number: i + 1, title: c.title, status: c.status, available: !c.evidenceClearedAt,
       ...(!c.evidenceClearedAt && { source: c.source, reviewedAt: c.reviewedAt, turnId: c.turnId,
         checkRunId: c.checkRunId, commit: c.checkpointCommit, tree: c.checkTree }) })),
@@ -468,4 +578,17 @@ export function taskDuties(orders: readonly WorkOrder[], evidence?: Coordination
       sourceIds: unavailable.length ? unavailable : kind === "handoff" ? [...m.dependsOn] : [], approval: "owner_review" });
   }
   return { complete: true as const, duties, summary: report.status };
+}
+
+/** Durable metadata only. Old requirement text is never copied to a model request. */
+export function taskContinuation(order: WorkOrder, evidence?: CoordinationEvidence) {
+  const m = order.managed, d = taskDiagnosis(order, evidence);
+  return { revision: m?.revision ?? 0, previousVersions: m?.history.map(h => ({ revision: h.revision, changedAt: h.changedAt })) ?? [],
+    needsReconciliation: d.signals.some(s => ["unknown", "stale", "conflict"].includes(s)),
+    stopAttempts: d.signals.includes("repeated"),
+    next: d.signals.includes("repeated") ? "停止追加尝试，请本人提供能区分原因的新事实并核对费用" :
+      d.signals.some(s => ["unknown", "stale", "conflict"].includes(s)) ? "核实原轮次、同一产物与当前授权；不重发" :
+      m?.paused ? "先核实在途动作，由本人决定恢复" : "按本版步骤和未检查验收逐项核对下一步",
+    constraints: "当前要求和禁止事项以本版记录为准。修订前请本人比较旧版约束；未确认解除的限制不得静默丢弃。旧版本正文不自动进入模型上下文。",
+    authority: "跨日或重启不增加授权。重新核对当前会话、范围、来源和剩余额度；恢复、改派、重验和新增费用仍由原入口逐次确认。" };
 }

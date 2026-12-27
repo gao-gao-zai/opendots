@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { taskDuties, type WorkOrder } from "@opendots/contracts";
+import { coordinationAgentIds, coordinationEvidence, taskDuties, type WorkOrder } from "@opendots/contracts";
 import type { Draft } from "./draft.ts";
 import type { StateView } from "./state.ts";
 
@@ -13,9 +13,11 @@ function projection(view: StateView, seed: WorkOrder) {
   const group = orders as WorkOrder[];
   const evidence = group.map(order => {
     const agentId = order.managed!.agentId;
-    const turn = agentId ? view.find("agentTurns", { agentId }).filter(turn => turn.workOrderId === order.id)
-      .sort((a, b) => b.ordinal - a.ordinal)[0] : undefined;
-    return { workOrderId: order.id, turn, run: turn?.checkRunId ? view.get("checkRuns", turn.checkRunId) ?? undefined : undefined };
+    const agent = agentId ? view.get("agents", agentId) : undefined;
+    const turns = coordinationAgentIds(order).flatMap(agentId => view.find("agentTurns", { agentId })
+      .filter(turn => turn.workOrderId === order.id).sort((a, b) => b.ordinal - a.ordinal || b.id.localeCompare(a.id)).slice(0, 2));
+    const runs = turns.flatMap(turn => { const run = turn.checkRunId ? view.get("checkRuns", turn.checkRunId) : null; return run ? [run] : []; });
+    return coordinationEvidence(order, turns, runs, agent?.workOrderId === order.id ? agent.queuedReason : undefined);
   });
   const result = taskDuties(group, evidence);
   // Only responsibilities and affected predecessors form an edge, never token/output updates.
@@ -40,6 +42,7 @@ export function reconcileTaskDuties(d: Draft): void {
   for (const event of d.output().events) {
     let orderId: string | null | undefined;
     if (event.type === "work_order.updated") orderId = event.payload.id;
+    else if (event.type === "agent.updated") orderId = event.payload.workOrderId;
     else if (event.type === "agent_turn.updated") orderId = event.payload.workOrderId;
     else if (event.type === "check_run.updated" && event.payload.agentId) orderId = d.get("agents", event.payload.agentId)?.workOrderId;
     if (!orderId) continue;

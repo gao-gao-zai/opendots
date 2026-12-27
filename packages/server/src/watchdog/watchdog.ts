@@ -2,15 +2,16 @@
 // 看门狗（m1-spec 5.6，D-140）：不调模型，每 intervalSec 秒检查一次，发现问题就提交 watchdog.fire。
 // 命令编号去重保证每种情况只触发一次；这里再记一下已经提交过的编号，免得每次都重复提交。
 import type { Settings } from "@opendots/contracts";
-import type { StateView } from "@opendots/core";
+import { setImmediate as yieldToLoop } from "node:timers/promises";
+import type { WatchdogView } from "./view.ts";
 import type { ActivityTracker, Clock, CommandSink } from "../types.ts";
 import { consoleLogger, errorMessage, type Logger } from "../executor/logger.ts";
 import { clampDelay, realScheduler, type Scheduler, type TimerHandle } from "../executor/scheduler.ts";
-import { evaluateWatchdog, watchdogCommand } from "./rules.ts";
+import { evaluateWatchdogAsync, watchdogCommand } from "./rules.ts";
 
 export interface WatchdogDeps {
   /** 读模型（ReadStore 即可）；花费检查要求和（sum）。 */
-  store: Pick<StateView, "find" | "get" | "sum">;
+  store: WatchdogView;
   sink: CommandSink;
   clock: Clock;
   activity: ActivityTracker;
@@ -74,7 +75,7 @@ export class Watchdog {
     let fires;
     try {
       const settings = this.deps.settings();
-      fires = evaluateWatchdog(this.deps.store, {
+      fires = await evaluateWatchdogAsync(this.deps.store, {
         nowMs: this.deps.clock.nowMs(),
         settings,
         activity: this.deps.activity,
@@ -85,7 +86,9 @@ export class Watchdog {
       return;
     }
     const wanted = new Set<string>();
+    let submitted = 0;
     for (const f of fires) {
+      if (++submitted % 128 === 0) await yieldToLoop();
       const cmd = watchdogCommand(f, this.deps.clock.now());
       wanted.add(cmd.commandId);
       if (this.fired.has(cmd.commandId)) continue;

@@ -123,7 +123,7 @@ describe("C40 全应用高负载读取与可靠性", () => {
     } finally { db.close(); }
   });
 
-  it("watchdog 每轮只解析一份活跃任务，下一轮读取当前变更并保留截止与预算规则", () => {
+  it("watchdog 每轮读取标量而不解析正文，下一轮读取当前变更并保留截止与预算规则", () => {
     const f = setup(0);
     const order = fx.workOrder({ id: "due", status: "working", deadline: "2026-11-01T00:00:00.000Z", budget: { costUsd: 1, warned: false, reached: false } });
     f.projector.upsert("workOrders", order);
@@ -132,15 +132,25 @@ describe("C40 全应用高负载读取与可靠性", () => {
       model: null, costUsd: 1, source: "measured", priceRef: null, complete: true,
     } }));
     const find = vi.spyOn(f.store, "find");
+    const scalar = vi.spyOn(f.store, "watchdogWorkOrders");
+    const costs = vi.spyOn(f.store, "watchdogWorkOrderCosts");
+    const sums = vi.spyOn(f.store, "sum");
+    vi.spyOn(TABLES.workOrders, "fromRow").mockImplementation(() => { throw Error("full body parsed"); });
     const input = { settings: DEFAULT_SETTINGS, nowMs: Date.parse("2026-11-15T00:00:00.000Z"), activity: new InMemoryActivityTracker() };
     const result = evaluateWatchdog(f.store, input);
     expect(result).toContainEqual({ rule: "work_order_deadline", objectId: "due", version: 0, repeat: null });
     expect(result).toContainEqual({ rule: "budget_period", objectId: "due", version: Math.floor(Date.parse(order.updatedAt) / 1000), repeat: 2 });
-    expect(find.mock.calls.filter(([collection]) => collection === "workOrders")).toHaveLength(1);
-    find.mockClear();
+    expect(find.mock.calls.filter(([collection]) => collection === "workOrders")).toHaveLength(0);
+    expect(scalar).toHaveBeenCalledTimes(1);
+    expect(costs).toHaveBeenCalledTimes(1);
+    expect(sums).not.toHaveBeenCalled();
+    find.mockClear(); scalar.mockClear(); costs.mockClear();
     f.projector.upsert("workOrders", { ...order, deadlineWarned: true, budget: { ...order.budget, reached: true } });
     const next = evaluateWatchdog(f.store, input);
     expect(next.some(fire => fire.rule === "work_order_deadline" || (fire.rule === "budget_period" && fire.objectId === "due"))).toBe(false);
-    expect(find.mock.calls.filter(([collection]) => collection === "workOrders")).toHaveLength(1);
+    expect(find.mock.calls.filter(([collection]) => collection === "workOrders")).toHaveLength(0);
+    expect(scalar).toHaveBeenCalledTimes(1);
+    expect(costs).toHaveBeenCalledTimes(1);
+    expect(sums).not.toHaveBeenCalled();
   });
 });

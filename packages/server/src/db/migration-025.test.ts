@@ -31,7 +31,7 @@ it("从 024 增加任务单索引，保留历史顺序、同时间的单号次�
       expect(store.count("workOrders", {})).toBe(4);
     };
     check();
-    expect(runMigrations(db)).toEqual(["025_work_order_list_indexes.sql", "026_active_order_indexes.sql", "027_order_summaries.sql", "028_purge_follow_up.sql", "029_remote_continuations.sql", "030_work_order_read_models.sql"]);
+    expect(runMigrations(db)).toEqual(["025_work_order_list_indexes.sql", "026_active_order_indexes.sql", "027_order_summaries.sql", "028_purge_follow_up.sql", "029_remote_continuations.sql", "030_work_order_read_models.sql", "031_watchdog_scalar_projection.sql"]);
     expect(runMigrations(db)).toEqual([]);
     check();
     projector.upsert("workOrders", fx.workOrder({ id: "z", dotId: "dot_1", updatedAt: "2026-11-16T00:00:00.000Z" }));

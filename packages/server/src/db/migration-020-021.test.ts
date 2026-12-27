@@ -159,7 +159,7 @@ describe("T19：019 旧库升级和独立快照恢复", () => {
     }
     runMigrations(db, { dir: migrationsDir });
     db.run("INSERT INTO managed_memories VALUES ('id','dot',1,'task','session',NULL,'升级记录','offline-search')");
-    expect(runMigrations(db)).toEqual(["022_managed_recovery.sql", "023_managed_memory_origin.sql", "024_goal_receipts.sql", "025_work_order_list_indexes.sql", "026_active_order_indexes.sql", "027_order_summaries.sql", "028_purge_follow_up.sql", "029_remote_continuations.sql", "030_work_order_read_models.sql"]);
+    expect(runMigrations(db)).toEqual(["022_managed_recovery.sql", "023_managed_memory_origin.sql", "024_goal_receipts.sql", "025_work_order_list_indexes.sql", "026_active_order_indexes.sql", "027_order_summaries.sql", "028_purge_follow_up.sql", "029_remote_continuations.sql", "030_work_order_read_models.sql", "031_watchdog_scalar_projection.sql"]);
     expect(db.get("SELECT version FROM managed_memories WHERE id='id'")).toEqual({ version: 1 });
     expect(db.get("SELECT memory_id FROM managed_memory_fts WHERE managed_memory_fts MATCH 'offline'")).toEqual({ memory_id: "id" });
     expect(db.all("SELECT * FROM managed_pending")).toEqual([]);
@@ -182,6 +182,39 @@ describe("T19：019 旧库升级和独立快照恢复", () => {
     checkHistory(db);
   });
 
+  it("C53 迁移登记前中断，重开核账、重试和旧版副本恢复均保留待办且不重领", async () => {
+    const { db, file, migrationsDir, from, to } = oldInstance();
+    const result = await copyDataDir({ from, to, db: db.raw, backup });
+    await verifyCopy({ from, to, result });
+    const snapshot = join(to, DB_FILE);
+    const original = readFileSync(snapshot);
+    const ledger = (d: Db) => [
+      d.all("SELECT * FROM effects ORDER BY effect_id"),
+      d.all("SELECT * FROM events ORDER BY sequence"),
+      d.all("SELECT command_id, command_type, status, result_sequence, result_json FROM command_receipts ORDER BY command_id"),
+    ];
+    const initial = ledger(db);
+    db.exec("CREATE TEMP TRIGGER interrupt_migration BEFORE INSERT ON schema_migrations " +
+      "WHEN NEW.version=31 BEGIN SELECT RAISE(ABORT,'interrupted before receipt'); END");
+    expect(() => runMigrations(db)).toThrow("interrupted before receipt");
+    db.close();
+    const restart = open(file, { migrate: false });
+    expect(restart.get("SELECT max(version) AS v FROM schema_migrations")).toEqual({ v: 30 });
+    expect(restart.get("SELECT type FROM sqlite_master WHERE name='current_order_summaries'")).toEqual({ type: "table" });
+    expect(ledger(restart)).toEqual(initial);
+    expect(runMigrations(restart)[0]).toBe("031_watchdog_scalar_projection.sql");
+    expect(runMigrations(restart)).toEqual([]);
+    rebuildProjections(restart);
+    checkHistory(restart);
+    expect(ledger(restart)).toEqual(initial);
+    restart.close();
+    expect(readFileSync(snapshot)).toEqual(original);
+    const restored = open(snapshot, { migrationsDir });
+    expectOldSchema(restored);
+    checkHistory(restored);
+    expect(ledger(restored)).toEqual(initial);
+  });
+
   it("重建中断可回滚，两次重放不重派或增权，旧版拒绝新库后从独立副本恢复", async () => {
     const { db, file, migrationsDir, from, to } = oldInstance();
     const result = await copyDataDir({ from, to, db: db.raw, backup });
@@ -191,7 +224,7 @@ describe("T19：019 旧库升级和独立快照恢复", () => {
     const effects = db.all("SELECT * FROM effects ORDER BY effect_id");
     const events = db.all("SELECT * FROM events ORDER BY sequence");
 
-    expect(runMigrations(db)).toEqual(["020_managed_context.sql", "021_config_changes.sql", "022_managed_recovery.sql", "023_managed_memory_origin.sql", "024_goal_receipts.sql", "025_work_order_list_indexes.sql", "026_active_order_indexes.sql", "027_order_summaries.sql", "028_purge_follow_up.sql", "029_remote_continuations.sql", "030_work_order_read_models.sql"]);
+    expect(runMigrations(db)).toEqual(["020_managed_context.sql", "021_config_changes.sql", "022_managed_recovery.sql", "023_managed_memory_origin.sql", "024_goal_receipts.sql", "025_work_order_list_indexes.sql", "026_active_order_indexes.sql", "027_order_summaries.sql", "028_purge_follow_up.sql", "029_remote_continuations.sql", "030_work_order_read_models.sql", "031_watchdog_scalar_projection.sql"]);
     expect(runMigrations(db)).toEqual([]);
     expect(db.get("SELECT managed_request_hash FROM command_receipts")).toEqual({ managed_request_hash: null });
     for (const table of ["managed_memories", "managed_memory_receipts", "config_changes"]) {

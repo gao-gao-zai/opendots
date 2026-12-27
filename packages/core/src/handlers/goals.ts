@@ -417,6 +417,25 @@ export const goalHandlers: H = {
     const ids = root?.members;
     if (!root || root.supersededBy || root.goalId !== goalId || !ids || ids.length !== revisions.length || revisionById.size !== ids.length)
       reject("conflict", "必须确认目标的全部任务版本，请刷新");
+    // The local owner UI retains its existing recovery and partial-resume path.
+    // Remote confirmations cover exactly the displayed whole goal, atomically.
+    if (/^cmd:(bot|console):/.test(cmd.commandId)) {
+      if (cmd.actor !== "user" || d.viaClient || new Set(ids).size !== ids.length)
+        reject("forbidden", "整目标控制须由获准的本人端确认");
+      const current = d.find("workOrders", { "managed.goalId": goalId }).filter(o => !o.managed?.supersededBy);
+      if (current.length !== ids.length || current.some(o => !ids.includes(o.id)))
+        reject("conflict", "目标成员已变化，请重新核对");
+      for (const order of current) {
+        const m = order.managed!;
+        if (!m.members || m.members.length !== ids.length || m.members.some((key, i) => key !== ids[i]) ||
+            m.dependsOn.some(key => !ids.includes(key)) || m.revision !== revisionById.get(order.id))
+          reject("conflict", "目标成员、依赖或版本已变化，请重新核对");
+        if (action === "resume" && !WORK_ORDER_TERMINAL.includes(order.status) &&
+            (m.blockedBy || m.changedHead || m.recovery && !m.recovery.confirmedAt ||
+              m.dependsOn.some(key => ["failed", "rejected", "canceled"].includes(current.find(o => o.id === key)!.status))))
+          reject("conflict", "目标中存在不可恢复的成员，请在主控核对");
+      }
+    }
     const changed = [];
     for (const workOrderId of ids) {
       const wo = must(d, "workOrders", workOrderId, "任务单");
@@ -768,8 +787,9 @@ export const goalHandlers: H = {
     if (start.body.type !== "agent.spawn") throw new Error("invalid dispatch");
     if (p.requireApproval && (d.viaClient || /^cmd:(?:bot|console):/.test(cmd.commandId) ||
         m.scope.kind !== "project" || d.get("projects", m.scope.projectId)?.machineId !== null ||
-        step || p.preset !== "read_only" || m.inputs?.length || !wo.budget.costUsd || wo.budget.costUsd > 1)) {
-      reject("forbidden", "待办派发仅限本机项目的单项只读任务，预算不得超过 1 美元");
+        step || !["read_only", "workspace_write"].includes(p.preset) || p.repair || m.inputs?.length ||
+        !wo.budget.costUsd || wo.budget.costUsd > 10000 || m.strictBudget)) {
+      reject("forbidden", "待办派发仅限有单项预算的本机项目单项任务，不接受返工授权或前置摘要");
     }
     d.requireOwnerApproval = !!p.requireApproval;
     agentHandlers["agent.spawn"](d, { ...start, body: start.body });

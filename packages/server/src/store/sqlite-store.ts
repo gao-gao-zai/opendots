@@ -21,6 +21,7 @@ import { ORDER_READ_SPEC } from "./work-order-read-model.ts";
 import { countSql, findSql, sumSql, whereSql } from "./where.ts";
 import { readWorkOrderSummary, readGoalWorkOrders, type SummaryInput } from "./work-order-summary.ts";
 import { readWorkOrderBoard, type WorkOrderBoardInput } from "./work-order-board.ts";
+import { readWatchdogWorkOrders, readWatchdogWorkOrderCosts, readWatchdogWorkOrderLastId, readWatchdogPendingRequests } from "./watchdog-read.ts";
 
 /** settings 表里的保留键（以 $ 开头，不属于 Settings）。 */
 export const SYSTEM_STATUS_KEY = "$system";
@@ -120,6 +121,16 @@ export class SqliteStore implements ReadStore {
 
   workOrderBoard(input: WorkOrderBoardInput) {
     return readWorkOrderBoard(this.db, input);
+  }
+
+  watchdogWorkOrders(options?: { afterId?: string; throughId?: string; limit?: number }) { return readWatchdogWorkOrders(this.db, options); }
+
+  watchdogWorkOrderLastId() { return readWatchdogWorkOrderLastId(this.db); }
+
+  watchdogWorkOrderCosts(ids: readonly string[]) { return readWatchdogWorkOrderCosts(this.db, ids); }
+
+  watchdogPendingRequests(kind: "agent_approval" | "agent_question", createdThrough: string) {
+    return readWatchdogPendingRequests(this.db, kind, createdThrough);
   }
 
   sum<C extends Collection>(c: C, field: SumField<Entities[C]>, where: Where<Entities[C]>): number {

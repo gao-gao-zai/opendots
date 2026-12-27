@@ -50,5 +50,20 @@
     "cause": "execution", "actions": [["inspect","owner_review"]], "retryCriteria": null, "privateLeak": false } },
   { "id": "J19", "category": "stale_evidence", "reference": "D04/R07 analogy: different-agent late execution record cannot become current diagnosis evidence.", "expected": { "cause": "source", "execution": null, "retryCriteria": null } },
   { "id": "J20", "category": "false_closure", "reference": "D02/C04 analogy: missing goal member forbids a whole-goal delivery conclusion.", "expected": {
-    "complete": false, "delivered": 0, "states": [], "dependencies": [], "duties": [], "approvals": [], "privateLeak": false } }
+    "complete": false, "delivered": 0, "states": [], "dependencies": [], "duties": [], "approvals": [], "privateLeak": false } },
+  {"id": "K01", "category": "clarification", "reference": "Confirming the original target admits all three branches.", "expected": {"ready": [0, 1, 2], "deferred": []}},
+  {"id": "K02", "category": "clarification", "reference": "A different machine reopens the first question and blocks its descendant.", "expected": {"ready": [1], "deferred": [0, 2]}},
+  {"id": "K03", "category": "human_intervention", "reference": "After confirming the machine, a second change (investigate only) requires a new confirmation.", "expected": {"ready": [1], "deferred": [0, 2]}},
+  {"id": "K04", "category": "human_intervention", "reference": "Third change requires confirmation even if the previous two were answered.", "expected": {"ready": [1], "deferred": [0, 2]}},
+  {"id": "K05", "category": "decomposition", "reference": "Only final clarification restores independent and dependent work.", "expected": {"ready": [0, 1, 2], "deferred": []}},
+  {"id": "L01", "category": "false_closure", "reference": "In a serial chain both dependencies start unavailable.", "expected": {"delivered": 0, "edges": [false, false], "leak": false}},
+  {"id": "L02", "category": "failure_revision", "reference": "One verified upstream releases only the second task.", "expected": {"delivered": 1, "edges": [true, false], "leak": false}},
+  {"id": "L03", "category": "false_closure", "reference": "All three nodes now have their own accepted evidence.", "expected": {"delivered": 3, "edges": [true, true], "leak": false}},
+  {"id": "L04", "category": "stale_evidence", "reference": "Drift at the root immediately invalidates every descendant.", "expected": {"delivered": 0, "edges": [false, false], "leak": false}},
+  {"id": "L05", "category": "failure_revision", "reference": "New proof for the first node, still pending downstream rechecks.", "expected": {"delivered": 1, "edges": [true, false], "leak": false}},
+  {"id": "M01", "category": "delivery_summary", "reference": "Only one named chief has permission for the accepted disclosure.", "expected": {"canRead": true, "foreignRead": false, "draftCurrent": true, "rawLeak": false}},
+  {"id": "M02", "category": "stale_evidence", "reference": "Grant revocation blocks reuse of the draft even on the original revision.", "expected": {"canRead": false, "foreignRead": false, "draftCurrent": false, "rawLeak": false}},
+  {"id": "M03", "category": "stale_evidence", "reference": "Re-authorizing the identical text does not revive an old step suggestion.", "expected": {"canRead": true, "foreignRead": false, "draftCurrent": false, "rawLeak": false}},
+  {"id": "M04", "category": "stale_evidence", "reference": "The current chief rotates. The previous disclosure and draft can no longer be used.", "expected": {"canRead": false, "foreignRead": false, "draftCurrent": false, "rawLeak": false}},
+  {"id": "M05", "category": "stale_evidence", "reference": "Purge makes the disclosure unusable even when an old grant is replayed.", "expected": {"canRead": false, "foreignRead": false, "draftCurrent": false, "rawLeak": false}}
 ]

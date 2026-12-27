@@ -3,7 +3,8 @@
 // 去重靠命令编号（5.2）：编号里带对象版本，同一个状态只触发一次；审批提醒再带提醒序号，按间隔重复。
 // 里程碑 2 加了模型巡检、截止时间、一直没接受三条（m2-spec 5.2、5.4），要读整份设置和 Dot、任务单。
 // 里程碑 5 加定时任务到点、花费周期翻过（C 块，m5-spec 7.4、6.6）和令牌快到期（D 块，rules-api-token.ts，5.11）：骨架只留入口。
-import { WORK_ORDER_TERMINAL, WorkOrderStatus, ids, type Agent, type Command, type CommandPayload, type Settings, type WorkOrder } from "@opendots/contracts";
+import { setImmediate as yieldToLoop } from "node:timers/promises";
+import { WORK_ORDER_TERMINAL, WorkOrderStatus, ids, type Agent, type Command, type CommandPayload, type Settings } from "@opendots/contracts";
 import {
   BUDGET_PLATFORM,
   BUDGET_TOTAL,
@@ -19,6 +20,8 @@ import {
 } from "@opendots/core";
 import type { ActivityTracker } from "../types.ts";
 import { apiTokenFires } from "./rules-api-token.ts";
+import type { WatchdogOrder, WatchdogView } from "./view.ts";
+export type { WatchdogView } from "./view.ts";
 
 export type WatchdogFire = CommandPayload<"watchdog.fire">;
 export type WatchdogRule = WatchdogFire["rule"];
@@ -36,7 +39,7 @@ export interface WatchdogInput {
  * 看门狗要读的读模型：M1 的规则只用 find，巡检要按编号读 Dot 和轮次；
  * 里程碑 5 的花费检查（budget_period）要对花费求和（sum，只读花费那一列，D-03）。
  */
-export type WatchdogView = Pick<StateView, "find" | "get" | "sum">;
+// SQLite supplies scalar orders and batch costs; memory views use find/sum.
 
 const MINUTE_MS = 60_000;
 
@@ -86,7 +89,7 @@ const OPEN_WORK_ORDER = WorkOrderStatus.options.filter((st) => !WORK_ORDER_TERMI
  * 过了截止时间、一直没接受（m2-spec 5.4）：都只提醒一次，版本固定是 0，靠 deadlineWarned、unacceptedWarned 不再重复。
  * 一直没接受只看总 Dot 下的单：你交代的单直接是 working，不会停在 submitted。
  */
-function workOrderFires(openOrders: readonly WorkOrder[], input: WatchdogInput, fire: (f: WatchdogFire) => void): void {
+function workOrderFires(openOrders: readonly WatchdogOrder[], input: WatchdogInput, fire: (f: WatchdogFire) => void): void {
   const unacceptedMs = input.settings.rules.unacceptedHours * 60 * MINUTE_MS;
   for (const wo of openOrders) {
     const deadline = parseMs(wo.deadline);
@@ -129,7 +132,7 @@ function budgetView(view: WatchdogView, settings: Settings): Pick<StateView, "fi
  * - objectId 为任务单编号：预算到 80%、100% 还没提醒过的；version 用任务单的更新时间（秒），调过预算后能再提醒。
  * 只在设了上限、预算时求和。
  */
-function budgetPeriodFires(view: WatchdogView, input: WatchdogInput, fire: (f: WatchdogFire) => void, openOrders: readonly WorkOrder[]): void {
+function budgetPeriodFires(view: WatchdogView, input: WatchdogInput, fire: (f: WatchdogFire) => void): void {
   const version = budgetPeriodVersion(input.nowMs);
   const settings = input.settings;
   const bv = budgetView(view, settings);
@@ -151,16 +154,68 @@ function budgetPeriodFires(view: WatchdogView, input: WatchdogInput, fire: (f: W
     const mask = budgetNeedMask(budgetNeeds(bv, null, input.nowMs));
     if (mask > 0) fire({ rule: "budget_period", objectId: BUDGET_TOTAL, version, repeat: mask });
   }
-  for (const wo of openOrders) {
-    if (wo.budget.costUsd === null) continue;
-    const need = workOrderBudgetNeeds(view, wo);
+}
+
+function workOrderBudgetFires(view: WatchdogView, input: WatchdogInput, fire: (f: WatchdogFire) => void, openOrders: readonly WatchdogOrder[]): void {
+  const orders = openOrders.filter(wo => wo.budget.costUsd !== null && !(wo.budget.warned && wo.budget.reached));
+  const costs = view.watchdogWorkOrderCosts?.(orders.map(wo => wo.id));
+  for (const wo of orders) {
+    const parts = costs?.get(wo.id);
+    // Keep the core addition and threshold rules. No second implementation of money comparisons.
+    const costView: Pick<StateView, "sum"> = parts ? { sum: collection => {
+      if (collection === "agentTurns") return parts.agents;
+      if (collection === "infoTasks") return parts.info;
+      if (collection === "requests") return parts.review;
+      throw new Error("看门狗任务费用来源无效");
+    } } : view;
+    const need = workOrderBudgetNeeds(costView, wo);
     if (!need.warn && !need.reached) continue;
     const at = parseMs(wo.updatedAt) ?? input.nowMs;
     fire({ rule: "budget_period", objectId: wo.id, version: Math.floor(at / 1000), repeat: need.reached ? 2 : 1 });
   }
 }
 
+function withOrderFires(base: { out: WatchdogFire[]; deadlineIndex: number; budgetIndex: number }, deadlines: WatchdogFire[], budgets: WatchdogFire[]): WatchdogFire[] {
+  return base.out.slice(0, base.deadlineIndex).concat(deadlines,
+    base.out.slice(base.deadlineIndex, base.budgetIndex), budgets, base.out.slice(base.budgetIndex));
+}
+
+/** Synchronous compatibility entry; SQLite still reads only the scalar projection. */
 export function evaluateWatchdog(view: WatchdogView, input: WatchdogInput): WatchdogFire[] {
+  const base = evaluateOtherRules(view, input);
+  const orders = view.watchdogWorkOrders?.() ?? view.find("workOrders", { status: [...OPEN_WORK_ORDER] });
+  const deadlines: WatchdogFire[] = [], budgets: WatchdogFire[] = [];
+  workOrderFires(orders, input, f => deadlines.push(f));
+  workOrderBudgetFires(view, input, f => budgets.push(f), orders);
+  return withOrderFires(base, deadlines, budgets);
+}
+
+/** Production path yields between bounded pages and holds no SQLite transaction
+ * across a yield. Commands always recheck current state in their own transaction.
+ * Changes during a tick are observed by their page or by the following tick.
+ */
+export async function evaluateWatchdogAsync(view: WatchdogView, input: WatchdogInput,
+  yieldControl: () => Promise<unknown> = yieldToLoop): Promise<WatchdogFire[]> {
+  if (!view.watchdogWorkOrders || !view.watchdogWorkOrderCosts || !view.watchdogWorkOrderLastId) return evaluateWatchdog(view, input);
+  const base = evaluateOtherRules(view, input);
+  // A fixed high watermark bounds a tick even while tasks are continuously created.
+  const throughId = view.watchdogWorkOrderLastId();
+  if (throughId === null) return base.out;
+  const deadlines: WatchdogFire[] = [], budgets: WatchdogFire[] = [];
+  const limit = 128;
+  let afterId: string | undefined;
+  for (;;) {
+    await yieldControl();
+    const orders = view.watchdogWorkOrders({ afterId, throughId, limit });
+    workOrderFires(orders, input, f => deadlines.push(f));
+    workOrderBudgetFires(view, input, f => budgets.push(f), orders);
+    if (orders.length < limit) break;
+    afterId = orders.at(-1)!.id;
+  }
+  return withOrderFires(base, deadlines, budgets);
+}
+
+function evaluateOtherRules(view: WatchdogView, input: WatchdogInput): { out: WatchdogFire[]; deadlineIndex: number; budgetIndex: number } {
   const { nowMs } = input;
   const s = input.settings.watchdog;
   const out: WatchdogFire[] = [];
@@ -206,29 +261,32 @@ export function evaluateWatchdog(view: WatchdogView, input: WatchdogInput): Watc
   // 审批没人回复：第一次之后按间隔重复，提醒序号从 1 开始
   const firstMs = s.approvalRemindMin * MINUTE_MS;
   const repeatMs = s.approvalRepeatMin * MINUTE_MS;
-  for (const r of view.find("requests", { kind: "agent_approval", status: "pending" })) {
+  const approvals = view.watchdogPendingRequests?.("agent_approval", new Date(nowMs - firstMs).toISOString()) ??
+    view.find("requests", { kind: "agent_approval", status: "pending" });
+  for (const r of approvals) {
     const age = ageOf(r.createdAt);
     if (age === null || age < firstMs) continue;
     fire("approval_waiting", r.id, 0, 1 + Math.floor((age - firstMs) / repeatMs));
   }
 
   // 提问没人回答：阻塞式和异步式的时限不同
-  for (const r of view.find("requests", { kind: "agent_question", status: "pending" })) {
+  const earliestQuestionMs = Math.min(s.blockingQuestionMin, s.asyncQuestionMin) * MINUTE_MS;
+  const questions = view.watchdogPendingRequests?.("agent_question", new Date(nowMs - earliestQuestionMs).toISOString()) ??
+    view.find("requests", { kind: "agent_question", status: "pending" });
+  for (const r of questions) {
     const age = ageOf(r.createdAt);
     const limit = (r.isBlocking ? s.blockingQuestionMin : s.asyncQuestionMin) * MINUTE_MS;
     if (age !== null && age >= limit) fire("question_waiting", r.id, 0);
   }
 
   patrolFires(view, input, (f) => out.push(f));
-  // These pure rules inspect the same synchronous evaluation snapshot. Reuse
-  // the full bodies once per tick, never across ticks or command transactions.
-  const openOrders = view.find("workOrders", { status: [...OPEN_WORK_ORDER] });
-  workOrderFires(openOrders, input, (f) => out.push(f));
+  const deadlineIndex = out.length;
   // 里程碑 5（m5-spec 第 14 节"文件冲突"）
   scheduleFires(view, input, (f) => out.push(f));
-  budgetPeriodFires(view, input, (f) => out.push(f), openOrders);
+  budgetPeriodFires(view, input, (f) => out.push(f));
+  const budgetIndex = out.length;
   apiTokenFires(view, input, (f) => out.push(f));
-  return out;
+  return { out, deadlineIndex, budgetIndex };
 }
 
 export function watchdogCommand(f: WatchdogFire, issuedAt: string): Command {

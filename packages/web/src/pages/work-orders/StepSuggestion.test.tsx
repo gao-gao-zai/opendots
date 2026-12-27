@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { expect, it } from "vitest";
-import type { ManagedContextView, StepPlanDraft } from "@opendots/contracts";
+import type { AgentTurn, ManagedContextView, StepPlanDraft } from "@opendots/contracts";
 import { deliverySummaryFingerprint, taskSourceFingerprint, StepPlanDraft as DraftSchema } from "@opendots/contracts";
 import { dot } from "../../test/fixtures.ts";
 import { workOrder } from "../../test/m2-f-fixtures.ts";
@@ -88,4 +88,25 @@ it("C31 C33 预览同时检查本版摘要与总 Dot 的当前授权，撤回后
   expect(usableStepSuggestion(order, owner, current, suggestion, undefined, chief)).toBeNull();
   expect(usableStepSuggestion(order, owner, current, suggestion, undefined, { ...chief, contextGeneration: 2 })).toBeTruthy();
   expect(usableStepSuggestion({ ...base, managed: { ...base.managed, deliverySummaryVersion: 2 } }, owner, current, suggestion, undefined, chief)).toBeTruthy();
+});
+
+it("C45 C46 C47：协调面板展示同产物冲突与三版对照提示，反复失败阻止采用普通步骤建议", () => {
+  const head = "a".repeat(40);
+  const current = { ...wo, managed: { ...wo.managed!, agentId: "writer", revision: 4,
+    criteria: [{ id: "c", title: "回归", status: "failed" as const }], history: [1, 2, 3].map(revision => ({
+      revision, description: "private-old-" + revision, changedAt: "2026-11-15T00:00:00Z", criteria: [],
+    })) }, plan: [{ id: "review", title: "复核", status: "blocked" as const, agentIds: ["reviewer"],
+      dependsOn: [], notes: null, managed: { kind: "review" as const } }] };
+  const evidence = { workOrderId: current.id, previousFailed: true,
+    turn: { id: "writer-turn", agentId: "writer", workOrderId: current.id, ordinal: 2, status: "completed",
+      checkpointCommit: head, report: { status: "done", summary: "private-main" } } as AgentTurn,
+    related: [{ stepId: "review", turn: { id: "reader-turn", agentId: "reviewer", workOrderId: current.id,
+      ordinal: 0, status: "completed", checkpointUnchangedHead: head, report: { status: "failed", summary: "private-reader" } } as AgentTurn }],
+  };
+  const html = ssr()(<CoordinationPanel orders={[current]} evidence={evidence} disconnected={false} />);
+  expect(html).toContain("结论冲突，按证据核对");
+  expect(html).toContain("3 个旧版");
+  expect(html).toContain("停止追加尝试");
+  expect(html).not.toContain("private-");
+  expect(usableStepSuggestion(current, owner, view, draft, evidence)).toContain("连续失败");
 });

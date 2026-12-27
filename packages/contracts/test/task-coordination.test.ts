@@ -2,7 +2,7 @@
 import { expect, it } from "vitest";
 import { WorkOrder, type AgentTurn, type CheckRun } from "../src/entities.ts";
 import { DeliverySummaryText, type ManagedOrder } from "../src/goals.ts";
-import { StepPlanProposal, approvedDeliverySummary, deliverySummaryFingerprint, stepPlanProblem, taskCoordination, taskDiagnosis, retestProposal } from "../src/task-coordination.ts";
+import { StepPlanProposal, approvedDeliverySummary, coordinationEvidence, deliverySummaryFingerprint, stepPlanProblem, taskContinuation, taskCoordination, taskDiagnosis, retestProposal, taskSourceFingerprint } from "../src/task-coordination.ts";
 
 const managed = (patch: Partial<ManagedOrder> = {}): ManagedOrder => ({ goalId: "g", goalTitle: "修复与说明", revision: 1,
   scope: { kind: "project", projectId: "p", workspaceId: "ws" }, members: ["a", "b", "c"],
@@ -246,4 +246,109 @@ it("C32 C33：检查、环境、执行、来源与未知结果分别给接续，
   expect(retestProposal(base, repeated)).toBeNull();
   for (const e of [check, env, execution]) expect(retestProposal(base, e)?.steps[0]!.criteria).toEqual([1]);
   expect(JSON.stringify(taskDiagnosis(base, check))).not.toContain("private-report");
+});
+
+it("C45：同产物三名 Agent 两个完成不能盖过审查失败，不同产物和别单不构造多数结论", () => {
+  const head = "a".repeat(40);
+  const a = order("a", { managed: managed({ members: ["a"], agentId: "writer", verifiedHead: head }), plan: [
+    { id: "write", title: "实现", status: "done", agentIds: ["writer"], dependsOn: [], notes: null,
+      managed: { kind: "execute", proof: { revision: 1, turnId: "tw", proofHead: head, runtimeHash: "rt", verifiedAt: "now" } } },
+    { id: "review1", title: "独立检查一", status: "blocked", agentIds: ["reader1"], dependsOn: ["write"], notes: null, managed: { kind: "review" } },
+    { id: "review2", title: "独立检查二", status: "in_progress", agentIds: ["reader2"], dependsOn: ["write"], notes: null, managed: { kind: "review" } },
+  ] });
+  const turns = [
+    { id: "tw", agentId: "writer", workOrderId: "a", ordinal: 0, status: "completed", checkpointCommit: head, report: { status: "done", summary: "private-writer" } },
+    { id: "tr1", agentId: "reader1", workOrderId: "a", ordinal: 0, status: "completed", checkpointUnchangedHead: head, report: { status: "failed", summary: "private-reader" } },
+    { id: "tr2", agentId: "reader2", workOrderId: "a", ordinal: 0, status: "completed", checkpointUnchangedHead: head, report: { status: "done", summary: "private-reader2" } },
+  ] as AgentTurn[];
+  const evidence = coordinationEvidence(a, turns, []);
+  const d = taskDiagnosis(a, evidence);
+  expect(d.comparisons?.map(c => c.verdict)).toEqual(["conflict", "consistent"]);
+  expect(d.signals).toEqual(expect.arrayContaining(["failed", "conflict"]));
+  expect(taskCoordination([a], evidence)!.delivered).toBe(0);
+  expect(JSON.stringify(d)).not.toContain("private-");
+  expect(d.uncertainties.join()).toContain("不多数表决");
+  const otherHead = coordinationEvidence(a, [turns[0]!, { ...turns[1]!, checkpointUnchangedHead: "b".repeat(40) }], []);
+  expect(taskDiagnosis(a, otherHead).comparisons?.[0]?.verdict).toBe("unverified");
+  const foreign = coordinationEvidence(a, [turns[0]!, { ...turns[1]!, workOrderId: "foreign" }], []);
+  expect(foreign.related).toBeUndefined();
+  expect(taskSourceFingerprint(a, evidence)).not.toBe(taskSourceFingerprint(a, otherHead));
+  const cleared = { ...a, managed: { ...a.managed!, criteria: a.managed!.criteria.map(c => ({ ...c, evidenceClearedAt: "now" })) } };
+  expect(taskDiagnosis(cleared, evidence).comparisons).toBeUndefined();
+});
+
+it("C46：连续三次改口只重建本版接续，保留旧版对照游标而不复制旧正文或批准", () => {
+  const history = [1, 2, 3].map(revision => ({ revision, changedAt: `2026-11-${15 + revision}T00:00:00Z`,
+    description: "private-old-requirements-and-revoked-summary-" + revision,
+    criteria: [{ id: "old", title: "private-old-criterion", status: "passed" as const }] }));
+  const a = order("a", { description: "仅打包，禁止发布，禁止外发", managed: managed({ members: ["a"], revision: 4, history }) });
+  const brief = taskContinuation(a);
+  expect(brief.revision).toBe(4);
+  expect(brief.previousVersions).toEqual(history.map(({ revision, changedAt }) => ({ revision, changedAt })));
+  expect(brief.constraints).toContain("未确认解除");
+  expect(brief.authority).toContain("新增费用");
+  expect(JSON.stringify(brief)).not.toContain("private-");
+  expect(taskContinuation(JSON.parse(JSON.stringify(a)))).toEqual(brief);
+  expect(a.description).toBe("仅打包，禁止发布，禁止外发");
+});
+
+it("C47：重建两次仍从平台记录识别反复失败，不能因换成普通步骤建议恢复付费尝试", () => {
+  const a = order("a", { managed: managed({ members: ["a"], agentId: "ag", criteria: [{ id: "c", title: "回归", status: "failed" }] }) });
+  const turns = [0, 1, 2].map(ordinal => ({ id: "failed-" + ordinal, agentId: "ag", workOrderId: "a", ordinal,
+    status: "completed", report: { status: "failed", summary: "private-failure" } })) as AgentTurn[];
+  for (let restart = 0; restart < 3; restart++) {
+    const restored = JSON.parse(JSON.stringify({ a, turns }));
+    const evidence = coordinationEvidence(restored.a, restored.turns, []);
+    expect(taskContinuation(restored.a, evidence).stopAttempts).toBe(true);
+    expect(taskDiagnosis(restored.a, evidence).actions.some(a => a.kind === "retest")).toBe(false);
+    expect(retestProposal(restored.a, evidence)).toBeNull();
+    expect(taskCoordination([restored.a], evidence)!.rows[0]!.next).toContain("停止追加尝试");
+  }
+});
+
+it("C48：跨日多次重建保留未知原结果和当前来源核对，不把恢复当作已执行或新授权", () => {
+  const a = order("a", { managed: managed({ members: ["a"], agentId: "ag", recovery: {
+    turnId: "original-turn", effectId: "original-effect", detectedAt: "2026-11-15T23:59:59Z" } }) });
+  for (const day of [16, 17, 19]) {
+    const restored = JSON.parse(JSON.stringify({ ...a, updatedAt: `2026-11-${day}T00:00:00Z` }));
+    const brief = taskContinuation(restored);
+    expect(brief.needsReconciliation).toBe(true);
+    expect(brief.next).toContain("不重发");
+    expect(brief.authority).toContain("当前会话");
+    expect(retestProposal(restored)).toBeNull();
+    expect(restored.managed.recovery.turnId).toBe("original-turn");
+  }
+});
+
+it("C45：合法串行写入产生的前后两个提交不误判为互相冲突，末次产物仍单独核对", () => {
+  const firstHead = "a".repeat(40), lastHead = "b".repeat(40);
+  const a = order("a", { managed: managed({ members: ["a"], agentId: "reviewer" }), plan: [
+    { id: "first", title: "第一次修改", status: "done", dependsOn: [], agentIds: ["writer1"], notes: null,
+      managed: { kind: "execute", proof: { revision: 1, turnId: "t1", proofHead: firstHead, runtimeHash: "rt", verifiedAt: "now" } } },
+    { id: "second", title: "接续修改", status: "done", dependsOn: ["first"], agentIds: ["writer2"], notes: null,
+      managed: { kind: "execute", proof: { revision: 1, turnId: "t2", proofHead: lastHead, runtimeHash: "rt", verifiedAt: "now" } } },
+    { id: "last", title: "末次复核", status: "in_progress", dependsOn: ["second"], agentIds: ["reviewer"], notes: null, managed: { kind: "review" } },
+  ] });
+  const turns = [
+    { id: "t1", agentId: "writer1", workOrderId: "a", ordinal: 0, status: "completed", checkpointCommit: firstHead, report: { status: "done" } },
+    { id: "t2", agentId: "writer2", workOrderId: "a", ordinal: 0, status: "completed", checkpointCommit: lastHead, report: { status: "done" } },
+    { id: "tr", agentId: "reviewer", workOrderId: "a", ordinal: 0, status: "completed", checkpointUnchangedHead: lastHead, report: { status: "done" } },
+  ] as AgentTurn[];
+  const d = taskDiagnosis(a, coordinationEvidence(a, turns, []));
+  expect(d.signals).not.toContain("stale");
+  expect(d.signals).not.toContain("conflict");
+  expect(d.comparisons).toMatchObject([{ step: 2, verdict: "consistent", sameArtifact: true }]);
+});
+
+it("来源过期与真正缺轮次保持可区分，确定检查点失败不会因未收到自述降为结果未知", () => {
+  const a = order("a", { managed: managed({ agentId: "ag", members: ["a"] }) });
+  const turn = { id: "turn", agentId: "old-agent", workOrderId: "a", status: "completed", report: null } as AgentTurn;
+  const late = taskDiagnosis(a, { workOrderId: "a", turn });
+  expect(late.cause).toBe("source");
+  expect(late.signals).not.toContain("unknown");
+  expect(taskDiagnosis(a, { workOrderId: "a" }).cause).toBe("unknown");
+  const failed = taskDiagnosis(a, { workOrderId: "a", turn: { ...turn, agentId: "ag", checkpointError: "failed" } });
+  expect(failed.cause).toBe("execution");
+  expect(failed.signals).not.toContain("unknown");
+  expect(failed.actions.some(a => a.kind === "retest")).toBe(true);
 });

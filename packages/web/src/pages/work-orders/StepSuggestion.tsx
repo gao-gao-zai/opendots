@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { approvedDeliverySummary, taskSourceFingerprint, stepDraftMatches, type CoordinationEvidence, stepPlanProblem, type Dot, type ManagedContextView, type StepPlanDraft, type WorkOrder } from "@opendots/contracts";
+import { approvedDeliverySummary, taskContinuation, taskSourceFingerprint, stepDraftMatches, type CoordinationEvidence, stepPlanProblem, type Dot, type ManagedContextView, type StepPlanDraft, type WorkOrder } from "@opendots/contracts";
 import { useServices } from "../../api/services.ts";
 import { Button } from "../../components/Button.tsx";
 import { ErrorBox, Loading } from "../../components/ui.tsx";
@@ -19,6 +19,7 @@ export function stepSuggestionDescription(order: WorkOrder, draft: StepPlanDraft
 }
 
 export function usableStepSuggestion(order: WorkOrder, dot: Dot, view: ManagedContextView | undefined, draft: StepPlanDraft, evidence?: CoordinationEvidence, chief?: Dot): string | null {
+  if (taskContinuation(order, evidence).stopAttempts) return "连续失败，请本人先核对新事实与费用并修订任务，不能继续采用追加尝试";
   if (!view || view.dotId !== dot.id || view.workOrderId !== order.id || view.revision !== order.managed?.revision ||
       view.generation !== (dot.contextGeneration ?? 1) || !stepDraftMatches(draft, view) ||
       !view.stepDrafts?.some(s => JSON.stringify(s.draft) === JSON.stringify(draft)))

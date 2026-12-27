@@ -4,7 +4,10 @@ import { diagnosisCauseLabel, type CoordinationDiagnosis } from "@opendots/contr
 /** Only this small projection is suitable for a model request. */
 export function modelDiagnosis(d: CoordinationDiagnosis) {
   return { cause: d.cause, signals: d.signals, recheckCriteria: d.recheckCriteria, execution: d.execution?.status,
-    check: d.execution?.checkStatus, checks: d.execution?.checks.slice(0, 24), actions: d.actions.map(a => a.kind), followUp: diagnosisFollowUp(d) };
+    check: d.execution?.checkStatus, checks: d.execution?.checks.slice(0, 24),
+    comparisons: d.comparisons?.map(c => ({ step: c.step, kind: c.kind, verdict: c.verdict,
+      reportStatus: c.reportStatus, checkStatus: c.checkStatus, sameArtifact: c.sameArtifact })),
+    actions: d.actions.map(a => a.kind), followUp: diagnosisFollowUp(d) };
 }
 
 /** Plain text for the owner. No raw report, log output or command lines. */
@@ -13,6 +16,9 @@ export function describeDiagnosis(d: CoordinationDiagnosis) {
   const lines = [d.summary, "当前卡点分类 · " + diagnosisCauseLabel(d.cause), "本单持续职责 · " + followUp.kind, "下次复查 · " + followUp.nextCheck];
   if (d.signals.includes("failed")) lines.push("本版执行、检查或验收有失败记录，需核对后再继续。");
   for (const fact of d.facts) lines.push("已记录 · " + fact);
+  for (const c of d.comparisons ?? []) lines.push(`专业 Agent 步骤 ${c.step} · ${c.kind} · ${c.verdict} · ` +
+    `同一产物 ${c.sameArtifact ? "已匹配" : "待核实"} · 自述 ${c.reportStatus ?? "未收到"} · 平台检查 ${c.checkStatus ?? "未取得"}` +
+    (c.turnId ? ` · 原轮次 ${c.turnId}` : "") + (c.checkRunId ? ` · 检查 ${c.checkRunId}` : ""));
   const checks = d.execution?.checks.filter(c => c.status !== "passed") ?? [];
   for (const check of checks.slice(0, 12))
     lines.push("检查子项 " + check.number + " · " + check.status + " · " +

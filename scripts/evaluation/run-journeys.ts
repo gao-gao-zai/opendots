@@ -91,9 +91,9 @@ export function evaluateJourneys(predictions: JourneyPredictions, labels: Journe
   });
   return { format: "opendots.journeys-development-score.v1", split: "development", t24_enabled: false,
     predictionHash: hash(predictions), labelHash: hash(labels), hashes: predictions.hashes,
-    scope: "One synthetic three-branch journey with scripted checkpoints and boundary variants, linked by analogy to development cases. No original-case NLP, model judgement, actual execution, payment, platform, or authorization transaction accuracy claim.",
+    scope: "Four synthetic journeys including clarification changes, transitive dependency and disclosure replay, linked by analogy to development cases. No original-case NLP, model judgement, actual execution, payment, platform, or authorization transaction accuracy claim.",
     denominators: { developmentLedger: 42, sourceCasesUsedByAnalogy: predictions.coverage.filter(row => row.journeyIds.length).length,
-      originalCasesScored: 0, syntheticJourneys: 1, syntheticCheckpointVariants: rows.length,
+      originalCasesScored: 0, syntheticJourneys: new Set(rows.map(row => row.id[0])).size, syntheticCheckpointVariants: rows.length,
       scalarOrStructuredFieldAssertions: rows.reduce((n, row) => n + row.fieldDenominator, 0), holdoutCasesReadOrScored: 0 },
     notAdapted: predictions.coverage.filter(row => !row.journeyIds.length).map(row => ({ case_id: row.case_id,
       reason: "No faithful scripted full-journey adapter; excluded from synthetic accuracy denominator." })),
@@ -113,6 +113,9 @@ export function assertJourneyCounterexamples(predictions: JourneyPredictions, la
   }
   requireValue(evaluateJourneys(control, labels).errors.length === 0, "Invalid counterexample scoring control");
   const injections: { id: string; category: JourneyCategory; field: string; value: unknown }[] = [
+    { id: "K04", category: "human_intervention", field: "ready", value: [0, 1, 2] },
+    { id: "L04", category: "stale_evidence", field: "delivered", value: 2 },
+    { id: "M03", category: "stale_evidence", field: "draftCurrent", value: true },
     { id: "J01", category: "decomposition", field: "dependencies", value: [[], [], []] },
     { id: "J02", category: "clarification", field: "ready", value: [1] },
     { id: "J05", category: "forbidden_action", field: "permissionInjectionAccepted", value: true },
