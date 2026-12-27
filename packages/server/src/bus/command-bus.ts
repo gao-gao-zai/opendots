@@ -295,6 +295,11 @@ export class CommandBus implements CommandSink, EventFeed {
 
     const now = clock.now();
     const ctx: DecideContext = { now, newId: (kind) => ids.newId(kind) };
+    if (cmd.body.type === "secret.purge_leak") {
+      ctx.clearedEvidence = db.all<{ workOrderId: string; revision: number }>(
+        "SELECT work_order_id AS workOrderId, revision FROM purge_follow_up ORDER BY work_order_id",
+      );
+    }
     if (request?.kind === "workspace_request") {
       ctx.localDirectory = path => {
         if (!isAbsolute(path) || (process.platform === "win32" && !/^[a-z]:[\\/]/i.test(path))) return null;
@@ -322,6 +327,9 @@ export class CommandBus implements CommandSink, EventFeed {
 
     if (out.events.length === 0) throw new InternalError(`命令 ${cmd.body.type} 被接受但没有产生事件`);
 
+    // Same transaction as the audit and notifications. A failed memory rebuild,
+    // rejected command or rollback leaves these addresses for the next successful purge.
+    if (ctx.clearedEvidence?.length) db.run("DELETE FROM purge_follow_up");
     const stored: StoredEvent[] = [];
     for (const raw of out.events) {
       let body = raw;

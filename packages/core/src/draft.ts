@@ -32,6 +32,8 @@ import {
 } from "./state.ts";
 
 export interface DecideContext {
+  /** Internal purge transaction only. Never populated from a client payload or report. */
+  clearedEvidence?: readonly { workOrderId: string; revision: number }[];
   /** Resolve local identity only when the owner approves an existing directory.
    * Pure command fixtures supply canonical paths directly. */
   localDirectory?(path: string): string | null;

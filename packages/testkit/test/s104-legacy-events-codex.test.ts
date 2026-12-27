@@ -262,7 +262,7 @@ test("场景 104：里程碑 3 的老事件重放成 rt:codex、Codex 的能力�
   const raw = sc.app.db;
   expect(columns(raw, "command_receipts")).toContain("managed_request_hash");
   expect(raw.all("SELECT name FROM sqlite_master WHERE name IN ('managed_memories', 'managed_memory_receipts', 'deliveries_by_session_time')")).toHaveLength(3);
-  expect(raw.all<{ version: number }>("SELECT version FROM schema_migrations ORDER BY version").map((r) => Number(r.version))).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27]);
+  expect(raw.all<{ version: number }>("SELECT version FROM schema_migrations ORDER BY version").map((r) => Number(r.version))).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28]);
   expect(projectionMeta(raw)?.schemaVersion).toBe(PROJECTION_SCHEMA_VERSION);
 
   // ---- 老 Agent 投影成 rt:codex、Codex 的能力常量 ----

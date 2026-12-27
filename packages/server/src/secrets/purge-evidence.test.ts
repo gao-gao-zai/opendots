@@ -39,7 +39,7 @@ async function setup() {
   } });
   const purge = () => purgeLeak(db, { values: () => [], reveal: () => null },
     { outputsDir: "", reportsDir: "" }, { secretNames: [], values: [needle] });
-  return { address, order, run, review, share, purge, store, dot };
+  return { address, order, run, review, share, purge, store, dot, item };
 }
 
 it("T28：资料依据被清除后保留原判定与清除时间，旧共享、间接引用和新验收均失效，重建后不复活", async () => {
@@ -87,6 +87,7 @@ it("部分验收后取消，清除依据和重放均不覆盖取消原因", asyn
   } })).status).toBe("accepted");
   purge();
   const canceled = order(4);
+  expect(db.all("SELECT * FROM purge_follow_up")).toEqual([]);
   expect(canceled.result).toBe("已取消：委托已结束");
   expect(canceled.managed!.criteria[0]!.evidenceClearedAt).toBeTruthy();
   rebuildProjections(db);
@@ -105,6 +106,8 @@ it("仅清除共享摘要或旧版依据不污染来源或新修订，未完单�
   expect((await revise(3, "代替旧资料")).status).toBe("accepted");
   expect((await review(3, "只核对新材料", 2)).status).toBe("accepted");
   purge();
+  expect(db.all<{ work_order_id: string }>("SELECT work_order_id FROM purge_follow_up").map(r => r.work_order_id).sort())
+    .toEqual([order(1).id, order(4).id].sort());
   expect(order(0).managed!.criteria[0]!.evidence).toBe("可保留的依据");
   expect(order(3).managed!.history[0]!.criteria[0]!.evidenceClearedAt).toBeTruthy();
   expect(order(3).managed!.criteria[0]!.evidence).toBe("只核对新材料");
@@ -118,4 +121,39 @@ it("仅清除共享摘要或旧版依据不污染来源或新修订，未完单�
   expect(order(4).result).toContain("新依据");
   expect((await revise(1, "移除引用", 2)).status).toBe("accepted");
   expect((await review(1, "重新确认", 3)).status).toBe("accepted");
+});
+
+it("已交付目标清除后仅原提醒转未读，清除中断重建可接续，重复清除和伪造报告不再提醒", async () => {
+  const { run, purge, store, item, dot } = await setup();
+  const created = await run({ type: "goal.create", payload: { title: "独立交付", items: [item] } });
+  if (created.status !== "accepted") throw new Error(JSON.stringify(created));
+  const workOrderId = (created.result as { workOrderIds: string[] }).workOrderIds[0]!;
+  expect((await run({ type: "work_order.review", payload: { workOrderId, revision: 1, criterionId: "r1-c1",
+    status: "passed", evidence: needle } })).status).toBe("accepted");
+  const notes = () => store.find("notifications", { kind: "goal_follow_up" });
+  const prior = notes().find(n => n.workOrderId === workOrderId)!;
+  expect(prior.status).toBe("read");
+  const other = notes().find(n => n.id !== prior.id)!;
+  const mark = (notificationId: string) => run({ type: "notification.read", payload: { notificationId } });
+  expect((await mark(other.id)).status).toBe("accepted");
+  expect(purge().rewrittenEvents).toBeGreaterThan(0);
+  // A failed repository rebuild can interrupt the first audit command. Replaying
+  // the already rewritten events must not lose the pending edge or repeat it.
+  rebuildProjections(db);
+  new Projector(db).upsert("dots", dot);
+  const audit = () => run({ type: "secret.purge_leak", payload: {
+    secretNames: [], values: [], report: { ...purge(), clearedEvidence: [{ workOrderId: other.workOrderId, revision: 1 }] },
+  } });
+  expect((await audit()).status).toBe("accepted");
+  expect(db.all("SELECT * FROM purge_follow_up")).toEqual([]);
+  expect(notes()).toHaveLength(2);
+  expect(store.get("notifications", prior.id)).toMatchObject({ status: "unread", readAt: null });
+  expect(store.get("notifications", other.id)?.status).toBe("read");
+  const auditEvents = store.eventsAfter(0, 100).filter(e => e.body.type === "leak.purged");
+  expect(JSON.stringify(auditEvents)).not.toContain(workOrderId);
+  expect(JSON.stringify(notes())).not.toContain(needle);
+  expect((await mark(prior.id)).status).toBe("accepted");
+  expect((await audit()).status).toBe("accepted");
+  rebuildProjections(db);
+  expect(notes().map(n => n.status)).toEqual(["read", "read"]);
 });

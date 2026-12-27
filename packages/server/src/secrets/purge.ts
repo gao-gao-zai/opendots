@@ -148,9 +148,9 @@ function candidates(column: string): string {
 
 // 只有本次清除真正改动的依据才失效。占位符也可能是普通文本，不能靠匹配它判断。
 // redactor.value 保留未改动的分支，只写已产生新副本的条目。事件和投影使用同一清除时间。
-function clearOrderEvidence(before: WorkOrder, after: WorkOrder, at: string, redactor: Redactor): void {
+function clearOrderEvidence(before: WorkOrder, after: WorkOrder, at: string, redactor: Redactor): boolean {
   const old = before.managed, m = after.managed;
-  if (!old || !m || old === m) return;
+  if (!old || !m || old === m) return false;
   function clear(criteria: ManagedOrder["criteria"], previous: ManagedOrder["criteria"]) {
     let changed = false;
     for (const [i, c] of criteria.entries()) {
@@ -161,7 +161,8 @@ function clearOrderEvidence(before: WorkOrder, after: WorkOrder, at: string, red
     }
     return changed;
   }
-  if (clear(m.criteria, old.criteria) && after.status === "completed" && after.result != null) {
+  let changed = clear(m.criteria, old.criteria);
+  if (changed && after.status === "completed" && after.result != null) {
     // work_order.review 还会把已通过的各项依据拼进交付结果。
     after.result = redactor.text(m.criteria.map(c => c.title + " — " +
       (c.evidenceClearedAt ? "证据已清除，当前无法复核" : c.evidence ?? "")).join("\n"));
@@ -170,8 +171,10 @@ function clearOrderEvidence(before: WorkOrder, after: WorkOrder, at: string, red
   for (const [i, input] of (m.inputs ?? []).entries()) {
     if (input.summary === old.inputs?.[i]?.summary) continue;
     input.summary = redactor.text("共享摘要已清除");
+    if (!input.summaryClearedAt) changed = true;
     input.summaryClearedAt ??= at;
   }
+  return changed;
 }
 
 function rewriteJsonColumn(
@@ -232,7 +235,12 @@ function rewriteReadModels(db: Db, redactor: Redactor, needles: string, clearedA
       const before = spec.fromRow(r);
       const after = redactor.value(before);
       if (after === before) continue;
-      if (c === "workOrders") clearOrderEvidence(before as WorkOrder, after as WorkOrder, clearedAt, redactor);
+      if (c === "workOrders" && clearOrderEvidence(before as WorkOrder, after as WorkOrder, clearedAt, redactor)) {
+        const order = after as WorkOrder;
+        if (order.managed && !order.managed.supersededBy && order.status !== "canceled") {
+          db.run("INSERT OR REPLACE INTO purge_follow_up(work_order_id, revision) VALUES (?, ?)", order.id, order.managed.revision);
+        }
+      }
       projector.upsert(c, after as never);
       if (c === "memoryWrites") touched?.memoryScopes.add((after as { scope: string }).scope);
     }

@@ -27,6 +27,16 @@ function projection(view: StateView, seed: WorkOrder) {
  * per goal is updated instead of accumulating competing actionable entries. */
 export function reconcileTaskDuties(d: Draft): void {
   const seeds = new Map<string, WorkOrder>();
+  // The purge rewrote both history and the base view before this command.
+  // Only freshly invalidated evidence on the same live revision supplies an edge.
+  const cleared = new Set<string>();
+  for (const { workOrderId, revision } of d.ctx.clearedEvidence ?? []) {
+    const order = d.get("workOrders", workOrderId), m = order?.managed;
+    if (!order || !m || m.supersededBy || m.revision !== revision || order.status === "canceled") continue;
+    if (!m.criteria.some(c => c.evidenceClearedAt) && !m.inputs?.some(i => i.summaryClearedAt)) continue;
+    seeds.set(m.goalId, order);
+    cleared.add(m.goalId);
+  }
   for (const event of d.output().events) {
     let orderId: string | null | undefined;
     if (event.type === "work_order.updated") orderId = event.payload.id;
@@ -41,7 +51,7 @@ export function reconcileTaskDuties(d: Draft): void {
     if (!after) continue;
     const beforeSeed = d.base.get("workOrders", seed.id);
     const before = beforeSeed ? projection(d.base, beforeSeed) : null;
-    if (before?.key === after.key) continue;
+    if (before?.key === after.key && !cleared.has(seed.managed!.goalId)) continue;
     const id = "ntf:goal-follow-up:" + encodeURIComponent(seed.managed!.goalId);
     const existing = d.get("notifications", id);
     if (!after.result.duties.length) {
