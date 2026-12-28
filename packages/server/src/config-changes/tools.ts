@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { CONFIG_FIELDS, ConfigField, requestedConfigChange, type Delivery } from "@opendots/contracts";
+import { CONFIG_FIELDS, ConfigField, requestedConfigChange, validConfigValue, type Delivery } from "@opendots/contracts";
 import { z } from "zod";
 import { guideDescription, guideInput, readGuide } from "../agent-guide/guide.ts";
 import { HttpError } from "../http/errors.ts";
@@ -15,9 +15,8 @@ export function maskReceiptIds(text: string) {
   return /配置|回执|操作|提议|授权/.test(text) ? text.replace(operationId, "[本地操作编号]") : text;
 }
 
-const propose = read.extend({ value: z.int().nonnegative().nullable() }).refine(
-  ({ field, value }) => value === null ? field === "patrolIntervalMin" : value > 0 || field === "info.maxPages",
-);
+const propose = read.extend({ value: z.union([z.number(), z.boolean(), z.string().max(32), z.null()]) })
+  .refine(({ field, value }) => validConfigValue(field, value));
 const denied = "无法执行该请求。每轮仅可查手册或操作一个获准字段。请在主控核对任务、授权和参数。";
 
 /** 受管 API 轮次只允许一次调用，按当前任务裁剪定义，执行前重新校验。没有工具循环或附加模型请求。 */
@@ -35,7 +34,7 @@ export function managedTools(dl: Delivery, service?: ConfigChanges) {
       tool("config_receipt", "用户提供唯一的本地操作编号时核对本任务、本版本和本字段的提议、保存状态与当前读回值。仅填写字段，平台从原文读取编号。", read.extend({ field })));
     if (request && fields.includes(request.field)) {
       const info = CONFIG_FIELDS[request.field];
-      tools.push(tool("config_propose", "仅提议用户指定的" + info.label + "，单位" + info.unit +
+      tools.push(tool("config_propose", "仅提议用户指定的" + info.label + (info.unit ? "，单位" + info.unit : "") +
         "。只生成差异，需主控本人确认。", read.extend({ field: z.literal(request.field), value: z.literal(request.value) })));
     }
   }

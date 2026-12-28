@@ -101,6 +101,7 @@ class Bot {
   private invite?: { token: string; expires: number };
   private conversation?: Conversation;
   private changing = false;
+  private configVersion = randomUUID();
   private delivery?: BotView["delivery"];
   private outbox: StatusOutbox;
 
@@ -116,7 +117,7 @@ class Bot {
   view(): BotView {
     const { platform, enabled, botId, secretName, account, allow, defaultDot, features } = this.cfg;
     return {
-      platform, enabled, botId, configured: !!secretName, allow, defaultDot, features, account,
+      platform, configVersion: this.configVersion, enabled, botId, configured: !!secretName, allow, defaultDot, features, account,
       connected: this.connected, status: this.status, delivery: this.delivery,
       candidate: this.candidate && this.candidate.expires > Date.now() ? this.candidate : null,
       verification: this.conversation?.pending(),
@@ -124,6 +125,8 @@ class Bot {
     };
   }
   private persist() {
+    // 私聊中的默认 Dot/偏好同样经过此处。轮换令牌也覆盖 ABA 和保存失败后的内存变动。
+    this.configVersion = randomUUID();
     this.deps.db.run("INSERT OR REPLACE INTO private_bots(platform,config) VALUES (?,?)", this.cfg.platform, JSON.stringify(this.cfg));
   }
   stop() {
@@ -159,6 +162,9 @@ class Bot {
     this.changing = true;
     try {
       if (input.action === "configure") {
+        // 在统一变更锁内、写凭据或撤销旧绑定之前检查。旧手工 API 不传版本仍兼容。
+        if (input.expectedVersion && input.expectedVersion !== this.configVersion)
+          conflict("机器人配置已变化，请刷新状态并重新预览；未应用本次配置");
         const { botId, credential, allow, defaultDot, features } = input;
         if (!allow.includes(defaultDot) || allow.some(id => {
           const dot = this.deps.store.get("dots", id);

@@ -107,3 +107,52 @@
 - 用 `/inbox` 查看原派发，先核对执行器、写入范围和预算。验证只对原申请有效。不要索要口令、交接码或替用户完成验证。此操作不授予配置权限。
 - 本人在私聊可用 `/chat + 问题` 和 `/chat > 问题` 主动开启或继续临时问答。主控内存最多保留三轮、最长十五分钟。断线用 `/chat last` 重查，不重复发起模型请求。原端 `/chat clear` 清除并撤销接收副本。交接只允许同一 Dot 的获准本人端，不能复制任何执行授权。
 - 跨日接续先查最新版本、原平台结果和当前授权。多位 Agent 对同一产物意见不一致时，把分歧及依据交给本人。反复失败后不要自动续费重试。旧提交只用来核对变更，不能抵作新验收。
+
+## 通过外部 Agent 方案设置已登记对象
+
+先看[提交与批准方式](settings.md)。单次只用一个三字段对象，例如 `{"field":"project.description","target":"prj_1","value":"维护桌面应用"}`。使用实际对象编号。禁止猜测同名对象、修改身份或混入命令。此入口不会新建、安装、登录、绑定或删除对象。涉及职责、模型或费用时务必读清预览，现有任务的授权和执行可能受影响。
+
+| 固定字段 | 值与条件 | 影响 |
+| --- | --- | --- |
+| `dot.name` | 非空单行，最多 100 字 | 显示名字、名册通知。不能改身份 |
+| `dot.charter` | 最多 8000 字 | 影响职责。会撤销受管授权、停止相关执行，交付可能需要修订和重新验收 |
+| `dot.orchestrationGuide` | 最多 8000 字或 null | 后续编排提示。不声称已有会话立即采用 |
+| `dot.workflowPolicy` | `off` / `ask_before_design_build` | 改后续工作流询问策略，不改历史工作流 |
+| `dot.patrolIntervalMin` | 5–1440 的整数或 null。仅 API 专业 Dot，仍须满足模型缓存约束 | null 恢复继承。保存与实际巡检采用分开核对 |
+| `dot.model.modelId` | 有界模型名，现有 API 大脑 | 沿用供应商、接口与密钥引用。撤销受管授权并停止相关执行 |
+| `dot.model.reasoning` | null / `off` / `minimal` / `low` / `medium` / `high` / `xhigh` | 同上，实际供应商是否支持仍取决于原模型接口 |
+| `dot.model.contextWindow` | null 或 1–1000000 的整数 | 同上。只是窗口配置，不能保证供应商接受 |
+| `dot.budget.daily` / `dot.budget.monthly` | `inherit` / `none` / 0.01–1000000 的美元金额 | 改费用限制。none 取消此项上限，不自动恢复已暂停 Dot |
+| `dot.responsibility.template` | `development` / `computer` / `research` / `writing` / `dedicated` / `custom`。已有职责资料的专业 Dot | 仅推荐偏好。不授权项目、机器或执行 |
+| `dot.responsibility.examples` / `dot.responsibility.exclusions` | 最多 2000 字。同上 | 沿用并校验职责版本 |
+| `dot.responsibility.defaultDuty` | 最多 80 字。同上 | 同上 |
+| `project.name` | 非空单行，最多 120 字 | 显示资料 |
+| `project.description` | 最多 8000 字 | 说明资料 |
+| `project.defaultBranch` | 安全的 Git 分支名，最多 200 字 | 后续工作区默认分支。不切换已有工作区 |
+| `machine.maxConcurrentHostAgents` | 1–16 的整数。身份或主机指纹发生变化且待确认时拒绝 | 仅电脑任务并发。不启停、连接、断开机器或终止已有执行 |
+| `runtime.name` | 1–40 字，字母、数字、连字符、汉字。本机条目，名字不得冲突 | 后续按名字选择条目。远端条目名固定跟随机器 |
+| `runtime.defaultModel` | 模型名或 null。仅 Claude / ACP / Antigravity。探测提供模型列表时必须在列表内 | 后续未指定模型的新会话。不能改已有运行 Agent 的模型 |
+| `runtime.price.inputPerM` / `runtime.price.outputPerM` / `runtime.price.cacheReadPerM` / `runtime.price.cacheWritePerM` | 0–1000000 数字。必须已有完整单价对象 | 美元/百万 token 的后续估算。不改历史花费和真实扣费 |
+| `runtime.price.cacheWrite1hPerM` | 同上或 null。null 移除这一可选覆盖 | 同上 |
+| `runtime.builtin.maxModelRequests` | 1–1000000 的整数。仅已有 builtin 配置的轻量助手 | 沿用现有模型。重测，不声称现有执行已采用 |
+| `runtime.builtin.maxDurationMin` | 1–1440 的整数。同上 | 同上，单位分钟 |
+| `modelProfile.name` | 非空单行，最多 120 字 | 保存为用户资料，改变后续推荐显示 |
+| `modelProfile.enabled` / `modelProfile.requiresSupervision` | 布尔值 | 后续推荐开关/监督建议。不是真实执行权限 |
+| `modelProfile.userNotes` | 最多 8000 字 | 后续模型推荐说明。历史工作流快照不变 |
+| `modelProfile.price.inputPerM` / `modelProfile.price.outputPerM` / `modelProfile.price.cacheReadPerM` / `modelProfile.price.cacheWritePerM` | null 或 0–1000000 数字。只允许已有 `sourceKind=user_preference` 且 `sourceUrl=null` 的报价 | 改基础单价，保留已有条件和有效期。不冒充官方报价，不改真实费用 |
+| `provider.label` | target 用唯一的供应商 provider 名，值为最多 120 字的单行名称 | 供应商资料变化会撤销相关 Dot 的受管会话授权。先核对在途任务 |
+| `provider.price.inputPerM` / `provider.price.outputPerM` / `provider.price.cacheReadPerM` / `provider.price.cacheWritePerM` / `provider.price.cacheWrite1hPerM` | 仅已有单价的供应商。0–1000000 美元每百万 token。最后一项可用 null 清空 | 会撤销相关受管会话授权。只改变估算，不改计费、服务地址或认证 |
+| `searchSource.label` / `mcpServer.label` | target 用唯一的已登记来源或服务编号。最多 120 字的单行名称 | 保留其他条目、地址、密钥引用与已选工具 |
+| `searchSource.enabled` / `mcpServer.enabled` | 布尔值，编号同上。启用前先请主人核对原地址和工具 | 后续搜集可能向该服务发出查询。不能新增地址、工具或改变审批流程 |
+| `skill.enabled` | 布尔值。精确到已安装包版本 | 新会话才取新快照。不安装或改写包 |
+| `schedule.title` | 非空单行，最多 120 字。未删除且所属 Dot 未归档 | 不改时间、指令或启停状态 |
+| `schedule.catchUp` | `once` / `skip`。同上 | 以后错过到点时补一次或跳过。不立即发送指令 |
+
+## 私用机器人方案
+
+在「设置 → 私用机器人」选择平台，接收已授权客户端提交的方案或粘贴 JSON。只填平台、机器人编号及可选的已有 Dot 范围、默认 Dot 和已获批的平台功能。省略项沿用页面已有设置。主人预览时核对差异，再单独确认填入表单。预览和填表都会清空凭据输入、核验口令草稿与披露同意。
+
+- QQ 纯文本示例为 `{"platform":"qq","botId":"1234567","features":{"markdown":false,"stream":false,"buttons":false,"template":""}}`。流式回复需原生 Markdown，按钮需 Markdown 或已审核的模板。
+- Telegram 示例为 `{"platform":"telegram","botId":"1234567","allow":["dot_1"],"defaultDot":"dot_1","features":{"stream":false,"buttons":true}}`。默认负责人须在允许列表中。
+
+本人只在主控表单补录凭据、确认披露和保存连接。更换编号或凭据会清除旧绑定，旧按钮、待核验和未发内容会失效。同一机器人留空凭据沿用已有凭据。首次接入或更换凭据后，由主人生成邀请，在本人私聊发完整绑定指令，并在主控比对身份。勿传入密钥、同意、邀请、核验信息或版本。冲突时刷新并重新核对，禁止覆盖他端变更。连接成功、平台权限可用和消息实际送达要分别确认。

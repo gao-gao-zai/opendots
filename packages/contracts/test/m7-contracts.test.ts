@@ -240,7 +240,10 @@ describe("命令（m7-spec 12.2）", () => {
   });
 
   it("machine.update 不能改名字；设置按组给", () => {
-    expect(parse("machine.update", { machineId: MID, settings: { inheritEnv: ["A"] } }).success).toBe(true);
+    for (const settings of [{ inheritEnv: ["A"] }, { maxConcurrentHostAgents: 2 }, { paths: {} }, { proxy: {} }]) {
+      const body = { type: "machine.update", payload: { machineId: MID, settings } };
+      expect(CommandBody.parse(body)).toEqual(body);
+    }
     const r = CommandBody.parse({ type: "machine.update", payload: { machineId: MID, name: "x" } } as never);
     expect("name" in (r.payload as object)).toBe(false);
     expect(parse("machine.update", { machineId: MID, sshAlias: "-x" }).success).toBe(false);

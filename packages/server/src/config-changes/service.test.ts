@@ -3,12 +3,13 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
-import { type CommandBody, ConfigField, type ConfigOperation } from "@opendots/contracts";
+import { type CommandBody, type DraftWindow, type ImportPreview, type ConfigField, ORIGINAL_CONFIG_FIELDS, type ConfigOperation } from "@opendots/contracts";
 import { decide, managedBinding, patrolDueAt } from "@opendots/core";
 import { afterEach, describe, expect, it } from "vitest";
 import { CommandBus } from "../bus/command-bus.ts";
 import { openDatabase, type Db } from "../db/database.ts";
 import { createFaux, Gate, gated } from "../dot/testing/faux.ts";
+import type { ApiTokenService, ClientAuth } from "../http/api-tokens.ts";
 import { HttpError } from "../http/errors.ts";
 import { FakeClock, FakeSessions, makeHarness, pair } from "../http/test-helpers.ts";
 import { ManagedRuntime } from "../managed-context/runtime.ts";
@@ -53,7 +54,8 @@ async function setup(file = ":memory:") {
     if (value !== passphrase) throw new HttpError("wrong_passphrase", "核验失败");
     await opts.verification();
   } };
-  const restart = () => new ConfigChanges({ db, store, bus, clock, sessions, vault, open: () => true, compatible: () => opts.compatible });
+  const restart = () => new ConfigChanges({ db, store, bus, clock, sessions, vault, open: () => true,
+    redactText: text => text.replaceAll("fake-vault-material", "[redacted]"), compatible: () => opts.compatible });
   const service = restart();
   const contexts = new ManagedContexts(db, store, text => text);
   const { faux, streamSimple } = createFaux();
@@ -69,7 +71,13 @@ async function setup(file = ":memory:") {
     enabled: () => true, onError: () => { errors.push("error"); },
   });
   runtime.start();
-  const h = await makeHarness({ store, configChanges: service, sessions, clock, sink: bus, gate: () => "open" });
+  const clients = new Map<string, ClientAuth>();
+  for (const scope of ["read", "operate", "admin"] as const)
+    clients.set(scope, { tokenId: scope, name: scope, scope, expiresAt: null });
+  const lookup = (id: string) => clients.get(id) ?? null;
+  const apiTokens = { byId: lookup, authenticate: lookup, touch() {},
+    connect: () => ({ signal: new AbortController().signal, release() {} }) } as unknown as ApiTokenService;
+  const h = await makeHarness({ store, apiTokens, configChanges: service, sessions, clock, sink: bus, gate: () => "open" });
   const post = async (body: unknown, cookie = h.cookie) => (await h.request("POST", path, { body, cookie })).status;
   const grant = (field: ConfigField) => post({ action: "grant", field, ...address });
   const send = async (cookie = h.cookie, managed = address, text = "只处理我选中的字段") => {
@@ -90,7 +98,7 @@ async function setup(file = ":memory:") {
     expect((await bus.submit({ actor: "user", commandId: "owner-" + ++n, issuedAt: clock.now(), body })).status).toBe("accepted");
   };
   const latest = () => service.view().operations[0]!;
-  return { dot, order, projector, opts, h, service, store, clock, run, grant, post, latest, change, restart, inputs, faux, send, sessions, contexts };
+  return { clients, dot, order, projector, opts, h, service, store, clock, run, grant, post, latest, change, restart, inputs, faux, send, sessions, contexts };
 }
 
 describe("配置差异与本人授权", () => {
@@ -686,11 +694,11 @@ describe("配置差异与本人授权", () => {
     });
   }
 
-  it("同时授权多个字段也只有网页抓取允许 0，恢复能写回原有零值", async () => {
+  it("原有数值字段同时授权时只有网页抓取允许 0，恢复能写回原有零值", async () => {
     const { change, grant, run, latest, service, post, store } = await setup();
     await change({ type: "settings.update", payload: { patch: { info: { maxPages: 0 } } } });
-    for (const field of ConfigField.options) expect(await grant(field)).toBe(200);
-    for (const field of ConfigField.options) {
+    for (const field of ORIGINAL_CONFIG_FIELDS) expect(await grant(field)).toBe(200);
+    for (const field of ORIGINAL_CONFIG_FIELDS) {
       if (field !== "info.maxPages") expect(await run({ field, value: 0 })).toContain("无法执行");
     }
     expect(service.view().operations).toHaveLength(0);
@@ -865,5 +873,137 @@ describe("配置差异与本人授权", () => {
     expect(latest()).toMatchObject({ status: "saved", verified: false });
     expect(await post({ action: "restore", id: op.id })).toBe(409);
     expect(store.get("dots", "dot_1")?.patrolIntervalMin).toBe(35);
+  });
+});
+
+describe("分项授权与外部 Agent 方案", () => {
+  it("数字、布尔、可空预算与枚举均核对原文，批准后逐项读回和恢复", async () => {
+    const { grant, run, post, latest, store, inputs, service } = await setup();
+    for (const [field, value] of [
+      ["notify.scheduleFired", true], ["usage.warnFraction", 0.75], ["budget.totalDailyUsd", 2.5],
+      ["dotBrain.claudeCacheTtl", "5m"], ["executor.steerMergeWindowMs", 0], ["info.webRequiresApproval", true],
+    ] as const) {
+      const before = store.settings();
+      expect(await grant(field)).toBe(200);
+      expect(await run({ field, value })).toContain("已生成提议");
+      expect(latest()).toMatchObject({ field, after: value, status: "pending" });
+      expect(await post(approve(latest()))).toBe(403);
+      expect(await post({ ...approve(latest()), passphrase })).toBe(200);
+      expect(latest()).toMatchObject({ status: "saved", verified: true });
+      expect(latest().runtime).toBeUndefined();
+      expect(await post({ action: "restore", id: latest().id })).toBe(200);
+      expect(await post({ ...approve(latest()), passphrase })).toBe(200);
+      expect(store.settings()).toEqual(before);
+    }
+    expect(JSON.stringify([inputs, service.view()])).not.toContain(passphrase);
+  });
+
+  it("只有同一配对会话可领回，受众、客户端、时效、撤销和单次消费都受限", async () => {
+    const { h, clock, clients } = await setup();
+    const other = await pair(h);
+    const receive = (body: unknown, cookie = h.cookie) => h.request("POST", path + "/receive", { cookie, body });
+    const draft = { platform: "qq", botId: "1234567" };
+    const deliver = (token: string, body: unknown, route = "/api/v1/config-drafts") =>
+      h.request("POST", route, { cookie: null, origin: null, headers: { Authorization: "Bearer " + token }, body });
+    const listen = { action: "open", tokenId: "operate", destination: "qq" };
+    expect((await deliver("operate", draft)).status).toBe(403);
+    expect((await receive({ ...listen, tokenId: "read" })).status).toBe(403);
+    const open = await receive(listen);
+    expect(open.status).toBe(200);
+    const { id, expires } = await open.json() as DraftWindow;
+    expect((await receive({ ...listen, destination: "settings" })).status).toBe(409);
+    expect((await receive(listen, other)).status).toBe(409);
+    expect((await deliver("read", draft)).status).toBe(403);
+    expect((await deliver("admin", draft)).status).toBe(403);
+    expect((await deliver("operate", { field: global, value: 8 })).status).toBe(403);
+    expect((await deliver("operate", { ...draft, credential: "should-not-appear" })).status).toBe(400);
+    expect((await deliver("admin", listen, path + "/receive")).status).toBe(403);
+    expect((await deliver("admin", { action: "preview", edit: { field: global, value: 4 } }, path + "/import")).status).toBe(403);
+    expect(await (await deliver("operate", draft)).json()).toEqual({ received: true });
+    expect((await deliver("operate", draft)).status).toBe(403);
+    clock.advance(1000);
+    expect(await (await receive(listen)).json()).toEqual({ id, expires });
+    expect((await receive({ action: "take", id }, other)).status).toBe(403);
+    expect(await (await receive({ action: "take", id })).json()).toMatchObject({ id, draft });
+    expect((await receive({ action: "take", id })).status).toBe(403);
+    const mcp = async (draft: unknown) => {
+      const response = await h.request("POST", "/mcp", { cookie: null, origin: null, headers: {
+        Authorization: "Bearer operate", Accept: "application/json, text/event-stream",
+      }, body: { jsonrpc: "2.0", id: 1, method: "tools/call", params: {
+        name: "opendots_config_draft", arguments: { json: JSON.stringify(draft) },
+      } } });
+      expect(response.status).toBe(200);
+      return (await response.json() as { result: { isError?: boolean; content: {text: string}[] } }).result;
+    };
+    const mcpWindow = await (await receive(listen)).json() as DraftWindow;
+    expect((await mcp({ ...draft, disclose: true })).isError).toBe(true);
+    expect((await mcp(draft)).content[0]?.text).toContain("尚未应用");
+    expect((await mcp(draft)).isError).toBe(true);
+    expect(await (await receive({ action: "take", id: mcpWindow.id })).json()).toMatchObject({ draft });
+    const second = await (await receive(listen)).json() as DraftWindow;
+    clock.advance(180_001);
+    expect((await deliver("operate", draft)).status).toBe(403);
+    expect((await receive({ action: "take", id: second.id })).status).toBe(403);
+    const third = await (await receive(listen)).json() as DraftWindow;
+    expect((await deliver("operate", draft)).status).toBe(200);
+    clients.delete("operate");
+    expect((await receive({ action: "take", id: third.id })).status).toBe(403);
+  });
+
+  it("外部方案不能携带口令或审批，差异只在本会话生效，不能替换或重放", async () => {
+    const { h, store, opts, change, clock } = await setup();
+    const other = await pair(h);
+    const submit = (body: unknown, cookie = h.cookie) => h.request("POST", path + "/import", { body, cookie });
+    const preview = (edit: unknown) => submit({ action: "preview", edit });
+    const edit = { field: "notify.budget", value: false };
+    for (const invalid of [{ ...edit, passphrase }, { ...edit, target: "dot_1" }, { ...edit, value: 0 },
+      { field: "patrol.intervalMin", value: 1 }, { field: "remote.sshProgram", value: "/x" }, { field: "approvalReview.model.baseUrl", value: "bad" },
+      { field: "defaultOrchestrationGuide", value: "fake-vault-material" }, { field: "approvalReview.model", value: {} }])
+      expect((await preview(invalid)).status).toBe(400);
+    const { id, digest } = await (await preview(edit)).json() as ImportPreview;
+    const confirm = { action: "apply", id, digest, passphrase };
+    expect(store.settings().notify.budget).toBe(true);
+    expect((await submit(confirm, other)).status).toBe(409);
+    expect((await submit({ ...confirm, value: true })).status).toBe(400);
+    expect((await submit({ ...confirm, passphrase: "bad" })).status).toBe(403);
+    expect((await submit({ ...confirm, digest: "a".repeat(64) })).status).toBe(409);
+    opts.verification = async () => {
+      for (const n of [8, 6]) await change({ type: "settings.update", payload: { patch: { maxConcurrentAgents: n } } });
+    };
+    expect((await submit(confirm)).status).toBe(409);
+    expect(store.settings().notify.budget).toBe(true);
+    opts.verification = async () => {};
+    const apply = async () => {
+      const { id, digest } = await (await preview(edit)).json() as ImportPreview;
+      return { action: "apply", id, digest, passphrase };
+    };
+    const expired = await apply();
+    clock.advance(180_001);
+    expect((await submit(expired)).status).toBe(409);
+    const valid = await apply();
+    const results = await Promise.all([submit(valid), submit(valid)]);
+    expect(results.map(x => x.status).sort()).toEqual([200, 409]);
+    expect(store.settings().notify.budget).toBe(false);
+    expect((await submit(valid)).status).toBe(409);
+    expect(JSON.stringify(db.all("SELECT * FROM command_receipts"))).not.toContain(passphrase);
+  });
+
+  it("模型参数仅更改已有项，不回传密钥引用。对象方案只改变目标并按真实领域命令保存", async () => {
+    const { h, store, change } = await setup();
+    const submit = (body: unknown) => h.request("POST", path + "/import", { body });
+    const model = { provider: "faux", modelId: "original", apiKeySecret: "private-ref", baseUrl: "https://unit.invalid" };
+    await change({ type: "settings.update", payload: { patch: { info: { model } } } });
+    for (const edit of [{ field: "info.model.modelId", value: "new-model" }, { field: "dot.name", target: "dot_1", value: "新显示名" }]) {
+      const res = await submit({ action: "preview", edit });
+      expect(res.status).toBe(200);
+      const item = await res.json() as ImportPreview;
+      expect(JSON.stringify(item)).not.toMatch(/private-ref|unit.invalid|legacy-secret|foreign-secret/);
+      const saved = await submit({ action: "apply", id: item.id, digest: item.digest, passphrase });
+      expect(saved.status).toBe(200);
+      expect(await saved.json()).toMatchObject({ id: item.id, saved: true });
+    }
+    expect(store.settings().info.model).toMatchObject({ ...model, modelId: "new-model" });
+    expect(store.get("dots", "dot_1")?.name).toBe("新显示名");
+    expect(store.get("dots", "other")?.name).not.toBe("新显示名");
   });
 });

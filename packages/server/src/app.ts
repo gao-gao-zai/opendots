@@ -1016,7 +1016,7 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
   const managedContexts = new ManagedContexts(db, store, redactText);
   const resolveBrain = opts.dot?.resolveModel ?? ((ref: ModelRef) => resolveDotModel(ref, { vault, settings }));
   const configChanges = new ConfigChanges({
-    db, store, clock, bus, vault, sessions: gatedSessions, open: () => gate.gate() === "open",
+    db, store, clock, bus, vault, redactText, sessions: gatedSessions, open: () => gate.gate() === "open",
   });
   const managedRuntime = new ManagedRuntime({
     configChanges,

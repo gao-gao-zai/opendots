@@ -954,10 +954,11 @@ export const CommandBody = z.discriminatedUnion("type", [
       enabled: z.boolean().optional(),
       settings: z
         .object({
-          paths: MachineSettings.shape.paths.optional(),
-          proxy: MachineSettings.shape.proxy.optional(),
+          // 更新只替换提供的组。先移除创建时的默认值，避免 Zod 把省略的组补成空对象或 1。
+          paths: MachineSettings.shape.paths.unwrap().optional(),
+          proxy: MachineSettings.shape.proxy.unwrap().optional(),
           inheritEnv: InheritEnvNames.optional(),
-          maxConcurrentHostAgents: MachineSettings.shape.maxConcurrentHostAgents.optional(),
+          maxConcurrentHostAgents: MachineSettings.shape.maxConcurrentHostAgents.unwrap().optional(),
         })
         .optional(),
     }),

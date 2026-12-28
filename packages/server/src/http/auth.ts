@@ -328,6 +328,8 @@ const GET = ["GET", "HEAD"] as const;
  * 读接口都是只读档；不是命令的 POST 按它做的事定档（试算定时任务给管理档：建定时任务本身要管理档）。
  */
 const EXTRA_RULES: readonly { methods: readonly string[]; path: string; access: RouteAccess }[] = [
+  // Can only deliver a draft to a pre-opened, one-use local window. No read or approval authority.
+  { methods: ["POST"], path: "/config-drafts", access: "operate" },
   { methods: ["POST"], path: "/api-tokens/claim", access: "public" },
   { methods: GET, path: "/api-tokens/self", access: "token" },
   { methods: ["POST"], path: "/stream-tickets", access: "token" },

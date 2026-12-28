@@ -2,10 +2,12 @@
 import { randomUUID } from "node:crypto";
 import {
   configBatch, CACHE_TTL_MARGIN_MIN, cacheTtlMin, CONFIG_FIELDS, configRuntimeMessage, PATROL_MIN_INTERVAL_MIN, patrolIntervalProblem, WORK_ORDER_OPEN,
-  type CommandBody, type ConfigChange, type ConfigField, type ConfigGrant, type ConfigOperation, type ConfigView,
+  extraRead, extraPatch, extraProblem, isExtraConfigField, EXTRA_CONFIG_FIELDS, displayConfigValue,
+  type ExtraConfigField, type ConfigValue, type CommandBody, type ConfigChange, type ConfigField, type ConfigGrant, type ConfigOperation, type ConfigView,
   type Agent, type Delivery, type ManagedAddress, type Settings,
 } from "@opendots/contracts";
 import { managedBinding, patrolIntervalMs, sha256Hex } from "@opendots/core";
+import { ConfigImports } from "./imports.ts";
 import { guideAvailable } from "../agent-guide/guide.ts";
 import type { CommandBus } from "../bus/command-bus.ts";
 import type { Db } from "../db/database.ts";
@@ -21,6 +23,7 @@ type Deps = {
   vault: { verifyBotOwner(passphrase: string): Promise<void> };
   open: () => boolean;
   compatible?: () => boolean;
+  redactText?: (text: string) => string;
 };
 
 type Grant = ConfigGrant & { sessionId: string; owner: string; lastProposal?: string; batchItem?: string };
@@ -42,7 +45,7 @@ const queueLabels: Record<NonNullable<Agent["queuedReason"]>, string> = {
   machine_unavailable: "机器暂不可用",
 };
 
-type GlobalField = Exclude<ConfigField, "patrolIntervalMin">;
+type GlobalField = Exclude<ConfigField, "patrolIntervalMin" | ExtraConfigField>;
 // 每个全局选项只读写一个确定的叶子。绝不从工具参数接收路径、对象或补丁。
 const globalFields = {
   "patrol.intervalMin": {
@@ -94,7 +97,35 @@ export class ConfigChanges {
   private readonly owners = new WeakMap<Delivery, string>();
   private readonly origins = new WeakMap<Delivery, string[]>();
 
-  constructor(deps: Deps) { this.deps = deps; }
+  readonly imports: ConfigImports;
+
+  constructor(deps: Deps) {
+    this.deps = deps;
+    this.imports = new ConfigImports(deps, owner => this.session(owner) && this.compatible(),
+      (field, value) => {
+        if (field === "patrol.intervalMin" && (typeof value !== "number" || !this.compatibleInterval(value))) return conflict();
+        const settings = deps.store.settings();
+        const snapshot = this.globalChange(field, value, settings);
+        return { ...snapshot, version: this.settingsVersion() + ":" + (field === "patrol.intervalMin" ? this.dotConfigVersion() : "") };
+      });
+  }
+
+  private settingsVersion() {
+    return this.deps.db.get<{ v: number }>("SELECT coalesce(max(sequence),0) v FROM events WHERE event_type='settings.updated'")!.v;
+  }
+
+  private globalChange(field: Exclude<ConfigField, "patrolIntervalMin">, value: ConfigValue, settings: Settings) {
+    if (isExtraConfigField(field)) {
+      const issue = extraProblem(field, value, settings);
+      if (issue) throw new HttpError("bad_request", "取值无效或与其他设置不兼容，请在主控核对字段和关联限制");
+      return { before: extraRead(field, settings), patch: extraPatch(field, value) };
+    }
+    const before = globalFields[field].read(settings);
+    if (typeof value !== "number" || !Number.isFinite(value) ||
+        (field.startsWith("workspace.") && [before, value].some(n => !Number.isSafeInteger(n) || n < 1 || n > 1440)))
+      throw new HttpError("bad_request", "请核对数值。工作区超时的原值与新值都须为 1–1440 整数分钟。");
+    return { before, patch: globalFields[field].patch(value) };
+  }
 
   private readonly patrol = new Map<string, { sequence: number; minutes: number }>();
 
@@ -148,6 +179,8 @@ export class ConfigChanges {
     return open() && Date.parse(sessions.get(owner)?.expiresAt ?? "") > clock.nowMs();
   }
 
+  canReceive(owner: string) { return this.session(owner) && this.compatible(); }
+
   private compatible() { return (this.deps.compatible ?? guideAvailable)(); }
 
   private active() {
@@ -194,12 +227,13 @@ export class ConfigChanges {
     const dot = store.get("dots", g.dotId);
     if (!dot?.model) return conflict();
     const settings = store.settings();
-    const settingsVersion = db.get<{ v: number }>("SELECT coalesce(max(sequence),0) v FROM events WHERE event_type='settings.updated'")!.v;
+    const settingsVersion = this.settingsVersion();
     const version = !dotOverride(g.field) ? settingsVersion : db.get<{ v: number }>(
       `SELECT coalesce(max(e.sequence),0) v FROM events e JOIN command_receipts r ON e.command_id=r.command_id
        WHERE e.stream_id=? AND e.event_type='dot.updated' AND r.command_type='dot.update'`, g.dotId)!.v;
-    const value = g.field === "patrolIntervalMin" ? dot.patrolIntervalMin : globalFields[g.field].read(settings);
-    const effective = value ?? settings.patrol.intervalMin;
+    const value = g.field === "patrolIntervalMin" ? dot.patrolIntervalMin :
+      isExtraConfigField(g.field) ? extraRead(g.field, settings) : globalFields[g.field].read(settings);
+    const effective = dotOverride(g.field) && value === null ? settings.patrol.intervalMin : value;
     const ttl = cacheTtlMin(dot.model);
     return { version, settingsVersion, value, effective, model: dot.model, interval: settings.patrol.intervalMin,
       min: interval(g.field) ? PATROL_MIN_INTERVAL_MIN : g.field === "info.maxPages" ? 0 : 1,
@@ -242,7 +276,8 @@ export class ConfigChanges {
     const op = this.describe(row);
     const state = { pending: "尚未批准", expired: "提议已过期", rejected: "已拒绝", conflict: "授权或配置版本失效", saved: "已保存" };
     const actual = this.snapshot(g);
-    const label = (value: number | null, effective: number) => value === null ? "继承全局值 " + effective : String(value);
+    const label = (value: ConfigValue, effective: ConfigValue) => dotOverride(field) && value === null ?
+      "继承全局值 " + effective : displayConfigValue(field, value);
     const check = op.status !== "saved" ? "未应用这项提议" :
       !op.verified ? "当前配置或版本与写后记录不一致" :
       "当前配置与写后版本一致，" + configRuntimeMessage(op);
@@ -271,7 +306,7 @@ export class ConfigChanges {
           return label + " 已为该值，不生成提议。";
         const p = this.propose(g, value, dl.id, null, false);
         prepared.push([g, p.id]);
-        return label + " · " + p.effectiveBefore + " → " + p.effectiveAfter + CONFIG_FIELDS[field].unit +
+        return label + " · " + displayConfigValue(field, p.effectiveBefore) + " → " + displayConfigValue(field, p.effectiveAfter) +
           " · 提议 " + p.id + "。" + CONFIG_FIELDS[field].impact;
       }));
       for (const [g, id] of prepared) g.lastProposal = g.batchItem = id;
@@ -282,11 +317,13 @@ export class ConfigChanges {
     }
   }
 
-  tool(dl: Delivery, field: ConfigField, after?: number | null): string {
+  tool(dl: Delivery, field: ConfigField, after?: ConfigValue): string {
     const g = this.allowed(dl).find(g => g.field === field);
     if (!g) return conflict();
     const s = this.snapshot(g);
     if (after === undefined) {
+      if (isExtraConfigField(field)) return field + " 保存值 " + displayConfigValue(field, s.value) + "，来源为全局设置。" +
+        EXTRA_CONFIG_FIELDS[field].hint + "。配置版本 " + s.version + "。未更改配置。" + CONFIG_FIELDS[field].impact;
       const source = !dotOverride(field) ? "全局设置" : s.value === null ? "继承全局 patrol.intervalMin" : "当前专业 Dot 覆盖";
       return field + " 生效值 " + s.effective + "，来源为" + source + "。最小值 " + s.min +
         (s.max === null ? "" : "，最大值 " + s.max) + "。仅提议整数" + CONFIG_FIELDS[field].unit +
@@ -295,23 +332,28 @@ export class ConfigChanges {
     }
     if (after === s.value || (s.value === null && after === s.effective)) return "已为该值，没有差异，未生成提议。";
     const p = this.propose(g, after, dl.id, null);
-    return "已生成提议 " + p.id + "，" + field + " 生效值 " + p.effectiveBefore + " → " + p.effectiveAfter +
+    return "已生成提议 " + p.id + "，" + field + (isExtraConfigField(field) ? " 保存值 " : " 生效值 ") +
+      displayConfigValue(field, p.effectiveBefore) + " → " + displayConfigValue(field, p.effectiveAfter) +
       "。" + CONFIG_FIELDS[field].impact + "尚未更改配置，请在主控的配置代改页面核对并单独批准。";
   }
 
-  private propose(g: Grant, after: number | null, deliveryId: string | null, restoreOf: string | null, remember = true) {
+  private propose(g: Grant, after: ConfigValue, deliveryId: string | null, restoreOf: string | null, remember = true) {
     const s = this.snapshot(g);
-    if (!this.compatible() || after === s.value || (after === null && !dotOverride(g.field)) ||
-        (after !== null && ((!Number.isSafeInteger(after) && !(restoreOf && interval(g.field) && Number.isFinite(after))) || after < s.min))) return conflict();
-    if (g.field.startsWith("workspace.") && [s.value, after].some(n =>
-      n === null || !Number.isSafeInteger(n) || n < 1 || n > 1440)) {
-      throw new HttpError("bad_request", "为便于恢复，原值与新值都须为 1–1440 整数分钟。请在主控核对。");
+    if (!this.compatible() || after === s.value) return conflict();
+    if (isExtraConfigField(g.field)) {
+      this.globalChange(g.field, after, this.deps.store.settings());
+    } else {
+      if (after === null ? !dotOverride(g.field) :
+        typeof after !== "number" || (!Number.isSafeInteger(after) && !(restoreOf && interval(g.field) && Number.isFinite(after))) ||
+          after < s.min) return conflict();
+      if (g.field !== "patrolIntervalMin") this.globalChange(g.field, after, this.deps.store.settings());
     }
-    const effectiveAfter = after ?? s.interval;
+    const effectiveAfter = dotOverride(g.field) && after === null ? s.interval : after;
     if (dotOverride(g.field)) {
+      if (typeof effectiveAfter !== "number") return conflict();
       const problem = patrolIntervalProblem(effectiveAfter, s.model);
       if (problem) throw new HttpError("bad_request", problem);
-    } else if (g.field === "patrol.intervalMin" && !this.compatibleInterval(effectiveAfter)) {
+    } else if (g.field === "patrol.intervalMin" && (typeof effectiveAfter !== "number" || !this.compatibleInterval(effectiveAfter))) {
       throw new HttpError("bad_request", "默认巡检间隔不符合缓存约束，请在主控检查沿用默认值的专业 Dot。");
     }
     const p: Proposal = {
@@ -347,7 +389,7 @@ export class ConfigChanges {
           const s = this.snapshot(p);
           const effective = dotOverride(field) ? patrolIntervalMs(dot, s.interval) / 60_000 : s.value;
           result.verified = s.value === after && effective === effectiveAfter && this.writtenVersion(p) === s.version;
-          if (result.verified) result.runtime = this.runtimeStatus(p, dotOverride(field) && after === null
+          if (result.verified && !isExtraConfigField(field)) result.runtime = this.runtimeStatus(p, dotOverride(field) && after === null
             ? Math.max(s.version, s.settingsVersion) : s.version);
         }
       }
@@ -358,7 +400,7 @@ export class ConfigChanges {
       if (s.version === p.version && s.settingsVersion === p.settingsVersion && s.value === p.before &&
           s.effective === p.effectiveBefore &&
           (field !== "patrol.intervalMin" ||
-           (p.dotConfigVersion === this.dotConfigVersion() && this.compatibleInterval(effectiveAfter)))) result.status = "pending";
+           (p.dotConfigVersion === this.dotConfigVersion() && typeof effectiveAfter === "number" && this.compatibleInterval(effectiveAfter)))) result.status = "pending";
     }
     const grant = this.grants.get(p.grantId);
     if (owner && result.status === "conflict" && !row.decision && !restoreOf && p.deliveryId &&
@@ -441,12 +483,12 @@ export class ConfigChanges {
     if (!mayApply()) return conflict();
     let body: CommandBody;
     if (p.field === "patrolIntervalMin") {
+      if (p.after !== null && typeof p.after !== "number") return conflict();
       body = { type: "dot.update", payload: { dotId: p.dotId, patrolIntervalMin: p.after } };
     } else {
-      if (p.after === null) return conflict();
       if (!input.passphrase) throw new HttpError("forbidden", "全局变更需要本次密钥库口令验证");
       await vault.verifyBotOwner(input.passphrase);
-      body = { type: "settings.update", payload: { patch: globalFields[p.field].patch(p.after) } };
+      body = { type: "settings.update", payload: { patch: this.globalChange(p.field, p.after, this.deps.store.settings()).patch } };
     }
     // guard 与领域决定、事件、投影和回执在同一 BEGIN IMMEDIATE 内执行。失败回滚不留下已消费的授权。
     const outcome = await bus.submitGuarded({ actor: "user", commandId: cmdId(p.id), issuedAt: clock.now(), body }, () =>

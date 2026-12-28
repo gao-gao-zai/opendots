@@ -105,6 +105,7 @@ import { ServicesContext } from "../src/api/services.ts";
 import { LiveEvents } from "../src/api/eventStream.ts";
 import { useWorkOrder } from "../src/api/queries.ts";
 import { ConfigChanges } from "../src/pages/settings/ConfigChanges.tsx";
+import { BotSettings } from "../src/pages/settings/BotSettings.tsx";
 import { ManagedConversation } from "../src/pages/work-orders/ManagedConversation.tsx";
 import "../src/styles/tokens.css";
 import "../src/styles/base.css";
@@ -118,6 +119,13 @@ function mount(){
   const queryClient=new QueryClient({defaultOptions:{queries:{retry:false,staleTime:60000,refetchOnWindowFocus:false}}});
   const writes=[];window.exercise={writes,sent:0};
   const api=createApiClient({base:location.pathname+"api",fetch:async(url,init)=>{
+    const bot=/\/private-bots\/(qq|telegram)$/.exec(url);
+    if(bot){
+      if(init?.method && init.method!=="GET"){window.exercise.unexpectedBotWrite=true;throw Error("No bot writes permitted")}
+      return Response.json({platform:bot[1],botId:"123",enabled:false,configured:true,connected:false,status:"离线表单 "+bot[1],
+        account:null,candidate:null,configVersion:"11111111-1111-4111-8111-111111111111",allow:["dot_1"],defaultDot:"dot_1",
+        features:{markdown:false,buttons:false,stream:false,template:""},dots:[{id:"dot_1",name:"演示助手"}]});
+    }
     const response=await fetch(url,init);
     if(init?.method==="POST"){const body=JSON.parse(init.body);writes.push({route:new URL(url,location.href).pathname,status:response.status,action:body.action,ownerProof:!!body.passphrase,digestBound:!!body.digest})}
     return response;
@@ -129,6 +137,7 @@ function mount(){
     return <main style={{maxWidth:760,margin:"auto",padding:16}}><h1>离线真实配置链路</h1>
       <ConfigChanges initialOrder={orderId}/>
       <aside id="actual-conversation">{dot&&order?.managed&&<ManagedConversation dot={dot} workOrderId={orderId} m={order.managed} ready={true} initialText="" onSent={()=>window.exercise.sent++}/>}</aside>
+      <aside id="bot-form"><BotSettings/></aside>
     </main>;
   }
   createRoot(document.getElementById("root")).render(<QueryClientProvider client={queryClient}><ServicesContext.Provider value={{api,queryClient,live}}><Page/></ServicesContext.Provider></QueryClientProvider>);
@@ -191,6 +200,46 @@ async function run(){
   await fixture("pause-version");button(doc(),"批准并应用本次差异",card(doc(),stale)).click();await until("old-page conflict",()=>state().writes.at(-1)?.status===409);
   backend=await fixture("state");check(backend.patrol===null&&backend.revision===2&&backend.paused,"task-version-conflict-refuses-old-browser-approval");
   await refresh(()=>card(doc(),stale)?.innerText.includes("配置已变化"));snapshot("real-version-conflict",card(doc(),stale));
+  button(doc(),"接收或粘贴方案").click();
+  const imported = () => [...doc().querySelectorAll("section")].find(s=>s.querySelector("h2,h3")?.textContent==="外部 Agent 方案");
+  await until("agent import editor",()=>imported()?.querySelector("textarea"));
+  type(imported().querySelector("textarea"),JSON.stringify({field:"notify.budget",value:false}));
+  await until("import preview enabled",()=>!button(doc(),"核对方案差异").disabled);
+  button(doc(),"核对方案差异").click();
+  await until("import draft",()=>imported().querySelector('input[type="password"]'));
+  backend=await fixture("state");
+  check(backend.notifyBudget===true&&imported().innerText.includes("新值 关闭")&&button(doc(),"本人批准并应用这一项").disabled,"import-shows-boolean-difference-before-owner-approval");
+  type(imported().querySelector('input[type="password"]'),proof);
+  await until("import owner approval enabled",()=>!button(doc(),"本人批准并应用这一项").disabled);
+  button(doc(),"本人批准并应用这一项").click();
+  await until("import saved",()=>imported().innerText.includes("已保存。操作编号"));
+  backend=await fixture("state");
+  check(backend.notifyBudget===false&&!imported().querySelector('input[type="password"]'),"import-saves-one-field-with-vault-proof-cleared");
+  const form=doc().querySelector("#bot-form");
+  await until("bot platform selector",()=>form.querySelector("select"));
+  const platform=form.querySelector("select");
+  platform.value="qq";platform.dispatchEvent(new frame.contentWindow.Event("change",{bubbles:true}));
+  await until("QQ offline form",()=>form.innerText.includes("离线表单 qq")&&form.querySelector("textarea"));
+  const raw=form.querySelector("textarea"),key=form.querySelector('input[type="password"]'),consent=[...form.querySelectorAll('input[type="checkbox"]')].at(-1);
+  const preview=async draft=>{
+    type(raw,JSON.stringify(draft));
+    await until("bot draft active",()=>!button(doc(),"预览方案并清空凭据与同意",form).disabled);
+    button(doc(),"预览方案并清空凭据与同意",form).click();
+  };
+  type(key,"offline-form-only");consent.click();
+  await preview({platform:"qq",botId:"456",credential:"not-allowed"});
+  await until("invalid bot draft discarded",()=>form.querySelector('[role="alert"]')&&!raw.value);
+  check(!key.value&&!consent.checked&&!form.innerText.includes("not-allowed"),"bot-invalid-fields-clear-proof-and-consent");
+  await preview({platform:"qq",botId:"456",allow:["missing"]});
+  await until("unknown Dot can be corrected",()=>form.innerText.includes("不存在或已归档"));
+  check(raw.value.includes("missing"),"bot-safe-draft-retained-for-correction");
+  await preview({platform:"qq",botId:"456",features:{markdown:true,stream:true}});
+  await until("bot difference",()=>buttons(doc(),"确认差异，将方案填入表单",form).length);
+  check(form.innerText.includes("123 → 456"),"bot-shows-old-and-new-id-before-filling");
+  button(doc(),"确认差异，将方案填入表单",form).click();
+  await until("bot form filled",()=>form.innerText.includes("方案已填入"));
+  consent.click();await until("disclosure selected",()=>consent.checked);
+  check(button(doc(),"保存并连接",form).disabled&&!state().unexpectedBotWrite,"bot-new-id-must-not-reuse-credential-or-connect");
   return {pass,snapshots};
 }
 let reported=false;function report(result){if(reported)return;reported=true;return fetch("result",{method:"POST",body:JSON.stringify(result)})}
@@ -228,7 +277,7 @@ try {
   assert.ok(entry, "Vite entry missing");
   const css = files.filter(file => file.fileName.endsWith(".css")).map(file => file.source).join("\n");
   function reply(res, value, status = 200) { res.writeHead(status, { "Content-Type": "application/json; charset=utf-8" }).end(JSON.stringify(value)); }
-  const state = () => ({ ...service.view(), patrol: store.get("dots", dot.id).patrolIntervalMin,
+  const state = () => ({ ...service.view(), notifyBudget: store.settings().notify.budget, patrol: store.get("dots", dot.id).patrolIntervalMin,
     concurrent: store.settings().maxConcurrentAgents, revision: store.get("workOrders", "wo_1").managed.revision,
     paused: store.get("workOrders", "wo_1").managed.paused });
   async function handle(req, res) {
@@ -275,7 +324,7 @@ try {
       assert.ok(reads.includes(route) || /^\/config-changes\/[a-f0-9-]{36}$/.test(route), "Unexpected GET route");
       response = await h.request("GET", "/api/v1" + route + url.search);
     } else {
-      assert.equal(req.method, "POST"); assert.ok(["/dots/dot_1/messages", "/config-changes"].includes(route), "Unexpected write route");
+      assert.equal(req.method, "POST"); assert.ok(["/dots/dot_1/messages", "/config-changes", "/config-changes/import"].includes(route), "Unexpected write route");
       assert.equal(url.search, ""); const body = await json(req);
       if (route.endsWith("/messages")) {
         const change = requestedConfigChange(body.text);
@@ -307,7 +356,7 @@ try {
   assert.ok(!durable.includes(proof) && !inputs.join("\n").includes(proof), "Owner proof must not enter durable logs or model context");
   const evidence = { kind: "offline-real-config-integration", pass: verdict.pass, snapshots: verdict.snapshots, requests,
     fakeModelRequests: inputs.length, realModelRequests: 0, backend: ["real SQLite", "real paired Web session", "real HTTP route authorization", "real VaultManager owner proof with test KDF parameters", "real CommandBus", "real ConfigChanges", "real ManagedRuntime", "real patrolDueAt interval comparison"],
-    boundaries: ["Initial valid entities, fake model replies and running-agent patrol input are fixtures", "Paired cookie is held by the local HTTP bridge; browser cookie storage is not tested", "No executor, real patrol timer, production data, actual model, deployment or real platform is used", "Network guard is script-level plus Chrome DNS/CSP restrictions, not a kernel network namespace"],
+    boundaries: ["Bot form uses an offline view fixture, no bot write allowed", "Initial valid entities, fake model replies and running-agent patrol input are fixtures", "Paired cookie is held by the local HTTP bridge; browser cookie storage is not tested", "No executor, real patrol timer, production data, actual model, deployment or real platform is used", "Network guard is script-level plus Chrome DNS/CSP restrictions, not a kernel network namespace"],
     final: { patrol: final.patrol, concurrent: final.concurrent, revision: final.revision, paused: final.paused },
     operations: final.operations.map(({ id, field, status, after, verified, runtime, restoreOf }) => ({ id, field, status, after, verified, runtime, restoreOf })) };
   if (reportPath) await writeFile(reportPath, JSON.stringify(evidence, null, 2) + "\n");

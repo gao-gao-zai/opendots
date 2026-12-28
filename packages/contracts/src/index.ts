@@ -34,5 +34,8 @@ export { sha256Hex } from "./sha256.ts";
 export * from "./messaging.ts";
 export * from "./private-console.ts";
 export * from "./config-changes.ts";
+export * from "./config-scalars.ts";
+export * from "./config-objects.ts";
+export * from "./config-import.ts";
 export * from "./stop-intent.ts";
 export * from "./natural-intent.ts";

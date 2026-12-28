@@ -8,10 +8,35 @@ export const BotFeatures = z.strictObject({
   template: z.string().regex(/^[\w-]{0,80}$/),
 });
 export type BotFeatures = z.infer<typeof BotFeatures>;
+
+const draftDots = z.array(z.string().min(1).max(256)).min(1).max(100)
+  .refine(ids => new Set(ids).size === ids.length, "Dot 不能重复");
+const draftBase = {
+  botId: z.string().regex(/^[1-9]\d{2,19}$/),
+  allow: draftDots.optional(), defaultDot: z.string().min(1).max(256).optional(),
+};
+/** Agent 只能提供非敏感草稿；凭据、同意、绑定和执行动作一律不能导入。 */
+export const BotDraft = z.discriminatedUnion("platform", [
+  z.strictObject({ platform: z.literal("qq"), ...draftBase, features: BotFeatures.partial().optional() }),
+  z.strictObject({ platform: z.literal("telegram"), ...draftBase,
+    features: z.strictObject({ buttons: z.boolean().optional(), stream: z.boolean().optional() }).optional() }),
+]).superRefine((draft, ctx) => {
+  if (draft.allow && draft.defaultDot && !draft.allow.includes(draft.defaultDot))
+    ctx.addIssue({ code: "custom", message: "默认 Dot 必须在授权列表中", path: ["defaultDot"] });
+  if (draft.platform !== "qq") return;
+  const f = draft.features;
+  if (f?.stream && f.markdown === false)
+    ctx.addIssue({ code: "custom", message: "QQ 流式回复需要原生 Markdown", path: ["features", "stream"] });
+  if (f?.buttons && f.markdown === false && f.template === "")
+    ctx.addIssue({ code: "custom", message: "QQ 按钮需要 Markdown 或模板", path: ["features", "buttons"] });
+});
+export type BotDraft = z.infer<typeof BotDraft>;
+
 export const BotChange = z.discriminatedUnion("action", [
   z.strictObject({ action: z.literal("configure"), botId: z.string().regex(/^[1-9]\d{2,19}$/),
     credential: z.string().min(8).max(256).optional(), allow: z.array(z.string().min(1)).min(1).max(100),
-    defaultDot: z.string().min(1), features: BotFeatures, disclose: z.literal(true) }),
+    defaultDot: z.string().min(1), features: BotFeatures, disclose: z.literal(true),
+    expectedVersion: z.uuid().optional() }),
   z.strictObject({ action: z.literal("verify"), challenge: z.string().min(1), passphrase: z.string().min(1).max(1024) }),
   z.strictObject({ action: z.literal("confirm"), account: z.string().min(1), challenge: z.string().min(1) }),
   z.strictObject({ action: z.enum(["invite", "unbind", "disable", "check", "forget"]) }),
@@ -19,6 +44,8 @@ export const BotChange = z.discriminatedUnion("action", [
 export type BotChange = z.infer<typeof BotChange>;
 export interface BotView {
   platform: BotPlatform;
+  /** 当前进程中的不透明配置版本；重启或任何持久化变更都会失效。旧主控可缺省。 */
+  configVersion?: string;
   enabled: boolean;
   botId: string;
   configured: boolean;

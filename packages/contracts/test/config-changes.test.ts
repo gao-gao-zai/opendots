@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { expect, it } from "vitest";
-import { configBatch, configFollowUp, CONFIG_FIELDS, configTargetClarification, patrolDraft, declinedConfigEdit, ConfigChange, ConfigField, requestedConfigChange } from "../src/index.ts";
+import { ORIGINAL_CONFIG_FIELDS, EXTRA_CONFIG_FIELDS, isExtraConfigField, configBatch, configFollowUp, CONFIG_FIELDS, configTargetClarification, patrolDraft, declinedConfigEdit, ConfigChange, ConfigField, requestedConfigChange } from "../src/index.ts";
 
 it("C85 本单负责人按明确时长换算草稿，原文不能作为代改提议或分项授权", () => {
   for (const [duration, minutes] of [["半小时", 30], ["2 个小时", 120], ["两小时", 120], ["每小时一次", 60],
@@ -65,8 +65,10 @@ it("T51 口语时长只能用于澄清，不能换算后直接生成配置提议
 
 it("完整变更要求绑定一个字段与目标值，查询、引用和多项请求不授权提议", () => {
   for (const field of ConfigField.options) {
-    expect(requestedConfigChange("请把 " + field + " 设为 3")).toEqual({ field, value: 3 });
-    expect(requestedConfigChange("把" + CONFIG_FIELDS[field].label + "改成 3 " + CONFIG_FIELDS[field].unit)).toEqual({ field, value: 3 });
+    const value = isExtraConfigField(field) ? EXTRA_CONFIG_FIELDS[field].example : 3;
+    const unit = typeof value === "number" ? CONFIG_FIELDS[field].unit : "";
+    expect(requestedConfigChange("请把 " + field + " 设为 " + value)).toEqual({ field, value });
+    expect(requestedConfigChange("把" + CONFIG_FIELDS[field].label + "改成 " + value + " " + unit)).toEqual({ field, value });
   }
   expect(requestedConfigChange("把本单巡检间隔设为继承")).toEqual({ field: "patrolIntervalMin", value: null });
   for (const message of ["只查巡检间隔", "任务一直卡住，是什么原因", "不要把巡检间隔设为 15 分钟",
@@ -77,17 +79,18 @@ it("完整变更要求绑定一个字段与目标值，查询、引用和多项�
 });
 
 const grant = { action: "grant", workOrderId: "wo_1", revision: 1 };
-it("配置授权仅接受一项列明的字段，禁止对象路径、密钥、身份和审批开关", () => {
+it("配置授权仅接受一项列明的字段，禁止任意对象路径、密钥和身份", () => {
   const fields = ["patrolIntervalMin", "patrol.intervalMin", "maxConcurrentAgents", "maxConcurrentHostAgents",
     "info.maxConcurrent", "info.maxQueuedPerDot", "info.maxModelRequests", "info.maxToolCalls", "info.maxPages",
     "info.maxCharsRead", "info.maxInputTokens", "info.resultMaxChars",
     "workspace.initTimeoutMin", "workspace.checkTimeoutMin"];
+  expect(ORIGINAL_CONFIG_FIELDS).toEqual(fields);
+  fields.push(...Object.keys(EXTRA_CONFIG_FIELDS));
   expect([...ConfigField.options].sort()).toEqual(fields.sort());
   expect(Object.keys(CONFIG_FIELDS).sort()).toEqual(fields);
   for (const field of fields) expect(ConfigChange.parse({ ...grant, field })).toEqual({ ...grant, field });
-  for (const field of ["workspace", "workspace.maxNewFileMB", "workspace.timeoutSec", "info", "patrol", "info.model.apiKeySecret", "info.webRequiresApproval", "permissionCeiling",
-    "info.allowedDirs", "info.searchSources", "info.mcpServers", "info.maxCostUsd", "info.fetchMaxBytes", "info.timeoutMin",
-    "info.webQuestionMaxChars", "approvalReview.enabled", "remote.sshProgram", "brain", "providers", "constructor", "__proto__", fields]) {
+  for (const field of ["workspace", "workspace.timeoutSec", "info", "patrol", "info.model.apiKeySecret", "permissionCeiling",
+    "info.allowedDirs", "info.searchSources", "info.mcpServers", "approvalReview.model", "remote.sshProgram", "brain", "providers", "constructor", "__proto__", fields]) {
     expect(ConfigChange.safeParse({ ...grant, field }).success).toBe(false);
   }
   expect(ConfigChange.safeParse({ ...grant, field: "info.maxConcurrent", patch: { info: { maxConcurrent: 2 } } }).success).toBe(false);

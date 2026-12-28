@@ -173,7 +173,7 @@ export function createHttpApp(deps: HttpAppDeps & TrayHttpDeps): Hono {
 
   registerConsoleSettings(app, deps);
   registerMessaging(app, deps);
-  registerConfigChanges(app, deps);
+  const receiveDraft = registerConfigChanges(app, deps);
   registerGoalPreview(app, deps);
   registerReadRoutes(app, deps);
   registerManagedContext(app, deps);
@@ -188,7 +188,7 @@ export function createHttpApp(deps: HttpAppDeps & TrayHttpDeps): Hono {
   registerVaultRoutes(app, deps);
   registerDataDirRoutes(app, deps);
   registerProjectCloneRoutes(app, deps);
-  registerMcpEndpoint(app, deps);
+  registerMcpEndpoint(app, deps, receiveDraft);
   registerCommandRoutes(app, deps);
   registerProbeRoutes(app, deps);
   registerAutostartRoutes(app, deps, trayOf, deps.autostartJudge);

@@ -116,7 +116,24 @@ describe("工具列表（5.8）", () => {
     expect((await tools(h, ro)).map((t) => t.name)).toEqual(mcpToolNames("read"));
     expect((await tools(h, op)).map((t) => t.name)).toEqual(mcpToolNames("operate"));
     expect(await tools(h, admin)).toEqual(await tools(h, op));
-    expect(mcpToolNames("operate")).toHaveLength(14);
+    expect(mcpToolNames("operate")).toHaveLength(16);
+  });
+
+  it("配置目录只提供完整静态契约，关键词筛选不会泄漏现场值或授予提交权限", async () => {
+    const h = await harness();
+    const { token } = await h.activeToken("read");
+    await seedDot(h, "不可出现在静态字段中");
+    const all = textOf(await call(h, token, "opendots_config_fields"));
+    expect(all.split("\n").slice(2)).toHaveLength(153 + 2);
+    expect(all).not.toContain("不可出现在静态字段中");
+    expect(all).not.toContain("截断");
+    expect(all).toContain("dot.name · 需 target");
+    expect(all).toContain("budget.totalDailyUsd");
+    expect(all).toContain("telegram · 私用机器人");
+    const qq = textOf(await call(h, token, "opendots_config_fields", { query: "QQ" }));
+    expect(qq).toContain("AppID");
+    expect(qq).not.toContain("telegram");
+    expect((await call(h, token, "opendots_config_draft", { json: "{}" })).isError).toBe(true);
   });
 
   it("同一档位的列表和说明是固定文字：Dot 名单变了、换个令牌都不变", async () => {

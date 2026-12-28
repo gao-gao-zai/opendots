@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { z } from "zod";
+import { EXTRA_CONFIG_FIELDS, extraValueValid, type ExtraConfigField } from "./config-scalars.ts";
 import { PATROL_MIN_INTERVAL_MIN } from "./settings.ts";
 
 /** 新建信息搜集任务时固定的限额。修改全局值不影响已登记的任务。 */
@@ -8,17 +9,26 @@ export const INFO_TASK_CONFIG_FIELDS = [
   "info.maxInputTokens", "info.resultMaxChars",
 ] as const;
 
-export const ConfigField = z.enum([
+export const ORIGINAL_CONFIG_FIELDS = [
   "patrolIntervalMin", "patrol.intervalMin", "maxConcurrentAgents", "maxConcurrentHostAgents",
   "info.maxConcurrent", "info.maxQueuedPerDot", ...INFO_TASK_CONFIG_FIELDS,
   "workspace.initTimeoutMin", "workspace.checkTimeoutMin",
-]);
+] as const;
+export const ConfigField = z.enum([...ORIGINAL_CONFIG_FIELDS, ...Object.keys(EXTRA_CONFIG_FIELDS) as ExtraConfigField[]]);
+export type ConfigValue = number | boolean | string | null;
+export const isExtraConfigField = (key: string): key is ExtraConfigField => Object.hasOwn(EXTRA_CONFIG_FIELDS, key);
+export function validConfigValue(field: ConfigField, value: unknown): value is ConfigValue {
+  if (isExtraConfigField(field)) return extraValueValid(field, value);
+  if (value === null) return field === "patrolIntervalMin";
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= (field === "info.maxPages" ? 0 : 1);
+}
 export type ConfigField = z.infer<typeof ConfigField>;
 
 const newTask = "只影响之后新建的信息搜集任务。调高可能增加费用。";
 
 /** 这些标识是固定选项。带点的标识也不能作为任意配置路径使用。 */
 export const CONFIG_FIELDS = {
+  ...EXTRA_CONFIG_FIELDS,
   patrolIntervalMin: {
     label: "负责本单的 Dot 巡检间隔", unit: "分钟",
     impact: "仅调整该 Dot 的后续巡检。更频繁的巡检可能增加模型费用。",
@@ -75,15 +85,22 @@ export const CONFIG_FIELDS = {
     label: "全局每次信息搜集的结果投递字数上限", unit: "字",
     impact: newTask + "调低会缩短投递给 Dot 的长结果，已保存的结果不会被改写。",
   },
-} satisfies Record<ConfigField, { label: string; unit: string; impact: string }>;
+} satisfies Record<ConfigField, { label: string; unit: string; impact: string; hint?: string; example?: ConfigValue }>;
+
+export function displayConfigValue(field: ConfigField, value: ConfigValue): string {
+  if (value === null) return field === "patrolIntervalMin" ? "继承全局值" : "未设置上限";
+  if (typeof value === "boolean") return value ? "开启" : "关闭";
+  const unit = CONFIG_FIELDS[field].unit;
+  return String(value) + (unit && typeof value === "number" ? " " + unit : "");
+}
 
 function changeParts(raw: string) {
   const text = raw.trim().replace(/[。！!]+$/u, "").replace(/^(?:请|麻烦)?(?:帮我|帮忙|给我|替我)?(?:把|将)?\s*/u, "");
-  return /^(.{1,80}?)\s*(?:改为|改成|修改为|设为|设成|设置为|设置成|调为|调到|调成|调整为|调整到|恢复为?)\s*(继承(?:全局(?:值)?)?|默认值|\d{1,16})\s*(分钟|次|个|页|字|token)?$/u.exec(text);
+  return /^(.{1,80}?)\s*(?:改为|改成|修改为|设为|设成|设置为|设置成|调为|调到|调成|调整为|调整到|恢复为?)\s*(继承(?:全局(?:值)?)?|默认值|不限|清空|null|true|false|开启|关闭|1h|5m|\d{1,16}(?:\.\d{1,16})?)\s*([^\s。！？?!]{1,16})?$/u.exec(text);
 }
 
 /** 只识别完整的单字段变更要求。匹配不会授予字段权限，服务端仍须检查本轮授权。 */
-export function requestedConfigChange(raw: string): { field: ConfigField; value: number | null } | null {
+export function requestedConfigChange(raw: string): { field: ConfigField; value: ConfigValue } | null {
   const match = changeParts(raw);
   if (!match) return null;
   const target = match[1]!.replace(/\s+/gu, "");
@@ -93,19 +110,29 @@ export function requestedConfigChange(raw: string): { field: ConfigField; value:
       /^全局(?:Agent)?并发(?:上限)?$/iu.test(target) ? "maxConcurrentAgents" :
       /^本机(?:电脑任务)?并发(?:上限)?$/u.test(target) ? "maxConcurrentHostAgents" : null);
   if (!field || (match[3] && match[3] !== CONFIG_FIELDS[field].unit)) return null;
-  if (!/^\d+$/u.test(match[2]!)) return field === "patrolIntervalMin" && !match[3] ? { field, value: null } : null;
+  const rawValue = match[2]!;
+  if (isExtraConfigField(field)) {
+    const value = ["true", "开启"].includes(rawValue) ? true :
+      ["false", "关闭"].includes(rawValue) ? false :
+      ["不限", "清空", "null"].includes(rawValue) ? null :
+      /^\d+(?:\.\d+)?$/u.test(rawValue) ? Number(rawValue) : rawValue;
+    if (typeof value !== "number" && match[3]) return null;
+    return extraValueValid(field, value) && (typeof value !== "number" || value <= Number.MAX_SAFE_INTEGER)
+      ? { field, value } : null;
+  }
+  if (!/^\d+$/u.test(rawValue)) return /^(?:继承(?:全局(?:值)?)?|默认值)$/u.test(rawValue) && field === "patrolIntervalMin" && !match[3] ? { field, value: null } : null;
   const value = Number(match[2]);
   return Number.isSafeInteger(value) ? { field, value } : null;
 }
 
 /** null 非分项请求，空数组表示格式有误。仅允许完整、无重复的白名单字段。 */
-export function configBatch(text: string): { field: ConfigField; value: number | null }[] | null {
+export function configBatch(text: string): { field: ConfigField; value: ConfigValue }[] | null {
   const prefix = /^(?:请)?分项提议\s*[：:]\s*/u;
   const raw = text.trim();
   if (!prefix.test(raw)) return null;
   const parts = raw.replace(prefix, "").split(/(?:[;；]|\r?\n)/u);
   if (parts.length < 2 || parts.length > 4) return [];
-  const changes: { field: ConfigField; value: number | null }[] = [];
+  const changes: { field: ConfigField; value: ConfigValue }[] = [];
   for (const part of parts) {
     const change = requestedConfigChange(part);
     if (!change || changes.some(c => c.field === change.field)) return [];
@@ -207,10 +234,10 @@ export interface ConfigGrant {
 
 export interface ConfigOperation extends ConfigGrant {
   digest: string;
-  before: number | null;
-  after: number | null;
-  effectiveBefore: number;
-  effectiveAfter: number;
+  before: ConfigValue;
+  after: ConfigValue;
+  effectiveBefore: ConfigValue;
+  effectiveAfter: ConfigValue;
   status: "pending" | "expired" | "rejected" | "conflict" | "saved";
   /** 已提交且当前配置仍等于写后版本。 */
   verified: boolean;
@@ -223,6 +250,7 @@ export interface ConfigOperation extends ConfigGrant {
 
 /** 主控与隔离会话使用同一份核验说明，避免把登记或调度误报为任务已执行。 */
 export function configRuntimeMessage({ field, runtime }: Pick<ConfigOperation, "field" | "runtime">): string {
+  if (isExtraConfigField(field)) return "已核对保存值，尚未观察后续运行是否采用";
   if (field === "workspace.initTimeoutMin" || field === "workspace.checkTimeoutMin") {
     const subject = field === "workspace.initTimeoutMin" ? "新提议的初始化命令" : "新提议的检查命令";
     if (runtime === "matched") return subject + "已采用新默认超时，不代表命令获批或执行";

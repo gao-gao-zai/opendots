@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { useEffect, useRef, useState } from "react";
-import { CONFIG_FIELDS, type ConfigChange, ConfigField, type ConfigOperation, configRuntimeMessage, type ConfigView, WORK_ORDER_OPEN } from "@opendots/contracts";
+import { displayConfigValue, isExtraConfigField, EXTRA_CONFIG_FIELDS, type ConfigValue, CONFIG_FIELDS, type ConfigChange, ConfigField, type ConfigOperation, configRuntimeMessage, type ConfigView, WORK_ORDER_OPEN } from "@opendots/contracts";
 import { useDots, useWorkOrder, useWorkOrderSummary } from "../../api/queries.ts";
 import { useServices } from "../../api/services.ts";
 import { Button } from "../../components/Button.tsx";
 import { SelectField, TextField } from "../../components/fields.tsx";
 import { Section } from "../../components/Layout.tsx";
 import { useReadOnly } from "../../lib/readOnly.ts";
+import { ImportAgentDraft } from "./AgentDrafts.tsx";
 import { links } from "../../lib/router.ts";
 
 const path = "/config-changes";
@@ -28,8 +29,8 @@ export function ChangeCard({ item, name, busy, canRestore, send }: {
   const high = item.field !== "patrolIntervalMin";
   const field = CONFIG_FIELDS[item.field];
   const expired = item.status === "pending" && (timedOut || item.expires <= Date.now());
-  const format = (n: number | null, effective: number) =>
-    n === null ? "沿用全局值（" + effective + " 分钟）" : n + " " + field.unit;
+  const format = (n: ConfigValue, effective: ConfigValue) =>
+    !high && n === null ? "沿用全局值（" + effective + " 分钟）" : displayConfigValue(item.field, n);
   return <Section title={(item.restoreOf ? "恢复 · " : "") + field.label} desc={labels[expired ? "expired" : item.status]}>
     <p>{name} · {item.dotId} · <a href={links.workOrder(item.workOrderId)}>{item.workOrderId}</a> · 第 {item.revision} 版</p>
     <p><strong>{format(item.before, item.effectiveBefore)} → {format(item.after, item.effectiveAfter)}</strong></p>
@@ -69,6 +70,8 @@ function Changes({ initialOrder }: { initialOrder: string | null }) {
   const [view, show] = useState<ConfigView>();
   const [orderId, select] = useState(initialOrder ?? "");
   const [field, choose] = useState<ConfigField>("patrolIntervalMin");
+  const [filter, filterFields] = useState("");
+  const matches = options.filter(o => (o.value + o.label).toLowerCase().includes(filter.trim().toLowerCase()));
   const [error, report] = useState("");
   const [lookup, typeId] = useState("");
   const [busy, lock] = useState(false);
@@ -107,6 +110,7 @@ function Changes({ initialOrder }: { initialOrder: string | null }) {
     } finally { lock(false); writing.current = false; }
   }
   return <>
+    {view?.compatible && <ImportAgentDraft />}
     <Section title="配置代改" actions={<Button viewOnly disabled={busy || (!view && !error)} onClick={() => send()}>刷新提议和回执</Button>}>
       <p>先允许指定任务的 API 专业 Dot 在 15 分钟内查阅一个字段并提出修改。用同一浏览器回到本单的隔离会话说明要求，再到这里刷新、核对差异。只有你在提议有效期内批准后主控才会写入。</p>
       <p>也可分别授权 2 至 4 个字段，在本单发送「分项提议：本单巡检改为 30 分钟；全局并发改为 4」。
@@ -122,12 +126,19 @@ function Changes({ initialOrder }: { initialOrder: string | null }) {
         { value: "", label: "选择一张可用的任务单" },
         ...available.map(w => ({ value: w.id, label: name(w.dotId) + " · " + w.title + " · " + w.id })),
       ]} />
-      <SelectField<ConfigField> label="只允许这个字段" value={field} onChange={choose} options={options} />
-      <p>单独发一条「把 {field} 设为 目标数字」，将目标数字换成所需值。只询问原因或当前值时不会生成提议。</p>
+      <TextField label="搜索配置字段" value={filter} onChange={text => {
+        filterFields(text);
+        const first = options.find(o => (o.value + o.label).toLowerCase().includes(text.trim().toLowerCase()));
+        if (first && text.trim()) choose(first.value);
+      }} />
+      <SelectField<ConfigField> label="只允许这个字段" value={field} onChange={choose} options={matches} />
+      {matches.length === 0 ? <p>没有匹配的字段。</p> : <p>单独发一条「把 {field} 设为 {isExtraConfigField(field) ?
+        String(EXTRA_CONFIG_FIELDS[field].example) : "目标数字"}」，将示例换成所需值。只查询时不会生成提议。
+        {isExtraConfigField(field) && EXTRA_CONFIG_FIELDS[field].hint}</p>}
       <p>{CONFIG_FIELDS[field].impact}{field !== "patrolIntervalMin" && "每次批准或恢复都需要本人验证密钥库口令。"}</p>
       {order && <p><a href={links.workOrder(order.id)}>返回任务单</a> · {order.dotId} · 第 {m?.revision} 版</p>}
       {orderId && !allowed && view && <p>请选择可用的本机受管任务，确认未暂停、材料有效，且负责人已配置 API 大脑。远程派发许可不能用于代改。</p>}
-      <Button disabled={!allowed || busy} onClick={() => order && m && send({ action: "grant", workOrderId: order.id, revision: m.revision, field })}>
+      <Button disabled={!allowed || busy || !matches.some(o => o.value === field)} onClick={() => order && m && send({ action: "grant", workOrderId: order.id, revision: m.revision, field })}>
         限时允许查询和提议
       </Button>
     </Section>
