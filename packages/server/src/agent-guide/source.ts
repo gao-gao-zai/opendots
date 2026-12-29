@@ -8,6 +8,7 @@ export type Chapter = typeof chapters[number];
 export type Manual = {
   build: string;
   schema: string;
+  skill: string;
   entries: { id: Chapter; body: string; digest: string }[];
 };
 
@@ -16,26 +17,39 @@ export function digest(value: string): string {
 }
 
 // Only the repository's fixed files are read. A tool caller never supplies a path.
+export const configSkillDir = "skills/opendots-config";
+const filename = (id: Chapter) => (id === "overview" ? "README" : id) + ".md";
+
 export function loadSource(root: string, build: string): Manual {
   const read = (name: string) => readFileSync(join(root, name), "utf8").replaceAll("\r\n", "\n");
   const schema = digest(["settings", "cache", "config-changes", "config-scalars", "config-objects", "config-import", "entities", "commands", "enums",
     "private-console", "messaging", "goals", "goal-coordination", "task-coordination", "dot-brain"]
     .map(id => read("packages/contracts/src/" + id + ".ts")).join("\n"));
-  return { build, schema, entries: chapters.map(id => {
-    const body = read("docs/agent-guide/" + (id === "overview" ? "README" : id) + ".md");
+  return { build, schema, skill: read(configSkillDir + "/SKILL.md"), entries: chapters.map(id => {
+    const body = read("docs/agent-guide/" + filename(id));
     return { id, body, digest: digest(body) };
   }) };
 }
 
-// Updating a chapter or Settings requires reviewing the examples and refreshing this pin.
-export function fingerprint(manual: Manual): string {
-  return digest(JSON.stringify([manual.schema, ...manual.entries.map(e => [e.id, e.digest])]));
+/** Assemble a portable skill from the reviewed guide. Only keep links that resolve within the copied folder. */
+export function configSkillFiles(manual: Manual): Map<string, string> {
+  const files = new Map([["SKILL.md", manual.skill.replaceAll("../../docs/agent-guide/", "references/")]]);
+  for (const { id, body } of manual.entries) {
+    const portable = body.replace(/\[([^\]\n]+)\]\(\.\.\/[^)\n]+\)/g, "$1");
+    files.set("references/" + filename(id), portable);
+  }
+  return files;
 }
-export const expected = "5c8e52b26fceda2e350dfcf13c0c5a1e3e1d7d0f47713459ed8da989b17a9493";
+
+// Updating the skill, a chapter or Settings requires reviewing the examples and refreshing this pin.
+export function fingerprint(manual: Manual): string {
+  return digest(JSON.stringify([manual.schema, digest(manual.skill), ...manual.entries.map(e => [e.id, e.digest])]));
+}
+export const expected = "c13827d49cf68bc1cfe2df7367f48eb6e5ebf4cbd7adf35cdebbf8a5649d1de0";
 
 export function matches(manual: Manual, runningBuild = "source"): boolean {
   return manual.build === runningBuild && /^(?:source|[a-f0-9]{40})$/.test(manual.build) &&
-    manual.entries.length === chapters.length &&
+    typeof manual.skill === "string" && manual.entries.length === chapters.length &&
     manual.entries.every((e, i) => e.id === chapters[i] && digest(e.body) === e.digest) &&
     fingerprint(manual) === expected;
 }

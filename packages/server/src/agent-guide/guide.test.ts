@@ -1,13 +1,42 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+import { dirname, posix, resolve } from "node:path";
+import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { BOT_MENU, CONFIG_FIELDS, configReceiptField, ConfigField, ConsolePermission, Settings, configTargetClarification, requestedConfigChange } from "@opendots/contracts";
-import { guideAvailable, guideInput, readGuide } from "./guide.ts";
-import { fingerprint, loadSource, matches, expected, digest } from "./source.ts";
+import { AgentDraft, OBJECT_EDIT_VALUES, REFERENCE_FIELDS, BOT_MENU, CONFIG_FIELDS, configReceiptField, ConfigField, ConsolePermission, Settings, configTargetClarification, requestedConfigChange } from "@opendots/contracts";
+import { configSkillPath, guideAvailable, guideInput, readGuide } from "./guide.ts";
+import { configSkillFiles, fingerprint, loadSource, matches, expected, digest } from "./source.ts";
 
 const manual = loadSource(fileURLToPath(new URL("../../../../", import.meta.url)), "source");
 
 describe("离线 Agent 手册", () => {
+  it("入口可按主题抵达源码及可移植包中的配置章节，示例均可直接作为草稿", () => {
+    const file = configSkillPath(null)!;
+    expect(readFileSync(file, "utf8").replaceAll("\r\n", "\n")).toBe(manual.skill);
+    const files = configSkillFiles(manual);
+    const skill = files.get("SKILL.md")!;
+    const links = (body: string) => [...body.matchAll(/\[[^\]\n]+\]\(([^)#\n]+)(?:#([^)]+))?\)/g)];
+    expect(links(skill)).toHaveLength(3);
+    for (const [, target, anchor] of links(skill)) {
+      const text = files.get(target!)!;
+      expect(text.match(/^## .+$/gm)?.map(s => s.slice(3).toLowerCase().replaceAll(" ", "-"))).toContain(anchor);
+    }
+    for (const [path, text] of files) {
+      for (const [, to] of links(text)) {
+        if (to!.startsWith("https://")) continue;
+        expect(files.has(posix.join(posix.dirname(path), to!)), path + " → " + to).toBe(true);
+      }
+    }
+    for (const [, target] of links(manual.skill)) expect(readFileSync(resolve(dirname(file), target!), "utf8")).toBeTruthy();
+    expect(matches({ ...manual, skill: manual.skill + "?" })).toBe(false);
+    const settings = files.get("references/settings.md")!, objects = files.get("references/objects.md")!;
+    for (const key of Object.keys(REFERENCE_FIELDS)) expect(settings).toContain("\x60" + key + "\x60");
+    for (const key of Object.keys(OBJECT_EDIT_VALUES)) expect(objects).toContain("\x60" + key + "\x60");
+    const examples = [...(settings + objects).matchAll(/\x60(\{"(?:platform|field)":.+?\})\x60/g)];
+    expect(examples.length).toBeGreaterThanOrEqual(6);
+    for (const [, body] of examples) expect(AgentDraft.safeParse(JSON.parse(body!)).success, body).toBe(true);
+  });
+
   it("T50/T51 运行时手册能解释同名澄清、明确对象的示例与私网分权", () => {
     const query = "同名助手";
     const instructions = readGuide({ chapter: "settings", query });

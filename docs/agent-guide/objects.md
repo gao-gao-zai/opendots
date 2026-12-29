@@ -110,7 +110,7 @@
 
 ## 通过外部 Agent 方案设置已登记对象
 
-先看[提交与批准方式](settings.md)。单次只用一个三字段对象，例如 `{"field":"project.description","target":"prj_1","value":"维护桌面应用"}`。使用实际对象编号。禁止猜测同名对象、修改身份或混入命令。此入口不会新建、安装、登录、绑定或删除对象。涉及职责、模型或费用时务必读清预览，现有任务的授权和执行可能受影响。
+先看[提交与批准方式](settings.md#外部-agent-如何提交一份方案)。单次只用一个三字段对象，例如 `{"field":"project.description","target":"prj_1","value":"维护桌面应用"}`。使用实际对象编号。禁止猜测同名对象、修改身份或混入命令。此入口不会新建、安装、登录、绑定或删除对象。涉及职责、模型或费用时务必读清预览，现有任务的授权和执行可能受影响。
 
 | 固定字段 | 值与条件 | 影响 |
 | --- | --- | --- |
@@ -119,7 +119,7 @@
 | `dot.orchestrationGuide` | 最多 8000 字或 null | 后续编排提示。不声称已有会话立即采用 |
 | `dot.workflowPolicy` | `off` / `ask_before_design_build` | 改后续工作流询问策略，不改历史工作流 |
 | `dot.patrolIntervalMin` | 5–1440 的整数或 null。仅 API 专业 Dot，仍须满足模型缓存约束 | null 恢复继承。保存与实际巡检采用分开核对 |
-| `dot.model.modelId` | 有界模型名，现有 API 大脑 | 沿用供应商、接口与密钥引用。撤销受管授权并停止相关执行 |
+| `dot.model.modelId` | [模型名规则](settings.md#外部-agent-如何提交一份方案)，现有 API 大脑 | 沿用供应商、接口与密钥引用。撤销受管授权并停止相关执行 |
 | `dot.model.reasoning` | null / `off` / `minimal` / `low` / `medium` / `high` / `xhigh` | 同上，实际供应商是否支持仍取决于原模型接口 |
 | `dot.model.contextWindow` | null 或 1–1000000 的整数 | 同上。只是窗口配置，不能保证供应商接受 |
 | `dot.budget.daily` / `dot.budget.monthly` | `inherit` / `none` / 0.01–1000000 的美元金额 | 改费用限制。none 取消此项上限，不自动恢复已暂停 Dot |
@@ -144,11 +144,16 @@
 | `provider.price.inputPerM` / `provider.price.outputPerM` / `provider.price.cacheReadPerM` / `provider.price.cacheWritePerM` / `provider.price.cacheWrite1hPerM` | 仅已有单价的供应商。0–1000000 美元每百万 token。最后一项可用 null 清空 | 会撤销相关受管会话授权。只改变估算，不改计费、服务地址或认证 |
 | `searchSource.label` / `mcpServer.label` | target 用唯一的已登记来源或服务编号。最多 120 字的单行名称 | 保留其他条目、地址、密钥引用与已选工具 |
 | `searchSource.enabled` / `mcpServer.enabled` | 布尔值，编号同上。启用前先请主人核对原地址和工具 | 后续搜集可能向该服务发出查询。不能新增地址、工具或改变审批流程 |
-| `skill.enabled` | 布尔值。精确到已安装包版本 | 新会话才取新快照。不安装或改写包 |
+| `skill.enabled` | 布尔值。target 使用已安装技能包记录的 `id`，不能填逻辑 `skillId` 或自行拼接版本号 | 新会话才取新快照。不安装或改写包 |
 | `schedule.title` | 非空单行，最多 120 字。未删除且所属 Dot 未归档 | 不改时间、指令或启停状态 |
 | `schedule.catchUp` | `once` / `skip`。同上 | 以后错过到点时补一次或跳过。不立即发送指令 |
 
 ## 私用机器人方案
+
+先核对平台和 `botId`。QQ 填开放平台应用的 AppID，勿填个人 QQ 号。Telegram 填机器人数字 ID，勿填 Bot Token。两者都用 3–20 位数字字符串，首位不能是零。首次连接可以先只给 `platform` 和 `botId`，主人再从主控表单选择允许的 Dot 和默认 Dot。
+
+- `allow` 若提供，须为 1–100 个不重复的现有 Dot 编号，整体替换列表。`defaultDot` 必须在合并后的授权范围内。不确定其他授权时让主人在表单勾选。
+- `features` 只填已确认的功能。QQ 的 `stream` 需要原生 `markdown`，`buttons` 需要原生 Markdown 或已审核的 `template`。模板编号最多 80 个英文字母、数字、下划线或连字符，空字符串可清除。Telegram 仅接受 `buttons` 和 `stream`。
 
 在「设置 → 私用机器人」选择平台，接收已授权客户端提交的方案或粘贴 JSON。只填平台、机器人编号及可选的已有 Dot 范围、默认 Dot 和已获批的平台功能。省略项沿用页面已有设置。主人预览时核对差异，再单独确认填入表单。预览和填表都会清空凭据输入、核验口令草稿与披露同意。
 

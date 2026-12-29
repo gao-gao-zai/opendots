@@ -50,6 +50,7 @@ import { bundleHelper, helperForeignFindings } from "../../packages/remote-helpe
 import { ODJOB_SOURCE } from "../../packages/server/src/process/odjob-source.ts";
 import { ODSANDBOX_SOURCE, ODSANDBOX_VERSION } from "../../packages/server/src/builtin/windows-native-source.ts";
 import { VERSION } from "../../packages/server/src/version.ts";
+import { configSkillDir, configSkillFiles, loadSource, matches } from "../../packages/server/src/agent-guide/source.ts";
 import { extractStripTop, makeTarGz, makeZip } from "./lib/archive.ts";
 import { checkedSourceArchive } from "./lib/source-archive.ts";
 import { assemblyRefs, buildTrayWithScript, compileCs, trayCommit, writeOdjobSource, writeWindowsSandboxSource } from "./lib/csharp.ts";
@@ -418,6 +419,12 @@ async function stageTarget(ctx: BuildContext, target: Target): Promise<{ target:
     await stageWindowsMxcSdk(REPO, join(app, WINDOWS_MXC_SDK_DIRECTORY));
   }
   await copyFile(join(REPO, "packages", "claude-runner", "LICENSE"), join(app, "claude-runner.LICENSE"));
+  // Include a standalone skill with the same reviewed chapters as the embedded guide.
+  const guide = loadSource(REPO, ctx.commit);
+  if (!matches(guide, ctx.commit)) throw new Error("配置技能或手册与本次构建不匹配");
+  const skill = join(app, configSkillDir);
+  await mkdir(join(skill, "references"), { recursive: true });
+  for (const [file, content] of configSkillFiles(guide)) await writeFile(join(skill, file), content);
   // migrations/：S/db/migrate.ts 按目录读；拷完逐个核对和源码一字不差（m6-checks F2 第 2 条）
   const migSrc = join(REPO, "packages", "server", "src", "db", "migrations");
   const migs = (await readdir(migSrc)).filter((f) => f.endsWith(".sql")).sort();
@@ -598,6 +605,7 @@ async function selfCheck(ctx: BuildContext, root: string, target: Target): Promi
     ...(win ? ["app/windows-mxc-broker.mjs", "app/windows-mxc-sdk/manifest.json", ...WINDOWS_MXC_REQUIRED_FILES.map(file => `app/windows-mxc-sdk/${file}`)] : []),
     "app/claude-runner.LICENSE",
     "app/build.json",
+    "app/" + configSkillDir + "/SKILL.md",
     "app/web/index.html",
     "app/migrations",
     "licenses/COPYING",

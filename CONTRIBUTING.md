@@ -37,7 +37,7 @@ Dependency installation uses the registry. With a populated pnpm store, add `--o
 
 ### Embedded Agent guide
 
-The server embeds the four [Agent guide chapters](docs/agent-guide/README.md). When you change a chapter or the settings contracts, review the examples, defaults and permissions against the handlers and UI. From the repository root, compute the fingerprint of the reviewed content.
+The server embeds the four [Agent guide chapters](docs/agent-guide/README.md). The [configuration skill](skills/opendots-config/SKILL.md) uses the same chapters. Packaging puts a portable copy under `app/skills/opendots-config/`. When you change the skill, a chapter or the settings contracts, review the examples, defaults and permissions against the handlers and UI. From the repository root, compute the fingerprint of the reviewed content.
 
 ```sh
 node --input-type=module -e "import {loadSource,fingerprint} from './packages/server/src/agent-guide/source.ts'; console.log(fingerprint(loadSource(process.cwd(),'source')))"

@@ -29,7 +29,6 @@ import { z } from "zod";
 import type { ClientAuth, ApiTokenService } from "./api-tokens.ts";
 import { MCP_PATH, bearerOf, invalidTokenResponse } from "./auth.ts";
 import { basePayload } from "./commands.ts";
-import { configCatalog } from "../config-changes/catalog.ts";
 import type { HttpAppDeps } from "./deps.ts";
 import { apiErrorResponse, normalizeCode } from "./errors.ts";
 
@@ -47,7 +46,7 @@ const MCP_VERSION = "1";
 
 const INSTRUCTIONS =
   "OpenDots 的工具：查看 Dot、任务单、Agent、收件箱、项目，给 Dot 发话、控制 Dot 和 Agent、回答提问。" +
-  "配置方案可查字段并经主人单次授权提交草稿。审批、配置写入、令牌及密钥库由本人在主控处理。带 clientRequestId 的命令重试返回原结果。";
+  "审批、令牌、外部智能体条目、密钥库只能在网页上处理。命令都可以带 clientRequestId：同一个再来返回原结果。";
 
 const TRUNCATED = "\n…（结果太长，截断了：用 limit、after、afterOrdinal 翻页）";
 
@@ -103,9 +102,7 @@ const clientRequestId = z
   .optional()
   .describe("幂等键：同一个再来返回原结果，不重复执行。不给就不去重");
 
-type DraftDelivery = (tokenId: string, raw: unknown) => void;
 interface ToolCtx {
-  receiveDraft: DraftDelivery;
   deps: HttpAppDeps;
   svc: ApiTokenService;
   client: ClientAuth;
@@ -455,12 +452,6 @@ function buildServer(ctx: ToolCtx): McpServer {
     async (a) => waitTool(ctx, a),
   );
 
-  server.registerTool(
-    "opendots_config_fields",
-    { title: "查询可代改的配置字段", description: "查方案格式和取值。可按字段名、类别或中文关键词筛选，省略 query 列全部。只返回静态规则，不读取现有配置。",
-      inputSchema: z.strictObject({ query: z.string().max(100).optional() }), annotations: READ_ONLY },
-    async ({ query }) => ok(configCatalog(query)),
-  );
   if (ctx.client.scope === "read") return server;
 
   // 可操作档和管理档的工具一样：没有管理档的工具，管理只走 REST（5.8）
@@ -565,25 +556,14 @@ function buildServer(ctx: ToolCtx): McpServer {
     { title: "取消任务单", description: "取消一个任务单", inputSchema: { workOrderId: z.string().min(1), reason: z.string().optional(), clientRequestId }, annotations: DESTRUCTIVE },
     async (a) => runCommand(ctx, R.workOrderCancel, { id: a.workOrderId }, { reason: a.reason ?? "" }, a.clientRequestId),
   );
-  server.registerTool(
-    "opendots_config_draft",
-    { title: "提交一份配置方案", description: "可先用 opendots_config_fields 查格式。主人在主控为当前客户端开放接收后提交一次。json 仅填一个 JSON 对象的字符串，全局用 field/value，对象另加 target 编号，私用机器人用 platform、botId 和可选 allow、defaultDot、features。不要传凭据或同意。只能交付草稿，不能查询或批准。",
-      inputSchema: z.strictObject({ json: z.string().max(16_000) }), annotations: WRITE },
-    async ({ json }) => {
-      if (ctx.signal.aborted) return fail("连接已结束");
-      try { ctx.receiveDraft(ctx.client.tokenId, JSON.parse(json)); }
-      catch { return fail("未接收。请核对方案格式及主控为此客户端开放的单次接收范围和时限。"); }
-      return ok("主控已收到方案，尚未应用。请本人核对差异并确认。");
-    },
-  );
   return server;
 }
 
 /** 某一档位的工具名（测试和网页说明用）。 */
 export function mcpToolNames(scope: ClientAuth["scope"]): string[] {
-  const read = ["opendots_overview", "opendots_dot_read", "opendots_work_orders", "opendots_agents", "opendots_inbox", "opendots_projects", "opendots_wait", "opendots_config_fields"];
+  const read = ["opendots_overview", "opendots_dot_read", "opendots_work_orders", "opendots_agents", "opendots_inbox", "opendots_projects", "opendots_wait"];
   if (scope === "read") return read;
-  return [...read, "opendots_dot_send", "opendots_dot_control", "opendots_agent_create", "opendots_agent_send", "opendots_agent_control", "opendots_answer", "opendots_work_order_cancel", "opendots_config_draft"];
+  return [...read, "opendots_dot_send", "opendots_dot_control", "opendots_agent_create", "opendots_agent_send", "opendots_agent_control", "opendots_answer", "opendots_work_order_cancel"];
 }
 
 function jsonRpcError(status: number, code: number, message: string): Response {
@@ -593,7 +573,7 @@ function jsonRpcError(status: number, code: number, message: string): Response {
   });
 }
 
-export function registerMcpEndpoint(app: Hono, deps: HttpAppDeps, receiveDraft: DraftDelivery): void {
+export function registerMcpEndpoint(app: Hono, deps: HttpAppDeps): void {
   app.all(MCP_PATH, async (c) => {
     if (c.req.method !== "POST") {
       const r = apiErrorResponse("bad_request", "/mcp 只接 POST（无状态，不开事件流、没有会话）");
@@ -620,7 +600,7 @@ export function registerMcpEndpoint(app: Hono, deps: HttpAppDeps, receiveDraft: 
     }
     // 连接表（5.11）：吊销、过期、关闭时正在处理的请求（尤其是在等的 opendots_wait）立即返回错误
     const conn = svc.connect(client.tokenId);
-    const server = buildServer({ deps, svc, client, signal: conn.signal, receiveDraft });
+    const server = buildServer({ deps, svc, client, signal: conn.signal });
     const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
     try {
       await server.connect(transport);

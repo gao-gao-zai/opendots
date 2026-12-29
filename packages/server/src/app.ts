@@ -118,6 +118,7 @@ import { planGoal, privateChat, type GoalPlanner } from "./http/goal-preview.ts"
 import { GoalReceipts } from "./http/goal-receipts.ts";
 import { GateController } from "./runtime/gate.ts";
 import { DataDirService, type DataDirContext } from "./runtime/data-dir/service.ts";
+import { configSkillPath } from "./agent-guide/guide.ts";
 import { installInfo, layout as processLayout, layoutLogFields, type Layout } from "./runtime/layout.ts";
 import { checkInstallLocation, type InstallMovedNotice } from "./runtime/install-record.ts";
 import { createDataFileReader } from "./runtime/data-files.ts";
@@ -936,6 +937,7 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
   const supervisor = new AgentSupervisor(
     {
       drivers,
+      configSkill: configSkillPath(L.appDir),
       external: {
         env: ({ network, tmpDir }) => externalAgentEnv({ hostEnv, platform, network, tmpDir }),
         // 私有临时目录（D-170）：和 Codex 的同一个位置；Windows 先不变

@@ -369,7 +369,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\package\build-window
 
 ## 文档
 
-[Agent 操作手册](docs/agent-guide/README.md)介绍开发版运行原理、配置入口、核验与恢复。支持工具的 Agent 可以按需查阅手册。主控受管会话中的 API 专业 Dot 可获准提议修改本 Dot 巡检间隔或全局并发上限，须由本人逐次批准。详见 [v0.2.0 开发进度与操作步骤](docs/v0.2.0/07-implementation.md)。
+需要 Agent 修改平台设置时，从 [opendots-config 技能](skills/opendots-config/SKILL.md) 按需查阅[配置手册](docs/agent-guide/README.md)。安装包中的 `app/skills/opendots-config/` 包含技能和配套文档，可整目录交给外部 Agent。Agent 可以直接起草 JSON，由本人在主控核对并批准。
 
 设计文档和实现记录主要是中文。
 

@@ -926,20 +926,11 @@ describe("分项授权与外部 Agent 方案", () => {
     expect((await receive({ action: "take", id }, other)).status).toBe(403);
     expect(await (await receive({ action: "take", id })).json()).toMatchObject({ id, draft });
     expect((await receive({ action: "take", id })).status).toBe(403);
-    const mcp = async (draft: unknown) => {
-      const response = await h.request("POST", "/mcp", { cookie: null, origin: null, headers: {
-        Authorization: "Bearer operate", Accept: "application/json, text/event-stream",
-      }, body: { jsonrpc: "2.0", id: 1, method: "tools/call", params: {
-        name: "opendots_config_draft", arguments: { json: JSON.stringify(draft) },
-      } } });
-      expect(response.status).toBe(200);
-      return (await response.json() as { result: { isError?: boolean; content: {text: string}[] } }).result;
-    };
-    const mcpWindow = await (await receive(listen)).json() as DraftWindow;
-    expect((await mcp({ ...draft, disclose: true })).isError).toBe(true);
-    expect((await mcp(draft)).content[0]?.text).toContain("尚未应用");
-    expect((await mcp(draft)).isError).toBe(true);
-    expect(await (await receive({ action: "take", id: mcpWindow.id })).json()).toMatchObject({ draft });
+    const general = await (await receive({ ...listen, destination: "settings" })).json() as DraftWindow;
+    const edit = { field: "notify.budget", value: false };
+    expect((await deliver("operate", draft)).status).toBe(403);
+    expect(await (await deliver("operate", edit)).json()).toEqual({ received: true });
+    expect(await (await receive({ action: "take", id: general.id })).json()).toMatchObject({ draft: edit });
     const second = await (await receive(listen)).json() as DraftWindow;
     clock.advance(180_001);
     expect((await deliver("operate", draft)).status).toBe(403);

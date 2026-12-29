@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { chapters, loadSource, matches, type Manual } from "./source.ts";
+import { configSkillDir, configSkillFiles, chapters, loadSource, matches, type Manual } from "./source.ts";
 import { layout } from "../runtime/layout.ts";
 import { VERSION } from "../version.ts";
 import { z } from "zod";
@@ -15,13 +17,13 @@ export const guideInput = z.strictObject({
 // The packaged server includes the reviewed text. Never fall back to disk on a broken bundle.
 declare const __OD_GUIDE__: string;
 declare const __OD_BUILD__: string;
+// The packager eliminates the source-only repository path from the installed server.
+const sourceRoot = typeof __OD_GUIDE__ === "undefined" ? fileURLToPath(new URL("../../../../", import.meta.url)) : undefined;
 const pageSize = 2400;
 const unavailable = "本版本的手册或配置契约不匹配，不能据此提议配置更改。请本人核对安装版本。";
 function load(): Manual | undefined {
   try {
-    const manual: Manual = typeof __OD_GUIDE__ === "undefined"
-      ? loadSource(fileURLToPath(new URL("../../../../", import.meta.url)), "source")
-      : JSON.parse(__OD_GUIDE__);
+    const manual: Manual = sourceRoot ? loadSource(sourceRoot, "source") : JSON.parse(__OD_GUIDE__);
     if (matches(manual, typeof __OD_BUILD__ === "undefined" ? "source" : __OD_BUILD__)) return manual;
   } catch { /* missing or invalid guide must not block starting OpenDots */ }
 }
@@ -39,6 +41,21 @@ function currentManual() {
 }
 
 export function guideAvailable(): boolean { return !!currentManual(); }
+
+/** Only advertise a matching local copy. A missing companion guide must not prevent an Agent from starting. */
+export function configSkillPath(appDir: string | null): string | undefined {
+  const manual = currentManual();
+  const root = appDir ?? sourceRoot;
+  if (!manual || !root || (appDir === null) !== (manual.build === "source")) return;
+  const dir = join(root, configSkillDir);
+  if (appDir) {
+    try {
+      for (const [file, expected] of configSkillFiles(manual))
+        if (readFileSync(join(dir, file), "utf8").replaceAll("\r\n", "\n") !== expected) return;
+    } catch { return; }
+  }
+  return join(dir, "SKILL.md");
+}
 
 export function readGuide(input: { chapter?: string; query?: string; offset?: number }): string {
   const manual = currentManual();

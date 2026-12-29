@@ -2,7 +2,7 @@
 // Windows 编排覆盖显式使用无隔离假命令 runner；真实沙箱隔离由专用场景验证。
 // 场景 16（9.4）：Agent 一轮结束没有调用 submit_report：平台追问一次，还是没有就投递"未汇报"（D-137）。
 // 只读预设的 Agent 能正常调用 submit_report（D-159）。
-import { writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
@@ -211,10 +211,13 @@ test("场景 16：只读预设的 Agent 能正常调用 submit_report；只读�
   // 只读预设的 Agent 默认不跑项目检查（4.8 第 4 步、D-158）。
   expect(sc.find("checkRuns", { kind: "check" })).toEqual([]);
 
-  // D-159、M15：只读执行器只能汇报和查手册，不能得到配置提议或审批工具。
-  expect(tools.map(t => t.name).sort()).toEqual(["read_guide", "submit_report"]);
+  // 执行器的 MCP 通道只负责汇报。只有入口路径进入本机线程，手册正文按需读取。
+  const skill = /(".*?SKILL\.md")/u.exec(sess.input.developerInstructions)?.[1];
+  expect(skill).toBeDefined();
+  expect(readFileSync(JSON.parse(skill!), "utf8")).toContain("name: opendots-config");
+  expect(sess.input.developerInstructions).not.toContain("budget.totalDailyUsd");
+  expect(tools.map(t => t.name).sort()).toEqual(["submit_report"]);
   for (const tool of tools) expect(tool.annotations).toMatchObject({ destructiveHint: false, openWorldHint: false });
-  expect(tools.find(t => t.name === "read_guide")?.annotations?.readOnlyHint).toBe(true);
 
   // 平台交给适配器的这份会话配置，经真实的 Codex 线程配置生成后：审批策略 never（只读），
   // 平台的 MCP 工具免审批，审批人是 user（D-159）——这样 Codex 不会拒绝 submit_report。

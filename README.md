@@ -371,7 +371,7 @@ The Linux recipe is the tested cross-build route. Native Windows packaging is a 
 
 ## Documentation
 
-The [Agent guide (Chinese)](docs/agent-guide/README.md) covers the development build's runtime, configuration, verification, and recovery. Agents with the guide tool can look up individual topics. In a managed conversation, an API specialist can request changes to its patrol interval or the global concurrency limit. Each change requires separate owner approval in the local console.
+For OpenDots configuration requests, start with the [opendots-config skill](skills/opendots-config/SKILL.md). It links to the [Agent guide in Chinese](docs/agent-guide/README.md). The packaged skill and its references are in `app/skills/opendots-config/`. An agent can prepare a JSON draft without a tool connection. The owner reviews and approves it in the local console.
 
 The design documents and implementation notes are written mainly in Chinese.
 

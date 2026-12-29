@@ -93,5 +93,4 @@ export function registerConfigChanges(app: Hono, deps: HttpAppDeps) {
     await service.change(input.data, owner, () => !c.req.raw.signal.aborted);
     return c.json(service.view(owner));
   });
-  return deliver;
 }

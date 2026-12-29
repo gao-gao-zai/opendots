@@ -165,6 +165,8 @@ export interface RemoteAgentAccess {
 }
 
 export interface SupervisorDeps {
+  /** Local path to the optional guide. Never forward the controller's path to a remote machine. */
+  configSkill?: string | undefined;
   /** 按条目取驱动（m4-spec 2.5）。 */
   drivers: DriverRegistry;
   /** Claude、ACP 的会话要的目录、环境变量和令牌。 */
@@ -430,6 +432,9 @@ export class AgentSupervisor {
             // 服务器只支持 Linux；本机看 OpenDots 自己跑在什么系统上
             machineId !== null ? "linux" : undefined,
           ),
+          machineId === null && driver.kind !== "builtin" && this.deps.configSkill
+            ? "仅在用户要求修改 OpenDots 平台配置时，按需读取技能 " + JSON.stringify(this.deps.configSkill) + "。"
+            : undefined,
           workflowInput?.instructions,
         ]
           .filter(Boolean)

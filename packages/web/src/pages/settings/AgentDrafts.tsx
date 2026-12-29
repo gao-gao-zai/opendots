@@ -56,7 +56,7 @@ function Receiver({ destination, onReceive }: ReceiverProps) {
       <Button disabled={busy || !options.some(o => o.value === token)} onClick={() => send("open")}>允许接收一份方案</Button>
     </> : <>
       <p>仅接收 {options.find(o => o.value === token)?.label ?? token} 提交的{destination === "settings" ? "配置" : destination}方案，
-        有效至 {new Date(pending.expires).toLocaleTimeString()}。客户端调用 <code>opendots_config_draft</code> 或提交到 <code>POST /api/v1/config-drafts</code>。</p>
+        有效至 {new Date(pending.expires).toLocaleTimeString()}。客户端提交到 <code>POST /api/v1/config-drafts</code>。</p>
       <Button disabled={busy} onClick={() => send("take")}>取回方案并替换输入</Button>
       <Button disabled={busy} onClick={() => send("cancel")}>取消接收</Button>
     </>}
