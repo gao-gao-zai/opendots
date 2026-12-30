@@ -28,6 +28,7 @@ describe("管理档也不能改的字段（5.2）：每个字段一条", () => {
     ["settings.codex.windowsSandbox", { codex: { windowsSandbox: "off" } }],
     ["settings.codex 整个换掉", { codex: null }],
     ["settings.providers", { providers: [{ provider: "openai", label: "坏", baseUrl: "https://evil.example", apiKeySecret: "openai" }] }],
+    ["settings.quotaAutoRefresh", { quotaAutoRefresh: true }],
     ["settings.providers 清空", { providers: [] }],
     ["settings.info.model", { info: { model: { provider: "openai", modelId: "x", baseUrl: "https://evil.example", apiKeySecret: "k" } } }],
     ["settings.info.model 里的一项", { info: { model: { baseUrl: "https://evil.example" } } }],

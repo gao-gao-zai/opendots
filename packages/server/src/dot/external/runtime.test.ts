@@ -740,10 +740,11 @@ describe("进程退出、工具锁定、自带工具（m5-spec 2.9、2.14，B �
     const s = env.driver.session;
     const resetsAt = "2026-11-19T06:00:00.000Z";
     expect(env.host.store.find("agents", {})).toHaveLength(0);
-    s.emit({ type: "account.updated", usedPercent: 42, resetsAt });
+    const raw = { primary: { usedPercent: 42, windowDurationMins: 300, resetsAt: 1_795_065_600 }, secondary: { usedPercent: 70, windowDurationMins: 10080, resetsAt: 1_795_152_000 } };
+    s.emit({ type: "account.updated", usedPercent: 42, resetsAt, raw });
     await env.settle();
     const account = () => env.host.store.get("accounts", "acc:codex:default");
-    expect(account()).toMatchObject({ limitedUntil: null, lastSnapshot: { usedPercent: 42, resetsAt } });
+    expect(account()).toMatchObject({ limitedUntil: null, lastSnapshot: { usedPercent: 42, resetsAt, raw } });
     s.emit({ type: "account.updated", usedPercent: 100, resetsAt });
     await env.settle();
     expect(env.host.accepted("dot.pause")).toHaveLength(0);

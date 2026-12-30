@@ -25,7 +25,14 @@ const board = Array.from({ length: 41 }, (_, i) => ({
   issuerDotId: null, stall: { count: 0, level: 0 }, managed: { goalTitle: "离线核对", paused: false },
   progress: { total: 1, done: 0, kind: "criteria" },
 }));
+const quota = { at: "2026-12-29T12:00:00Z", refreshing: false, automatic: false, intervalSeconds: 600, items: [
+  { id: "runtime:codex", name: "离线额度账号", kind: "runtime", platform: "Codex", status: "ok", source: "reported", at: "2026-12-29T12:00:00Z", detail: "合成快照", limitedUntil: null, refreshable: true,
+    windows: [{ label: "每周", remaining: 58, unit: "percent", resetsAt: null }, { label: "短时", remaining: 0, unit: "percent", resetsAt: null }] },
+  { id: "provider:unknown", name: "未知供应商", kind: "provider", platform: "其他", status: "unsupported", source: "none", at: null, detail: "暂无官方查询接口", limitedUntil: null, refreshable: false, windows: [] },
+] };
+const quotaActions = [];
 const reads = new Map([
+  ["/quotas", quota],
   ["/settings", DEFAULT_SETTINGS], ["/system", { gate: "open", paused: null }], ["/vault", passVault({ state: "locked" })],
   ["/dots", page(dot())], ["/dots/dot_1", dot()], ["/dots/dot_1/costs", dotCosts()],
   ["/dots/hierarchy", hierarchy()], ["/dots/dot_1/sessions", page(dotSession({ id: "dss_1" }))],
@@ -99,6 +106,18 @@ async function smoke() {
     await check("missing chunk", () => get("main [role=alert]") && button("刷新页面") && get(".sidebar"));
     button("刷新页面").click();
     await check("deep link after reload", () => get('.settings a[aria-current="page"][href="#/settings/shortcuts"]'));
+    win.location.hash = "#/settings/quotas";
+    await check("quota overview", () => get(".quota-grid")?.innerText.includes("58%") && get(".quota-grid")?.innerText.includes("剩余额度未知"));
+    get('[aria-label="刷新 离线额度账号 额度"]').click();
+    await check("quota single refresh", () => get(".quota-grid")?.innerText.includes("57%") && !button("刷新全部额度")?.disabled);
+    button("刷新全部额度").click();
+    await check("quota all refresh", () => get(".quota-grid")?.innerText.includes("56%") && !get('[role="switch"]')?.disabled);
+    get('[role="switch"][aria-label="每 10 分钟自动刷新额度"]').click();
+    await check("quota automatic persisted", () => get('[role="switch"][aria-checked="true"]'));
+    frame.width = "390";
+    await check("quota narrow", () => get(".quota-page").clientWidth >= 240 && get(".quota-page").scrollWidth <= get(".quota-page").clientWidth + 1);
+    frame.width = "1100";
+    await check("quota desktop restored", () => get(".app:not(.sb-collapsed)") && get(".quota-page").clientWidth > 600);
     await fetch("/smoke/unpaired");
     frame.src = "/?pairing#/dots";
     await check("401", () => get(".gate h1")?.innerText.includes("没有配对"));
@@ -110,6 +129,10 @@ async function smoke() {
     await check("locked", () => button("先只看看"));
     button("先只看看").click();
     await check("read only", () => get("main.is-readonly [data-composer]:disabled"));
+    win.location.hash = "#/settings/quotas";
+    await check("quota readonly", () => get(".quota-grid") && button("刷新全部额度")?.disabled && get('[role="switch"]')?.disabled && !button("重读快照")?.disabled);
+    button("重读快照").click();
+    await check("quota readonly cached", () => !button("重读快照")?.disabled);
     await report({ passed, initial });
   } catch (error) {
     await report({ error: String(error), passed });
@@ -132,6 +155,23 @@ let missing = null;
 let paired = true;
 const server = createServer((req, res) => {
   const path = new URL(req.url, "http://127.0.0.1").pathname;
+  if ((req.method === "POST" && path === "/api/v1/quotas/refresh") || (req.method === "PATCH" && path === "/api/v1/settings")) {
+    json(req).then(body => {
+      quotaActions.push({ path, body });
+      if (path.endsWith("/quotas/refresh")) {
+        assert.deepEqual(Object.keys(body).sort(), body.id === undefined ? [] : ["id"]);
+        if (body.id !== undefined) assert.equal(body.id, "runtime:codex");
+        quota.items[0].windows[0].remaining--;
+        return res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify(quota));
+      }
+      assert.equal(typeof body.commandId, "string");
+      assert.deepEqual(Object.keys(body).sort(), ["commandId", "patch"]);
+      assert.deepEqual(body.patch, { quotaAutoRefresh: true });
+      quota.automatic = true;
+      return res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({ commandId: body.commandId, sequence: 0 }));
+    }).catch(result.reject);
+    return;
+  }
   res.setHeader("Cache-Control", "no-store");
   res.setHeader("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:");
   if (path === "/smoke/result" && req.method === "POST") {
@@ -201,6 +241,7 @@ try {
   const verdict = await result.promise;
   assert.ok(!verdict.error, JSON.stringify(verdict));
   assert.ok(missing);
+  assert.equal(quotaActions.length, 3, "only two explicit refreshes and one audited settings change");
   const initial = [...new Set(verdict.initial)];
   const bytes = initial.map(path => assets.get(path).data);
   const sum = files => files.reduce((n, file) => n + file.length, 0);

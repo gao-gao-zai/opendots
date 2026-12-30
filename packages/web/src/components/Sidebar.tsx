@@ -5,7 +5,7 @@
 // 分隔线下面是任务单、Agent（几个运行中）、收件箱（数量）、信息搜集、记忆、设置；底部是和本机服务的连接状态。
 // 宽 260px，可以收成 64px 的图标栏，收起与否记在 localStorage 的 opendots-sidebar。
 // 数据都来自已有的查询（和各页面共用缓存，靠事件流保持新鲜），不另外请求。
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { ReactNode } from "react";
 import type { DotListItem, Notification, Request } from "@opendots/contracts";
 import { useAgents, useDots, useNotifications, useRequests } from "../api/queries.ts";
@@ -37,7 +37,18 @@ function readCollapsed(): boolean {
 /** 侧栏是否收起：[收起了吗, 设置]。设置时记下来，下次打开还是这样。 */
 export function useSidebarCollapsed(): [boolean, (collapsed: boolean) => void] {
   const [collapsed, setCollapsed] = useState(readCollapsed);
+  // Leave the desktop preference alone when a narrow viewport needs room for the page.
+  const [compact, setCompact] = useState<boolean | null>(null);
+  useEffect(() => {
+    const narrow = window.matchMedia?.("(max-width: 640px)");
+    if (!narrow) return;
+    const resize = () => setCompact(narrow.matches ? true : null);
+    resize();
+    narrow.addEventListener("change", resize);
+    return () => narrow.removeEventListener("change", resize);
+  }, []);
   const set = (next: boolean) => {
+    if (compact !== null) return setCompact(next);
     setCollapsed(next);
     try {
       window.localStorage.setItem(SIDEBAR_KEY, next ? "collapsed" : "expanded");
@@ -45,7 +56,7 @@ export function useSidebarCollapsed(): [boolean, (collapsed: boolean) => void] {
       // 隐私模式下存不了，只在这一页生效
     }
   };
-  return [collapsed, set];
+  return [compact ?? collapsed, set];
 }
 
 function Item({

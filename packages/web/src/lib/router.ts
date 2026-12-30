@@ -30,6 +30,7 @@ export const SETTINGS_SECTIONS = [
   "skills",
   "models",
   "budget",
+  "quotas",
   "patrol",
   "schedules",
   "info",

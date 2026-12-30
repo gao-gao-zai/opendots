@@ -456,6 +456,18 @@ describe("出错和额度", () => {
     expect(x.events.some((e) => e.type === "limit.reached")).toBe(false);
   });
 
+  it("订阅额度普通读数贯通 runner 和适配器，100% 不替代到限通知", async () => {
+    const x = await opened({ launch: { auth: "subscription", configDir: path.join(dir, "sub"), modelApi: null, costSource: "unmetered" } });
+    const a = await x.s.deliver("批 1", "turn");
+    x.sim.begin(a.handle);
+    x.sim.q.emit({ type: "rate_limit_event", rate_limit_info: { status: "allowed_warning", utilization: 1, resetsAt: 1_800_000_000, rateLimitType: "five_hour" } });
+    await tick(5);
+    expect(x.events.filter(e => e.type === "account.updated")).toEqual([
+      { type: "account.updated", usedPercent: 100, resetsAt: "2027-01-15T08:00:00.000Z", raw: { status: "allowed_warning", utilization: 1, resetsAt: 1_800_000_000, rateLimitType: "five_hour" } },
+    ]);
+    expect(x.events.some(e => e.type === "limit.reached")).toBe(false);
+  });
+
   it("订阅登录被限流 → 先 limit.reached（带恢复时间）再 turn.ended usage_limit", async () => {
     const x = await opened({ launch: { auth: "subscription", configDir: path.join(dir, "sub"), modelApi: null, costSource: "unmetered" } });
     const a = await x.s.deliver("批 1", "turn");

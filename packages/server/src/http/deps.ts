@@ -65,6 +65,7 @@ export interface InfoProbeUsage {
 }
 
 export interface HttpAppDeps {
+  quotas?: Pick<import("../quotas/service.ts").QuotaService, "overview" | "refresh">;
   configChanges?: import("../config-changes/service.ts").ConfigChanges;
   managedContexts?: import("../managed-context/store.ts").ManagedContexts;
   privateConsole?: import("../console/gateway.ts").PrivateConsole;

@@ -67,6 +67,7 @@ Codex 也支持不绑定项目或工作区的**电脑任务**。平台分配专�
 - 网页界面（React）。服务只监听 `127.0.0.1`，每个浏览器都要先配对。
 - REST + SSE API，OpenAPI 描述在 `/api/v1/openapi.json`。
 - MCP 接口（`/mcp`）和一个小程序 `opendots-mcp`，让你终端里的 Claude Code、Codex 能查看和操作 OpenDots。用外部程序令牌访问，分三档权限。
+- 在开发版的「设置 → 额度」查看平台余额、订阅窗口、重置和采样时间。主控可单次刷新，或开启每 10 分钟一次的后台查询。外部客户端用只读工具 `opendots_quotas` 查看同一份快照。详见[平台额度说明](docs/v0.2.0/platform-quotas.md)。
 - Windows 上有托盘图标和登录时自启。
 
 ## 现状

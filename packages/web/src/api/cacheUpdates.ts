@@ -98,6 +98,7 @@ export function planCacheOps(event: StoredEvent): CacheOp[] {
     case "dot.updated": {
       const d = body.payload;
       if (d.archivedAt) return [
+        { op: "invalidate", key: qk.quotas() },
         { op: "listRemove", name: "dots", idField: "id", id: d.id },
         { op: "entity", key: qk.dot(d.id), entity: d, ifPresent: true },
         { op: "invalidate", key: qk.archivedDots() },
@@ -113,6 +114,7 @@ export function planCacheOps(event: StoredEvent): CacheOp[] {
         // 里程碑 5：上限、放行、暂停的周期在 Dot 上，花费卡跟着重拉；大脑、会话变了大脑卡片重拉（只有开着的才真的去拉）
         { op: "invalidate", key: qk.dotCosts(d.id) },
         { op: "invalidate", key: qk.dotBrain(d.id) },
+        { op: "invalidate", key: qk.quotas() },
       ];
     }
     case "dot_session.started": {
@@ -215,6 +217,7 @@ export function planCacheOps(event: StoredEvent): CacheOp[] {
       // Dot 列表的压缩触发点按 usage.* 算（m3-spec 7.1）：设置变了重新拉
       return [
         { op: "entity", key: qk.settings(), entity: body.payload, ifPresent: false },
+        { op: "invalidate", key: qk.quotas() },
         { op: "invalidate", key: qk.dots() },
         // 全局的上限、提醒线在设置里（m5-spec 6.4）
         { op: "invalidate", key: qk.dotCosts() },
@@ -259,6 +262,7 @@ export function planCacheOps(event: StoredEvent): CacheOp[] {
       const rt = body.payload;
       return [
         { op: "list", name: "runtimes", idField: "id", entity: rt },
+        { op: "invalidate", key: qk.quotas() },
         { op: "entity", key: qk.runtime(rt.id), entity: rt, ifPresent: true },
         { op: "child", key: qk.system(), field: "runtimes", idField: "id", entity: rt },
         // 大脑卡片上有条目的版本和 dotToolCheck（m5-spec 2.16）
@@ -269,6 +273,7 @@ export function planCacheOps(event: StoredEvent): CacheOp[] {
       const id = body.payload.id;
       return [
         { op: "listRemove", name: "runtimes", idField: "id", id },
+        { op: "invalidate", key: qk.quotas() },
         { op: "childRemove", key: qk.system(), field: "runtimes", idField: "id", id },
       ];
     }
@@ -296,7 +301,7 @@ export function planCacheOps(event: StoredEvent): CacheOp[] {
       ];
     // 密钥的名字和密文不显示；密钥库那一节的"密钥个数""还没换的"跟着它变
     case "secret.updated":
-      return [{ op: "invalidate", key: qk.vault() }];
+      return [{ op: "invalidate", key: qk.quotas() }, { op: "invalidate", key: qk.vault() }];
     // 里程碑 6（m6-spec 4.7）：全局暂停的标记在 GET /system 的 paused 里（每页顶上的横幅、常规页的按钮读它）。
     // 先就地改，横幅马上出现、消失；再重拉一次：这时要是有一个事件之前发出的 GET /system 还没回来，它会被取消重发，
     // 不会拿旧的 paused 盖掉刚改的。Dot、Agent、信息搜集的变化各有自己的事件。
@@ -326,7 +331,7 @@ export function planCacheOps(event: StoredEvent): CacheOp[] {
       return body.payload.effectType.startsWith("machine.") ? [{ op: "invalidate", key: qk.machines() }] : [];
     // 同一条目的多个 Dot 共用额度，已打开的花费卡都重新读快照。
     case "account.updated":
-      return [{ op: "invalidate", key: qk.dotCosts() }];
+      return [{ op: "invalidate", key: qk.dotCosts() }, { op: "invalidate", key: qk.quotas() }];
     // 不在网页上显示的：看门狗、定时器、冲突预检。
     case "watchdog.fired":
     case "timer.skipped":

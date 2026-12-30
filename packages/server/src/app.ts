@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+import { QuotaService } from "./quotas/service.ts";
+import { readLocalQuota } from "./quotas/cli.ts";
 import { ManagedContexts } from "./managed-context/store.ts";
 import { ManagedRuntime } from "./managed-context/runtime.ts";
 // 把各模块接成一个完整的 OpenDots 服务。main.ts 和 testkit 的场景测试都用它：
@@ -1508,10 +1510,22 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
       { store, clock, sink: bus, ids: idGen, goalPlanner, gate: () => gate.gate() },
       { prompt, commandId: "private:" + key }, signal, authorized, allowed),
   });
+  const quotas = new QuotaService({
+    store, clock, redact: redactText, reveal: name => vault.reveal(name),
+    open: () => gate.gate() === "open" && !vault.isLocked(),
+    runtime: (rt, signal) => readLocalQuota(rt.kind, {
+      platform, sandbox: winSandbox.effective(),
+      binary: rt.kind === "codex" ? codexBinary() : rt.antigravity?.executable ?? null,
+      env: rt.kind === "codex" ? appServerEnv({ baseEnv, codexHome: codexHome() })
+        : externalAgentEnv({ hostEnv, platform, network: true, tmpDir: paths.tmpDir }),
+      spawn: managedProbeSpawn(codexProbes.processes, rt.id, paths.tmpDir),
+    }, signal),
+  });
   const startHttp = async (requestedPort: number): Promise<void> => {
     const port = requestedPort === 0 ? await freePort() : requestedPort;
     const pairing = new PairingManager({ port, clock });
     const httpApp = createHttpApp({
+      quotas,
       configChanges,
       managedContexts,
       privateConsole,
@@ -1720,6 +1734,9 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
     // 条目改了配置、删了：扔掉缓存的驱动，下次开会话时按新的建（m4-spec 2.5）。
     offs.push(
       bus.subscribe((e) => {
+        if (e.body.type === "settings.updated") quotas.sync();
+        if (e.body.type === "secret.updated") quotas.changed(e.body.payload.name);
+        if (e.body.type === "settings.updated" || e.body.type === "runtime.updated" || e.body.type === "runtime.deleted" || e.body.type === "dot.updated") quotas.changed();
         if (e.body.type === "runtime.updated") drivers.reload(e.body.payload);
         else if (e.body.type === "runtime.deleted") drivers.forget(e.body.payload.id);
       }),
@@ -1817,6 +1834,7 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
   /** 模拟崩溃：不提交任何结果、不结束子进程，HTTP 和数据库直接关掉。 */
   const crashStop = async (): Promise<void> => {
     gate.stopped();
+    quotas.stop();
     privateConsole.stop();
     messaging.stop();
     clearInterval(receiptCleanup);
@@ -1900,6 +1918,7 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
         // 启动途中有人关了服务（stop、quiesce）：不再打开关口
         if (gate.phase() !== "starting") return;
         gate.open();
+        quotas.sync();
         messaging.start();
         resolveOpen();
       })();
@@ -1918,6 +1937,7 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
         // 同步设好：之后 unlock() 不再开始第 6 步，正在做的到下一个检查点停下
         quiesceRequested = true;
         gate.quiesce();
+        quotas.stop();
         privateConsole.stop();
         messaging.stop();
         // 等第 6 步停下来再停各个服务：quiesce() 返回以后不会再有东西启动

@@ -605,6 +605,14 @@ export interface RunnerDotItem {
   data: unknown;
 }
 
+/** Only rate_limit_info fields, mirrored by contracts/account-quota.ts (MIT runner has no GPL imports). */
+export interface RunnerClaudeQuotaSample {
+  status: "allowed" | "allowed_warning" | "rejected";
+  utilization?: number;
+  resetsAt?: number;
+  rateLimitType?: string;
+}
+
 /** Dot 模式 `event` 通知的参数（m5-spec 4.2）。和 Agent 模式的事件分开，适配器另用一套 schema 校验。 */
 export type RunnerDotEvent =
   | { type: "turn.started"; turnId: string; uuid: string }
@@ -643,6 +651,7 @@ export type RunnerDotEvent =
     }
   /** 照 request.updated 的样子：核心用 hook.respond 回答，runner 最多等 10 秒（m5-spec 4.2）。 */
   | { type: "hook.requested"; hookRequestId: string; hook: "session_start_compact"; trigger: "manual" | "auto" }
+  | { type: "account.updated"; usedPercent: number | null; resetsAt: string | null; raw: RunnerClaudeQuotaSample }
   | { type: "limit.reached"; resetsAt: string | null; message: string }
   /** CLI 自己在重试接口错误（system/api_retry，m5-spec 4.11）。 */
   | { type: "retrying"; attempt: number; maxRetries: number | null; delayMs: number | null; errorStatus: number | null }

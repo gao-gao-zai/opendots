@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+import { CodexQuotaSample } from "@opendots/contracts";
 // Codex 当 Dot 的大脑（m5-spec 第 3 节）：DotBrainDriver 的 Codex 实现。每次 open() 起一个 `codex app-server`
 // （进程管理器登记 owner_kind=dot、owner_id=dotId，agentId 为 null），close() 退订线程、结束进程。复用 Agent 路径的
 // JSON-RPC、插话错误映射、额度翻译、沙箱核对，但 Agent 的代码一字不改。
@@ -990,7 +991,9 @@ export class CodexDotSession implements DotBrainSession {
 
   private onRateLimits(p: NotificationParams<"account/rateLimits/updated">): void {
     const { account, limit } = translateRateLimits(p);
-    this.emit({ type: "account.updated", usedPercent: account.usedPercent, resetsAt: account.resetsAt });
+    // Preserve separate windows without persisting arbitrary provider account metadata.
+    const raw = CodexQuotaSample.safeParse(account.raw);
+    this.emit({ type: "account.updated", usedPercent: account.usedPercent, resetsAt: account.resetsAt, raw: raw.success ? raw.data : null });
     if (!limit) {
       this.lastLimitKey = null;
       return;

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+import { dotQuotaRaw } from "../quota-snapshot.ts";
 import { summaryReplyCurrent } from "./delivery-summary.ts";
 import { revokeDeliveryAccess } from "./managed-delivery.ts";
 import { goalHandlers } from "./goals.ts";
@@ -980,10 +981,15 @@ export const dotHandlers: H = {
     const dot = must(d, "dots", p.dotId, "Dot");
     requireCurrentSession(d, dot, p.sessionId);
     const s = must(d, "dotSessions", p.sessionId, "会话");
-    if (s.brain.kind !== "codex" || s.brainGeneration !== p.brainGeneration) reject("conflict", "不是当前的 Codex 大脑");
+    if ((s.brain.kind !== "codex" && s.brain.kind !== "claude") || s.brainGeneration !== p.brainGeneration) reject("conflict", "不是当前的外部大脑");
     // 按开会话时绑定的条目记。百分比不代表已经受限，已有的受限时间也不受本次采样影响。
     const account = ensureAccount(d, { runtimeId: s.brain.runtimeId, driver: s.brain.kind });
-    d.put("accounts", { ...account, lastSnapshot: { usedPercent: p.usedPercent, resetsAt: p.resetsAt, at: d.now, raw: null }, updatedAt: d.now });
+    const rt = runtimeOf(d, s.brain.runtimeId);
+    const raw = dotQuotaRaw(s.brain.kind, p.raw, account.lastSnapshot?.raw, {
+      sessionId: s.id, brainGeneration: s.brainGeneration,
+      runtimeUpdatedAt: rt?.updatedAt ?? null, loginGeneration: rt?.status.loginGeneration ?? null,
+    }, d.now);
+    d.put("accounts", { ...account, lastSnapshot: { usedPercent: p.usedPercent, resetsAt: p.resetsAt, at: d.now, raw }, updatedAt: d.now });
     d.result = { accountId: account.id };
   },
 

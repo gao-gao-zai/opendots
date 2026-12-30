@@ -309,6 +309,20 @@ describe("读数（dot.session.usage、dot.turn.record）", () => {
     expect(s.get("accounts", "acc:codex:default").lastSnapshot?.usedPercent).toBe(30);
   });
 
+  it("Claude 当前代可记录额度窗口，快照不改受限状态，旧代不能覆盖", () => {
+    const s = new CoreSim();
+    codexReady(s);
+    enableClaude(s);
+    const dotId = createCodexDot(s, { brain: { ...CODEX, kind: "claude", runtimeId: "rt:claude" } });
+    expect(bind(s, dotId, { brainGeneration: 2 }).ok).toBe(true);
+    const raw = { status: "allowed_warning" as const, utilization: 1, rateLimitType: "five_hour", resetsAt: 1_800_000_000 };
+    const quota = (brainGeneration: number): CommandBodyInput => ({ type: "dot.session.quota", payload: { dotId, sessionId: sessionOf(s, dotId).id, brainGeneration, usedPercent: 100, resetsAt: "2027-01-15T08:00:00.000Z", raw } });
+    s.run("runtime", quota(2));
+    expect(s.get("accounts", "acc:claude")).toMatchObject({ limitedUntil: null, lastSnapshot: { usedPercent: 100, raw: { ...raw, windows: [expect.objectContaining({ ...raw, at: expect.any(String) })] } } });
+    expect(s.try("runtime", quota(1))).toMatchObject({ ok: false, code: "conflict" });
+    expect(s.try("user", quota(2))).toMatchObject({ ok: false, code: "forbidden" });
+  });
+
   it("不在轮次里的读数记到会话上：窗口和阈值有就更新；估计读数不改 contextTokensEstimated", () => {
     const s = new CoreSim();
     codexReady(s);

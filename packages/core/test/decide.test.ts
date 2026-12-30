@@ -178,6 +178,7 @@ describe("Agent 生命周期", () => {
     endTurn(s, agentId, "failed", { kind: "usage_limit", message: "usage limit" });
     const a = s.get("agents", agentId);
     expect(a.status).toBe("limited");
+    expect(s.get("accounts", "acc:codex:default").limitObservation).toEqual({ at: s.now, loginGeneration: null });
     expect(a.limited?.resumeAt).toBe("2026-01-01T05:00:00.000Z");
     expect(deliveries(s, dotId, "agent_limited")).toHaveLength(1);
     // 新派的 Agent 因为账号受限排队。

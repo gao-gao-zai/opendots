@@ -112,6 +112,8 @@ export const Settings = z.object({
     })
     .prefault({}),
   providers: z.array(ProviderConfig).default([]),
+  /** 主控明确开启后才会在后台读取受支持平台的额度。 */
+  quotaAutoRefresh: z.boolean().default(false),
   /** 原生审核优先；独立模型仅审核内置 Agent 工具和可选派活，不扩大平台权限。 */
   approvalReview: z.object({
     enabled: z.boolean().default(false),
@@ -400,6 +402,7 @@ export const CLIENT_FORBIDDEN_SETTING_PATHS: readonly string[] = [
   "approvalReview.*",
   "codex.*",
   "providers",
+  "quotaAutoRefresh",
   "info.model",
   "info.searchSources",
   "info.mcpServers",

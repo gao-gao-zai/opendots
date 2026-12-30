@@ -18,6 +18,7 @@ import type {
   ChatgptAuthTokensRefreshResponse,
   ConfigReadResponse,
   GetAccountResponse,
+  GetAccountRateLimitsResponse,
   ListMcpServerStatusResponse,
   ThreadTurnsListResponse,
   CommandExecutionApprovalDecision,
@@ -82,6 +83,7 @@ export interface ResponseMap {
   "mcpServerStatus/list": ListMcpServerStatusResponse;
   "thread/turns/list": ThreadTurnsListResponse;
   "account/read": GetAccountResponse;
+  "account/rateLimits/read": GetAccountRateLimitsResponse;
 }
 export type ResultOf<M extends ClientMethod> = M extends keyof ResponseMap ? ResponseMap[M] : unknown;
 

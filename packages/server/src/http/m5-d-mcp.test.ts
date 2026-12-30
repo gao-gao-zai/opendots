@@ -116,7 +116,7 @@ describe("工具列表（5.8）", () => {
     expect((await tools(h, ro)).map((t) => t.name)).toEqual(mcpToolNames("read"));
     expect((await tools(h, op)).map((t) => t.name)).toEqual(mcpToolNames("operate"));
     expect(await tools(h, admin)).toEqual(await tools(h, op));
-    expect(mcpToolNames("operate")).toHaveLength(14);
+    expect(mcpToolNames("operate")).toHaveLength(15);
   });
 
   it("同一档位的列表和说明是固定文字：Dot 名单变了、换个令牌都不变", async () => {
@@ -153,6 +153,43 @@ describe("工具列表（5.8）", () => {
 });
 
 describe("工具（5.8）", () => {
+  it("读取额度纯读、只允许主控主动刷新，分页不截断 JSON", async () => {
+    const calls: (string | undefined)[] = [];
+    const id = "0".repeat(24);
+    const h = await harness({ quotas: {
+      refresh: async key => { calls.push(key); },
+      overview: () => ({ at: "2026-01-01T00:00:00Z", automatic: false, intervalSeconds: 600, refreshing: false,
+        items: Array.from({ length: 103 }, (_, i) => ({
+          id: i.toString(16).padStart(24, "0"), name: "synthetic-" + i,
+          platform: "Codex", kind: "runtime" as const, source: "official" as const, status: "ok" as const,
+          detail: "上次查询", refreshable: true, limitedUntil: null, at: "2026-01-01T00:00:00Z",
+          windows: [{ label: "周", remaining: 75, unit: "percent" as const, resetsAt: null }],
+        })),
+      }),
+    } });
+    const { token } = await h.activeToken("read");
+    let offset = 0;
+    const seen: string[] = [];
+    while (offset < 103) {
+      const result = await call(h, token, "opendots_quotas", { offset, platform: "Codex" });
+      expect(result.isError).toBeFalsy();
+      const page = JSON.parse(textOf(result));
+      expect(page.items.length).toBeGreaterThan(0);
+      seen.push(...page.items.map((row: { name: string }) => row.name));
+      if (page.nextOffset === null) break;
+      expect(page.nextOffset).toBeGreaterThan(offset);
+      offset = page.nextOffset;
+    }
+    expect(offset).toBeGreaterThan(0);
+    expect(seen).toEqual(Array.from({ length: 103 }, (_, i) => "synthetic-" + i));
+    expect((await h.request("POST", API + "/quotas/refresh", { body: { url: "https://invalid.example" } })).status).toBe(400);
+    expect((await h.request("POST", API + "/quotas/refresh", { body: { id: "f".repeat(24) } })).status).toBe(400);
+    expect(calls).toEqual([]);
+    expect((await h.request("POST", API + "/quotas/refresh", { body: { id } })).status).toBe(200);
+    expect((await h.request("POST", API + "/quotas/refresh", { body: {} })).status).toBe(200);
+    expect(calls).toEqual([id, undefined]);
+  });
+
   it("可操作MCP在零项目环境显式创建电脑任务；缺少或冲突目标都拒绝", async () => {
     const h = await harness();
     const rt = builtinRuntime(CODEX_RUNTIME_ID, h.clock.now())!;

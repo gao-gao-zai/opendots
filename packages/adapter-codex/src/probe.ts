@@ -116,8 +116,9 @@ export function versionMessage(version: string | null): string | null {
   return `Codex ${version} ${relation} OpenDots 的 App Server 协议基线 ${TESTED_CODEX_VERSION}，部分功能可能不兼容。请核对检测结果和审批卡上的权限`;
 }
 
-/** 起一个短命的 app-server：model/list，Windows 上加 windowsSandbox/readiness。 */
-export async function queryAppServer(o: ProbeOptions): Promise<{ models: string[]; readiness: string | null; loginGeneration?: string }> {
+type AppProbe = Pick<ProbeOptions, "spawn" | "codexBinary" | "env" | "platform" | "windowsSandbox">;
+
+function openProbe(o: AppProbe) {
   const child = o.spawn(o.codexBinary, appServerArgs(o.platform, o.windowsSandbox), { env: o.env });
   const stdoutListeners: ((c: string) => void)[] = [];
   child.stdout.on("data", (c) => {
@@ -136,12 +137,45 @@ export async function queryAppServer(o: ProbeOptions): Promise<{ models: string[
   const conn = new JsonRpcConnection(transport, {
     onRequest: (r) => conn.respondError(r.id, -32601, "probe 不处理服务端请求"),
   });
-  const work = async () => {
+  const initialize = async () => {
     await conn.request("initialize", {
       clientInfo: { name: "opendots", title: "OpenDots", version: "0.1.0" },
       capabilities: { experimentalApi: false, requestAttestation: false },
     });
     conn.notify("initialized");
+  };
+  const close = () => {
+    try {
+      child.stdin.end();
+    } catch {
+      // 已经关了
+    }
+    child.kill();
+  };
+  return { conn, initialize, close, child };
+}
+
+/** 只查询当前 CLI 登录的额度。不会打开对话、启动 turn 或读取登录文件。 */
+export async function readCodexQuota(o: AppProbe, signal: AbortSignal) {
+  signal.throwIfAborted();
+  const { conn, initialize, close } = openProbe(o);
+  const abort = () => close();
+  signal.addEventListener("abort", abort, { once: true });
+  try {
+    await initialize();
+    signal.throwIfAborted();
+    return await conn.request("account/rateLimits/read", { excludeResetCreditDetails: true });
+  } finally {
+    signal.removeEventListener("abort", abort);
+    if (!signal.aborted) close();
+  }
+}
+
+/** 起一个短命的 app-server：model/list，Windows 上加 windowsSandbox/readiness。 */
+export async function queryAppServer(o: ProbeOptions): Promise<{ models: string[]; readiness: string | null; loginGeneration?: string }> {
+  const { conn, initialize, close, child } = openProbe(o);
+  const work = async () => {
+    await initialize();
     const models: string[] = [];
     let cursor: string | null = null;
     for (let page = 0; page < 10; page++) {
@@ -163,12 +197,7 @@ export async function queryAppServer(o: ProbeOptions): Promise<{ models: string[
     const loginGeneration = await o.loginTracker?.observe(conn, { timers: o.timers, timeoutMs: Math.min(5000, o.timeoutMs) });
     return { ...result, ...(loginGeneration && { loginGeneration }) };
   } finally {
-    try {
-      child.stdin.end();
-    } catch {
-      // 已经关了
-    }
-    child.kill();
+    close();
   }
 }
 

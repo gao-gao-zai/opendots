@@ -13,6 +13,7 @@ import type { Route, SettingsSection } from "../../lib/router.ts";
 import { BotSettings } from "./BotSettings.tsx";
 import { BrainSettings } from "./BrainSettings.tsx";
 import { ApprovalReviewSettings } from "./ApprovalReviewSettings.tsx";
+import { QuotasSettings } from "./QuotasSettings.tsx";
 import { BudgetSettings } from "./BudgetSettings.tsx";
 import { dataDirText } from "./dataDir.ts";
 import { DataDirSettings } from "./DataDirSettings.tsx";
@@ -55,6 +56,7 @@ const TABS: { id: SettingsSection; label: string }[] = [
   { id: "skills", label: "Skills" },
   { id: "models", label: "模型资料" },
   { id: "budget", label: "预算" },
+  { id: "quotas", label: "额度" },
   { id: "patrol", label: "巡检" },
   { id: "schedules", label: "定时任务" },
   { id: "info", label: "信息搜集" },
@@ -98,6 +100,8 @@ function Section({ route }: { route: Extract<Route, { page: "settings" }> }): Re
       return <SkillsSettings />;
     case "models":
       return <ModelProfilesSettings />;
+    case "quotas":
+      return <QuotasSettings />;
     case "budget":
       return <BudgetSettings />;
     case "patrol":

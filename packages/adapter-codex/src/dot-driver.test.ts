@@ -406,13 +406,22 @@ describe("Codex 的 Dot 驱动：运行中（m5-spec 3.6–3.8）", () => {
     quota(100, "workspace_member_usage_limit_reached");
     quota(100, "workspace_member_usage_limit_reached");
     const resetsAt = "1970-01-01T00:03:20.000Z";
+    const raw = (usedPercent: number, rateLimitReachedType: string | null) => ({ primary: { usedPercent, resetsAt: 200 }, secondary: null, rateLimitReachedType });
     expect(t.events).toEqual([
-      { type: "account.updated", usedPercent: 42, resetsAt },
-      { type: "account.updated", usedPercent: 100, resetsAt },
-      { type: "account.updated", usedPercent: 100, resetsAt },
+      { type: "account.updated", usedPercent: 42, resetsAt, raw: raw(42, null) },
+      { type: "account.updated", usedPercent: 100, resetsAt, raw: raw(100, null) },
+      { type: "account.updated", usedPercent: 100, resetsAt, raw: raw(100, "workspace_member_usage_limit_reached") },
       { type: "limit.reached", resetsAt },
-      { type: "account.updated", usedPercent: 100, resetsAt },
+      { type: "account.updated", usedPercent: 100, resetsAt, raw: raw(100, "workspace_member_usage_limit_reached") },
     ]);
+    await t.session.close();
+  });
+  it("quota raw keeps both windows, strips labels and private provider fields", async () => {
+    const t = await opened();
+    const primary = { usedPercent: 23, windowDurationMins: 300, resetsAt: 1_800_000_000 };
+    const secondary = { usedPercent: 80, windowDurationMins: 10080, resetsAt: 1_800_100_000 };
+    t.n("account/rateLimits/updated", { rateLimits: { primary, secondary, rateLimitReachedType: null, email: "private@example.com", limitName: "private", planType: "pro" } });
+    expect(t.events).toEqual([{ type: "account.updated", usedPercent: 80, resetsAt: "2027-01-16T11:46:40.000Z", raw: { primary, secondary, rateLimitReachedType: null } }]);
     await t.session.close();
   });
   it("额度用完（usageLimitExceeded）推 limit.reached 再推 turn.ended；进程自己退出推 exited，原因是最后一行 stderr", async () => {

@@ -1,0 +1,279 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+import { createHmac, randomBytes } from "node:crypto";
+import { CODEX_RUNTIME_ID, type AgentRuntime, type ModelRef, type PlatformQuota, type ProviderConfig, type QuotaOverview, type QuotaWindow } from "@opendots/contracts";
+import { allRuntimes } from "@opendots/core";
+import type { Clock, ReadStore } from "../types.ts";
+import { UnsupportedQuota } from "./cli.ts";
+import { providerProbe } from "./providers.ts";
+import { reportedWindows } from "./windows.ts";
+
+const INTERVAL = 600;
+const MAX_AGE_MS = 2 * INTERVAL * 1000;
+const TIMEOUT_MS = 15_000;
+type Dependencies = {
+  store: Pick<ReadStore, "get" | "find" | "secretNames" | "settings">;
+  clock: Clock;
+  open(): boolean;
+  redact(text: string): string;
+  reveal(name: string): string | null;
+  runtime(rt: AgentRuntime, signal: AbortSignal): Promise<QuotaWindow[]>;
+  request?: typeof fetch;
+};
+type Target = {
+  row: PlatformQuota;
+  shared?: string;
+  read?: (signal: AbortSignal) => Promise<QuotaWindow[]>;
+};
+type Sample = Pick<PlatformQuota, "windows" | "at"> & { failed?: "error" | "unsupported"; attempted: number };
+const runtimeNames = { codex: "Codex", claude: "Claude", antigravity: "Antigravity", builtin: "内置助手", acp: "ACP" };
+
+function empty(id: string, name: string, platform: string, kind: PlatformQuota["kind"]): PlatformQuota {
+  return { id, kind, name, platform, status: "waiting", source: "none", detail: "尚未查询", at: null, windows: [], limitedUntil: null, refreshable: false };
+}
+
+function observe(row: PlatformQuota, now: number): PlatformQuota {
+  if (!row.at) return row;
+  const expired = row.windows.some(w => w.resetsAt && Date.parse(w.resetsAt) <= now);
+  if (expired) {
+    row.windows = row.windows.map(w => w.resetsAt && Date.parse(w.resetsAt) <= now ? { ...w, remaining: null, unlimited: false } : w);
+    row.status = "stale";
+    row.detail = "部分窗口已过重置时间，等待新数据";
+  } else if (now - Date.parse(row.at) >= MAX_AGE_MS && row.status === "ok") {
+    row.status = "stale";
+    row.detail = "超过 20 分钟未更新，仅供参考";
+  }
+  return row;
+}
+
+/** Cache only projected numbers in memory. The web and MCP read paths never start a probe. */
+export class QuotaService {
+  private readonly salt = randomBytes(32);
+  private readonly samples = new Map<string, Sample>();
+  private readonly versions = new Map<string, number>();
+  private timer?: ReturnType<typeof setInterval>;
+  private stopped = false;
+  private revision = 0;
+  private flight?: { controller: AbortController; done: Promise<void>; ids: Set<string>; all: boolean; automatic: boolean };
+
+  private readonly deps: Dependencies;
+
+  constructor(deps: Dependencies) {
+    this.deps = deps;
+  }
+
+  private id(parts: unknown[]): string {
+    return createHmac("sha256", this.salt).update(JSON.stringify(parts)).digest("hex").slice(0, 24);
+  }
+
+  private label(name: string): string {
+    const label = this.deps.redact(name);
+    if (label !== name || /:\/\/|(?:sk-|Bearer\s|@)/i.test(label)) return "已隐藏名称";
+    return label.replace(/[\p{Cc}\p{Cf}]/gu, "").trim().slice(0, 80) || "未命名";
+  }
+
+  private targets(): Target[] {
+    const { store, clock } = this.deps;
+    const { providers, codex, approvalReview, info } = store.settings();
+    const modelConfig = (model: ModelRef, label: string): ProviderConfig => {
+      const configured = providers.find(p => p.provider === model.provider);
+      const baseUrl = model.baseUrl ?? configured?.baseUrl ?? null;
+      // A model-level URL override cannot repurpose the original provider's key for balance reads.
+      const inherit = configured && baseUrl === configured.baseUrl;
+      return { label, provider: model.provider, baseUrl, apiKeySecret: model.apiKeySecret ?? (inherit ? configured.apiKeySecret : null) };
+    };
+    const names = new Set(store.secretNames());
+    const provider = (config: ProviderConfig, row: PlatformQuota): Target => {
+      const probe = providerProbe(config, this.deps.request);
+      if (!probe) return { row: { ...row, status: "unsupported", detail: "此接口暂无受支持的官方余额查询" } };
+      if (row.kind === "provider") row.platform = probe.platform;
+      const secret = config.apiKeySecret;
+      if (!secret || !names.has(secret)) {
+        return { row: { ...row, status: "unavailable", detail: "未配置可用的密钥库引用，不读取环境变量" } };
+      }
+      row.refreshable = true;
+      row.detail = probe.platform + " · 账户查询";
+      return {
+        row, shared: this.id([probe.platform, secret, this.versions.get(secret)]),
+        read: signal => {
+          const key = this.deps.reveal(secret);
+          if (!key) throw new Error("密钥不可用");
+          return probe.read(key, signal);
+        },
+      };
+    };
+
+    const targets = allRuntimes(store, clock.now()).map((rt): Target => {
+      const local = rt.source !== "machine" && !rt.machineId;
+      const api = rt.builtin?.model ? modelConfig(rt.builtin.model, rt.name) : rt.modelApi
+        ? { label: rt.name, provider: "", baseUrl: rt.modelApi.upstreamUrl, apiKeySecret: rt.modelApi.secretName } : null;
+      const secret = api?.apiKeySecret;
+      const id = this.id([rt.id, rt.enabled, rt.status.loginGeneration, rt.status.state, rt.claude, rt.antigravity,
+        rt.remote, api, secret && this.versions.get(secret), rt.id === CODEX_RUNTIME_ID && codex]);
+      const row = empty(id, this.label(rt.name), runtimeNames[rt.kind], "runtime");
+      if (!rt.enabled) return { row: { ...row, status: "disabled", detail: "执行器已停用" } };
+      const { state, probedAt } = rt.status;
+      const account = store.get("accounts", rt.accountId);
+      // A sample made before reconfiguration or a new login check cannot identify the current account.
+      const since = Math.max(Date.parse(rt.updatedAt), probedAt ? Date.parse(probedAt) : 0);
+      if (account?.limitedUntil && account.limitObservation && Date.parse(account.limitedUntil) > clock.nowMs()
+          && Date.parse(account.limitObservation.at) >= since
+          && account.limitObservation.loginGeneration === (rt.status.loginGeneration ?? null)) {
+        row.limitedUntil = account.limitedUntil;
+      }
+      const upstream = local && api ? provider(api, row) : null;
+      if (upstream && (upstream.read || rt.kind !== "claude")) return upstream;
+      if (state === "not_installed" || state === "needs_auth") {
+        return { row: { ...row, status: "unavailable", detail: state === "needs_auth" ? "执行器需要登录" : "未安装执行器" } };
+      }
+      let read: Target["read"];
+      if (local && rt.id === CODEX_RUNTIME_ID) {
+        row.detail = "Codex 当前登录 · 尚未主动查询";
+        read = signal => this.deps.runtime(rt, signal);
+      } else if (local && rt.kind === "antigravity" && rt.antigravity?.auth === "oauth") {
+        row.detail = "本机 agy 登录，可能与隔离会话不同";
+        read = signal => this.deps.runtime(rt, signal);
+      } else if (rt.kind === "claude" || !local) {
+        row.detail = local ? "等待 Claude 在工作会话中上报" : "仅接收远端会话上报";
+      } else {
+        row.status = "unsupported";
+        row.detail = "执行器未提供可读取的额度";
+      }
+      row.refreshable = !!read;
+      const snapshot = account?.lastSnapshot;
+      if (snapshot && Date.parse(snapshot.at) >= since && (rt.kind === "codex" || rt.kind === "claude")) {
+        const windows = reportedWindows(rt.kind, snapshot, clock.nowMs());
+        if (windows.length) {
+          Object.assign(row, { windows, status: "ok", at: snapshot.at, source: "reported", detail: "工作会话最近上报，可能只含部分窗口" });
+        }
+      }
+      if (upstream && !row.windows.length) return upstream;
+      return { row, ...(read && { read }) };
+    });
+    const configured = [...providers];
+    const identity = (p: ProviderConfig) => JSON.stringify([p.provider, p.baseUrl, p.apiKeySecret]);
+    const seen = new Set(configured.map(identity));
+    const addModel = (model: ModelRef | null, label: string) => {
+      if (!model) return;
+      const config = modelConfig(model, label);
+      if (!seen.has(identity(config))) {
+        seen.add(identity(config));
+        configured.push(config);
+      }
+    };
+    addModel(info.model, "信息搜集");
+    if (approvalReview.enabled) addModel(approvalReview.model, "自动审核");
+    for (const dot of store.find("dots", {})) {
+      if (!dot.archivedAt && dot.brain.kind === "api") addModel(dot.model, dot.name + " · 专用模型");
+    }
+    configured.forEach((config, index) => {
+      const id = this.id(["provider", index, config.provider, config.baseUrl, config.apiKeySecret, config.apiKeySecret && this.versions.get(config.apiKeySecret)]);
+      targets.push(provider(config, empty(id, this.label(config.label || config.provider), this.label(config.provider), "provider")));
+    });
+    return targets;
+  }
+
+  overview(): QuotaOverview {
+    const { clock, store } = this.deps;
+    const active = !this.stopped && this.deps.open();
+    const items = active ? this.targets().map(({ row }) => {
+      const cached = this.samples.get(row.id);
+      if (row.refreshable && cached) {
+        // Passive notifications may be sparse and lack stable bucket identifiers. A newer
+        // observation wins as a whole rather than silently mixing windows from different reads.
+        const newer = row.at && cached.at && row.at > cached.at;
+        if (cached.at && !newer) {
+          Object.assign(row, { at: cached.at, windows: cached.windows, status: "ok", source: "official",
+            detail: row.platform === "Antigravity" ? "本机 agy 登录，可能与隔离会话不同" : "官方接口最近返回" });
+        }
+        if (cached.failed && (!row.at || Date.parse(row.at) <= cached.attempted)) {
+          row.status = row.at ? "stale" : cached.failed;
+          row.detail = cached.failed === "unsupported" ? "当前 CLI 不支持独立额度查询" :
+            row.at ? "刷新失败，保留上次结果" : "未能读取额度，请检查登录、网络与接口权限";
+        }
+      }
+      return observe(row, clock.nowMs());
+    }) : [];
+    return { at: clock.now(), automatic: active && store.settings().quotaAutoRefresh, refreshing: !!this.flight, intervalSeconds: INTERVAL, items };
+  }
+
+  /** Called only after a committed settings change or when the startup gate opens. */
+  sync(): void {
+    if (this.stopped || !this.deps.open()) return;
+    if (!this.deps.store.settings().quotaAutoRefresh) {
+      clearInterval(this.timer);
+      this.timer = undefined;
+      if (this.flight?.automatic) this.flight.controller.abort();
+    } else if (!this.timer) {
+      const poll = () => { void this.refresh(undefined, true).catch(() => {}); };
+      this.timer = setInterval(poll, INTERVAL * 1000).unref();
+      poll();
+    }
+  }
+
+  changed(secret?: string): void {
+    this.revision++;
+    if (secret) this.versions.set(secret, (this.versions.get(secret) ?? 0) + 1);
+  }
+
+  stop(): void {
+    this.stopped = true;
+    clearInterval(this.timer);
+    this.flight?.controller.abort();
+    this.samples.clear();
+    this.versions.clear();
+  }
+
+  async refresh(id?: string, automatic = false): Promise<void> {
+    if (this.stopped || !this.deps.open() || (automatic && !this.deps.store.settings().quotaAutoRefresh)) return;
+    const previous = this.flight;
+    if (previous) {
+      await previous.done;
+      if (!previous.controller.signal.aborted && (id ? previous.ids.has(id) : previous.all)) return;
+      return this.refresh(id, automatic);
+    }
+    const targets = this.targets();
+    const present = new Set(targets.map(t => t.row.id));
+    for (const key of this.samples.keys()) if (!present.has(key)) this.samples.delete(key);
+    let revision = this.revision;
+    let current = new Map(targets.map(t => [t.row.id, t]));
+    const queue = targets.filter(t => t.read && (!id || id === t.row.id));
+    if (!queue.length) return;
+    const controller = new AbortController();
+    const ids = new Set(queue.map(t => t.row.id));
+    const reads = new Map<string, Promise<QuotaWindow[]>>();
+    const worker = async () => {
+      while (queue.length && !controller.signal.aborted) {
+        const key = queue.shift()!.row.id;
+        const previous = this.samples.get(key);
+        if (previous && !previous.failed && this.deps.clock.nowMs() - previous.attempted < 10_000) continue;
+        // Re-resolve just before reading: settings, login and secret may change while queued.
+        if (this.revision !== revision) {
+          current = new Map(this.targets().map(t => [t.row.id, t]));
+          revision = this.revision;
+        }
+        const target = current.get(key);
+        if (!target?.read || !this.deps.open()) continue;
+        const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(TIMEOUT_MS)]);
+        try {
+          const pending = target.shared && reads.get(target.shared);
+          const read = pending || target.read(signal);
+          if (target.shared) reads.set(target.shared, read);
+          const windows = await read;
+          signal.throwIfAborted();
+          if (!windows.some(w => w.remaining !== null || w.unlimited)) throw new Error("无有效数据");
+          this.samples.set(key, { windows, at: this.deps.clock.now(), attempted: this.deps.clock.nowMs() });
+        } catch (error) {
+          if (!controller.signal.aborted) this.samples.set(key, {
+            at: previous?.at ?? null, windows: previous?.windows ?? [], attempted: this.deps.clock.nowMs(),
+            failed: error instanceof UnsupportedQuota ? "unsupported" : "error",
+          });
+        }
+      }
+    };
+    const done = Promise.all(Array.from({ length: Math.min(3, queue.length) }, () => Promise.resolve().then(worker))).then(() => {}).finally(() => {
+      this.flight = undefined;
+    });
+    this.flight = { done, controller, ids, automatic, all: !id };
+    await done;
+  }
+}

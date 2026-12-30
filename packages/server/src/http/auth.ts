@@ -337,6 +337,7 @@ const EXTRA_RULES: readonly { methods: readonly string[]; path: string; access: 
   { methods: GET, path: "/openapi.json", access: "read" },
   { methods: GET, path: "/dots/:id/costs", access: "read" },
   { methods: GET, path: "/costs", access: "read" },
+  { methods: GET, path: "/quotas", access: "read" },
   { methods: GET, path: "/schedules", access: "read" },
   { methods: ["POST"], path: "/schedules/preview", access: "admin" },
 ];

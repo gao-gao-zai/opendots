@@ -51,6 +51,7 @@ export type WorkOrderListFilter = {
 export type WorkOrderIndexEntry = Pick<WorkOrder, "id" | "title" | "createdAt">;
 
 export const qk = {
+  quotas: () => ["quotas"] as const,
   system: () => ["system"] as const,
   settings: () => ["settings"] as const,
   projects: () => list("projects"),

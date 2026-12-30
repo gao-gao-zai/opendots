@@ -9,6 +9,7 @@ import { z } from "zod";
 import { BuiltinSuggestionAction } from "./builtin-suggestion.ts";
 import * as E from "./enums.ts";
 import { AgentEvent } from "./driver.ts";
+import { AccountQuotaSample } from "./account-quota.ts";
 import { AgentTargetV8, validateAgentTarget } from "./agent-target.ts";
 import {
   AgentSpend,
@@ -332,8 +333,9 @@ export const CommandBody = z.discriminatedUnion("type", [
       dotId: S,
       sessionId: S,
       brainGeneration: z.number().int().nonnegative(),
-      usedPercent: z.number().nullable(),
+      usedPercent: z.number().finite().nonnegative().nullable(),
       resetsAt: S.nullable(),
+      raw: AccountQuotaSample.nullable().optional(),
     }),
   ),
   cmd(

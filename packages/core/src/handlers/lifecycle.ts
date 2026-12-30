@@ -599,7 +599,9 @@ function enterLimited(d: Draft, agentId: string): void {
   const cands = [acc.limitedUntil, acc.lastSnapshot?.resetsAt ?? null].filter((x): x is string => !!x && x > d.now).sort();
   const resumeAt = cands.length > 0 ? cands[cands.length - 1]! : null;
   if (resumeAt && (!acc.limitedUntil || acc.limitedUntil < resumeAt)) {
-    d.put("accounts", { ...acc, limitedUntil: resumeAt, updatedAt: d.now });
+    d.put("accounts", { ...acc, limitedUntil: resumeAt, updatedAt: d.now,
+      limitObservation: { at: d.now, loginGeneration: d.get("agentRuntimes", a.runtimeId)?.status.loginGeneration ?? null },
+    });
   }
   if (a.workOrderId && d.get("workOrders", a.workOrderId)?.managed) {
     setAgent(d, a.id, { status: "idle", finishing: null, limited: null, pendingIntent: null });

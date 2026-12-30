@@ -4,7 +4,7 @@
 // 和 Agent 模式的 map.ts 不同：用量一次采样（一个 message.id）一条，排在这次采样的条目后面，运行时据此分出一条条 assistant 消息；
 // 没有流式输出；我们推的消息不出条目（核心按 delivered 记）。
 import { toolResultText } from "./map.ts";
-import { DOT_TOOL_PREFIX, type RunnerDotEvent, type RunnerDotItem } from "./protocol.ts";
+import { DOT_TOOL_PREFIX, type RunnerDotEvent, type RunnerDotItem, type RunnerClaudeQuotaSample } from "./protocol.ts";
 import type {
   SdkAssistantMessage,
   SdkContentBlock,
@@ -93,7 +93,20 @@ export class DotMapper {
         break;
       case "rate_limit_event": {
         const info = (msg as SdkRateLimitEvent).rate_limit_info;
-        if (isRecord(info)) this.lastRateLimit = info;
+        if (!isRecord(info) || !["allowed", "allowed_warning", "rejected"].includes(String(info.status))) break;
+        // Only quota events feed this path; context usage remains usage.updated.
+        const raw: RunnerClaudeQuotaSample = { status: info.status as RunnerClaudeQuotaSample["status"] };
+        if (typeof info.utilization === "number" && Number.isFinite(info.utilization) && info.utilization >= 0) raw.utilization = info.utilization;
+        if (typeof info.resetsAt === "number" && Number.isFinite(info.resetsAt) && info.resetsAt >= 0 && info.resetsAt <= 8_640_000_000_000) raw.resetsAt = info.resetsAt;
+        if (typeof info.rateLimitType === "string" && /^[a-zA-Z0-9_.:-]{1,80}$/.test(info.rateLimitType)) raw.rateLimitType = info.rateLimitType;
+        this.lastRateLimit = raw;
+        const u = raw.utilization;
+        out.push({
+          type: "account.updated",
+          usedPercent: u === undefined ? null : u <= 1 ? Math.round(u * 1000) / 10 : u,
+          resetsAt: raw.resetsAt === undefined ? null : epochToIso(raw.resetsAt),
+          raw,
+        });
         break;
       }
       default:

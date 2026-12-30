@@ -1019,6 +1019,8 @@ export const Account = z.object({
   driver: E.RuntimeKind.default("codex"),
   label: z.string(),
   limitedUntil: Iso.nullable(),
+  /** 受限信号自己的观测时间和登录代次。普通额度回报不能延长它的有效期。 */
+  limitObservation: z.object({ at: Iso, loginGeneration: z.uuid().nullable() }).optional(),
   /** 最近一次额度快照（D-156）。 */
   lastSnapshot: z
     .object({ usedPercent: z.number().nullable(), resetsAt: Iso.nullable(), at: Iso, raw: Json.nullable() })

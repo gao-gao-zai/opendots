@@ -1383,7 +1383,7 @@ export class ExternalDotRuntime {
         const id = `cmd:dotquota:${live.sessionId}:${this.deps.ids.newId("dotTurn")}`;
         const out = await this.submit(id, "runtime", {
           type: "dot.session.quota",
-          payload: { dotId: this.dotId, sessionId: live.sessionId, brainGeneration: live.generation, usedPercent: e.usedPercent, resetsAt: e.resetsAt },
+          payload: { dotId: this.dotId, sessionId: live.sessionId, brainGeneration: live.generation, usedPercent: e.usedPercent, resetsAt: e.resetsAt, ...(e.raw !== undefined ? { raw: e.raw } : {}) },
         });
         if (out.status === "rejected") this.log("warn", `额度快照被拒绝：${out.message}`);
         return;

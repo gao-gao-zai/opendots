@@ -26,7 +26,7 @@ import {
   type DayRange,
   type SourceCosts,
 } from "@opendots/core";
-import { API_PREFIX } from "./commands.ts";
+import { API_PREFIX, readJsonObject } from "./commands.ts";
 import type { HttpAppDeps } from "./deps.ts";
 import { badRequest, notFound } from "./errors.ts";
 
@@ -78,6 +78,23 @@ function parseWhen(raw: string | undefined, name: string, endOfDay: boolean): nu
 }
 
 export function registerCostRoutes(app: Hono, deps: HttpAppDeps): void {
+  app.get(API_PREFIX + "/quotas", c => {
+    if (!deps.quotas) throw notFound("额度服务未启用");
+    return c.json(deps.quotas.overview());
+  });
+  // Refresh is a main-console action. External tokens, even admin, may only read the cache.
+  app.post(API_PREFIX + "/quotas/refresh", async c => {
+    const quotas = deps.quotas;
+    if (!quotas) throw notFound("额度服务未启用");
+    const body = await readJsonObject(c);
+    const id = body.id;
+    if (Object.keys(body).some(k => k !== "id") || (id !== undefined && (typeof id !== "string" || !/^[a-f0-9]{24}$/.test(id)))) {
+      throw badRequest("只接受可选的额度条目编号");
+    }
+    if (id && !quotas.overview().items.some(item => item.id === id && item.refreshable)) throw badRequest("条目已变化或无法主动刷新，请重读快照");
+    await quotas.refresh(id);
+    return c.json(quotas.overview());
+  });
   const { store } = deps;
   const range = (fromMs: number, toMs: number): DayRange => ({ from: new Date(fromMs).toISOString(), to: new Date(toMs).toISOString() });
 

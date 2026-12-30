@@ -3,6 +3,7 @@
 // 不复用 AgentDriver、AgentSession：Dot 要的东西 Agent 不要（补发、钩子、一次性摘要、上下文用量查询），事件含义也不同
 // （Dot 要分采样边界，Agent 要条目）。Agent 的路径一字不改。
 // 运行时 ExternalDotRuntime（server/src/dot/external/）只认这个接口，不认识 Codex 和 Claude；两家的差别都在驱动和它声明的能力里。
+import type { AccountQuotaSample } from "./account-quota.ts";
 import type { CostSource, TurnFailureKind } from "./enums.ts";
 import type { ExternalBrainKind } from "./entities.ts";
 
@@ -194,7 +195,7 @@ export type DotBrainEvent =
     }
   | { type: "compaction"; by: "opendots" | "brain"; ok: boolean; preTokens: number | null; postTokensEstimate: number | null }
   | { type: "reseed.requested"; requestId: string; trigger: string }
-  | { type: "account.updated"; usedPercent: number | null; resetsAt: string | null }
+  | { type: "account.updated"; usedPercent: number | null; resetsAt: string | null; raw?: AccountQuotaSample | null }
   | { type: "limit.reached"; resetsAt: string | null }
   | { type: "retrying"; attempt: number }
   | { type: "exited"; code: number | null; reason: string | null };

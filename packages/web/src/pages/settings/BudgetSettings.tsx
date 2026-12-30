@@ -79,6 +79,7 @@ export function BudgetSettings() {
   const b = form.budget;
   return (
     <>
+      <p className="set-note">查看上游平台剩余额度：<a className="link" href={links.settings("quotas")}>打开额度概览</a></p>
       <form
         className="form"
         onSubmit={(e) => {

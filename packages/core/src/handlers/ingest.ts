@@ -264,6 +264,9 @@ function applyEvent(d: Draft, a: Agent, ev: AgentEvent): void {
         d.put("accounts", {
           ...acc,
           limitedUntil,
+          ...(until && until === limitedUntil && { limitObservation: {
+            at: d.now, loginGeneration: d.get("agentRuntimes", a.runtimeId)?.status.loginGeneration ?? null,
+          } }),
           lastSnapshot: { usedPercent: acc.lastSnapshot?.usedPercent ?? null, resetsAt: ev.resetsAt, at: d.now, raw: { message: ev.message } },
           updatedAt: d.now,
         });

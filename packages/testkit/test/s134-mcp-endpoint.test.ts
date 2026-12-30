@@ -15,7 +15,7 @@ afterEach(async () => {
   s = null;
 });
 
-const READ_TOOLS = ["opendots_overview", "opendots_dot_read", "opendots_work_orders", "opendots_agents", "opendots_inbox", "opendots_projects", "opendots_wait"];
+const READ_TOOLS = ["opendots_overview", "opendots_dot_read", "opendots_work_orders", "opendots_agents", "opendots_inbox", "opendots_projects", "opendots_wait", "opendots_quotas"];
 const WRITE_TOOLS = ["opendots_dot_send", "opendots_dot_control", "opendots_agent_create", "opendots_agent_send", "opendots_agent_control", "opendots_answer", "opendots_work_order_cancel"];
 
 test("场景 134：/mcp 无状态、只接 POST、不认 Cookie；按档位的工具列表；只读令牌调写工具不提交", async () => {
@@ -46,6 +46,18 @@ test("场景 134：/mcp 无状态、只接 POST、不认 Cookie；按档位的�
   expect(await toolNames(sc, ro.token)).toEqual(READ_TOOLS);
   expect(await toolNames(sc, op.token)).toEqual([...READ_TOOLS, ...WRITE_TOOLS]);
   expect(await toolNames(sc, admin.token)).toEqual([...READ_TOOLS, ...WRITE_TOOLS]);
+
+  const quotas = await tool(sc, ro.token, "opendots_quotas", { platform: "codex" });
+  expect(quotas.isError).toBeFalsy();
+  expect(JSON.parse(quotas.text)).toMatchObject({
+    automatic: false, refreshing: false, intervalSeconds: 600,
+    items: [{ platform: "Codex", kind: "runtime", windows: [] }], nextOffset: null,
+  });
+  const snapshot = await send(sc, "GET", "/api/v1/quotas", { headers: { Authorization: `Bearer ${ro.token}` } });
+  expect(snapshot.status).toBe(200);
+  expect(snapshot.json.items).toEqual(expect.arrayContaining(JSON.parse(quotas.text).items));
+  const forbidden = await send(sc, "POST", "/api/v1/quotas/refresh", { headers: { Authorization: `Bearer ${admin.token}` }, body: {} });
+  expect(forbidden.status).toBe(403);
 
   // 只读令牌调写工具：没有这个工具，不提交命令
   const before = sc.app.store.lastSequence();

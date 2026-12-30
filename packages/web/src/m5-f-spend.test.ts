@@ -23,7 +23,7 @@ const items = { pages: [emptyPage], pageParams: [null] };
 
 it("账号额度变化时刷新 Dot 花费卡", () => {
   const event = { body: { type: "account.updated", payload: { id: "acc:codex:default" } } } as StoredEvent;
-  expect(planCacheOps(event)).toEqual([{ op: "invalidate", key: qk.dotCosts() }]);
+  expect(planCacheOps(event)).toEqual([{ op: "invalidate", key: qk.dotCosts() }, { op: "invalidate", key: qk.quotas() }]);
 });
 
 function detail(over: Partial<WorkOrderDetail> = {}): WorkOrderDetail {

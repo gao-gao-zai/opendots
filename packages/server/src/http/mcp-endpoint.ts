@@ -45,7 +45,7 @@ const WAIT_BACKLOG_LIMIT = 2_000;
 const MCP_VERSION = "1";
 
 const INSTRUCTIONS =
-  "OpenDots 的工具：查看 Dot、任务单、Agent、收件箱、项目，给 Dot 发话、控制 Dot 和 Agent、回答提问。" +
+  "OpenDots 的工具：查看 Dot、任务单、Agent、收件箱、项目、平台额度，给 Dot 发话、控制 Dot 和 Agent、回答提问。" +
   "审批、令牌、外部智能体条目、密钥库只能在网页上处理。命令都可以带 clientRequestId：同一个再来返回原结果。";
 
 const TRUNCATED = "\n…（结果太长，截断了：用 limit、after、afterOrdinal 翻页）";
@@ -452,6 +452,31 @@ function buildServer(ctx: ToolCtx): McpServer {
     async (a) => waitTool(ctx, a),
   );
 
+  server.registerTool(
+    "opendots_quotas",
+    {
+      title: "平台剩余额度",
+      description: "只读各执行器和模型 API 供应商的最近额度快照，不联网。platform 可按平台名筛选。留意来源、采样时间和过期状态，未知不等于零。手动和定时刷新在主控「设置 → 额度」。",
+      inputSchema: { platform: z.string().trim().min(1).max(80).optional(), offset: z.number().int().nonnegative().optional() },
+      annotations: READ_ONLY,
+    },
+    async ({ platform, offset = 0 }) => {
+      const snapshot = ctx.deps.quotas?.overview();
+      if (!snapshot) return fail("额度服务未启用");
+      const match = platform?.toLowerCase();
+      const rows = snapshot.items.filter(row => !match || row.platform.toLowerCase() === match);
+      const page = [];
+      let size = 0;
+      for (const row of rows.slice(offset)) {
+        size += JSON.stringify(row).length + 1;
+        if (page.length && size > MCP_RESULT_MAX_CHARS - 512) break;
+        page.push(row);
+      }
+      const next = offset + page.length;
+      return ok(JSON.stringify({ ...snapshot, items: page, nextOffset: next < rows.length ? next : null }));
+    },
+  );
+
   if (ctx.client.scope === "read") return server;
 
   // 可操作档和管理档的工具一样：没有管理档的工具，管理只走 REST（5.8）
@@ -561,7 +586,7 @@ function buildServer(ctx: ToolCtx): McpServer {
 
 /** 某一档位的工具名（测试和网页说明用）。 */
 export function mcpToolNames(scope: ClientAuth["scope"]): string[] {
-  const read = ["opendots_overview", "opendots_dot_read", "opendots_work_orders", "opendots_agents", "opendots_inbox", "opendots_projects", "opendots_wait"];
+  const read = ["opendots_overview", "opendots_dot_read", "opendots_work_orders", "opendots_agents", "opendots_inbox", "opendots_projects", "opendots_wait", "opendots_quotas"];
   if (scope === "read") return read;
   return [...read, "opendots_dot_send", "opendots_dot_control", "opendots_agent_create", "opendots_agent_send", "opendots_agent_control", "opendots_answer", "opendots_work_order_cancel"];
 }

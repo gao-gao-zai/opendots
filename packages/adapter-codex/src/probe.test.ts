@@ -2,7 +2,7 @@
 import { describe, expect, it } from "vitest";
 import { createCodexDriver } from "./driver.ts";
 import { silentAdapterLogger } from "./logger.ts";
-import { compareVersions, parseVersion, probeCodex, versionMessage, type ProbeChild, type ProbeOptions, type ProbeSpawn } from "./probe.ts";
+import { compareVersions, parseVersion, probeCodex, readCodexQuota, versionMessage, type ProbeChild, type ProbeOptions, type ProbeSpawn } from "./probe.ts";
 
 type Script = (child: FakeChild, line: Record<string, unknown>) => void;
 
@@ -315,4 +315,28 @@ it("协议基线提示与电脑任务的原生写入权限分别判断", async (
     expect(result.versionMessage).toContain("App Server 协议基线 0.169.0");
     expect(result.capabilities?.execution).toEqual({ hostReadOnly: true, hostWorkspaceWrite: writable, hostFullAccess: true });
   }
+});
+
+describe("readCodexQuota", () => {
+  it("only initializes and reads limits without a user turn", async () => {
+    const calls: unknown[] = [];
+    const { spawn, children } = fakeSpawn({ appServer(child, line) {
+      calls.push(line.method);
+      if (line.method === "initialize") child.reply(line, {});
+      if (line.method === "account/rateLimits/read") child.reply(line, { rateLimitsByLimitId: { codex: {} } });
+    } });
+    const result = await readCodexQuota(opts(spawn), new AbortController().signal);
+    expect(result.rateLimitsByLimitId).toEqual({ codex: {} });
+    expect(calls).toEqual(["initialize", "initialized", "account/rateLimits/read"]);
+    expect(children[0]?.killed).toBe(true);
+  });
+
+  it("stops an unfinished initialization on cancellation", async () => {
+    const { spawn, children } = fakeSpawn({ appServer() {} });
+    const controller = new AbortController();
+    const result = readCodexQuota(opts(spawn), controller.signal);
+    controller.abort();
+    await expect(result).rejects.toThrow();
+    expect(children[0]?.killed).toBe(true);
+  });
 });

@@ -631,6 +631,9 @@ export class ClaudeDotSession implements DotBrainSession {
         this.markCompaction();
         this.emit({ type: "reseed.requested", requestId: e.hookRequestId, trigger: e.trigger });
         return;
+      case "account.updated":
+        this.emit({ type: "account.updated", usedPercent: e.usedPercent, resetsAt: e.resetsAt, raw: e.raw });
+        return;
       case "limit.reached":
         this.emit({ type: "limit.reached", resetsAt: e.resetsAt });
         return;

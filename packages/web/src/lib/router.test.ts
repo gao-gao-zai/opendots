@@ -39,3 +39,12 @@ describe("parseHash", () => {
     expect(links.settings("codex")).toBe("#/settings/codex");
   });
 });
+
+
+describe("quota settings route", () => {
+  it("opens and round-trips the quota overview", () => {
+    const route = { page: "settings", section: "quotas", itemId: null } as const;
+    expect(links.settings("quotas")).toBe("#/settings/quotas");
+    expect(parseHash(hrefFor(route))).toEqual(route);
+  });
+});

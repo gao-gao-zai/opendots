@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // runner 发来的每条消息的 zod 校验（m4-spec 5.1）。协议的 TS 类型在 claude-runner/src/protocol.ts（MIT），
 // 这里的 schema 和它逐项对应；对不上时编译不过（见文件末尾的类型核对）。
-import { AgentEvent } from "@opendots/contracts";
+import { AgentEvent, ClaudeQuotaSample } from "@opendots/contracts";
 import type {
   InitializeResult,
   OneshotRunResult,
@@ -136,6 +136,7 @@ export const DotEventSchema = z.discriminatedUnion("type", [
     message: z.string().nullable(),
   }),
   z.object({ type: z.literal("hook.requested"), hookRequestId: z.string(), hook: z.literal("session_start_compact"), trigger: z.enum(["manual", "auto"]) }),
+  z.object({ type: z.literal("account.updated"), usedPercent: z.number().finite().nonnegative().nullable(), resetsAt: z.string().nullable(), raw: ClaudeQuotaSample }),
   z.object({ type: z.literal("limit.reached"), resetsAt: z.string().nullable(), message: z.string() }),
   z.object({ type: z.literal("retrying"), attempt: NonNeg, maxRetries: NonNeg.nullable(), delayMs: NonNeg.nullable(), errorStatus: Num.nullable() }),
   z.object({
