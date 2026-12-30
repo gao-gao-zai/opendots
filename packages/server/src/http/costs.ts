@@ -80,7 +80,7 @@ function parseWhen(raw: string | undefined, name: string, endOfDay: boolean): nu
 export function registerCostRoutes(app: Hono, deps: HttpAppDeps): void {
   app.get(API_PREFIX + "/quotas", c => {
     if (!deps.quotas) throw notFound("额度服务未启用");
-    return c.json(deps.quotas.overview());
+    return c.json(deps.quotas.overview(c.req.query("dotId")));
   });
   // Refresh is a main-console action. External tokens, even admin, may only read the cache.
   app.post(API_PREFIX + "/quotas/refresh", async c => {

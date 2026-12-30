@@ -22,6 +22,7 @@ import { BrainCard } from "./BrainCard.tsx";
 import { ChiefSidePanel } from "./ChiefSidePanel.tsx";
 import { NEW_SESSION_TITLE, activeCompaction, compactTitle } from "./compaction.ts";
 import { brainOfDot } from "./dotForm.ts";
+import { DotQuota } from "./DotQuota.tsx";
 import { DotConversation } from "./DotConversation.tsx";
 import { BrainTag, DotBanners, DotHeader, useDotControls } from "./DotHeader.tsx";
 import { CompactionRecords, DotSchedules } from "./DotExtras.tsx";
@@ -228,6 +229,7 @@ function DotScreen({ dot: d, sessions, sessionId }: { dot: Dot; sessions: DotSes
       }
       actions={
         <>
+          <DotQuota key={d.id} dotId={d.id} />
           {(!viewingId || isCurrent) && <GoalButton key={JSON.stringify([d.id, viewingId, d.contextGeneration])} owner={chief ? "" : d.id} origin={{ dotId: d.id, sessionId: viewingId }} />}
           <Button
             viewOnly

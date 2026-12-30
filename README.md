@@ -67,7 +67,7 @@ Codex also supports **computer tasks** without a project or workspace. Each gets
 - Web UI (React). The service listens on `127.0.0.1` only, and each browser has to be paired first.
 - REST + SSE API, with an OpenAPI document at `/api/v1/openapi.json`.
 - An MCP endpoint (`/mcp`) and a small bridge program, `opendots-mcp`, so Claude Code or Codex in your terminal can view and operate OpenDots. Access uses external-program tokens with three permission levels.
-- In development builds, Settings → Quotas shows platform balances, subscription windows, reset times and observation times. Refresh from the main console or opt in to ten-minute background checks. The read-only `opendots_quotas` MCP tool returns the same snapshot.
+- In development builds, the Dot conversation header shows the current account’s remaining quota. Open it or go to Settings → Quotas for all platform balances, subscription windows, reset times and observation times. Refresh from the main console or opt in to ten-minute background checks. The read-only `opendots_quotas` MCP tool returns the same snapshot.
 - On Windows: a tray icon and start at login.
 
 ## Status

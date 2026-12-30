@@ -18,11 +18,18 @@ export function quotaTime(iso: string | null): string {
   return Number.isFinite(date.getTime()) ? date.toLocaleString("zh-CN") : "时间未知";
 }
 
+export function hasQuotaAmount(window: QuotaWindow): window is QuotaWindow & { remaining: number } {
+  const value = window.remaining;
+  if (value === null || !Number.isFinite(value) || window.unlimited) return false;
+  if (window.unit === "percent") return value >= 0 && value <= 100;
+  return window.unit !== "requests" || value >= 0;
+}
+
 /** Only an upstream's explicit unlimited flag means unlimited. Missing/invalid amounts stay unknown. */
 export function quotaAmount(window: QuotaWindow): string {
   if (window.unlimited) return "不限量";
+  if (!hasQuotaAmount(window)) return "未知";
   const value = window.remaining;
-  if (value === null || !Number.isFinite(value) || (value < 0 && (window.unit === "percent" || window.unit === "requests"))) return "未知";
   const number = new Intl.NumberFormat("zh-CN", { maximumFractionDigits: window.unit === "percent" ? 2 : 6 }).format(value);
   const units = { percent: "%", credits: " 点", requests: " 次", USD: " 美元", CNY: " 元" };
   return `${number}${units[window.unit]}`;

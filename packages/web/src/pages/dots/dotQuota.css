@@ -1,0 +1,49 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+.dot-quota-trigger.btn {
+  max-width: 238px;
+  padding: 0 9px;
+  font-size: var(--fs-sm);
+  background: var(--bg-subtle);
+  border-radius: 999px;
+}
+.dot-quota-trigger.btn:hover { background: var(--bg-hover); }
+.dot-quota-trigger svg { flex-shrink: 0; }
+.dot-quota-trigger strong { color: var(--text); font-variant-numeric: tabular-nums; }
+.dot-quota-label, .dot-quota-trigger strong { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dot-quota-label { min-width: 0; }
+.dot-quota-trigger strong { flex-shrink: 0; max-width: 128px; }
+.dot-quota-ring { width: 16px; height: 16px; transform: rotate(-90deg); color: var(--accent); fill: none; stroke-width: 2.5; }
+dialog.dialog.dot-quota-dialog { width: min(780px, 100vw - 24px); padding: 0; max-height: 88dvh; }
+.dot-quota-dialog > header {
+  display: flex; align-items: center; justify-content: space-between;
+  position: sticky; top: 0; background: var(--bg-raised);
+  padding: 12px 20px; border-bottom: 1px solid var(--border); z-index: 1;
+}
+.dot-quota-dialog h2 { margin: 0; }
+.dot-quota-content { padding: 16px 20px 20px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 20px; }
+.dot-quota-content section > h3 { margin: 0 0 10px; font-size: var(--fs-base); }
+.dot-quota-current .quota-card { border-color: color-mix(in srgb, var(--accent) 35%, var(--border)); }
+.layout-main:has(> .topbar .dot-quota-trigger) { container-type: inline-size; }
+@container (width < 620px) {
+  .dot-quota-caption { display: none; }
+  .topbar:has(.dot-quota-trigger) {
+    display: grid; height: auto; padding: 8px 12px; gap: 8px;
+    grid-template-columns: minmax(0, 1fr) auto auto;
+  }
+  .topbar:has(.dot-quota-trigger) .topbar-title {
+    grid-area: 1 / 1 / 2 / -1; width: 44%; gap: 4px;
+  }
+  .topbar:has(.dot-quota-trigger) .cv-brain-tag { display: none; }
+  .topbar-actions:has(.dot-quota-trigger) { display: contents; }
+  .topbar-actions:has(.dot-quota-trigger) > .btn { justify-self: end; padding: 0 9px; }
+  .dot-quota-trigger.btn { grid-area: 1 / 1 / 2 / -1; max-width: 55%; height: 28px; }
+  .dot-quota-trigger strong { max-width: 90px; }
+}
+@container (width < 380px) {
+  .dot-quota-trigger.btn { gap: 4px; }
+  .dot-quota-trigger svg:last-child { display: none; }
+}
+@media (max-width: 600px) {
+  .dot-quota-dialog > header { padding: 8px 12px; }
+  .dot-quota-content { padding: 12px; gap: 14px; }
+}

@@ -31,6 +31,7 @@ const quota = { at: "2026-12-29T12:00:00Z", refreshing: false, automatic: false,
   { id: "provider:unknown", name: "未知供应商", kind: "provider", platform: "其他", status: "unsupported", source: "none", at: null, detail: "暂无官方查询接口", limitedUntil: null, refreshable: false, windows: [] },
 ] };
 const quotaActions = [];
+const events = new Set();
 const reads = new Map([
   ["/quotas", quota],
   ["/private-bots/qq", {
@@ -87,6 +88,29 @@ async function smoke() {
     await check("goal", () => get("dialog[open]")?.innerText.includes("仅查阅本机已有记录") && scripts().length > initial.length);
     get("dialog[open] .dialog-actions button").click();
     await check("draft", () => !get("dialog[open]") && get("[data-composer]")?.value === "保留草稿");
+    const trigger = () => get(".dot-quota-trigger");
+    await check("dot quota includes zero", () => trigger()?.textContent.includes("短时剩 0%"));
+    const sentAt = performance.now();
+    await fetch("/smoke/quota-update");
+    await check("dot quota follows account event", () => trigger()?.textContent.includes("每周剩 59%"));
+    if (performance.now() - sentAt >= 9000) throw new Error("account event did not arrive before the fallback poll");
+    trigger().click();
+    const panel = () => get(".dot-quota-dialog[open]");
+    await check("dot quota current and other accounts", () => panel()?.querySelector(".dot-quota-current")?.innerText.includes("59%") &&
+      panel()?.querySelector(".quota-grid")?.innerText.includes("剩余额度未知"));
+    get('[aria-label="刷新 离线额度账号 额度"]').click();
+    await check("dot quota manual refresh", () => trigger()?.textContent.includes("剩 58%") &&
+      panel()?.querySelector(".dot-quota-current")?.innerText.includes("58%") && !button("刷新全部额度")?.disabled);
+    frame.width = "390";
+    await check("dot quota narrow", () => win.innerWidth === 390 && panel().scrollWidth <= panel().clientWidth + 1 &&
+      get(".topbar").scrollWidth <= get(".topbar").clientWidth + 1 && trigger().getBoundingClientRect().right <= win.innerWidth);
+    frame.width = "320";
+    await check("dot quota compact", () => win.innerWidth === 320 && panel().scrollWidth <= panel().clientWidth + 1 &&
+      get(".topbar").scrollWidth <= get(".topbar").clientWidth + 1 && trigger().getBoundingClientRect().right <= win.innerWidth);
+    get('[aria-label="关闭平台额度"]').click();
+    await check("dot quota keeps draft", () => !panel() && get("[data-composer]")?.value === "保留草稿");
+    await check("dot quota restores focus", () => win.document.activeElement === trigger());
+    frame.width = "1100";
     for (const [route, label] of [
       ["hierarchy", "总 Dot"], ["work-orders", "修登录页"], ["agents", "还没有 Agent"],
       ["info", "还没有信息搜集任务"], ["inbox", "没有待处理的请求"],
@@ -199,6 +223,10 @@ async function smoke() {
     await check("locked", () => button("先只看看"));
     button("先只看看").click();
     await check("read only", () => get("main.is-readonly [data-composer]:disabled"));
+    trigger().click();
+    await check("dot quota readonly", () => panel()?.querySelector(".quota-grid") && button("刷新全部额度")?.disabled &&
+      get('[aria-label="刷新 离线额度账号 额度"]')?.disabled);
+    get('[aria-label="关闭平台额度"]').click();
     win.location.hash = "#/settings/quotas";
     await check("quota readonly", () => get(".quota-grid") && button("刷新全部额度")?.disabled && get('[role="switch"]')?.disabled && !button("重读快照")?.disabled);
     button("重读快照").click();
@@ -252,6 +280,15 @@ const server = createServer((req, res) => {
     if (path === "/smoke") return res.writeHead(200, { "Content-Type": "text/html" }).end(
       '<!doctype html><iframe width="1100" height="800"></iframe><script src="/smoke.js"></script>');
     if (path === "/smoke.js") return res.writeHead(200, { "Content-Type": "text/javascript; charset=utf-8" }).end("(" + smoke + ")()");
+    if (path === "/smoke/quota-update") {
+      assert.equal(quotaActions.length, 0);
+      assert.ok(events.size);
+      quota.items[0].windows[0].remaining = 59;
+      quota.items[0].windows[1].remaining = 81;
+      const update = { sequence: 1, body: { type: "account.updated", payload: { id: "acc:codex" } } };
+      for (const stream of events) stream.write("event: event\ndata: " + JSON.stringify(update) + "\n\n");
+      return res.end();
+    }
     if (path === "/smoke/locked") { reads.set("/system", { gate: "locked" }); return res.end(); }
     if (path === "/smoke/missing-entry") { failEntry = true; return res.end(); }
     if (path === "/smoke/missing") { failNext = true; return res.end(); }
@@ -273,11 +310,16 @@ const server = createServer((req, res) => {
     if (path.startsWith("/api/v1/")) {
       const key = path.slice("/api/v1".length);
       if (key === "/events") {
+        events.add(res);
+        res.once("close", () => events.delete(res));
         res.writeHead(200, { "Content-Type": "text/event-stream" });
         res.write('event: synchronized\ndata: {"sequence":0}\n\n');
         return;
       }
       if (!paired && key === "/system") return res.writeHead(401).end();
+      if (key === "/quotas" && new URL(req.url, "http://127.0.0.1").searchParams.get("dotId") === "dot_1") {
+        return res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({ ...quota, currentId: quota.items[0].id }));
+      }
       if (key === "/work-orders") {
         const params = new URL(req.url, "http://127.0.0.1").searchParams;
         if (params.get("view") === "index") return res.writeHead(200, { "Content-Type": "application/json" })
@@ -311,7 +353,7 @@ try {
   const verdict = await result.promise;
   assert.ok(!verdict.error, JSON.stringify(verdict));
   assert.ok(missing);
-  assert.equal(quotaActions.length, 3, "only two explicit refreshes and one audited settings change");
+  assert.equal(quotaActions.length, 4, "only three explicit refreshes and one audited settings change");
   const initial = [...new Set(verdict.initial)];
   const bytes = initial.map(path => assets.get(path).data);
   const sum = files => files.reduce((n, file) => n + file.length, 0);

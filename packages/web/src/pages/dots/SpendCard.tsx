@@ -2,7 +2,7 @@
 // Dot 详情里的花费卡（m5-spec 6.1、6.4～6.6、6.8、11.2）：今天和本月的花费，按"它自己 / 信息搜集 / 它派出的 Agent"拆开，
 // 按来源列出（每种来源照实写怎么得到的，不把估算说成账单），设了的上限和进度条，单价未知的轮数；"今天放行"、"本月放行"。
 // 数都是服务端算的（GET /dots/:id/costs，求和只在 core/cost.ts），这里只显示。
-// 走订阅额度、登录方式不明的花费是 0：照"只显示它自己上报的用量"列出轮数和 token，外部大脑再写对方报的额度百分比（审查 SPEND-1）；
+// 走订阅额度、登录方式不明的花费是 0：照"只显示它自己上报的用量"列出轮数和 token，账户额度统一在 Dot 顶栏展示；
 // 按来源今天、本月都列（审查 SPEND-2）。
 import type { Dot } from "@opendots/contracts";
 import { commands, useCommand } from "../../api/commands.ts";
@@ -23,11 +23,9 @@ import {
   capPercent,
   overCapButtons,
   partsText,
-  quotaText,
   unmeteredUsageText,
   unpricedText,
 } from "./spend.ts";
-import { friendlyTime } from "./time.ts";
 
 function PeriodStat({ title, p }: { title: string; p: PeriodCost }) {
   return (
@@ -136,7 +134,6 @@ function OverCap({ c, dot }: { c: DotCosts; dot: Dot }) {
 }
 
 function SpendBody({ c, dot }: { c: DotCosts; dot: Dot }) {
-  const quota = quotaText(c.quota, (iso) => friendlyTime(iso));
   const unpricedToday = unpricedText(c.today.unpricedAgentTurns, "today");
   const unpricedMonth = unpricedText(c.month.unpricedAgentTurns, "month");
   return (
@@ -150,7 +147,6 @@ function SpendBody({ c, dot }: { c: DotCosts; dot: Dot }) {
           这个 Dot 的大脑走订阅额度或登录方式不明：它自己的对话不计入花费，上限对它不生效；上面的金额包含它的信息搜集、有计量的 Agent 和自动审核，它自己用了多少 token 在下面按来源列出。
         </p>
       )}
-      {quota && <p className="cv-hint spend-quota">{quota}（对方 {friendlyTime(c.quota!.at)} 报的）</p>}
       <BySource title="今天" p={c.today} />
       <BySource title="本月" p={c.month} />
       {(unpricedMonth ?? unpricedToday) && <p className="cv-hint spend-unpriced">{unpricedMonth ?? unpricedToday}</p>}

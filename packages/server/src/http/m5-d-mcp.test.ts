@@ -158,7 +158,7 @@ describe("工具（5.8）", () => {
     const id = "0".repeat(24);
     const h = await harness({ quotas: {
       refresh: async key => { calls.push(key); },
-      overview: () => ({ at: "2026-01-01T00:00:00Z", automatic: false, intervalSeconds: 600, refreshing: false,
+      overview: dotId => ({ ...(dotId === "dot:a" && { currentId: id }), at: "2026-01-01T00:00:00Z", automatic: false, intervalSeconds: 600, refreshing: false,
         items: Array.from({ length: 103 }, (_, i) => ({
           id: i.toString(16).padStart(24, "0"), name: "synthetic-" + i,
           platform: "Codex", kind: "runtime" as const, source: "official" as const, status: "ok" as const,
@@ -167,6 +167,8 @@ describe("工具（5.8）", () => {
         })),
       }),
     } });
+    expect(await (await h.request("GET", API + "/quotas?dotId=dot%3Aa")).json()).toMatchObject({ currentId: id });
+    expect(await (await h.request("GET", API + "/quotas")).json()).not.toHaveProperty("currentId");
     const { token } = await h.activeToken("read");
     let offset = 0;
     const seen: string[] = [];

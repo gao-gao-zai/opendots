@@ -21,6 +21,7 @@ type Dependencies = {
 };
 type Target = {
   row: PlatformQuota;
+  current?: true;
   shared?: string;
   read?: (signal: AbortSignal) => Promise<QuotaWindow[]>;
 };
@@ -71,7 +72,7 @@ export class QuotaService {
     return label.replace(/[\p{Cc}\p{Cf}]/gu, "").trim().slice(0, 80) || "未命名";
   }
 
-  private targets(): Target[] {
+  private targets(dotId?: string): Target[] {
     const { store, clock } = this.deps;
     const { providers, codex, approvalReview, info } = store.settings();
     const modelConfig = (model: ModelRef, label: string): ProviderConfig => {
@@ -102,7 +103,11 @@ export class QuotaService {
       };
     };
 
-    const targets = allRuntimes(store, clock.now()).map((rt): Target => {
+    const dots = store.find("dots", {});
+    const current = dotId ? dots.find(d => d.id === dotId && !d.archivedAt) : undefined;
+    const brain = current?.brain;
+    const runtimes = allRuntimes(store, clock.now());
+    const targets = runtimes.map((rt): Target => {
       const local = rt.source !== "machine" && !rt.machineId;
       const api = rt.builtin?.model ? modelConfig(rt.builtin.model, rt.name) : rt.modelApi
         ? { label: rt.name, provider: "", baseUrl: rt.modelApi.upstreamUrl, apiKeySecret: rt.modelApi.secretName } : null;
@@ -149,33 +154,48 @@ export class QuotaService {
       if (upstream && !row.windows.length) return upstream;
       return { row, ...(read && { read }) };
     });
+    if (brain && brain.kind !== "api") {
+      const index = runtimes.findIndex(rt => rt.id === brain.runtimeId && rt.kind === brain.kind && rt.source !== "machine" && !rt.machineId);
+      if (targets[index]) targets[index].current = true;
+    }
     const configured = [...providers];
     const identity = (p: ProviderConfig) => JSON.stringify([p.provider, p.baseUrl, p.apiKeySecret]);
     const seen = new Set(configured.map(identity));
     const addModel = (model: ModelRef | null, label: string) => {
       if (!model) return;
       const config = modelConfig(model, label);
-      if (!seen.has(identity(config))) {
-        seen.add(identity(config));
+      const key = identity(config);
+      if (!seen.has(key)) {
+        seen.add(key);
         configured.push(config);
       }
+      return key;
     };
     addModel(info.model, "信息搜集");
     if (approvalReview.enabled) addModel(approvalReview.model, "自动审核");
-    for (const dot of store.find("dots", {})) {
-      if (!dot.archivedAt && dot.brain.kind === "api") addModel(dot.model, dot.name + " · 专用模型");
+    let currentKey: string | undefined;
+    for (const dot of dots) {
+      if (dot.archivedAt || dot.brain.kind !== "api") continue;
+      const key = addModel(dot.model, dot.name + " · 专用模型");
+      if (dot === current) currentKey = key;
     }
+    // Use the same credential and endpoint rules as probes. Only the opaque row ID leaves the service.
+    const selected = currentKey ? configured.findIndex(config => identity(config) === currentKey) : -1;
     configured.forEach((config, index) => {
       const id = this.id(["provider", index, config.provider, config.baseUrl, config.apiKeySecret, config.apiKeySecret && this.versions.get(config.apiKeySecret)]);
-      targets.push(provider(config, empty(id, this.label(config.label || config.provider), this.label(config.provider), "provider")));
+      const target = provider(config, empty(id, this.label(config.label || config.provider), this.label(config.provider), "provider"));
+      if (index === selected) target.current = true;
+      targets.push(target);
     });
     return targets;
   }
 
-  overview(): QuotaOverview {
+  overview(dotId?: string): QuotaOverview {
     const { clock, store } = this.deps;
     const active = !this.stopped && this.deps.open();
-    const items = active ? this.targets().map(({ row }) => {
+    let currentId: string | null = null;
+    const items = active ? this.targets(dotId).map(({ row, current }) => {
+      if (current) currentId = row.id;
       const cached = this.samples.get(row.id);
       if (row.refreshable && cached) {
         // Passive notifications may be sparse and lack stable bucket identifiers. A newer
@@ -193,7 +213,8 @@ export class QuotaService {
       }
       return observe(row, clock.nowMs());
     }) : [];
-    return { at: clock.now(), automatic: active && store.settings().quotaAutoRefresh, refreshing: !!this.flight, intervalSeconds: INTERVAL, items };
+    return { at: clock.now(), automatic: active && store.settings().quotaAutoRefresh, refreshing: !!this.flight, intervalSeconds: INTERVAL, items,
+      ...(dotId !== undefined && { currentId }) };
   }
 
   /** Called only after a committed settings change or when the startup gate opens. */

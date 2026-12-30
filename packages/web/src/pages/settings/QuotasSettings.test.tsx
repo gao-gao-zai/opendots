@@ -6,8 +6,9 @@ import { qk } from "../../api/keys.ts";
 import { ReadOnlyContext } from "../../lib/readOnly.ts";
 import { ssr } from "../../test/ssr.ts";
 import { SettingsPage } from "./SettingsPage.tsx";
-import { QuotaCard, QuotasSettings } from "./QuotasSettings.tsx";
-import { quotaAmount } from "./quotaView.ts";
+import { QuotaCard } from "../../components/quotas/QuotaCard.tsx";
+import { QuotasSettings } from "./QuotasSettings.tsx";
+import { quotaAmount } from "../../components/quotas/quotaView.ts";
 
 const at = "2026-12-29T12:00:00Z";
 const window: QuotaWindow = { label: "每周", remaining: 0, unit: "percent", resetsAt: at };

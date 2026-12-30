@@ -52,6 +52,7 @@ export type WorkOrderIndexEntry = Pick<WorkOrder, "id" | "title" | "createdAt">;
 
 export const qk = {
   quotas: () => ["quotas"] as const,
+  dotQuotas: (id?: string) => id ? ["quotas", "dot", id] as const : ["quotas", "dot"] as const,
   system: () => ["system"] as const,
   settings: () => ["settings"] as const,
   projects: () => list("projects"),

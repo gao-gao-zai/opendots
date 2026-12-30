@@ -116,12 +116,6 @@ export function unmeteredUsageText(r: Pick<UnmeteredUsageRow, "source" | "selfTu
     : `${tokens}（${turns} 轮：${who}），登录方式不明，花费没有计入，上限管不到`;
 }
 
-/** 账号额度（对方报的已用百分比，m5-spec 1.2、2.15）："额度已用 42%（11月20日 08:00 重置）"。没报百分比为 null。 */
-export function quotaText(q: { usedPercent: number | null; resetsAt: string | null } | null | undefined, when: (iso: string) => string): string | null {
-  if (!q || q.usedPercent === null) return null;
-  return `额度已用 ${Math.round(q.usedPercent)}%${q.resetsAt ? `（${when(q.resetsAt)} 重置）` : ""}`;
-}
-
 /** 单价未知的 Agent 轮次（m5-spec 6.8）。 */
 export function unpricedText(n: number, period: "today" | "month"): string | null {
   if (n <= 0) return null;

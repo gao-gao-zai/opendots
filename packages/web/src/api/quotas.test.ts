@@ -16,10 +16,12 @@ describe("quota API", () => {
       return new Response(JSON.stringify({ items: [] }), { status: 200 });
     }) as unknown as typeof fetch });
     await quotaCalls.read(api);
+    await quotaCalls.read(api, "dot:a/b");
     await quotaCalls.refresh(api);
     await quotaCalls.refresh(api, "provider:a/b");
     expect(calls.map(call => [call.url, call.init?.method ?? "GET", call.init?.body])).toEqual([
       ["/api/v1/quotas", "GET", undefined],
+      ["/api/v1/quotas?dotId=dot%3Aa%2Fb", "GET", undefined],
       ["/api/v1/quotas/refresh", "POST", "{}"],
       ["/api/v1/quotas/refresh", "POST", '{"id":"provider:a/b"}'],
     ]);

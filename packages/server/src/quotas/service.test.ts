@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { CLAUDE_RUNTIME_ID, CODEX_RUNTIME_ID, DEFAULT_SETTINGS, type Account, type AgentRuntime, type QuotaWindow } from "@opendots/contracts";
+import { CLAUDE_RUNTIME_ID, CODEX_RUNTIME_ID, DEFAULT_SETTINGS, type Account, type Dot, DotBrain, type AgentRuntime, type QuotaWindow } from "@opendots/contracts";
 import { builtinRuntime } from "@opendots/core";
 import { QuotaService } from "./service.ts";
 import type { ReadStore } from "../types.ts";
@@ -16,10 +16,11 @@ function fixture() {
   const codex = builtinRuntime(CODEX_RUNTIME_ID, clock.now())!;
   codex.status = { ...codex.status, state: "ready" };
   const runtimes = [codex];
+  const dots: Pick<Dot, "id" | "name" | "archivedAt" | "brain" | "model">[] = [];
   const accounts = new Map<string, Account>();
   const store = {
     settings: () => settings, secretNames: () => ["private-name"],
-    find: (kind: string) => kind === "agentRuntimes" ? runtimes : [],
+    find: (kind: string) => kind === "agentRuntimes" ? runtimes : kind === "dots" ? dots : [],
     get: (type: string, id: string) => type === "accounts" ? accounts.get(id) : undefined,
   } as unknown as ReadStore;
   const runtime = vi.fn(async (_rt: AgentRuntime, _signal: AbortSignal) => [window]);
@@ -30,12 +31,58 @@ function fixture() {
   const open = vi.fn(() => true);
   const service = new QuotaService({ store, clock, runtime, open, reveal, request, redact: s => s.replaceAll("synthetic-key", "[hidden]") });
   const row = (platform = "Codex") => service.overview().items.find(i => i.platform === platform)!;
-  return { service, row, accounts, runtimes, settings, codex, clock, open, reveal, runtime, request, advance: (ms: number) => { now += ms; } };
+  return { service, row, dots, accounts, runtimes, settings, codex, clock, open, reveal, runtime, request, advance: (ms: number) => { now += ms; } };
 }
 
 afterEach(() => vi.useRealTimers());
 
 describe("QuotaService", () => {
+  it("matches a Dot by account identity, even for identical names, overrides and shared models", () => {
+    const f = fixture();
+    const second = { ...api, apiKeySecret: "different-secret" };
+    f.settings.providers = [api, second, { ...api }];
+    const model = { provider: api.provider, baseUrl: null, apiKeySecret: null, modelId: "demo", reasoning: null, contextWindow: null };
+    const common = { name: api.label, brain: DotBrain.parse({ kind: "api" }), model };
+    f.dots.push({ ...common, id: "a" }, { ...common, id: "b", model: { ...model, apiKeySecret: second.apiKeySecret } },
+      { ...common, id: "c" }, { ...common, id: "override", model: { ...model, baseUrl: "https://openrouter.ai/api/v1" } });
+    const overview = f.service.overview();
+    const providers = overview.items.filter(i => i.kind === "provider");
+    expect(overview).not.toHaveProperty("currentId");
+    expect(f.service.overview("a").currentId).toBe(providers[0]!.id);
+    expect(f.service.overview("b").currentId).toBe(providers[1]!.id);
+    expect(f.service.overview("c").currentId).toBe(providers[0]!.id);
+    const overridden = f.service.overview("override");
+    expect(overridden.items.find(i => i.id === overridden.currentId)).toMatchObject({ status: "unavailable", refreshable: false });
+    expect(JSON.stringify(overridden)).not.toMatch(/different-secret|private-name|openrouter\.ai/);
+    expect(f.request).not.toHaveBeenCalled();
+    expect(f.reveal).not.toHaveBeenCalled();
+  });
+
+  it("follows the current local brain and never guesses a missing or archived account", () => {
+    const f = fixture();
+    const local = { ...f.codex, id: "another" };
+    f.runtimes.push(local, { ...local, id: "remote", machineId: "m" });
+    const external = (runtimeId: string) => DotBrain.parse({ kind: "codex", runtimeId });
+    f.dots.push({ id: "a", name: "demo", brain: external(local.id), model: null });
+    const current = () => f.service.overview("a").currentId;
+    const rows = f.service.overview().items.filter(i => i.platform === "Codex");
+    expect(current()).toBe(rows[1]!.id);
+    f.dots[0]!.brain = external(CODEX_RUNTIME_ID);
+    expect(current()).toBe(rows[0]!.id);
+    for (const id of ["remote", "missing", CLAUDE_RUNTIME_ID]) {
+      f.dots[0]!.brain = external(id);
+      expect(current()).toBeNull();
+    }
+    f.dots[0]!.brain = external(local.id);
+    f.open.mockReturnValue(false);
+    expect(current()).toBeNull();
+    f.open.mockReturnValue(true);
+    f.dots[0]!.archivedAt = f.clock.now();
+    expect(current()).toBeNull();
+    expect(f.service.overview("missing").currentId).toBeNull();
+    expect(f.runtime).not.toHaveBeenCalled();
+  });
+
   it("snapshot reads are passive, hide secrets and never send an unrecognized provider key", async () => {
     const f = fixture();
     f.settings.providers = [

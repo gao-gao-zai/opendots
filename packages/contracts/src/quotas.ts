@@ -26,4 +26,6 @@ export interface QuotaOverview {
   refreshing: boolean;
   automatic: boolean;
   items: PlatformQuota[];
+  /** Only for Dot-scoped reads. The shared account currently used by its brain, if identifiable. */
+  currentId?: string | null;
 }

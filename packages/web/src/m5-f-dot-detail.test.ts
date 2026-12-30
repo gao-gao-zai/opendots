@@ -43,7 +43,6 @@ import {
   capPercent,
   overCapButtons,
   overCapForPause,
-  quotaText,
   spendText,
   unmeteredUsageText,
   unpricedText,
@@ -320,7 +319,7 @@ describe("花费卡（m5-spec 6.1、6.4～6.6、6.8）", () => {
     expect(out).not.toContain("今天放行");
   });
 
-  it("订阅额度、登录方式不明的用量列轮数和 token，外部大脑写对方报的额度百分比；今天、本月都按来源列（审查 SPEND-1、SPEND-2）", () => {
+  it("订阅额度、登录方式不明的用量列轮数和 token，花费卡不重复显示未经账户核对的旧额度；今天、本月都按来源列（审查 SPEND-1、SPEND-2）", () => {
     const usage = [
       { source: "unmetered" as const, label: "走订阅额度，不计入花费", selfTurns: 2, agentTurns: 1, inputTokens: 52_000, outputTokens: 3_000 },
       { source: "unknown_auth" as const, label: "登录方式不明，花费没有计入", selfTurns: 0, agentTurns: 1, inputTokens: 900, outputTokens: 40 },
@@ -337,9 +336,8 @@ describe("花费卡（m5-spec 6.1、6.4～6.6、6.8）", () => {
     expect(out).toContain("本月按来源");
     expect(out).toContain("输入 52k、输出 3.0k token（3 轮：Dot 自己 2 轮、Agent 1 轮），走订阅额度，不计入花费");
     expect(out).toContain("登录方式不明，花费没有计入，上限管不到");
-    expect(out).toContain("额度已用 42%");
+    expect(out).not.toContain("额度已用 42%");
     expect(unmeteredUsageText(usage[1]!)).toBe("输入 900、输出 40 token（1 轮：Agent 1 轮），登录方式不明，花费没有计入，上限管不到");
-    expect(quotaText({ usedPercent: null, resetsAt: null }, String)).toBeNull();
   });
 
   it("一轮 Agent 的花费：金额和来源；单价未知、不计量的照实写", () => {
