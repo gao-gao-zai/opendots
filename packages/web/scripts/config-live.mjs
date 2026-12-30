@@ -104,7 +104,7 @@ import { createApiClient } from "../src/api/client.ts";
 import { ServicesContext } from "../src/api/services.ts";
 import { LiveEvents } from "../src/api/eventStream.ts";
 import { useWorkOrder } from "../src/api/queries.ts";
-import { ConfigChanges } from "../src/pages/settings/ConfigChanges.tsx";
+import { ImportAgentDraft } from "../src/pages/settings/AgentDrafts.tsx";
 import { BotSettings } from "../src/pages/settings/BotSettings.tsx";
 import { ManagedConversation } from "../src/pages/work-orders/ManagedConversation.tsx";
 import "../src/styles/tokens.css";
@@ -135,7 +135,7 @@ function mount(){
     const order=useWorkOrder(orderId).data;
     const dot=useQuery({queryKey:["fixture-dot"],queryFn:()=>api.get("/dots/dot_1")}).data;
     return <main style={{maxWidth:760,margin:"auto",padding:16}}><h1>离线真实配置链路</h1>
-      <ConfigChanges initialOrder={orderId}/>
+      <ImportAgentDraft/>
       <aside id="actual-conversation">{dot&&order?.managed&&<ManagedConversation dot={dot} workOrderId={orderId} m={order.managed} ready={true} initialText="" onSent={()=>window.exercise.sent++}/>}</aside>
       <aside id="bot-form"><BotSettings/></aside>
     </main>;
@@ -152,9 +152,16 @@ async function run(){
   const frame=document.createElement("iframe");frame.width=760;frame.height=1050;frame.src="?frame=1";document.body.append(frame);
   const doc=()=>frame.contentDocument,state=()=>doc().defaultView.exercise;
   const snapshot=(label,scope)=>snapshots.push({label,text:scope.innerText.slice(0,3500)});
+  await until("managed conversation",()=>doc().querySelector("#actual-conversation [data-composer]"));
+  const draft=doc().querySelector("#actual-conversation [data-composer]");
+  type(draft,"把全局并发改为 4");
+  await until("preflight",()=>!doc().querySelector("#actual-conversation button.send").disabled);
+  doc().querySelector("#actual-conversation button.send").click();
+  await until("explicit grant requested in conversation",()=>doc().querySelector("#actual-conversation select")?.value==="maxConcurrentAgents");
+  check(state().writes.length===0&&state().sent===0&&draft.value==="把全局并发改为 4","proposal-opens-inline-with-draft-without-grant-or-send");
   await until("actual config and managed conversation",()=>buttons(doc(),"限时允许查询和提议")[0]?.disabled===false&&doc().querySelector("#actual-conversation [data-composer]"));
-  const refresh=async predicate=>{button(doc(),"刷新提议和回执").click();await until("config refresh",predicate)};
-  const grant=async field=>{const select=doc().querySelectorAll("select")[1];select.value=field;select.dispatchEvent(new (doc().defaultView.Event)("change",{bubbles:true}));await until("selected field",()=>doc().body.innerText.includes("把 "+field+" 设为"));await until("grant enabled",()=>!button(doc(),"限时允许查询和提议").disabled);const count=state().writes.length;button(doc(),"限时允许查询和提议").click();await until("grant receipt",()=>state().writes.length>count&&!button(doc(),"限时允许查询和提议").disabled)};
+  const refresh=async predicate=>{button(doc(),"刷新提议和回执").click();await until("config refresh",()=>!button(doc(),"刷新提议和回执").disabled&&predicate())};
+  const grant=async field=>{const select=doc().querySelector("#actual-conversation select");select.value=field;select.dispatchEvent(new (doc().defaultView.Event)("change",{bubbles:true}));await until("selected field",()=>doc().body.innerText.includes("把 "+field+" 设为"));await until("grant enabled",()=>!button(doc(),"限时允许查询和提议").disabled);const count=state().writes.length;button(doc(),"限时允许查询和提议").click();await until("grant receipt",()=>state().writes.length>count&&!button(doc(),"限时允许查询和提议").disabled)};
   const send=async text=>{const input=doc().querySelector("#actual-conversation [data-composer]"),before=state().sent;type(input,text);await until("composer enabled",()=>!doc().querySelector("#actual-conversation button.send").disabled);doc().querySelector("#actual-conversation button.send").click();await until("managed message receipt",()=>state().sent===before+1&&input.value==="")};
   await grant("patrolIntervalMin");
   let backend=await fixture("state");check(backend.grants.some(g=>g.field==="patrolIntervalMin"&&g.workOrderId===orderId&&g.revision===1),"real-grant-bound-to-owner-task-revision-field");
@@ -175,7 +182,9 @@ async function run(){
   doc().querySelector("#actual-conversation button.send").click();
   await until("explicit send of normalized draft",()=>state().sent===messages+1&&ownerInput.value==="");
   backend=await fixture("state");const original=backend.operations[0].id;
-  await refresh(()=>!!card(doc(),original));check(backend.patrol===null&&backend.operations[0].status==="pending","fake-model-real-tool-proposes-without-writing");
+  await until("proposal appeared automatically in this conversation",()=>!!card(doc(),original));
+  check(doc().querySelector("#actual-conversation").contains(card(doc(),original)),"inline-approval-after-send-without-page-switch");
+  check(backend.patrol===null&&backend.operations[0].status==="pending","fake-model-real-tool-proposes-without-writing");
   check(card(doc(),original).innerText.includes("沿用全局值（15 分钟） → 30 分钟"),"real-exact-before-after-preview");snapshot("pending-real-difference",card(doc(),original));
   button(doc(),"批准并应用本次差异",card(doc(),original)).click();await until("real saved receipt",()=>card(doc(),original)?.innerText.includes("已保存，等待调度检查"));
   backend=await fixture("state");check(backend.patrol===30&&backend.operations.find(o=>o.id===original).verified,"owner-confirmation-commits-real-dot-update");

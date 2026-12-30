@@ -11,7 +11,7 @@ import { GroupSections, SaveBar, useSettingsSection } from "./SettingFields.tsx"
 import type { SettingGroup } from "./settingsForm.ts";
 
 const KEYS: readonly (keyof Settings)[] = ["approvalReview"];
-const GROUPS: SettingGroup[] = [{ title: "独立模型审核上限", fields: [
+export const REVIEW_GROUPS: SettingGroup[] = [{ title: "独立模型审核上限", fields: [
   { path: "approvalReview.timeoutSec", label: "单次审核超时（秒）", kind: "int", min: 5, max: 120, hint: "超时后拒绝本次请求" },
   { path: "approvalReview.maxRequestsPerDay", label: "每天最多审核", kind: "int", min: 1, max: 10_000, unit: "次" },
   { path: "approvalReview.dailyCostUsd", label: "审核每天花费上限（美元）", kind: "nullableNumber", min: 0.01, step: 0.01, hint: "留空表示不设；达到上限后拒绝本次请求" },
@@ -89,8 +89,8 @@ export function ApprovalReviewSettings() {
         </FormRows>
       </Section>
       <ReviewModel model={review.model} onChange={(model) => set({ ...review, model })} />
-      <GroupSections groups={GROUPS} form={form} setForm={setForm} />
-      <SaveBar section={section} problems={problems} groups={GROUPS} />
+      <GroupSections groups={REVIEW_GROUPS} form={form} setForm={setForm} />
+      <SaveBar section={section} problems={problems} groups={REVIEW_GROUPS} />
     </form>
   );
 }

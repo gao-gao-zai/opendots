@@ -1,17 +1,25 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { useEffect, useRef, useState } from "react";
 import { displayConfigValue, isExtraConfigField, EXTRA_CONFIG_FIELDS, type ConfigValue, CONFIG_FIELDS, type ConfigChange, ConfigField, type ConfigOperation, configRuntimeMessage, type ConfigView, WORK_ORDER_OPEN } from "@opendots/contracts";
-import { useDots, useWorkOrder, useWorkOrderSummary } from "../../api/queries.ts";
+import { useDots, useWorkOrder } from "../../api/queries.ts";
 import { useServices } from "../../api/services.ts";
 import { Button } from "../../components/Button.tsx";
 import { SelectField, TextField } from "../../components/fields.tsx";
 import { Section } from "../../components/Layout.tsx";
 import { useReadOnly } from "../../lib/readOnly.ts";
+import { settingMatch } from "./settingMatch.ts";
 import { ImportAgentDraft } from "./AgentDrafts.tsx";
 import { links } from "../../lib/router.ts";
 
 const path = "/config-changes";
 const options = ConfigField.options.map(value => ({ value, label: CONFIG_FIELDS[value].label }));
+function filterOptions(text: string) {
+  if (!text.trim()) return options;
+  return options.flatMap(option => {
+    const score = settingMatch(text, option.label, [option.value]);
+    return score === null ? [] : [{ ...option, score }];
+  }).sort((a, b) => b.score - a.score);
+}
 const labels = { expired: "已失效", rejected: "已拒绝", conflict: "配置已变化，请重新提议", pending: "等待本人批准", saved: "已保存" };
 const time = (n: number) => new Date(n).toLocaleString();
 type Send = (input: ConfigChange) => Promise<void>;
@@ -59,42 +67,63 @@ export function ChangeCard({ item, name, busy, canRestore, send }: {
   </Section>;
 }
 
-export function ConfigChanges({ initialOrder }: { initialOrder: string | null }) {
+type ReviewProps = {
+  initialOrder: string | null;
+  scope?: { dotId: string; revision: number };
+  suggestion?: { field: ConfigField };
+  refreshKey?: string;
+  onView?: (view?: ConfigView) => void;
+};
+
+export function ConfigChanges(props: ReviewProps) {
   const locked = useReadOnly();
-  if (locked) return <p>解锁后才能管理配置代改。</p>;
-  return <Changes initialOrder={initialOrder} />;
+  if (locked) return <p>解锁后才能查看授权和回执。</p>;
+  return <Changes key={props.initialOrder} {...props} />;
 }
 
-function Changes({ initialOrder }: { initialOrder: string | null }) {
+// 无任务上下文时仅供查阅全局回执和导入外部方案，不提供任意任务的授权入口。
+function Changes({ initialOrder: orderId, scope, suggestion, refreshKey, onView }: ReviewProps) {
   const { api } = useServices();
   const [view, show] = useState<ConfigView>();
-  const [orderId, select] = useState(initialOrder ?? "");
-  const [field, choose] = useState<ConfigField>("patrolIntervalMin");
+  useEffect(() => {
+    onView?.(view);
+    return () => onView?.(undefined);
+  }, [view, onView]);
+  const [field, choose] = useState<ConfigField>(suggestion?.field ?? "patrolIntervalMin");
   const [filter, filterFields] = useState("");
-  const matches = options.filter(o => (o.value + o.label).toLowerCase().includes(filter.trim().toLowerCase()));
+  const matches = filterOptions(filter);
   const [error, report] = useState("");
   const [lookup, typeId] = useState("");
   const [busy, lock] = useState(false);
   const writing = useRef(false);
-  const [search, setSearch] = useState("");
-  const [cursor, setCursor] = useState<string>();
-  const orders = useWorkOrderSummary({ purpose: "config", q: search, limit: 40, cursor });
+  const generation = useRef(0);
+  useEffect(() => {
+    if (suggestion) { choose(suggestion.field); filterFields(""); }
+  }, [suggestion]);
   const current = useWorkOrder(orderId || null);
   const dots = useDots().data?.items ?? [];
   const name = (id: string) => dots.find(d => d.id === id)?.name ?? "专业 Dot";
   const order = current.error ? undefined : current.data;
   const m = order?.managed;
-  const available: Array<{ id: string; title: string; dotId: string }> = (orders.error ? [] : orders.data?.items ?? []).filter(w => dots.some(d => d.id === w.dotId && d.brain.kind === "api" && d.model));
-  if (order && !available.some(w => w.id === order.id)) available.push(order);
-  const allowed = !!view?.compatible && order && m && !m.paused && !m.supersededBy && !m.blockedBy && !m.originPermits?.length &&
+  const inScope = (item: ConfigView["grants"][number]) => !orderId || (item.workOrderId === orderId &&
+    (!scope || (item.dotId === scope.dotId && item.revision === scope.revision)));
+  const grants = view?.grants.filter(inScope) ?? [];
+  const operations = view?.operations.filter(inScope) ?? [];
+  const allowed = !!view?.compatible && order && order.id === orderId && m &&
+    (!scope || (order.dotId === scope.dotId && m.revision === scope.revision)) && !m.paused && !m.supersededBy && !m.blockedBy && !m.originPermits?.length &&
     WORK_ORDER_OPEN.includes(order.status) && dots.some(d => d.id === order.dotId && d.brain.kind === "api" && d.model);
   useEffect(() => {
-    let live = true;
-    api.get<ConfigView>(path).then(v => { if (live) show(v); }, () => { if (live) report("无法读取配置授权，请刷新。"); });
-    return () => { live = false; };
-  }, [api]);
+    if (writing.current) return;
+    const ticket = ++generation.current;
+    api.get<ConfigView>(path).then(
+      v => { if (ticket === generation.current) show(v); },
+      () => { if (ticket === generation.current) report("无法读取配置授权，请刷新。"); },
+    );
+    return () => { generation.current++; };
+  }, [api, refreshKey]);
   async function send(input?: ConfigChange, findId?: string) {
     if (writing.current) return;
+    generation.current++;
     writing.current = true;
     lock(true);
     report("");
@@ -102,6 +131,11 @@ function Changes({ initialOrder }: { initialOrder: string | null }) {
       const updated = input ? await api.post<ConfigView>(path, input) : await api.get<ConfigView>(path);
       if (findId) {
         const item = await api.get<ConfigOperation>(path + "/" + encodeURIComponent(findId));
+        if (!inScope(item)) {
+          report("该操作不属于本次会话，请在常规设置的「AI 方案与回执」中核对。");
+          show(updated);
+          return;
+        }
         show({ ...updated, operations: [item, ...updated.operations.filter(op => op.id !== item.id)] });
       } else show(updated);
     } catch (e) {
@@ -110,51 +144,43 @@ function Changes({ initialOrder }: { initialOrder: string | null }) {
     } finally { lock(false); writing.current = false; }
   }
   return <>
-    {view?.compatible && <ImportAgentDraft />}
-    <Section title="配置代改" actions={<Button viewOnly disabled={busy || (!view && !error)} onClick={() => send()}>刷新提议和回执</Button>}>
-      <p>先允许指定任务的 API 专业 Dot 在 15 分钟内查阅一个字段并提出修改。用同一浏览器回到本单的隔离会话说明要求，再到这里刷新、核对差异。只有你在提议有效期内批准后主控才会写入。</p>
-      <p>也可分别授权 2 至 4 个字段，在本单发送「分项提议：本单巡检改为 30 分钟；全局并发改为 4」。
-        主控在本地生成差异，不调用模型。每项独立批准或拒绝。若上一项写入改变了版本，请重新预览其余项。</p>
+    {!orderId && view?.compatible && <ImportAgentDraft />}
+    <Section title={orderId ? "本单配置授权" : "授权记录"} actions={<Button viewOnly disabled={busy || (!view && !error)} onClick={() => send()}>刷新提议和回执</Button>}>
       {error && <p role="alert">{error}</p>}
       {view && !view.compatible && <p role="alert">手册或配置契约不匹配，已停用代改。</p>}
-      <TextField label="搜索可用任务" value={search} onChange={value => { setSearch(value); setCursor(undefined); }} />
-      <p className="muted">按建单时间排列；新任务或新匹配项请回第一页查看。</p>
-      {orders.error && <p role="alert">任务摘要读取失败，请返回第一页重试。</p>}
-      <Button viewOnly size="sm" onClick={() => { setCursor(undefined); void orders.refetch(); }}>第一页</Button>
-      {orders.data?.nextCursor && <Button viewOnly size="sm" onClick={() => setCursor(orders.data!.nextCursor!)}>下一页任务</Button>}
-      <SelectField label="受管任务" value={orderId} onChange={select} options={[
-        { value: "", label: "选择一张可用的任务单" },
-        ...available.map(w => ({ value: w.id, label: name(w.dotId) + " · " + w.title + " · " + w.id })),
-      ]} />
-      <TextField label="搜索配置字段" value={filter} onChange={text => {
-        filterFields(text);
-        const first = options.find(o => (o.value + o.label).toLowerCase().includes(text.trim().toLowerCase()));
-        if (first && text.trim()) choose(first.value);
-      }} />
-      <SelectField<ConfigField> label="只允许这个字段" value={field} onChange={choose} options={matches} />
-      {matches.length === 0 ? <p>没有匹配的字段。</p> : <p>单独发一条「把 {field} 设为 {isExtraConfigField(field) ?
-        String(EXTRA_CONFIG_FIELDS[field].example) : "目标数字"}」，将示例换成所需值。只查询时不会生成提议。
-        {isExtraConfigField(field) && EXTRA_CONFIG_FIELDS[field].hint}</p>}
-      <p>{CONFIG_FIELDS[field].impact}{field !== "patrolIntervalMin" && "每次批准或恢复都需要本人验证密钥库口令。"}</p>
-      {order && <p><a href={links.workOrder(order.id)}>返回任务单</a> · {order.dotId} · 第 {m?.revision} 版</p>}
-      {orderId && !allowed && view && <p>请选择可用的本机受管任务，确认未暂停、材料有效，且负责人已配置 API 大脑。远程派发许可不能用于代改。</p>}
-      <Button disabled={!allowed || busy || !matches.some(o => o.value === field)} onClick={() => order && m && send({ action: "grant", workOrderId: order.id, revision: m.revision, field })}>
-        限时允许查询和提议
-      </Button>
+      {!orderId && <p>在任务对话中直接告诉 AI 想改什么。每项修改都需要你核对差异并批准。</p>}
+      {orderId && <>
+        <p>授权仅限本单所选字段，15 分钟内可查询和提议。发送后仍需你核对并批准差异。</p>
+        <TextField label="搜索配置字段" value={filter} onChange={text => {
+          filterFields(text);
+          const first = filterOptions(text)[0];
+          if (first && text.trim()) choose(first.value);
+        }} />
+        <SelectField<ConfigField> label="只允许这个字段" value={field} onChange={choose} options={matches} />
+        {matches.length === 0 ? <p>没有匹配的字段。</p> : <p>单独发一条「把 {field} 设为 {isExtraConfigField(field) ?
+          String(EXTRA_CONFIG_FIELDS[field].example) : "目标数字"}」，将示例换成所需值。只查询时不会生成提议。
+          {isExtraConfigField(field) && EXTRA_CONFIG_FIELDS[field].hint}</p>}
+        <p>{CONFIG_FIELDS[field].impact}{field !== "patrolIntervalMin" && "每次批准或恢复都需要本人验证密钥库口令。"}</p>
+        {order && <p>{order.title} · {order.dotId} · 第 {m?.revision} 版</p>}
+        {!allowed && view && <p>请确认本单版本仍有效、未暂停，且负责人已配置 API 大脑。远程派发许可不能用于代改。</p>}
+        <Button disabled={!allowed || busy || !matches.some(o => o.value === field)} onClick={() => order && m && send({ action: "grant", workOrderId: order.id, revision: m.revision, field })}>
+          限时允许查询和提议
+        </Button>
+      </>}
     </Section>
-    {!!view?.grants.length && <p>在本版隔离会话里发「查看刚才的配置回执」，可直接核对批准、保存和生效情况，不需要调用模型。若同时授权多个字段、重新授权或重启，请用原操作编号查询。</p>}
-    {view?.grants.map(g => <Section key={g.id} title={CONFIG_FIELDS[g.field].label} desc={"授权至 " + time(g.expires)}>
+    {orderId && !!grants.length && <p>在本版隔离会话里发「查看刚才的配置回执」，可直接核对批准、保存和生效情况，不需要调用模型。若同时授权多个字段、重新授权或重启，请用原操作编号查询。</p>}
+    {grants.map(g => <Section key={g.id} title={CONFIG_FIELDS[g.field].label} desc={"授权至 " + time(g.expires)}>
       <p>{name(g.dotId)} · {g.dotId} · <a href={links.workOrder(g.workOrderId)}>{g.workOrderId}</a> · 第 {g.revision} 版</p>
       <Button disabled={busy} onClick={() => send({ action: "revoke", id: g.id })}>撤销授权</Button>
     </Section>)}
-    <Section title="提议与回执" desc="默认显示最近 100 项。超过范围的操作可用原编号查询，结果会置顶。">
+    <Section title="提议与回执" desc={orderId ? "显示最近 100 项中属于本次会话的记录。更早的记录可按编号查询。" : "默认显示最近 100 项，也可按编号查询。"}>
       <TextField label="操作编号" value={lookup} onChange={typeId} />
       <Button viewOnly disabled={busy || (!view && !error) || !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(lookup.trim())}
         onClick={() => send(undefined, lookup.trim().toLowerCase())}>查询原操作</Button>
-      {view && !view.operations.length && <p>暂无提议或回执。</p>}
+      {view && !operations.length && <p>暂无提议或回执。</p>}
     </Section>
-    {view?.operations.map(item => <ChangeCard key={item.id + item.status} item={item} name={name(item.dotId)}
-      busy={busy || !view.compatible} send={send} canRestore={view.grants.some(g => g.workOrderId === item.workOrderId &&
+    {view && operations.map(item => <ChangeCard key={item.id + item.status} item={item} name={name(item.dotId)}
+      busy={busy || !view.compatible} send={send} canRestore={grants.some(g => g.workOrderId === item.workOrderId &&
         g.revision === item.revision && g.dotId === item.dotId && g.field === item.field && g.expires > Date.now())} />)}
   </>;
 }

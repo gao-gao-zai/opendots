@@ -33,7 +33,15 @@ const quota = { at: "2026-12-29T12:00:00Z", refreshing: false, automatic: false,
 const quotaActions = [];
 const reads = new Map([
   ["/quotas", quota],
-  ["/settings", DEFAULT_SETTINGS], ["/system", { gate: "open", paused: null }], ["/vault", passVault({ state: "locked" })],
+  ["/private-bots/qq", {
+    platform: "qq", enabled: false, configured: false, botId: "", connected: false, status: "未配置",
+    allow: [], defaultDot: null, features: { markdown: false, buttons: false, stream: false, template: "" }, dots: [],
+  }],
+  ["/settings", DEFAULT_SETTINGS], ["/system", {
+    gate: "open", paused: null, platform: "win32", version: "0.2.0-dev.1", dataDir: "OpenDots/data",
+    tray: { connected: true }, maxConcurrentAgents: 6, runningAgents: 0,
+    checks: { node: { ok: true, version: "26" }, sqlite: { version: "3.51", fts5: true, trigram: true }, git: { ok: true, version: "2.47" } },
+  }], ["/autostart", { status: "off", otherPath: null, limitNote: null }], ["/vault", passVault({ state: "locked" })],
   ["/dots", page(dot())], ["/dots/dot_1", dot()], ["/dots/dot_1/costs", dotCosts()],
   ["/dots/hierarchy", hierarchy()], ["/dots/dot_1/sessions", page(dotSession({ id: "dss_1" }))],
   ["/work-orders", page(order)], ["/work-orders/wo_1", order],
@@ -106,7 +114,69 @@ async function smoke() {
     await check("missing chunk", () => get("main [role=alert]") && button("刷新页面") && get(".sidebar"));
     button("刷新页面").click();
     await check("deep link after reload", () => get('.settings a[aria-current="page"][href="#/settings/shortcuts"]'));
-    win.location.hash = "#/settings/quotas";
+    frame.width = "1340";
+    const box = () => get('input[aria-label="搜索设置"]');
+    const find = text => {
+      const target = box();
+      target.focus();
+      Object.getOwnPropertyDescriptor(win.HTMLInputElement.prototype, "value").set.call(target, text);
+      target.dispatchEvent(new win.Event("input", { bubbles: true }));
+    };
+    const press = (key, isComposing = false) => box().dispatchEvent(new win.KeyboardEvent("keydown", { key, bubbles: true, cancelable: true, isComposing }));
+    const best = () => get('.set-matches [aria-selected="true"]');
+    const selected = () => win.document.activeElement;
+    await check("grouped navigation", () => get(".set-groups").clientWidth && get(".set-groups details[open] a.is-active")
+      && !get('.subnav [href*="config-changes"]') && win.document.querySelectorAll(".set-groups details").length === 7);
+    find("telgram");
+    await check("misspelled Telegram", () => best()?.innerText.includes("私用机器人"));
+    press("Enter", true);
+    await check("IME keeps search open", () => best() && win.location.hash === "#/settings/shortcuts");
+    find("无此项abcdef");
+    await check("no results", () => !best() && get(".set-search-count").innerText.includes("没有找到"));
+    press("Escape");
+    await check("escape restores navigation", () => !box().value && get(".set-groups") && selected() === box());
+    find("AppSecret");
+    await check("QQ setting is searchable", () => best()?.innerText.includes("QQ 机器人"));
+    best().click();
+    await check("matching bot platform", () => get(".settings-main select")?.value === "qq" && get(".settings-main")?.innerText.includes("AppSecret"));
+    find("自启");
+    await check("search alias", () => best()?.innerText.includes("登录时启动"));
+    best().click();
+    await check("simple home and concrete field", () => selected().classList.contains("autostart-row") && !get(".settings-main textarea")
+      && get(".settings-main summary")?.innerText === "AI 方案与回执" && !get(".settings-main details[open]"));
+    frame.width = "390";
+    await check("narrow preferences fit", () => win.innerWidth === 390 && get(".settings").scrollWidth <= get(".settings").clientWidth + 1);
+    frame.width = "1340";
+    find("超时");
+    await check("timeout fields", () => best() && win.document.querySelectorAll('[role=option]').length > 1);
+    const first = best().id;
+    press("ArrowDown");
+    await check("arrow selection", () => best()?.id !== first && box().getAttribute("aria-activedescendant") === best()?.id);
+    find("看门狗 停时");
+    await check("fuzzy field by group", () => best()?.innerText.includes("停止超时"));
+    press("Enter");
+    await check("navigate to exact field", () => win.location.hash === "#/settings/execution" && selected().classList.contains("set-row")
+      && selected().innerText.includes("停止超时") && !box().value && get(".set-groups details[open] a.is-active"));
+    const inputRow = selected().querySelector("input");
+    Object.getOwnPropertyDescriptor(win.HTMLInputElement.prototype, "value").set.call(inputRow, "17");
+    inputRow.dispatchEvent(new win.Event("input", { bubbles: true }));
+    await check("draft in settings", () => get(".set-savebar") && inputRow.value === "17");
+    find("MAX_concurrent-AGENTS");
+    await check("setting key search", () => best()?.innerText.includes("同时运行的 Agent 上限"));
+    best().click();
+    await check("same tab preserves unsaved values", () => selected().innerText.includes("同时运行的 Agent 上限") && selected().classList.contains("set-row")
+      && inputRow.isConnected && inputRow.value === "17");
+    get(".set-savebar button").click();
+    await check("reset local test change", () => !get(".set-savebar"));
+    frame.width = "390";
+    await check("compact settings", () => get(".set-nav-toggle").clientWidth > 0 && !get(".set-groups").clientWidth);
+    get(".set-nav-toggle").click();
+    await check("narrow category switcher", () => get(".set-groups").clientWidth && get(".subnav").scrollWidth <= get(".subnav").clientWidth + 1);
+    find("自动刷新");
+    await check("narrow search", () => best()?.innerText.includes("每 10 分钟自动刷新") && !get(".set-groups"));
+    best().click();
+    await check("narrow search lands on quota field", () => selected().tagName === "H3" && selected().innerText.includes("自动刷新") && win.location.hash === "#/settings/quotas");
+    frame.width = "1100";
     await check("quota overview", () => get(".quota-grid")?.innerText.includes("58%") && get(".quota-grid")?.innerText.includes("剩余额度未知"));
     get('[aria-label="刷新 离线额度账号 额度"]').click();
     await check("quota single refresh", () => get(".quota-grid")?.innerText.includes("57%") && !button("刷新全部额度")?.disabled);

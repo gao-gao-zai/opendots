@@ -137,11 +137,12 @@ function Panel({ platform }: { platform: BotPlatform }) {
     </details>
   </>;
 }
-export function BotSettings() {
-  const [platform, set] = useState<BotPlatform>("telegram");
+export function BotSettings({ selected, onSelect }: { selected?: BotPlatform; onSelect?: (p: BotPlatform) => void } = {}) {
+  const [local, set] = useState<BotPlatform>("telegram");
+  const platform = selected ?? local;
   return <>
     <Section title="私用机器人">
-      <SelectField<BotPlatform> label="官方平台" value={platform} onChange={set}
+      <SelectField<BotPlatform> label="官方平台" value={platform} onChange={onSelect ?? set}
         options={[{ label: "Telegram", value: "telegram" }, { label: "QQ", value: "qq" }]} />
     </Section>
     <Panel key={platform} platform={platform} />

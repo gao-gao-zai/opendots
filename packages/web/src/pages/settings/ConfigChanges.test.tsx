@@ -2,7 +2,7 @@
 import type { ConfigOperation } from "@opendots/contracts";
 import { renderToStaticMarkup } from "react-dom/server";
 import { expect, it } from "vitest";
-import { links, parseHash } from "../../lib/router.ts";
+import { hrefFor, parseHash } from "../../lib/router.ts";
 import { ChangeCard } from "./ConfigChanges.tsx";
 
 const op: ConfigOperation = {
@@ -13,8 +13,11 @@ const op: ConfigOperation = {
 const render = (part: Partial<ConfigOperation> = {}) => renderToStaticMarkup(
   <ChangeCard name="开发" item={{ ...op, ...part }} busy={false} canRestore={false} send={async () => {}} />,
 );
-it("主控从受管任务进入配置页，确认卡区分继承、全局风险和失效", () => {
-  expect(parseHash(links.settings("config-changes", "task"))).toMatchObject({ section: "config-changes", itemId: "task" });
+it("旧代改链接回到原任务对话或常规记录，确认卡区分继承、全局风险和失效", () => {
+  const legacy = parseHash("#/settings/config-changes/task%2Fone");
+  expect(legacy).toEqual({ page: "workOrders", workOrderId: "task/one", filter: {}, showConfig: true });
+  expect(parseHash(hrefFor(legacy))).toEqual(legacy);
+  expect(parseHash("#/settings/config-changes")).toEqual({ page: "settings", section: "general", itemId: "ai" });
   expect(render()).toContain("沿用全局值（15 分钟）");
   expect(render()).not.toContain('type="password"');
   expect(render({ field: "maxConcurrentAgents", before: 2 })).toContain('type="password"');

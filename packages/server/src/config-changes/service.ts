@@ -261,7 +261,7 @@ export class ConfigChanges {
   followUp(dl: Delivery, field?: ConfigField): string {
     const grants = this.allowed(dl).filter(g => !field || field === g.field);
     if (grants.length !== 1 || !grants[0]?.lastProposal)
-      return "当前授权无法唯一确定最近的操作。请在主控的配置代改页面按原操作编号核对。未修改配置。";
+      return "当前授权无法唯一确定最近的操作。请在主控的「常规 → AI 方案与回执」按原操作编号核对。未修改配置。";
     const g = grants[0];
     return this.receipt(dl, g.field, g.lastProposal!);
   }
@@ -334,7 +334,7 @@ export class ConfigChanges {
     const p = this.propose(g, after, dl.id, null);
     return "已生成提议 " + p.id + "，" + field + (isExtraConfigField(field) ? " 保存值 " : " 生效值 ") +
       displayConfigValue(field, p.effectiveBefore) + " → " + displayConfigValue(field, p.effectiveAfter) +
-      "。" + CONFIG_FIELDS[field].impact + "尚未更改配置，请在主控的配置代改页面核对并单独批准。";
+      "。" + CONFIG_FIELDS[field].impact + "尚未更改配置，请在主控的本单对话展开「授权与回执」，核对并单独批准。";
   }
 
   private propose(g: Grant, after: ConfigValue, deliveryId: string | null, restoreOf: string | null, remember = true) {

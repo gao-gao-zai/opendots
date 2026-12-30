@@ -19,7 +19,7 @@ export const SETTINGS_SECTIONS = [
   "providers",
   "machines",
   "private-console",
-  "config-changes",
+  "execution",
   "projects",
   "workspaces",
   "runtimes",
@@ -88,7 +88,7 @@ export type Route =
   | { page: "dots"; dotId: string | null; sessionId: string | null; creating: boolean; create?: DotCreateParams }
   | { page: "agents"; agentId: string | null; filter: AgentFilter; creating?: true }
   | { page: "hierarchy" }
-  | { page: "workOrders"; workOrderId: string | null; filter: WorkOrderFilter }
+  | { page: "workOrders"; workOrderId: string | null; filter: WorkOrderFilter; showConfig?: true }
   | { page: "info"; infoTaskId: string | null; filter: InfoFilter }
   | { page: "inbox" }
   /**
@@ -164,7 +164,7 @@ export function parseHash(hash: string): Route {
       if (origin === "user" || origin === "dot") filter.origin = origin;
       const closed = q.get("closed");
       if (closed && (CLOSED_WITHIN as readonly string[]).includes(closed)) filter.closed = closed as ClosedWithin;
-      return { page: "workOrders", workOrderId: dec(parts[1]), filter };
+      return { page: "workOrders", workOrderId: dec(parts[1]), filter, ...(parts[1] && q.get("config") === "1" ? { showConfig: true } : {}) };
     }
     case "info": {
       const filter: InfoFilter = {};
@@ -193,6 +193,12 @@ export function parseHash(hash: string): Route {
       return { page: "memory", target: { kind: "dot", dotId, memoryId, creating, history: history && !creating } };
     }
     case "settings": {
+      // 旧收藏保留单号。无单号时只打开常规页中的方案与历史记录。
+      if (parts[1] === "config-changes") {
+        const workOrderId = dec(parts[2]);
+        return workOrderId ? { page: "workOrders", workOrderId, filter: {}, showConfig: true }
+          : { page: "settings", section: "general", itemId: "ai" };
+      }
       const s = parts[1] as SettingsSection | undefined;
       const section = s && (SETTINGS_SECTIONS as readonly string[]).includes(s) ? s : "general";
       return { page: "settings", section, itemId: dec(parts[2]) };
@@ -236,6 +242,7 @@ export function hrefFor(route: Route): string {
     case "workOrders": {
       const q = new URLSearchParams();
       if (route.filter.dotId) q.set("dot", route.filter.dotId);
+      if (route.showConfig) q.set("config", "1");
       if (route.filter.issuerDotId) q.set("issuer", route.filter.issuerDotId);
       if (route.filter.origin) q.set("origin", route.filter.origin);
       if (route.filter.closed) q.set("closed", route.filter.closed);

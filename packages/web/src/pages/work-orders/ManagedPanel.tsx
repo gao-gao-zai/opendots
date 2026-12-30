@@ -12,7 +12,7 @@ import { ConfirmDialog } from "../../components/Dialog.tsx";
 import { ManagedSettlement } from "./ManagedSettlement.tsx";
 import { FormRows, TextRow, SelectRow, TextAreaRow, PickRow } from "../../components/fields.tsx";
 import { ErrorBox } from "../../components/ui.tsx";
-import { links } from "../../lib/router.ts";
+import { links, useRoute } from "../../lib/router.ts";
 import { WORK_ORDER_DONE } from "../../lib/status.ts";
 import { RecoveryGuide } from "./RecoveryGuide.tsx";
 import { AttemptEvidence, ProofReferences, useAttemptEvidence } from "./AcceptanceChecks.tsx";
@@ -332,6 +332,8 @@ function Steps({ wo, m, d, editable, attempt }: Props & {
 }
 
 export function ManagedPanel({ wo, m, compact = false }: Props & { compact?: boolean }) {
+  const route = useRoute();
+  const openConfig = !compact && route.page === "workOrders" && route.workOrderId === wo.id && route.showConfig;
   const [coordinationRequest, setCoordinationRequest] = useState<{ version: string; kind: string; text: string } | null>(null);
   const d = useDirectory();
   const disconnected = useGoalDisconnected();
@@ -461,7 +463,7 @@ export function ManagedPanel({ wo, m, compact = false }: Props & { compact?: boo
         <Reassign key={"Reassign:" + version} d={d} currentId={wo.dotId} workOrderId={wo.id} revision={m.revision} />
       )}
       {/* Keep pending manual previews mounted across revisions; the conversation rechecks its actual binding. */}
-      {owner && !d.error && <div id={"managed-conversation-" + wo.id}><ManagedConversation key={"ManagedConversation:" + wo.id + ":" + (owner.contextGeneration ?? 1)} dot={owner} workOrderId={wo.id} m={m} ready={ready} /></div>}
+      {owner && !d.error && <div id={"managed-conversation-" + wo.id}><ManagedConversation key={"ManagedConversation:" + wo.id + ":" + (owner.contextGeneration ?? 1)} dot={owner} workOrderId={wo.id} m={m} ready={ready} openConfig={openConfig} /></div>}
       {m.history.map((h) => <details className="fold" key={h.revision}>
         <summary>历史 · 第 {h.revision} 版 · <DayTime iso={h.changedAt} /></summary>
         <div className="fold-body goal-summary">

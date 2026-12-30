@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useGoalWorkOrders } from "../../api/queries.ts";
 import { LazyGoalAction } from "../dots/LazyGoalAction.tsx";
 import { goalFollowUp, scopedIntent, goalVersion } from "../dots/goalIntent.ts";
 import type { GoalRequest } from "../dots/GoalAction.tsx";
 import { useGoalStop } from "../dots/useGoalStop.ts";
 import { useQuery } from "@tanstack/react-query";
-import { patrolDraft, type ManagedMemoryAction, type Dot, type ManagedContextView, type ManagedOrder } from "@opendots/contracts";
+import { configBatch, requestedConfigChange, type ConfigField, type ConfigView, patrolDraft, type ManagedMemoryAction, type Dot, type ManagedContextView, type ManagedOrder } from "@opendots/contracts";
 import { useCommand } from "../../api/commands.ts";
 import { useServices } from "../../api/services.ts";
 import { Button } from "../../components/Button.tsx";
@@ -15,7 +15,7 @@ import { ConfirmDialog } from "../../components/Dialog.tsx";
 import { EditMemory, MemoryEditor, ShareMemory, layers } from "../memory/ManagedMemory.tsx";
 import { ErrorBox, Loading } from "../../components/ui.tsx";
 import { useReadOnly } from "../../lib/readOnly.ts";
-import { links } from "../../lib/router.ts";
+import { ConfigChanges } from "../settings/ConfigChanges.tsx";
 
 const statusText = {
   queued: "等待发送，重启后将重新核对权限",
@@ -25,10 +25,20 @@ const statusText = {
 };
 const kinds = { user: "你", report: "执行报告", summary: "摘要", reply: "负责人", wake: "平台" };
 
-export function ManagedConversation({ dot, workOrderId, m, ready, initialText, onSent }: {
-  dot: Dot; workOrderId: string; m: ManagedOrder; ready: boolean; initialText?: string; onSent?: () => void;
+export function ManagedConversation({ dot, workOrderId, m, ready, initialText, onSent, openConfig }: {
+  dot: Dot; workOrderId: string; m: ManagedOrder; ready: boolean; initialText?: string; onSent?: () => void; openConfig?: boolean;
 }) {
-  const [open, setOpen] = useState(initialText !== undefined);
+  const [open, setOpen] = useState(initialText !== undefined || !!openConfig);
+  const [suggestion, suggest] = useState<{ field: ConfigField } | undefined>(() => {
+    const field = requestedConfigChange(initialText ?? "")?.field ?? configBatch(initialText ?? "")?.[0]?.field;
+    return field ? { field } : undefined;
+  });
+  const [review, expand] = useState(!!openConfig || !!suggestion);
+  const [config, showConfig] = useState<ConfigView>();
+  const panel = useRef<HTMLDetailsElement>(null);
+  useEffect(() => {
+    if (openConfig) { setOpen(true); expand(true); }
+  }, [openConfig]);
   const orders = useGoalWorkOrders(m.goalId, open);
   const group = (orders.error ? [] : orders.data?.items ?? []).filter(o => o.managed?.goalId === m.goalId && !o.managed.supersededBy);
   const current = group.find(o => o.id === workOrderId && o.managed!.revision === m.revision);
@@ -104,6 +114,19 @@ export function ManagedConversation({ dot, workOrderId, m, ready, initialText, o
       setNotice(intent.message);
       return PREVIEW_ONLY;
     }
+    if (intent.action === "config") {
+      // 只预选原文明确指定的字段。发送本身不能创建授权，服务端仍在投递时重新核对。
+      const one = requestedConfigChange(text);
+      const edits = configBatch(text) ?? (one ? [one] : []);
+      const missing = edits.find(({ field }) => !config?.compatible || !config.grants.some(g =>
+        g.workOrderId === workOrderId && g.dotId === dot.id && g.revision === m.revision && g.field === field && g.expires > Date.now()));
+      expand(true);
+      if (missing) {
+        suggest({ field: missing.field });
+        setNotice("尚未发送，已保留草稿。请在下方核对字段，限时授权后再发送。");
+        return PREVIEW_ONLY;
+      }
+    }
     if (intent.action === "chat" || intent.action === "config") {
       const result = await send.mutateAsync(text);
       onSent?.();
@@ -121,8 +144,12 @@ export function ManagedConversation({ dot, workOrderId, m, ready, initialText, o
     reuseUnknownReceipt: true,
     onSuccess: () => { setRemoveId(null); reload(); },
   });
-  if (readOnly) return <p>解锁后才能查看本次会话。</p>;
   const v = context.error ? undefined : context.data;
+  const latest = v?.messages.at(-1);
+  useEffect(() => {
+    if (openConfig && v?.sessionId) panel.current?.scrollIntoView({ block: "nearest" });
+  }, [openConfig, v?.sessionId]);
+  if (readOnly) return <p>解锁后才能查看本次会话。</p>;
   const memories = search ? results.error ? [] : (results.data ?? []) : v?.memories ?? [];
   const remove = memories.find((entry) => entry.id === removeId?.id && entry.version === removeId.version);
   return <details className="fold" open={open} onToggle={(e) => setOpen(e.currentTarget.open)}>
@@ -159,9 +186,13 @@ export function ManagedConversation({ dot, workOrderId, m, ready, initialText, o
           hint="明确停止或收紧要求会先经平台暂停；其他消息调用 API 大脑可能产生费用，不会授权派发。" onSend={followUp} /> :
           <p>{ready ? "本版隔离会话仅支持 API 大脑。" : "当前任务暂不可发送消息。"}</p>}
         <Button viewOnly size="sm" disabled={context.isFetching} onClick={reload}>刷新会话</Button>
-        {ready && dot.brain.kind === "api" && <a href={links.settings("config-changes", workOrderId)}>
-          管理本单的配置代改授权与提议
-        </a>}
+        {dot.brain.kind === "api" && <details className="fold" ref={panel} open={review} onToggle={e => expand(e.currentTarget.open)}>
+          <summary>授权与回执</summary>
+          {review && <div className="fold-body set-stack">
+            <ConfigChanges initialOrder={workOrderId} scope={{ dotId: dot.id, revision: m.revision }} suggestion={suggestion}
+              refreshKey={latest && latest.id + ":" + latest.requestState} onView={showConfig} />
+          </div>}
+        </details>}
         <h3>本次可用记忆</h3>
         <ErrorBox error={results.error} />
         {search && results.isFetching && <Loading />}

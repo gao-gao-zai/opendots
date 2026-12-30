@@ -33,7 +33,7 @@ function mount() {
     const [pending, setPending] = useState(false), [error, setError] = useState(null);
     return <main style={{ maxWidth: 700, margin: "auto", padding: 16 }}>
       <h1>离线合成交互证据</h1>
-      <p>真实配置页与输入组件；会话、提议、口令核验、保存和调度回执均为 stub，不调用模型。</p>
+      <p>真实配置授权与输入组件；会话、提议、口令核验、保存和调度回执均为 stub，不调用模型。</p>
       <ConfigChanges initialOrder={order} />
       <aside id="synthetic-session" style={{ position: "relative", marginTop: 24 }}>
         <h2>合成任务会话入口（不是实际 ManagedConversation）</h2>
@@ -78,7 +78,7 @@ async function run() {
   const snapshot = (label, scope) => snapshots.push({ label, text: scope.innerText.slice(0, 5000) });
   const frame = document.createElement("iframe"); frame.width = 760; frame.height = 950; frame.src = "?frame=1"; document.body.append(frame);
   const doc = () => frame.contentDocument;
-  await until("actual config page ready", () => buttons(doc(), "限时允许查询和提议")[0]?.disabled === false);
+  await until("actual config panel ready", () => buttons(doc(), "限时允许查询和提议")[0]?.disabled === false);
   const state = () => doc().defaultView.exercise;
   const refresh = async predicate => { button(doc(), "刷新提议和回执").click(); await until("refresh", predicate); };
   const send = async text => {
@@ -89,7 +89,7 @@ async function run() {
     return state().messages.at(-1);
   };
   const grant = async field => {
-    choose(doc().querySelectorAll("select")[1], field);
+    choose(doc().querySelector("select"), field);
     await until("field instruction", () => doc().body.innerText.includes("把 " + field + " 设为"));
     await until("task eligible for grant", () => !button(doc(), "限时允许查询和提议").disabled);
     const before = state().writes.length; button(doc(), "限时允许查询和提议").click();

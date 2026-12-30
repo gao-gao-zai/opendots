@@ -173,7 +173,7 @@ try {
   assert.equal(writes.filter(w => w.action === "approve").length, 3);
   assert.ok(requests.some(req => req.method === "GET" && req.path.startsWith("api/config-changes/")), "Original operation lookup must reach stub");
   const evidence = { kind: "offline-synthetic-browser-evidence", pass: verdict.pass, snapshots: verdict.snapshots,
-    boundaries: ["Actual React config page, Composer, REST client and shared contract parser", "Synthetic task-message/proposal, owner proof, save/runtime and expiry fixtures", "No real model/provider, auth, DB, scheduler or execution verification"],
+    boundaries: ["Actual React config panel, Composer, REST client and shared contract parser", "Synthetic task-message/proposal, owner proof, save/runtime and expiry fixtures", "No real model/provider, auth, DB, scheduler or execution verification"],
     network: "Loopback only; Chrome DNS blocked; CSP same origin; HTTP route whitelist", requests, writes, fixtures,
     finalStubValues: values, realModelRequests: 0 };
   if (process.env.CONFIG_BROWSER_REPORT) await writeFile(process.env.CONFIG_BROWSER_REPORT, JSON.stringify(evidence, null, 2) + "\n");
