@@ -78,3 +78,29 @@ it("X04：可办理的未接单交接预览在来源撤下后失败，不产生�
   expect(s.get("workOrders", ids[1]!).managed!.inputs).toEqual([]);
   expect(s.pending("agent.start")).toHaveLength(0);
 });
+
+it("S3 two parallel dependencies converging on one delivery invalidate that delivery exactly once", () => {
+  const { s, spec } = setupA();
+  const item = { dotId: spec, title: "来源", description: "核对", criteria: ["来源可靠"], scope: { kind: "materials" as const } };
+  const created = s.run("user", { type: "goal.create", payload: { title: "并行审核后汇总", items: [
+    item, { ...item, title: "左路", dependsOn: [0] }, { ...item, title: "右路", dependsOn: [0] },
+    { ...item, title: "汇总", dependsOn: [1, 2] }, { ...item, title: "独立事项" },
+  ] } });
+  const ids = (created.result as { workOrderIds: string[] }).workOrderIds;
+  const id = ids[0]!;
+  s.run("user", { type: "work_order.review", payload: { workOrderId: id, revision: 1,
+    criterionId: "r1-c1", status: "passed", evidence: "来源核实" } });
+  const change = s.run("user", CommandBody.parse({ type: "work_order.control", payload: {
+    action: "expire_evidence", workOrderId: id, revision: 1, criterionId: "r1-c1", confirmed: true,
+    expectedFingerprint: evidenceControlFingerprint(s.get("workOrders", id), "r1-c1"),
+  } }));
+  const { affected } = change.result as { affected: string[] };
+  expect(affected.sort()).toEqual(ids.slice(1, 4).sort());
+  for (const downstream of affected) {
+    const current = s.get("workOrders", downstream).managed!;
+    expect(current.revision, downstream).toBe(2);
+    expect(current.history).toHaveLength(1);
+    expect(current.paused).toBe(true);
+  }
+  expect(s.get("workOrders", ids[4]!).managed).toMatchObject({ revision: 1, paused: false });
+});

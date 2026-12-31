@@ -7,7 +7,7 @@ import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect, test, vi } from "vitest";
-import { CODEX_RUNTIME_ID, TurnPreflightError, supportsGoalExecution, type ConversationPlan, type PlanEdit, type PlanItem } from "@opendots/contracts";
+import { CODEX_RUNTIME_ID, TurnPreflightError, goalSummary, supportsGoalExecution, type ConversationPlan, type PlanEdit, type PlanItem } from "@opendots/contracts";
 import { coordinationProjection, goalCost } from "@opendots/core";
 import { readLocalQuota } from "../../server/src/quotas/cli.ts";
 import { QuotaService } from "../../server/src/quotas/service.ts";
@@ -720,7 +720,7 @@ test("S3 an atomic group advances only the approved successor on current accepta
   expect(fresh.items[2]!.attempt).toBeUndefined();
 });
 
-test("S3 chief groups independent checks, another question and a member pause leave the other result deliverable", async () => {
+test.each([false, true])("S3 chief answers beside two checks, pauses one and delivers only current evidence (revise second: %s)", async revise => {
   const j = await setup({ fakeCodex: { costSource: "unmetered" } }, true);
   const { post, send } = await group(j, REQUEST + "；请核对项目 A 的说明文档；先别发布");
   const answers = await Promise.all([send([0, 1]), send([0, 1])]);
@@ -747,12 +747,44 @@ test("S3 chief groups independent checks, another question and a member pause le
   const stop = await j.command("/work-orders/" + encodeURIComponent(a.orderId) + "/control", { revision: 1, action: "pause" });
   expect(stop.status, stop.text).toBe(200);
   await j.sc.settle();
-  await acceptCheck(j, card.items[1]!);
+  if (revise) {
+    // A completed execution without an acceptance decision is still editable.
+    const original = j.sc.codex.session(b.agentId)!;
+    await original.submitReport({ status: "done", summary: "已核对初稿", changes: "只读" });
+    original.endTurn();
+    await j.sc.settle();
+    const endpoint = "/work-orders/" + encodeURIComponent(b.orderId);
+    const change = await j.command(endpoint + "/control", { revision: 1, action: "revise",
+      description: "仅检查项目 A 中文文档，保持离线，不发布", criteria: ["列出中文文档中的缺失示例"] });
+    expect(change.status, change.text).toBe(200);
+    await j.sc.settle();
+    const old = await j.command(endpoint + "/review", { revision: 1, criterionId: "r1-c1", status: "passed", evidence: "上一版依据" });
+    expect(old.status).toBeGreaterThanOrEqual(400);
+    expect((await send([0, 1])).status).toBe(200);
+    await j.sc.settle();
+    expect(j.sc.find("agentTurns")).toHaveLength(2);
+    expect(j.sc.get("workOrders", b.orderId).managed?.planApproval).toBeUndefined();
+    const fresh = await j.command(endpoint + "/dispatch", { revision: 2, runtimeId: CODEX_RUNTIME_ID, preset: "read_only" });
+    expect(fresh.status, fresh.text).toBe(200);
+    await j.sc.settle();
+    const updated = j.sc.get("workOrders", b.orderId).managed!;
+    expect(updated.agentId).not.toBe(b.agentId);
+    const review = j.sc.codex.session(updated.agentId!)!;
+    await review.submitReport({ status: "done", summary: "中文文档缺少导出示例", changes: "只读" });
+    review.endTurn();
+    await j.sc.settle();
+    expect(goalSummary(j.sc.find("workOrders")).completed).toBe(0);
+    const accepted = await j.command(endpoint + "/review", { revision: 2, criterionId: updated.criteria[0]!.id,
+      status: "passed", evidence: "核对 README.md，当前中文版未列出导出示例。" });
+    expect(accepted.status, accepted.text).toBe(200);
+    await j.sc.settle();
+  } else await acceptCheck(j, card.items[1]!);
+  expect(goalSummary(j.sc.find("workOrders"))).toMatchObject({ status: "partial", completed: 1, total: 2 });
   const result = (await post({ action: "list" })).json.plans[0] as ConversationPlan;
   expect(result.items[0]!.attempt!.outcome).toBe("stopped");
-  expect(result.items[1]!.attempt!.outcome).toBe("verified");
-  expect(j.sc.find("agents")).toHaveLength(2);
-  expect(j.sc.find("agentTurns")).toHaveLength(2);
+  expect(result.items[1]!.attempt!.outcome).toBe(revise ? "changed" : "verified");
+  expect(j.sc.find("agents")).toHaveLength(revise ? 3 : 2);
+  expect(j.sc.find("agentTurns")).toHaveLength(revise ? 3 : 2);
 });
 
 test("S3 an unavailable named specialist cannot be silently replaced by the only eligible default", async () => {

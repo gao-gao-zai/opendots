@@ -115,6 +115,7 @@ export function revokeInput(d: Draft, p: Extract<Control, { action: "revoke" }>)
 export function revokeDeliveryAccess(d: Draft, dotId: string) {
   revokeSummaryAccess(d, dotId);
   stopRevokedExecutions(d, dotId);
+  const invalidated = new Set<string>();
   const candidates = new Set<string>();
   for (const order of d.find("workOrders", { dotId, "managed.revision": { gte: 1 } })) {
     for (const key of order.managed?.members ?? []) candidates.add(key);
@@ -124,12 +125,13 @@ export function revokeDeliveryAccess(d: Draft, dotId: string) {
     const m = order?.managed;
     if (!order || !m?.inputs?.length || m.supersededBy) continue;
     if (order.dotId === dotId || m.inputs.some(i => d.get("workOrders", i.workOrderId)?.dotId === dotId))
-      invalidate(d, order, m, "共享双方的授权已变化，受影响项需修订并重新验收");
+      invalidate(d, order, m, "共享双方的授权已变化，受影响项需修订并重新验收", invalidated);
   }
 }
 
 /** Only act on HEADs actually observed by the platform, never on a timestamp or a branch name. */
 export function observeDeliveryHead(d: Draft, workspaceId: string, head: string) {
+  const invalidated = new Set<string>();
   for (const agent of d.find("agents", { workspaceId })) {
     if (!agent.workOrderId) continue;
     const source = d.get("workOrders", agent.workOrderId);
@@ -159,7 +161,7 @@ export function observeDeliveryHead(d: Draft, workspaceId: string, head: string)
       if (!order || !current || current.supersededBy || current.goalId !== m.goalId ||
           !current.dependsOn.includes(source.id) || current.blockedBy ||
           !(current.accepted || current.agentId || current.inputs?.length)) continue;
-      invalidate(d, order, current, `前置项 ${source.id} 第 ${m.revision} 版的工作区提交已变化，请重新核对交付材料`);
+      invalidate(d, order, current, `前置项 ${source.id} 第 ${m.revision} 版的工作区提交已变化，请重新核对交付材料`, invalidated);
     }
   }
 }
@@ -173,12 +175,12 @@ export function invalidateSourceEvidence(d: Draft, sourceId: string, reason: str
     if (affected.has(id) || id === sourceId) continue;
     const order = d.get("workOrders", id), current = order?.managed;
     if (order && current && !current.supersededBy && current.goalId === m.goalId && current.dependsOn.includes(sourceId))
-      for (const key of invalidate(d, order, current, reason)) affected.add(key);
+      invalidate(d, order, current, reason, affected);
   }
   return [...affected];
 }
 
-function invalidate(d: Draft, target: WorkOrder, m: ManagedOrder, reason: string) {
+function invalidate(d: Draft, target: WorkOrder, m: ManagedOrder, reason: string, invalidated = new Set<string>()) {
   const members = (m.members ?? [target.id]).map(key => must(d, "workOrders", key, "关联任务单"));
   if (members.some(o => o.managed?.goalId !== m.goalId || o.managed.supersededBy)) reject("conflict", "目标成员已变化");
   const affected = new Set([target.id]);
@@ -186,7 +188,10 @@ function invalidate(d: Draft, target: WorkOrder, m: ManagedOrder, reason: string
     for (const order of members) if (order.managed!.dependsOn.includes(parent)) affected.add(order.id);
   }
   for (const wo of members) {
-    if (!affected.has(wo.id)) continue;
+    // A single change can reach a shared descendant by several branches.
+    // Revoke and advance each version once, including during access and HEAD changes.
+    if (!affected.has(wo.id) || invalidated.has(wo.id)) continue;
+    invalidated.add(wo.id);
     revokeMerges(d, wo.id);
     const prev = must(d, "workOrders", wo.id, "关联任务单").managed!;
     const revision = prev.revision + 1;

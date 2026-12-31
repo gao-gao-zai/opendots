@@ -270,7 +270,8 @@ describe("职责建档与范围推荐", () => {
     const source = render(prior);
     expect(source).toContain("已通过 · 资料来源");
     expect(source).toContain("未通过 · 旧版来源");
-    expect(source).toContain("证据已清除，当前无法复核");
+    expect(source).toContain("证据引用已清除，当前无法复核");
+    expect(source).toContain("验收清单 · 0 / 1 已通过");
     expect(source).not.toContain("过期缓存正文");
     const child = render(downstream);
     expect(child).toContain("摘要不可用");

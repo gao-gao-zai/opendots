@@ -10,7 +10,7 @@ import { noSandboxLevelProblem, staleSpawnReason } from "./handlers/agent.ts";
 import { workOrderBudgetReached } from "./handlers/budget.ts";
 import { maybeRepair } from "./managed-repair.ts";
 import { managedAgentProblem } from "./handlers/goals.ts";
-import { accountLimited, freeSlots, isResumableIdle, setAgent, writeLockFree } from "./handlers/helpers.ts";
+import { accountLimited, freeSlots, isResumableIdle, setAgent, slotsInUse, writeLockFree } from "./handlers/helpers.ts";
 import { startInfoTask } from "./handlers/info.ts";
 import { LIMIT_RESUME_TEXT, beginTurn, startWithBrief } from "./handlers/lifecycle.ts";
 import { platformPaused, userActedInThisPause } from "./handlers/platform.ts";
@@ -245,7 +245,10 @@ function startAgents(d: Draft): void {
     .filter(a => !a.archivePending)
     .sort((x, y) => (x.updatedAt < y.updatedAt ? -1 : x.updatedAt > y.updatedAt ? 1 : 0));
   const waiting = [...queued, ...resting];
-  for (const a0 of freeSlots(d) > 0 ? fairAgentOrder(d, waiting) : waiting) {
+  // Sorting is not an admission decision. freeSlots records actual consumption
+  // of a settings value, so only call it inside blocker after earlier gates.
+  const rotate = waiting.length > 1 && d.settings().maxConcurrentAgents > slotsInUse(d);
+  for (const a0 of rotate ? fairAgentOrder(d, waiting) : waiting) {
     const a = d.get("agents", a0.id)!;
     if (a.status !== "queued" && !(isResumableIdle(a.status) && hasSomethingToSend(a))) continue;
     if (!allowManagedQueue(d, a)) continue;
