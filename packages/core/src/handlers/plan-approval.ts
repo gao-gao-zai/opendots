@@ -21,6 +21,10 @@ export const planApprovalHandlers: Pick<HandlerMap, "goal.approve_plan"> = {
     const targets = p.goal.items.map((item, i) => {
       const pin = pins[i]!;
       const deps = item.dependsOn ?? [];
+      const priorChecks = pin.priorChecks ?? [];
+      if (priorChecks.some(check => check.index >= pin.index || pins.some(target => target.index === check.index)) ||
+          new Set(priorChecks.map(check => check.index)).size !== priorChecks.length)
+        reject("conflict", "跨批前置检查已变化，请从原计划重新核对");
       if (item.allowMerge || item.steps?.length || item.criterionRules?.length || item.expectedRemoteTarget ||
           (i && pin.index <= pins[i - 1]!.index) || deps.some(parent => parent >= i) || new Set(deps).size !== deps.length)
         reject("forbidden", "本次只批准列出的只读检查，前置项必须在同一批次且排在当前项之前");
@@ -34,11 +38,11 @@ export const planApprovalHandlers: Pick<HandlerMap, "goal.approve_plan"> = {
     goalHandlers["goal.create"](d, { ...cmd, body: { type: "goal.create", payload: p.goal } });
     const { goalId, workOrderIds } = d.result as { goalId: string; workOrderIds: string[] };
     const members = workOrderIds.map((workOrderId, i) => {
-      const { dispatch, index, fingerprint } = pins[i]!;
+      const { dispatch, index, fingerprint, priorChecks } = pins[i]!;
       const { targetFingerprint, rt } = targets[i]!;
       const m = must(d, "workOrders", workOrderId, "任务单").managed!;
       d.update("workOrders", workOrderId, { managed: { ...m, planApproval: {
-        planId: p.planId, version: p.version, index, expires: p.expires,
+        ...(priorChecks && { priorChecks }), planId: p.planId, version: p.version, index, expires: p.expires,
         fingerprint, revision: m.revision, runtimeId: rt.id, targetFingerprint,
         runtimeVersion: { ...dispatch.runtimeVersion, loginGeneration: rt.status.loginGeneration ?? null },
       } } });

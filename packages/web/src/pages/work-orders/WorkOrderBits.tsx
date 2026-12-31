@@ -26,8 +26,12 @@ export function OriginTag({ wo }: { wo: WorkOrder }) {
   );
 }
 
+function orderProgress(wo: WorkOrder) {
+  return wo.managed ? { done: wo.managed.criteria.filter((c) => c.status === "passed" && !c.evidenceClearedAt && !c.evidenceExpiredAt).length, total: wo.managed.criteria.length } : planProgress(wo.plan);
+}
+
 export function PlanProgress({ wo }: { wo: WorkOrder }) {
-  const p = wo.managed ? { done: wo.managed.criteria.filter((c) => c.status === "passed" && !c.evidenceClearedAt && !c.evidenceExpiredAt).length, total: wo.managed.criteria.length } : planProgress(wo.plan);
+  const p = orderProgress(wo);
   if (p.total === 0) return <span className="muted small">还没有计划</span>;
   return (
     <span className="small" title={wo.managed ? "已通过 / 验收项" : "做完和跳过的步数 / 总步数"}>
@@ -120,7 +124,7 @@ export function WorkOrderNum({ id, className }: { id: string; className?: string
 
 /** 计划进度：一条 64px 的进度条 + "2 / 4"；没有计划时写"还没有计划"。 */
 export function PlanBar({ wo }: { wo: WorkOrder }) {
-  const p = wo.managed ? { done: wo.managed.criteria.filter((c) => c.status === "passed").length, total: wo.managed.criteria.length } : planProgress(wo.plan);
+  const p = orderProgress(wo);
   if (p.total === 0) return <span className="wo-none">还没有计划</span>;
   return (
     <span className="wo-prog" title={wo.managed ? "已通过 / 验收项" : "做完和跳过的步数 / 总步数"}>

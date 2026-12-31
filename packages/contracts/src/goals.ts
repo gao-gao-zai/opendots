@@ -161,9 +161,17 @@ const Receipt = reference.extend({
 const SharedInput = Receipt.extend({ summary, scopeId: id, generation: revision, sourceSessionId: id });
 export type SharedInput = z.infer<typeof SharedInput>;
 
+/** Previous owner decisions within this plan. These gate later launches only.
+ * A predecessor never grants access to the order text or working directory. */
+export const PlanPredecessors = z.array(z.strictObject({
+  workOrderId: id, agentId: id, revision, index: z.int().nonnegative().max(63),
+  version: z.string().regex(/^[a-f0-9]{64}$/),
+})).min(1).max(15);
+
 export const ManagedOrder = z.object({
   /** New approvals are never inferred from old acceptance, receipts or remote permits. */
   planApproval: z.object({
+    priorChecks: PlanPredecessors.optional(),
     planId: z.uuid(), version: z.string().regex(/^[a-f0-9]{64}$/),
     index: z.int().nonnegative(), expires: z.number().int().positive(),
     fingerprint: z.string().regex(/^[a-f0-9]{64}$/), revision, runtimeId: id,

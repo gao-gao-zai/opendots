@@ -542,6 +542,7 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
   let commandsBlocked = false;
   const disablePlans = hostEnv.OPENDOTS_DISABLE_CONVERSATION_PLANS === "1";
   const disableNewGoals = hostEnv.OPENDOTS_DISABLE_NEW_GOALS === "1";
+  const disableCoordination = hostEnv.OPENDOTS_DISABLE_COORDINATION === "1";
   // 总线和执行器互相引用：总线提交后通知执行器，执行器把结果提交给总线。
   let executorRef: EffectExecutor | null = null;
   const bus = new CommandBus({
@@ -552,6 +553,10 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
       // The bus returns existing receipts before this point. Never weaken an existing order.
       if ((disableNewGoals && cmd.body.type === "goal.create") || ((disablePlans || disableNewGoals) && cmd.body.type === "goal.approve_plan")) {
         throw new CommandRejected("invalid_state", "主控已关闭新目标入口，已有任务可继续处理");
+      }
+      if (disableCoordination && (cmd.body.type === "coordination.recheck" ||
+          (cmd.body.type === "goal.approve_plan" && cmd.body.payload.goal.items.length > 1))) {
+        throw new CommandRejected("invalid_state", "自动跟进已关闭；可主动批准单项只读检查，已有记录、停止和费用处理仍可用。");
       }
       return decide(view, cmd, ctx);
     },
@@ -944,7 +949,7 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
     {
       drivers,
       planStartProblem: agent => disablePlans || disableNewGoals || gate.gate() !== "open"
-        ? "对话计划已关闭，未启动。" : planLaunchProblem(db, { store, clock, quotas }, agent),
+        ? "对话计划已关闭，未启动。" : planLaunchProblem(db, { store, clock, quotas }, agent, disableCoordination),
       configSkill: configSkillPath(L.appDir),
       external: {
         env: ({ network, tmpDir }) => externalAgentEnv({ hostEnv, platform, network, tmpDir }),
@@ -1039,7 +1044,7 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
     onError: () => logger.warn("受管会话调用失败，未自动重试"),
   });
   const coordinationRuntime = new CoordinationRuntime({
-    db, store, sink: bus, feed: bus, clock, enabled: () => !gate.isHeld(),
+    db, store, sink: bus, feed: bus, clock, enabled: () => !disableCoordination && !gate.isHeld(),
     onError: () => logger.warn("协调复查暂未完成，将按当前事实补查"),
   });
   const dots = new DotRuntimeManager({
@@ -1512,6 +1517,7 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
     disablePlans,
     disableDialogue: hostEnv.OPENDOTS_DISABLE_DIALOGUE === "1",
     disableNewGoals,
+    disableCoordination,
     resolveModel: opts.dot?.resolveModel ?? ((ref) => resolveDotModel(ref, { vault, settings })),
     streamSimple: opts.dot?.streamSimple, redact: redactText,
   };
@@ -1767,7 +1773,7 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
     stillStarting();
     await dots.start();
     managedRuntime.start();
-    coordinationRuntime.start();
+    if (!disableCoordination) coordinationRuntime.start();
     // 外部大脑的 Dot（A 块，m5-spec 2.14）：和 pi 的 Dot 一样，在执行器跑 dot.wake 之前恢复。
     stillStarting();
     await externalDots.start();

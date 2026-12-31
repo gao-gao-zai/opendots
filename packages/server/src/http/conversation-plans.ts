@@ -91,7 +91,10 @@ function attempt(deps: HttpAppDeps, result: z.infer<typeof actionReceipt>): Plan
   const state = !same || !agent || !m ? "unknown" : m.recovery && !m.recovery.confirmedAt ? "result_unknown"
     : agent.status === "stopping" ? "stopping" : order?.status === "canceled" ? "cancelled"
     : m.paused ? "paused" : agent.status;
-  const base = { orderId, agentId: result.agentId, revision: m?.revision ?? 1, state };
+  const base = { orderId, agentId: result.agentId, revision: m?.revision ?? 1, state,
+    ...(m && !m.supersededBy && agent?.workOrderId === orderId && {
+      goalId: m.goalId, groupSize: m.members?.length ?? 1,
+    }) };
   if (!same || !agent || !m || !order || m.agentId !== agent.id || m.supersededBy)
     return { ...base, outcome: "changed", note: "原项已变更或已转交，请查原记录。旧批准不会用于新版本。" };
   const current = { ...base, goalId: m.goalId };
@@ -225,7 +228,7 @@ export function registerConversationPlans(app: Hono, deps: HttpAppDeps) {
         }
         [edit.title, edit.description, edit.criterion].forEach(checkText);
         const edges = edit.dependsOn ?? [];
-        if (new Set(edges).size !== edges.length || edges.some(j => j >= i || receipts[j]))
+        if (new Set(edges).size !== edges.length || edges.some(j => j >= i || receipts[j] === "unconfirmed"))
           throw badRequest("请在本批待批准项中选择排在当前项之前的前置检查。");
         const prior = row.items[i]!;
         // Only fill unique downstream choices after an explicit selection. Never
@@ -242,14 +245,18 @@ export function registerConversationPlans(app: Hono, deps: HttpAppDeps) {
         approveUntil: Math.min(now + launchWindow, row.createdAt + lifetime) })));
     }
     if (!selected.length || now >= row.approveUntil || !deps.sink.submitGuarded) throw stale();
-    // Do not strand a dependent on the far side of a separate decision. The
-    // owner can change the edges on the preview before approving a subset.
-    for (const [i, item] of row.items.entries()) {
-      if (item.dependsOn?.some(j => selected.includes(i) !== selected.includes(j)))
-        throw badRequest("有前置关系的检查需要一起核准。可先调整计划中的前置项。");
-    }
+    if (planner.disableCoordination && (selected.length > 1 || selected.some(i => row.items[i]?.dependsOn?.length)))
+      throw new HttpError("maintenance", "自动跟进已关闭，请单独批准独立检查。");
     const checks = selected.map(i => {
       const edit = row.items[i]!;
+      const priorChecks = (edit.dependsOn ?? []).filter(j => !selected.includes(j)).map(j => {
+        const parent = receipts[j];
+        if (!parent || parent === "unconfirmed")
+          throw badRequest("请先批准前置检查，或一起勾选前后项。");
+        const proof = attempt(deps, parent);
+        if (proof?.outcome !== "verified") throw stale();
+        return { index: j, version: parent.version, workOrderId: proof.orderId, revision: proof.revision, agentId: proof.agentId };
+      });
       const { rt, candidate, binding, view: choice } = catalog()(edit, original(row));
       if (!rt || !candidate || choice.issues.length || binding !== row.bindings[i]) throw stale();
       const budgetUsd = edit.budgetUsd ?? undefined;
@@ -257,8 +264,8 @@ export function registerConversationPlans(app: Hono, deps: HttpAppDeps) {
         edit,
         item: { title: edit.title, description: instructions(edit, row.restrictions), dotId: edit.dotId,
           criteria: [edit.criterion], scope: { kind: "project", projectId: edit.projectId, workspaceId: edit.workspaceId },
-          dependsOn: edit.dependsOn?.map(j => selected.indexOf(j)), budgetUsd },
-        pin: { index: i, fingerprint: binding, dispatch: { runtimeId: rt.id, runtimeVersion: {
+          dependsOn: edit.dependsOn?.filter(j => selected.includes(j)).map(j => selected.indexOf(j)), budgetUsd },
+        pin: { index: i, ...(priorChecks.length && { priorChecks }), fingerprint: binding, dispatch: { runtimeId: rt.id, runtimeVersion: {
           accountId: rt.accountId, updatedAt: rt.updatedAt, defaultModel: candidate.model }, reserveUsd: budgetUsd } },
       };
     });
@@ -283,6 +290,10 @@ export function registerConversationPlans(app: Hono, deps: HttpAppDeps) {
         verifyReference();
         const verify = planDirectory(deps, dot);
         return checks.every(({ edit, pin }) => {
+          if (pin.priorChecks?.some(prior => {
+            const parent = receipts[prior.index];
+            return !parent || parent === "unconfirmed" || attempt(deps, parent)?.outcome !== "verified";
+          })) return false;
           const check = verify(edit, original(latest));
           return !check.view.issues.length && check.binding === pin.fingerprint;
         });

@@ -70,7 +70,7 @@ export function planDirectory({ store, clock, quotas }: Env, source: Dot) {
     const mentionedOwners = known.filter(d => named(wording, d.name));
     const namedOwners = owners.filter(o => mentionedOwners.some(d => d.id === o.id));
     const unavailable = namedOwners.length !== mentionedOwners.length ||
-      (!mentionedOwners.length && /(?:请让|交给|指派给|指定|由|让|找)\s*[^，。；,;\n]{1,28}(?:助手|核查员|专员|Dot)/iu.test(wording));
+      (!mentionedOwners.length && /(?:交给|指派给|指定负责人(?:为|是)?|改派给)\s*[^，。；,;\n\s]|(?:请让|指定|由|让|找)\s*[^，。；,;\n]{1,28}(?:助手|核查员|专员|Dot)/iu.test(wording));
     if (suggest && suggest !== "owner" && project && !item.dotId && !unavailable) {
       const available = owners.filter(x => !x.reason);
       const defaults = available.filter(o => resourceDefault(specialists.find(d => d.id === o.id)!, scope!));
@@ -120,11 +120,13 @@ export function planDirectory({ store, clock, quotas }: Env, source: Dot) {
 }
 
 /** A session revoke, scope change or expired quota while queued must precede any native start. */
-export function planLaunchProblem(db: Db, env: Env, agent: Agent) {
+export function planLaunchProblem(db: Db, env: Env, agent: Agent, disableCoordination: boolean) {
   const m = agent.workOrderId ? env.store.get("workOrders", agent.workOrderId)?.managed : null;
   const approval = m?.planApproval;
   if (!m || !approval) return null;
   if (agent.briefSent || (agent.currentTurnId && env.store.get("agentTurns", agent.currentTurnId)?.nativeTurnId)) return null;
+  if (disableCoordination && (m.dependsOn.length || approval.priorChecks?.length))
+    return "自动跟进已停用，尚未发出后续检查。";
   const scope = m.scope;
   const origin = m.coordination?.origin;
   const source = origin && env.store.get("dots", origin.dotId);

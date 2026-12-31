@@ -258,7 +258,8 @@ async function smoke() {
     if ((await observations()).planApprovals !== planBefore.planApprovals + 3) throw new Error('S2 list implicitly approved execution');
     const batchCard = await makePlan('检查 A 项目导出错误，然后核对文档', '分组核准第一项');
     const batchBoxes = batchCard.querySelectorAll('.conversation-plan-item > .plan-check input');
-    if (batchBoxes.length !== 2 || planButton(batchCard, '仅批准第 2 项只读检查')) throw Error('S3 missing dependency gate');
+    if (batchBoxes.length !== 2 || planButton(batchCard, '仅批准第 1 项只读检查')?.disabled !== false ||
+        !planButton(batchCard, '仅批准第 2 项只读检查')?.disabled) throw Error('S3 missing dependency gate');
     batchBoxes[1].click();
     await check('S3 split dependency blocked', () => batchCard.innerText.includes('请一起勾选') && planButton(batchCard, '批准所选 1 项只读检查')?.disabled);
     batchBoxes[0].click();

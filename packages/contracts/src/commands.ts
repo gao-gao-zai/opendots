@@ -3,7 +3,7 @@ import { GoalExtend } from "./goal-coordination.ts";
 import { ManagedAddress } from "./managed-context.ts";
 import { SkillPackage, ModelProfile, WorkflowPolicy, REPLY_STYLE_VERSION } from "./skills.ts";
 import { WorkflowProposeInput, WorkflowAdvanceInput, WorkflowCancelInput } from "./workflow.ts";
-import { GoalControl, GoalCreate, OrderMerge, OrderReconcileCost, OrderControl, OrderDispatch, OrderReassign, OrderReview } from "./goals.ts";
+import { GoalControl, GoalCreate, PlanPredecessors, OrderMerge, OrderReconcileCost, OrderControl, OrderDispatch, OrderReassign, OrderReview } from "./goals.ts";
 // 命令（m1-spec 5.3）。每条命令带 commandId（5.2），进入全局命令队列串行处理。
 import { z } from "zod";
 import { BuiltinSuggestionAction } from "./builtin-suggestion.ts";
@@ -142,6 +142,7 @@ export const MEMORY_BODY_MAX = 20_000;
 export const MEMORY_USAGE_MAX_PER_TURN = 50;
 
 const planDispatch = z.strictObject({
+  priorChecks: PlanPredecessors.optional(),
   index: z.int().nonnegative().max(63),
   dispatch: z.strictObject({
     runtimeId: z.string().trim().min(1).max(256),

@@ -7,7 +7,7 @@ import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect, test, vi } from "vitest";
-import { CODEX_RUNTIME_ID, TurnPreflightError, goalSummary, supportsGoalExecution, type ConversationPlan, type PlanEdit, type PlanItem } from "@opendots/contracts";
+import { CODEX_RUNTIME_ID, TurnPreflightError, evidenceControlFingerprint, goalSummary, supportsGoalExecution, type ConversationPlan, type PlanEdit, type PlanItem } from "@opendots/contracts";
 import { coordinationProjection, goalCost } from "@opendots/core";
 import { readLocalQuota } from "../../server/src/quotas/cli.ts";
 import { QuotaService } from "../../server/src/quotas/service.ts";
@@ -693,7 +693,7 @@ test("S3 an atomic group advances only the approved successor on current accepta
   expect(plan.items[1]?.dependsOn).toEqual([0]);
   expect((await send([1, 2])).status).toBe(400);
   expect((await send([0, 0])).status).toBe(400);
-  expect((await post({ action: "approve", id: plan.id, version: plan.version, selected: [0] })).status).toBe(400);
+  expect((await post({ action: "approve", id: plan.id, version: plan.version, selected: [1] })).status).toBe(400);
   assertNoExecution(j);
   const approved = await send([0, 1]);
   expect(approved.status, approved.text).toBe(200);
@@ -782,6 +782,7 @@ test.each([false, true])("S3 chief answers beside two checks, pauses one and del
   expect(goalSummary(j.sc.find("workOrders"))).toMatchObject({ status: "partial", completed: 1, total: 2 });
   const result = (await post({ action: "list" })).json.plans[0] as ConversationPlan;
   expect(result.items[0]!.attempt!.outcome).toBe("stopped");
+  expect(result.items[1]!.attempt).toMatchObject({ goalId: b.goalId, groupSize: 2 });
   expect(result.items[1]!.attempt!.outcome).toBe(revise ? "changed" : "verified");
   expect(j.sc.find("agents")).toHaveLength(revise ? 3 : 2);
   expect(j.sc.find("agentTurns")).toHaveLength(revise ? 3 : 2);
@@ -794,7 +795,7 @@ test("S3 an unavailable named specialist cannot be silently replaced by the only
   await j.sc.settle();
   await j.sc.run("user", { type: "dot.archive", payload: { dotId, confirm: true } });
   const chief = j.sc.one("dots", { role: "chief" });
-  for (const name of ["回归助手", "外部助手"]) {
+  for (const name of ["回归助手", "外部助手", "小王"]) {
     const p = await j.call("POST", "/dots/" + chief.id + "/plans", { sessionId: chief.currentSessionId,
       contextGeneration: chief.contextGeneration ?? 1, action: "preview", requestId: randomUUID(), text: REQUEST + "，交给" + name });
     expect(p.status, p.text).toBe(200);
@@ -867,4 +868,127 @@ test("S3 group pause cancels the queued successor and the old decision remains r
   expect(j.sc.get("workOrders", b!.orderId).managed?.paused).toBe(true);
   expect(startsFor(j, b!.agentId)).toBe(0);
   expect(j.sc.find("agentTurns")).toHaveLength(1);
+});
+
+test("S3 a 17-step chain can be approved in parts, with prior acceptance pinned before each new decision", async () => {
+  const j = await setup({ fakeCodex: { costSource: "unmetered" } }, true);
+  const { post, plan } = await group(j, REQUEST + Array.from({ length: 16 }, (_, i) =>
+    "；然后核对项目 A 的文档" + (i + 1)).join(""));
+  expect(plan.items).toHaveLength(17);
+  const submit = (version: string, index: number) =>
+    post({ action: "approve", id: plan.id, version, selected: [index] });
+  const first = await submit(plan.version, 0);
+  expect(first.status, first.text).toBe(200);
+  const card = first.json as ConversationPlan;
+  await j.sc.settle();
+  const a = card.items[0]!.attempt!;
+  expect(card.items[1]!.attempt).toBeUndefined();
+  expect((await submit(card.version, 1)).status).toBe(409);
+  expect(j.sc.find("agents")).toHaveLength(1);
+  await acceptCheck(j, card.items[0]!);
+  const current = (await post({ action: "list" })).json.plans[0] as ConversationPlan;
+  const second = await submit(current.version, 1);
+  expect(second.status, second.text).toBe(200);
+  await j.sc.settle();
+  const b = (second.json as ConversationPlan).items[1]!.attempt!;
+  expect(b.goalId).not.toBe(a.goalId);
+  expect(j.sc.get("workOrders", b.orderId).managed!.planApproval?.priorChecks).toEqual([{
+    index: 0, version: plan.version, revision: 1, workOrderId: a.orderId, agentId: a.agentId,
+  }]);
+  expect(startsFor(j, a.agentId)).toBe(1);
+  expect(startsFor(j, b.agentId)).toBe(1);
+  expect(j.sc.find("agents")).toHaveLength(2);
+});
+
+test("S3 reassigning the first item revokes all unsent descendants and preserves unrelated work", async () => {
+  const j = await setup({ fakeCodex: { costSource: "unmetered" } }, true);
+  const { post, send } = await group(j, REQUEST + "；然后检查项目 A 文档；然后核对项目 A 示例；检查项目 A 缓存");
+  const approved = await send([0, 1, 2, 3]);
+  expect(approved.status, approved.text).toBe(200);
+  await j.sc.settle();
+  const [a, b, c, d] = (approved.json as ConversationPlan).items.map(x => x.attempt!);
+  expect([a, b, c, d].map(item => startsFor(j, item!.agentId))).toEqual([1, 0, 0, 1]);
+  const endpoint = "/work-orders/" + encodeURIComponent(a!.orderId);
+  const pause = await j.command(endpoint + "/control", { revision: 1, action: "pause" });
+  expect(pause.status, pause.text).toBe(200);
+  await j.sc.settle();
+  const { dotId } = await j.sc.run("user", { type: "dot.create", payload: { name: "新接手人", charter: "检查接口",
+    projectIds: [j.sc.projectId], permissionCeiling: "read_only", model: { provider: "faux", modelId: "faux-1" } } }) as { dotId: string };
+  await j.sc.settle();
+  const transfer = await j.command(endpoint + "/reassign", { revision: 2, item: {
+    dotId, title: "改交新接手人", description: "只检查项目 A 接口", criteria: ["列出接口清单"],
+    scope: { kind: "project", projectId: j.sc.projectId, workspaceId: rootWs(j) },
+  } });
+  expect(transfer.status, transfer.text).toBe(200);
+  await j.sc.settle();
+  expect((await send([0, 1, 2, 3])).status).toBe(200);
+  await j.sc.settle();
+  for (const child of [b!, c!]) {
+    const order = j.sc.get("workOrders", child.orderId);
+    expect(order.managed?.revision).toBe(2);
+    expect(order.managed?.planApproval).toBeUndefined();
+    expect(order.managed?.agentId).toBeUndefined();
+    expect(j.sc.get("agents", child.agentId).status).toBe("archived");
+    expect(startsFor(j, child.agentId)).toBe(0);
+  }
+  expect(j.sc.one("workOrders", { dotId }).managed?.planApproval).toBeUndefined();
+  expect(j.sc.get("agents", d!.agentId).status).toBe("running");
+  expect(j.sc.find("agentTurns")).toHaveLength(2);
+  const latest = (await post({ action: "list" })).json.plans[0] as ConversationPlan;
+  expect(latest.items[0]!.attempt?.goalId).toBeUndefined();
+  expect(latest.items[3]!.attempt).toMatchObject({ goalId: d!.goalId, groupSize: 4 });
+});
+
+test("S3 switching off automatic coordination rejects new groups but still permits newly previewed single checks", async () => {
+  const j = await setup({ fakeCodex: { costSource: "unmetered" } }, true);
+  const { send } = await group(j, REQUEST + "；然后检查项目 A 文档");
+  j.sc = current = await j.sc.restart({ fakeCodex: j.fakeCodex, app: {
+    port: 0, fetch: noExternalFetch, hostEnv: { ...j.sc.hostEnv, OPENDOTS_DISABLE_COORDINATION: "1" },
+  } });
+  await j.sc.settle();
+  const blocked = await send([0, 1]);
+  expect(blocked.status, blocked.text).toBe(503);
+  assertNoExecution(j);
+  // Re-probe the restarted executor and approve only a freshly reviewed binding.
+  await j.sc.run("user", { type: "runtime.probe", payload: { runtimeId: CODEX_RUNTIME_ID } });
+  await j.sc.settle();
+  const { post, plan } = await group(j, REQUEST + "；然后检查项目 A 文档");
+  const first = await post({ action: "approve", id: plan.id, version: plan.version, selected: [0] });
+  expect(first.status, first.text).toBe(200);
+  const card = first.json as ConversationPlan;
+  await j.sc.settle();
+  await acceptCheck(j, card.items[0]!);
+  const second = await post({ action: "approve", id: plan.id, version: card.version, selected: [1] });
+  expect(second.status, second.text).toBe(503);
+  expect(j.sc.find("agentTurns")).toHaveLength(1);
+});
+
+test("S3 a later batch cannot start on expired evidence even after it was approved and queued", async () => {
+  const j = await setup({ fakeCodex: { costSource: "unmetered" } }, true);
+  await j.sc.run("user", { type: "settings.update", payload: { patch: { maxConcurrentAgents: 1 } } });
+  const { post, plan } = await group(j, REQUEST + "；然后检查项目 A 文档");
+  const first = await post({ action: "approve", id: plan.id, version: plan.version, selected: [0] });
+  expect(first.status, first.text).toBe(200);
+  await j.sc.settle();
+  const card = first.json as ConversationPlan;
+  await acceptCheck(j, card.items[0]!);
+  const busy = await j.sc.run("user", { type: "agent.create", payload: { workspaceId: rootWs(j),
+    title: "占位", brief: "等待", preset: "read_only" } }) as { agentId: string };
+  await j.sc.settle();
+  const second = await post({ action: "approve", id: plan.id, version: card.version, selected: [1] });
+  expect(second.status, second.text).toBe(200);
+  await j.sc.settle();
+  const next = (second.json as ConversationPlan).items[1]!.attempt!;
+  expect(j.sc.get("agents", next.agentId).status).toBe("queued");
+  const source = j.sc.get("workOrders", card.items[0]!.attempt!.orderId);
+  const criterionId = source.managed!.criteria[0]!.id;
+  const expire = await j.command("/work-orders/" + encodeURIComponent(source.id) + "/control", {
+    action: "expire_evidence", revision: 1, criterionId, confirmed: true,
+    expectedFingerprint: evidenceControlFingerprint(source, criterionId),
+  });
+  expect(expire.status, expire.text).toBe(200);
+  await j.sc.run("user", { type: "agent.stop", payload: { agentId: busy.agentId, by: "user", reason: "释放占位" } });
+  await j.sc.settle();
+  expect(startsFor(j, next.agentId)).toBe(0);
+  expect((await post({ action: "list" })).json.plans[0].items[0].attempt.outcome).toBe("changed");
 });

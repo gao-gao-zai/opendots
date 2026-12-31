@@ -17,6 +17,8 @@ export interface GoalPlanner {
   disablePlans?: boolean;
   disableDialogue?: boolean;
   disableNewGoals?: boolean;
+  /** Stops background follow-up while keeping explicit single checks and history available. */
+  disableCoordination?: boolean;
   receipts?: import("./goal-receipts.ts").GoalReceipts;
   resolveModel: (ref: ModelRef) => Promise<{ model: Model<any>; apiKey?: string }>;
   streamSimple?: StreamFn;

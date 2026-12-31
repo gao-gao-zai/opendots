@@ -81,19 +81,30 @@ function approvedDependencyProblem(d: StateView, target: ManagedOrder): string |
   const seen = new Set<string>();
   for (const m of pending) {
     if (!dependenciesReady(d, m)) return "前置结果尚未验收或依据已失效";
-    for (const id of m.dependsOn) {
+    const prior = new Map((m.planApproval?.priorChecks ?? []).map(ref => [ref.workOrderId, ref]));
+    for (const id of [...m.dependsOn, ...prior.keys()]) {
       const order = d.get("workOrders", id);
       const parent = order?.managed;
-      const pin = m.accepted?.dependencies.find(ref => ref.workOrderId === id);
-      if (!parent || !pin || !parent.planApproval || parent.planApproval.planId !== target.planApproval?.planId ||
-          parent.planApproval.version !== target.planApproval?.version || parent.revision !== pin.revision ||
-          parent.planApproval.revision !== parent.revision || parent.paused ||
-          parent.criteria.length !== pin.criterionIds.length || parent.criteria.some((c, i) => c.id !== pin.criterionIds[i]))
+      const earlier = prior.get(id);
+      if (!parent?.planApproval || parent.planApproval.planId !== target.planApproval?.planId ||
+          parent.planApproval.revision !== parent.revision || parent.paused || parent.supersededBy ||
+          parent.blockedBy || parent.changedHead || order?.status !== "completed" ||
+          !parent.criteria.length || !parent.criteria.every(satisfied))
         return "前置交付已变更，请重新核对办理范围";
+      if (earlier) {
+        if (earlier.revision !== parent.revision || earlier.agentId !== parent.agentId ||
+            earlier.index !== parent.planApproval.index || earlier.version !== parent.planApproval.version)
+          return "已批准的前置结果不再对应原检查";
+      } else {
+        const pin = m.accepted?.dependencies.find(ref => ref.workOrderId === id);
+        if (!pin || parent.planApproval.version !== m.planApproval?.version || parent.revision !== pin.revision ||
+            parent.criteria.length !== pin.criterionIds.length || parent.criteria.some((c, i) => c.id !== pin.criterionIds[i]))
+          return "前置交付已变更，请重新核对办理范围";
+      }
       if (seen.has(id)) continue;
       seen.add(id);
       const agent = parent.agentId ? d.get("agents", parent.agentId) : null;
-      if (seen.size > 15 || !order || !agent || !parent.executionSessionId ||
+      if (seen.size > 63 || !order || !agent || !parent.executionSessionId ||
           dispatchSession(d, order, parent) !== parent.executionSessionId ||
           (parent.recovery && !parent.recovery.confirmedAt) ||
           parent.criteria.some(c => !executionProofCurrent(d, id, agent, c)) ||
@@ -115,7 +126,7 @@ export function managedAgentProblem(d: StateView, a: Agent, now: string): string
   if (m.recovery && !m.recovery.confirmedAt) return "上次执行结果待本人核实";
   const planProblem = approvedPlanAgentProblem(d, a, now);
   if (planProblem) return planProblem;
-  if (m.planApproval && m.dependsOn.length) {
+  if (m.planApproval && (m.dependsOn.length || m.planApproval.priorChecks?.length)) {
     const problem = approvedDependencyProblem(d, m);
     if (problem) return problem;
   }
@@ -528,16 +539,62 @@ export const goalHandlers: H = {
     const coordination = m.coordination?.coordinatorId === wo.dotId &&
       !m.members.some(key => key !== wo.id && d.get("workOrders", key)?.dotId === wo.dotId)
       ? { ...m.coordination, coordinatorId: dot.id } : m.coordination;
+    const siblings = m.members.filter(key => key !== wo.id).map(key => {
+      const order = must(d, "workOrders", key, "关联任务单");
+      if (!order.managed || order.managed.goalId !== m.goalId || order.managed.supersededBy)
+        reject("conflict", "目标的交付项已变化");
+      return order;
+    });
+    // Invalidate the complete dependent chain. A new ID or revision for B also
+    // invalidates C's prior approval, even when C does not directly name A.
+    const affectedIds = new Set([wo.id]);
+    for (let changed = true; changed;) {
+      changed = false;
+      for (const other of siblings) if (!affectedIds.has(other.id) &&
+          other.managed!.dependsOn.some(key => affectedIds.has(key))) {
+        affectedIds.add(other.id);
+        changed = true;
+      }
+    }
+    // An agent ID may be only a reservation. Accept it only with affirmative
+    // evidence that neither a turn nor an external attempt has ever started.
+    // Pausing such a reservation archives it, so status alone cannot prove this.
+    for (const other of siblings.filter(order => affectedIds.has(order.id))) {
+      const prev = other.managed!;
+      const agents = d.find("agents", { workOrderId: other.id });
+      if (WORK_ORDER_TERMINAL.includes(other.status) || prev.criteria.some(c => c.status !== "pending") ||
+          prev.recovery || prev.artifactAgentId || prev.verifiedHead || prev.changedHead ||
+          prev.workflowTurnsUsed || other.executionPolicy.workflowId ||
+          (prev.agentId && !agents.some(a => a.id === prev.agentId)) ||
+          other.plan.some(step => step.status === "done" || step.managed?.proof) ||
+          d.count("agentTurns", { workOrderId: other.id }) || agents.some(a =>
+            a.dotId !== other.dotId || !["queued", "stopped", "archived"].includes(a.status) ||
+            a.generation !== 0 || a.turnCount !== 0 || a.currentTurnId || a.briefSent ||
+            a.sessionLoaded || a.nativeThreadId || a.nativeThreadPending || a.hostEnvironment ||
+            a.finishing || a.stopping || d.count("agentTurns", { agentId: a.id }) ||
+            d.count("processes", { agentId: a.id }) || d.count("checkRuns", { agentId: a.id }) ||
+            d.effects({ queueKey: "agent:" + a.id,
+              status: ["pending", "running", "succeeded", "failed", "cancelled"] }).some(effect =>
+              effect.attemptCount !== 0 || !["pending", "cancelled"].includes(effect.status) ||
+              effect.body.type === "checkpoint.commit" || effect.body.type === "agent.environment.clean")))
+        reject("conflict", "依赖方已经开始执行或无法证明尚未发出，请先核对原轮次");
+    }
     for (const sibling of m.members) {
       if (sibling === wo.id) continue;
       const other = must(d, "workOrders", sibling, "关联任务单");
       const prev = other.managed;
       if (!prev || prev.goalId !== m.goalId || prev.supersededBy) reject("conflict", "目标的交付项已变化");
-      const affected = prev.dependsOn.includes(wo.id);
-      if (affected && (prev.agentId || prev.criteria.some(c => c.status !== "pending")))
-        reject("conflict", "依赖方已经开始执行，请先核对范围");
-      d.update("workOrders", sibling, { updatedAt: d.now, managed: { ...prev, members, coordination,
-        ...(affected && { accepted: undefined, inputs: [], history: rememberVersion(other, prev, d.now, "前置项改派") }),
+      const affected = affectedIds.has(sibling);
+      if (affected) archiveWorkOrderAgents(d, sibling, { reason: "前置项改派，旧排队授权已撤销", silentImmediateStop: true });
+      d.update("workOrders", sibling, { updatedAt: d.now,
+        ...(affected && { acceptedAt: null, plan: other.plan.map(step => ({ ...step,
+          status: "pending" as const, agentIds: [], notes: null,
+          managed: step.managed ? { kind: step.managed.kind } : undefined })) }),
+        managed: { ...prev, members, coordination,
+        ...(affected && { accepted: undefined, inputs: [], agentId: undefined, runtimeHash: undefined,
+          executionSessionId: undefined, originPermits: undefined, planApproval: undefined,
+          repair: prev.repair?.state === "used" ? prev.repair : undefined,
+          history: rememberVersion(other, prev, d.now, "前置项改派，撤销未发出的旧批准与排队") }),
         criteria: affected ? criteriaFor(prev.criteria.map(c => c.title), prev.revision + 1, prev.criteria.map(c => c.rule ?? {})) : prev.criteria,
         revision: affected ? prev.revision + 1 : prev.revision, dependsOn: prev.dependsOn.map(replace) } });
     }

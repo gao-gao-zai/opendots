@@ -10,6 +10,7 @@ import { ServicesContext } from "../src/api/services.ts";
 import { useWorkOrder } from "../src/api/queries.ts";
 import { Composer } from "../src/components/Composer.tsx";
 import { Drawer, DrawerPanel } from "../src/components/Drawer.tsx";
+import { InvestigationContinuation } from "../src/pages/work-orders/InvestigationContinuation.tsx";
 import { ManagedPanel } from "../src/pages/work-orders/ManagedPanel.tsx";
 import "../src/styles/tokens.css";
 import "../src/styles/base.css";
@@ -50,12 +51,21 @@ function mount(slot) {
 
   function Page() {
     const [open, setOpen] = useState(false);
+    // Controlled snapshot changes for the production failure form. The same
+    // mounted instance receives a new failure and then a changed source.
+    const [stage, setStage] = useState(0);
+    window.exercise.showFailure = setStage;
     const { data: wo } = useWorkOrder(document.body.dataset.order);
     return <>
       <button id="open" onClick={() => setOpen(true)}>查看任务</button>
       <Drawer open={open} onClose={() => setOpen(false)}><DrawerPanel title="任务详情" /></Drawer>
       <Composer placeholder="输入消息" pending={false} onSend={async text => { sent.push(text); }} />
       {wo && <ManagedPanel wo={wo} m={wo.managed} />}
+      {wo && stage > 0 && <aside data-s3={stage}>
+        <InvestigationContinuation disconnected={false} order={{ ...wo, status: "working", managed: { ...wo.managed,
+          criteria: [{ ...wo.managed.criteria[0], title: "依据核对", status: stage === 1 ? "pending" : "failed",
+            ...(stage > 1 && { source: "owner", reviewedAt: wo.updatedAt, evidence: "证据版本 " + stage }) }] } }} />
+      </aside>}
     </>;
   }
   createRoot(document.getElementById("root")).render(
@@ -187,6 +197,20 @@ async function run() {
   old.defaultView.exercise.connect();
   await until("reconnect list + detail", () => !stale() && atVersion(old, 5) && button(old, "暂停整个目标"));
   check(editor(old).value === "断线后修订" && !button(old, "恢复整个目标"), "reconnect-catchup");
+  const sample = () => old.querySelector("[data-s3]");
+  const stage = old.defaultView.exercise.showFailure;
+  stage(1);
+  await until("S3 clean order", () => sample()?.dataset.s3 === "1");
+  check(!sample().querySelector("textarea"), "S3-no-failure-yet");
+  stage(2);
+  await until("S3 failure arrives", () => sample()?.querySelector("textarea"));
+  const fact = sample().querySelector("textarea");
+  type(fact, "本人补充的独立事实");
+  await until("S3 owner input", () => fact.value === "本人补充的独立事实");
+  stage(3);
+  await until("S3 previous draft disabled", () => sample()?.textContent.includes("草稿已过期"));
+  check(sample().querySelector("textarea").value === "本人补充的独立事实", "S3-draft-retained");
+  check(button(sample(), "生成带依据的最小接续预览").disabled, "S3-stale-draft-blocked");
   return pass;
 }
 

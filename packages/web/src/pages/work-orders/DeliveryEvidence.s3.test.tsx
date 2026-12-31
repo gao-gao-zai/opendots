@@ -5,6 +5,7 @@ import { ssr } from "../../test/ssr.ts";
 import { workOrder } from "../../test/m2-f-fixtures.ts";
 import { HistoryResult } from "./HistoryResult.tsx";
 import { EvidenceControls } from "./EvidenceControls.tsx";
+import { PlanBar, PlanProgress } from "./WorkOrderBits.tsx";
 import { ManagedPanel } from "./ManagedPanel.tsx";
 
 const m: ManagedOrder = { goalId: "g", goalTitle: "核对", revision: 1, members: ["wo_1"], scope: { kind: "materials" },
@@ -32,4 +33,15 @@ it.each(["passed", "failed", "pending", "na"] as const)("原任务详情始终�
   expect(html).toContain("追问这个结果");
   expect(html).toContain("证据已标记过期");
   expect(html).not.toContain("private-proof");
+});
+
+it.each(["evidenceExpiredAt", "evidenceClearedAt"] as const)("S3 %s invalidates the same verdict in list, header and detail", field => {
+  const snapshot = { ...order, managed: { ...m, criteria: [{ ...m.criteria[0]!, [field]: "now" }] } };
+  const render = ssr();
+  expect(render(<PlanBar wo={order} />)).toContain("width:100%");
+  const bar = render(<PlanBar wo={snapshot} />);
+  expect(bar).toContain("width:0%");
+  expect(bar).toContain("0 / 1");
+  expect(render(<PlanProgress wo={snapshot} />)).toContain("验收 0/1");
+  expect(render(<ManagedPanel wo={snapshot} m={snapshot.managed} />)).toContain("验收清单 · 0 / 1 已通过");
 });

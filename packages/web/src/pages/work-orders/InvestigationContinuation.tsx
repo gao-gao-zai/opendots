@@ -31,6 +31,12 @@ export function InvestigationContinuation({ order, evidence, disconnected }: {
       void queryClient.invalidateQueries({ queryKey: ["workOrders"] });
       void queryClient.invalidateQueries({ queryKey: ["workOrder"] });
     } });
+  // A failure may arrive via live updates after the user has opened a healthy
+  // order. Only initialize the first draft. Later evidence must stale, never
+  // replace, any edits on this revision.
+  useEffect(() => {
+    if (review && !material) setMaterial(createFailureDraft(review, Date.now()));
+  }, [review, material]);
   useEffect(() => {
     setExpired(false);
     if (!material) return;
