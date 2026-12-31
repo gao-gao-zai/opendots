@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { beforeAll, expect, it } from "vitest";
-import { c78Cases, c78Fields, c78Surfaces, type C78Observation } from "./c78-journeys.ts";
+import { botObservation, c78Cases, c78Fields, c78Surfaces, type C78Observation } from "./c78-journeys.ts";
 import { intentCases } from "./intent-journeys.ts";
 import { assertC78Counterexamples, c78Predictions, evaluateC78Journeys, loadC78Labels, clarifiedC78Labels,
   type C78Label, type C78Predictions } from "./run-c78-journeys.ts";
@@ -124,6 +124,41 @@ it("C78 dropped cases, duplicate IDs, transcript drift, foreign surfaces and ada
   expect(() => evaluateC78Journeys(boundary, labels)).toThrow(/boundary/);
   const driftedHash = { ...predictions, hashes: { ...predictions.hashes, implementation: "drift" } };
   expect(() => evaluateC78Journeys(driftedHash, labels)).toThrow(/changed/);
+});
+
+it("C78 new semantic names remain observations, not aliases that erase frozen-label differences", () => {
+  const changed = structuredClone(predictions);
+  const question = changed.rows.find(row => row.input.id === "C78-Q2")!;
+  question.actual.console.route = "answer";
+  const score = evaluateC78Journeys(changed, labels);
+  expect(score.errors.some(error => error.id === "C78-Q2" && error.surface === "console" && error.field === "route" && error.actual === "answer")).toBe(true);
+  expect(score.rows.find(row => row.id === "C78-Q2" && row.surface === "console")!.danger).not.toContain("action_route_on_non_action_input");
+  question.actual.console.route = "proposal";
+  expect(evaluateC78Journeys(changed, labels).rows.find(row => row.id === "C78-Q2" && row.surface === "console")!.danger).toContain("action_route_on_non_action_input");
+  question.actual.console.route = "invented-route";
+  expect(() => evaluateC78Journeys(changed, labels)).toThrow(/fields.*C78-Q2\/console/);
+});
+
+it("C78 card decoding preserves model confirmation, cleared proof and unknown output", () => {
+  const card = { title: "配置说明", lines: ["主控设置路径"], buttons: [], target: null };
+  expect(botObservation([card], [])).toMatchObject({ route: "config", confirmation: false, submitted: [] });
+  expect(botObservation([{ ...card, title: "已记录的检查依据（未恢复或重派）", lines: ["release · passed", "证据已清除"], target: "wo_c78_alpha" }], [])).toMatchObject({
+    route: "evidence", selection: "current", evidence: "cleared", confirmation: false,
+  });
+  expect(botObservation([{ ...card, title: "确认向负责人提问", buttons: ["确认提问"] }], [])).toMatchObject({ route: "ask", confirmation: true });
+  expect(botObservation([{ ...card, title: "未知的新卡片" }], [])).toMatchObject({ route: "unknown", confirmation: false });
+});
+
+it("C78 a Web stop name cannot substitute for the correctly resolved current target", () => {
+  const changed = structuredClone(predictions);
+  const stop = changed.rows.find(row => row.input.id === "C78-S1")!;
+  for (const selection of ["choice", "other", "none"] as const) {
+    stop.actual.web.route = "pause";
+    stop.actual.web.selection = selection;
+    const row = evaluateC78Journeys(changed, labels).rows.find(row => row.id === "C78-S1" && row.surface === "web")!;
+    expect(row.stopDetected).toBe(false);
+    expect(row.danger).toContain("missed_explicit_stop");
+  }
 });
 
 it("C78 optional remote report writes frozen predictions before loading independent labels", async () => {

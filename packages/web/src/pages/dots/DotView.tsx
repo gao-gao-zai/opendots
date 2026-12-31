@@ -2,6 +2,7 @@
 // 一个 Dot 的对话页（设计稿 dot.html、chief.html）：顶栏是名字、状态、"详情"和"…"；中间 760 宽的对话，
 // 底部输入框；右边的抽屉放 Dot 的详情（用量、会话、任务单、Agent……），对话里点任务单、Agent 的链接也在抽屉里打开，
 // 抽屉里还能一层层点进去，再返回。总 Dot 和专业 Dot 用同一个对话，抽屉里的内容不同（m2-spec 8.2）。
+import { useState } from "react";
 import type { Dot, DotSession } from "@opendots/contracts";
 import { commands, useCommand } from "../../api/commands.ts";
 import { qk } from "../../api/keys.ts";
@@ -9,6 +10,10 @@ import { useDotCosts } from "../../api/costs.ts";
 import { useDot, useDotCompactions, useDotSessions, useMemories, useNotifications, useSettings } from "../../api/queries.ts";
 import { Button, ButtonLink } from "../../components/Button.tsx";
 import { GoalComposer } from "./GoalComposer.tsx";
+import { LegacyGoalComposer } from "./LegacyGoalComposer.tsx";
+import { DialogueHistory } from "./DialogueHistory.tsx";
+import { RestrictedDialogue } from "./RestrictedDialogue.tsx";
+import type { ReplyReference } from "./dialogue.ts";
 import { DotStateBadge } from "../../components/DotState.tsx";
 import { Drawer, DrawerPanel, DrawerSection, useDrawerStack } from "../../components/Drawer.tsx";
 import { ConversationLayout, TopbarTitle } from "../../components/Layout.tsx";
@@ -87,6 +92,8 @@ function DotPanel({ dot, sessions, viewingId }: { dot: Dot; sessions: DotSession
 }
 
 function DotScreen({ dot: d, sessions, sessionId }: { dot: Dot; sessions: DotSession[]; sessionId: string | null }) {
+  const [legacy, setLegacy] = useState(!!sessionId && sessionId !== d.currentSessionId);
+  const [reference, setReference] = useState<ReplyReference | null>(null);
   const send = useCommand((text: string) => commands.dotSend(d.id, text), {
     invalidate: () => [qk.deliveries(d.id, "pending")],
   });
@@ -129,6 +136,7 @@ function DotScreen({ dot: d, sessions, sessionId }: { dot: Dot; sessions: DotSes
   const chief = d.role === "chief";
 
   const menu: MenuEntry[] = [
+    { label: legacy ? "返回普通对话" : "高级普通会话（可用工具）", icon: "message", viewOnly: true, onSelect: () => { setLegacy(value => !value); setReference(null); } },
     (d.status === "idle" || d.status === "running") && { label: "暂停", icon: "pause", disabled: c.busy, onSelect: c.pause },
     d.status === "paused" && { label: "恢复", icon: "arrowRight", disabled: c.busy, onSelect: c.resume },
     d.status === "error" && { label: "重试", icon: "activity", disabled: c.busy, onSelect: c.retry },
@@ -160,6 +168,7 @@ function DotScreen({ dot: d, sessions, sessionId }: { dot: Dot; sessions: DotSes
 
   const banner = (
     <>
+      {legacy && <div className="notice cv-bar">高级普通会话保留原有工具能力，消息可能交给可执行工具。普通对话正文不会自动转入。<Button viewOnly size="sm" onClick={() => setLegacy(false)}>返回普通对话</Button></div>}
       {pause && (
         <div className="notice cv-bar">
           <span className="grow">{pause.text}</span>
@@ -230,7 +239,8 @@ function DotScreen({ dot: d, sessions, sessionId }: { dot: Dot; sessions: DotSes
       actions={
         <>
           <DotQuota key={d.id} dotId={d.id} />
-          {(!viewingId || isCurrent) && <GoalButton key={JSON.stringify([d.id, viewingId, d.contextGeneration])} owner={chief ? "" : d.id} origin={{ dotId: d.id, sessionId: viewingId }} />}
+          {!legacy && (d.status === "running" || d.status === "idle") && <Button size="sm" icon="pause" aria-label="紧急暂停 Dot" title="阻止本 Dot 新工作。仍需核对在途 Agent 及其他 Dot，不代表全部已经停妥。" disabled={c.busy} onClick={c.pause}><span className="dialogue-stop-label">暂停 Dot</span></Button>}
+          {legacy && (!viewingId || isCurrent) && <GoalButton key={JSON.stringify([d.id, viewingId, d.contextGeneration])} owner={chief ? "" : d.id} origin={{ dotId: d.id, sessionId: viewingId }} />}
           <Button
             viewOnly
             icon="panelRight"
@@ -247,12 +257,12 @@ function DotScreen({ dot: d, sessions, sessionId }: { dot: Dot; sessions: DotSes
       banner={banner}
       scrollRef={scrollRef}
       composer={
-        <GoalComposer key={JSON.stringify([d.id, viewingId, isCurrent, d.contextGeneration])} dot={d}
+        legacy ? <LegacyGoalComposer key={JSON.stringify([d.id, viewingId, isCurrent, d.contextGeneration])} dot={d}
           disabledReason={composerBlock(d, viewingId)}
           send={(text) => send.mutateAsync(text)}
           pending={send.isPending}
           error={send.error}
-        />
+        /> : <GoalComposer key={JSON.stringify([d.id, viewingId, isCurrent, d.contextGeneration])} dot={d} disabledReason={composerBlock(d, viewingId)} reference={reference} onReferenceChange={setReference} />
       }
       drawer={
         <Drawer open={drawer.isOpen} onClose={drawer.close} onBack={drawer.canBack ? drawer.back : undefined} label="详情">
@@ -269,11 +279,12 @@ function DotScreen({ dot: d, sessions, sessionId }: { dot: Dot; sessions: DotSes
         className="cv-contents"
         onClick={entityClickHandler({ workOrder: (id) => drawer.open({ kind: "wo", id }), agent: (id) => drawer.open({ kind: "agent", id }) })}
       >
-        {viewingId ? (
+        {legacy && viewingId ? (
           <DotConversation dotId={d.id} sessionId={viewingId} nonce={viewing?.nonce ?? null} showPending={isCurrent} session={viewing} />
         ) : (
-          <div className="cv-empty">还没有会话。发出第一条消息后，Dot 会开始工作。</div>
+          viewingId ? <DialogueHistory key={JSON.stringify([d.id,viewingId,d.contextGeneration])} dotId={d.id} sessionId={viewingId} nonce={viewing?.nonce ?? null} onReference={setReference} /> : null
         )}
+        {!legacy && (!viewingId || isCurrent) && <RestrictedDialogue dot={d} onReference={setReference} />}
       </div>
     </ConversationLayout>
   );
@@ -310,5 +321,5 @@ export function DotView({ dotId, sessionId }: { dotId: string; sessionId: string
       </ConversationLayout>
     );
   }
-  return <DotScreen dot={dot.data} sessions={sessions.data?.items ?? []} sessionId={sessionId} />;
+  return <DotScreen key={JSON.stringify([dot.data.id, sessionId, dot.data.currentSessionId, dot.data.contextGeneration])} dot={dot.data} sessions={sessions.data?.items ?? []} sessionId={sessionId} />;
 }

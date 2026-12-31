@@ -2,6 +2,7 @@
 // Agent 接入接口（m1-spec 4.2、4.3）和进程管理器接口（4.5）。
 // 适配器只依赖这个文件；进程管理器由 server 实现，构造适配器时注入。
 import { z } from "zod";
+import type { RuntimeDiagnostic } from "./runtime-diagnostics.ts";
 import * as E from "./enums.ts";
 import type { AgentCapabilities } from "./capabilities.ts";
 import { FileChange, ItemTool, type AgentRuntime, type RuntimeAntigravitySandboxStatus, type RuntimeSandboxStatus } from "./entities.ts";
@@ -136,6 +137,7 @@ export interface McpServerSpec {
 }
 
 export interface DriverProbe {
+  diagnostic?: RuntimeDiagnostic;
   /** 仅本机 Codex。随机生成的登录代次，不含账号标识。 */
   loginGeneration?: string;
   version: string | null;

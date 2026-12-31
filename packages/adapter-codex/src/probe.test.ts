@@ -214,7 +214,7 @@ describe("probeCodex", () => {
   it("找不到 codex：不再往下查", async () => {
     const f = fakeSpawn({ version: (c) => c.fail(Object.assign(new Error("spawn codex ENOENT"), { code: "ENOENT" })) });
     const r = await probeCodex(opts(f.spawn));
-    expect(r).toMatchObject({ version: null, loggedIn: null, models: [], windowsSandbox: null, message: "找不到 codex，或者读不到它的版本", versionMessage: null, capabilities: { execution: { hostReadOnly: false, hostWorkspaceWrite: false, hostFullAccess: false } } });
+    expect(r).toMatchObject({ version: null, loggedIn: null, models: [], windowsSandbox: null, message: "未找到 Codex 程序", versionMessage: null, capabilities: { execution: { hostReadOnly: false, hostWorkspaceWrite: false, hostFullAccess: false } } });
     expect(f.children).toHaveLength(1);
   });
 
@@ -338,5 +338,30 @@ describe("readCodexQuota", () => {
     controller.abort();
     await expect(result).rejects.toThrow();
     expect(children[0]?.killed).toBe(true);
+  });
+});
+
+describe("运行时诊断分类", () => {
+  it.each([
+    ["codex", "ENOENT", "not_found"],
+    ["C:\\missing\\codex.exe", "ENOENT", "configured_path_invalid"],
+    ["codex", "EACCES", "permission_denied"],
+  ])("%s / %s → %s", async (binary, code, reason) => {
+    const f = fakeSpawn({ version: c => c.fail(Object.assign(new Error(code), { code })) });
+    const result = await probeCodex(opts(f.spawn, { codexBinary: binary }));
+    expect(result.diagnostic?.reason).toBe(reason);
+    expect(result.diagnostic?.nextAction).toBeTruthy();
+    expect(f.children).toHaveLength(1);
+  });
+  it("可执行程序存在但输出无版本", async () => {
+    const f = fakeSpawn({ version: c => { c.stdoutWrite("invalid"); c.exit(0); } });
+    expect((await probeCodex(opts(f.spawn))).diagnostic?.reason).toBe("version_unreadable");
+  });
+  it.each([["permission denied", "permission_denied"], ["unexpected exit", "unknown"]])("登录失败 %s 不误报未登录", async (output, reason) => {
+    const f = fakeSpawn({ login: c => { c.stderrWrite(output); c.exit(1); } });
+    const result = await probeCodex(opts(f.spawn));
+    expect(result.loggedIn).toBeNull();
+    expect(result.state).toBe("error");
+    expect(result.diagnostic?.reason).toBe(reason);
   });
 });

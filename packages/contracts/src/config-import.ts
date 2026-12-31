@@ -44,6 +44,7 @@ export interface DraftWindow { id: string; expires: number; draft?: AgentDraft }
 
 export const ImportChange = z.discriminatedUnion("action", [
   z.strictObject({ action: z.literal("preview"), edit: ConfigEdit }),
+  z.strictObject({ action: z.literal("restore"), id: z.uuid(), digest: z.string().regex(/^[a-f0-9]{64}$/) }),
   z.strictObject({ action: z.literal("apply"), id: z.uuid(), digest: z.string().regex(/^[a-f0-9]{64}$/),
     passphrase: z.string().min(1).max(4096) }),
 ]);
@@ -53,3 +54,6 @@ export interface ImportPreview {
   label: string; field: string; targetLabel: string; target?: string;
   before: ConfigValue; after: ConfigValue; impact: string;
 }
+
+/** Main-console only receipt. Historical values stay in the import service. */
+export interface ImportApplied { id: string; digest: string; saved: true; commandId: string; verified: boolean; canRestore: boolean }

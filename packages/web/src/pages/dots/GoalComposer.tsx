@@ -1,276 +1,192 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { useId, useRef, useState } from "react";
-import { naturalExact, naturalCandidates, naturalOperation, sha256Hex, WORK_ORDER_TERMINAL, type Dot, type WorkOrder } from "@opendots/contracts";
+import { useEffect, useRef, useState } from "react";
+import { useMutation } from "@tanstack/react-query";
+import { configDraftFromText, settingsHelpTopic, conversationIntent, referencedFact, naturalCandidates, naturalExact, sha256Hex, type Dot, type WorkOrder } from "@opendots/contracts";
+import { useGoalWorkOrders } from "../../api/queries.ts";
 import { useServices } from "../../api/services.ts";
-import { type WorkOrderSummary, type WorkOrderSummaryPage, goalWorkOrdersKey } from "../../api/workOrderSummary.ts";
 import type { ListPage } from "../../api/keys.ts";
-import { useGoalWorkOrders, useWorkOrderSummary } from "../../api/queries.ts";
-import { Button } from "../../components/Button.tsx";
-import { Icon } from "../../components/icons.tsx";
+import type { WorkOrderSummary, WorkOrderSummaryPage } from "../../api/workOrderSummary.ts";
 import { Composer, PREVIEW_ONLY } from "../../components/Composer.tsx";
+import { Button } from "../../components/Button.tsx";
+import { ErrorBox } from "../../components/ui.tsx";
 import { links } from "../../lib/router.ts";
-import { GoalEditor, useDirectory } from "../work-orders/GoalButton.tsx";
-import { scopeLabel } from "../work-orders/goalDraft.ts";
-import type { GoalRequest } from "./GoalAction.tsx";
+import { ReadOnlyError, useReadOnly } from "../../lib/readOnly.ts";
+import { GoalEditor } from "../work-orders/GoalButton.tsx";
+import { MainConsoleSettingsHelp } from "../settings/MainConsoleSettingsHelp.tsx";
+import { MainConsoleConfigDraft } from "../settings/MainConsoleConfigDraft.tsx";
+import { goalIntent, goalVersion, statusAnswer, type GoalIntent } from "./goalIntent.ts";
 import { LazyGoalAction } from "./LazyGoalAction.tsx";
-import { goalDraftKey, goalFollowUp, goalIntent, scopedIntent, goalVersion, type GoalIntent } from "./goalIntent.ts";
+import type { GoalRequest } from "./GoalAction.tsx";
 import { useGoalStop } from "./useGoalStop.ts";
+import { dialogueDraftKey, dialogueKey, dialogueOrigin, dialoguePath, readDialogueDraft, saveDialogueDraft, useDialogue, type DialogueItem, type ReplyReference } from "./dialogue.ts";
 import "./goalPicker.css";
-
-function Scope({ order }: { order: WorkOrder }) {
-  const d = useDirectory();
-  return <span className="goal-summary">{d.dots.find(x => x.id === order.dotId)?.name} · {order.dotId} · 第 {order.managed!.revision} 版 · {scopeLabel(d, order.managed!.scope)}</span>;
-}
-
-export function GoalComposer({ dot, pending, error, send, disabledReason }: {
-  dot: Dot; pending: boolean; error: unknown; send: (text: string) => Promise<unknown>; disabledReason: string | null;
+type Semantic = ReturnType<typeof conversationIntent>;
+type Bill = {text:string;complete:()=>void;reference:ReplyReference|null;modelRevision:string};
+export function GoalComposer({ dot, disabledReason, reference, onReferenceChange }: {
+  dot: Dot; disabledReason: string | null; reference: ReplyReference | null; onReferenceChange: (reference: ReplyReference | null) => void;
 }) {
   const { api, queryClient } = useServices();
-  const [selected, setSelected] = useState("");
-  const [selectedGoal, setSelectedGoal] = useState<string | null>(null);
-  const [expanded, setExpanded] = useState(false);
-  const toggle = useRef<HTMLButtonElement>(null);
-  const panelId = useId();
-  const [search, setSearch] = useState("");
-  const [cursor, setCursor] = useState<string>();
-  // A hidden filter must not narrow the task candidates used by a chat instruction.
-  const filtered = expanded && !!(cursor || search);
-  const summaries = useWorkOrderSummary({
-    purpose: "composer", owner: dot.id, q: expanded ? search : "", cursor: expanded ? cursor : undefined, limit: 40,
-  });
-  const orders = useGoalWorkOrders(selectedGoal);
-  const loadGoal = (goalId: string) => queryClient.fetchQuery({ queryKey: goalWorkOrdersKey(goalId), queryFn: () => api.get<ListPage<WorkOrder>>("/work-orders", { managed: 1, view: "goal", goalId }) });
-  const [newTask, setNewTask] = useState(false);
-  const [drafts] = useState(() => new Map<string, string>());
-  const [request, setRequest] = useState<GoalRequest | null>(null);
-  const [choose, setChoose] = useState<{ complete: () => void; items?: WorkOrderSummary[] } | null>(null);
-  const [explicitChoice, setExplicitChoice] = useState<{ id: string; text: string } | null>(null);
-  const routing = useRef(0);
-  const originKey = JSON.stringify([dot.id, dot.currentSessionId, dot.contextGeneration ?? 1]);
-  const liveOrigin = useRef(originKey); liveOrigin.current = originKey;
-  const [notice, setNotice] = useState<{ message: string; id?: string } | null>(null);
-  const managed = (orders.error ? [] : orders.data?.items ?? []).filter(o => o.managed && o.managed.goalId === selectedGoal && !o.managed.supersededBy);
-  const options = summaries.error ? [] : summaries.data?.items ?? [];
-  const current = managed.find(o => o.id === selected && (o.dotId === dot.id || o.managed!.coordination?.coordinatorId === dot.id));
-  const group = current ? managed : [];
-  const targetLabel = newTask ? "新建 · 先预览" : selected ? current?.title ?? "正在核对原任务" : null;
-  const origin = { dotId: dot.id, sessionId: dot.currentSessionId };
-  const stop = useGoalStop(JSON.stringify([dot.id, dot.currentSessionId, dot.contextGeneration ?? 1]));
-  const draftKey = goalDraftKey(dot.id, dot.currentSessionId, dot.contextGeneration ?? 1, newTask ? "new" : selected, current);
-  const open = (intent: GoalIntent, text = "", complete?: () => void) => {
-    setNotice(null);
-    setRequest({ intent, text, version: goalVersion(group), complete });
-  };
-  const close = () => {
-    if (request?.fromChat) { setSelected(""); setSelectedGoal(null); }
-    setRequest(null);
-  };
-  const done = (message: string, id?: string) => { request?.complete?.(); setRequest(null); setNotice({ message, id }); };
-  const pause = async (target: typeof current, complete?: () => void) => {
-    if (!target) return;
-    setRequest(null);
-    setNotice({ message: "正在提交停止指令，尚未取得平台回执。", id: target.id });
-    try {
-      const result = await stop.pause(target, managed.filter(o => o.managed!.goalId === target.managed!.goalId));
-      complete?.();
-      setNotice({ message: result.message, id: target.id });
-    } catch {
-      setNotice({ message: "停止指令尚未确认。请保留原任务并重试，原命令编号会复用；也可到任务详情核对。", id: target.id });
-    }
-  };
-  const onSend = async (text: string, complete: () => void) => {
-    if (newTask) {
-      open({ action: "create", text: text.trim() }, text, complete);
+  const readOnly = useReadOnly();
+  const dialogue = useDialogue(dot);
+  const origin = dialogueOrigin(dot);
+  const originKey = JSON.stringify([dot.id, origin]);
+  const live = useRef(originKey); live.current = originKey;
+  const revision = useRef(0);
+  const unknown = useRef<{body:string;id:string}|null>(null);
+  const stop = useGoalStop(originKey);
+  const [error, setError] = useState<unknown>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [config, setConfig] = useState<{ kind: "help" | "edit"; text: string } | null>(null);
+  const [billing, setBilling] = useState<Bill | null>(null);
+  const [choose, setChoose] = useState<{ text: string; complete: () => void; semantic: Semantic; items: WorkOrderSummary[] } | null>(null);
+  const [request, setRequest] = useState<{ request: GoalRequest; current: WorkOrder; orders: WorkOrder[] } | null>(null);
+  const [proposal, setProposal] = useState<{ text: string; complete: () => void } | null>(null);
+  const currentGroup = useGoalWorkOrders(request?.current.managed?.goalId ?? null);
+  const draftKey = dialogueDraftKey(dot, reference?.reference);
+  const previousDraftKey=useRef(draftKey);
+  useEffect(()=> {++revision.current;setBilling(null);setChoose(null);setConfig(null);if(previousDraftKey.current!==draftKey){previousDraftKey.current=draftKey;document.querySelector<HTMLTextAreaElement>("[data-composer]")?.focus();}},[draftKey]);
+  const send = useMutation({ mutationFn: async (body: { text: string; reference: ReplyReference | null; confirmed: boolean;modelRevision:string }) => {
+    if (readOnly) throw new ReadOnlyError();
+    const payload={ ...origin, text: body.text, ...(body.reference ? { reference: body.reference.reference } : {}), confirmModel: body.confirmed,modelRevision:body.modelRevision };
+    const encoded=JSON.stringify(payload);
+    const attemptKey="opendots:dialogue-attempt:"+sha256Hex(JSON.stringify([dot.id,payload]));
+    const attempt=unknown.current?.body===encoded?unknown.current:{body:encoded,id:readDialogueDraft(attemptKey)||crypto.randomUUID()};unknown.current=attempt;saveDialogueDraft(attemptKey,attempt.id);
+    const result=await api.post<DialogueItem>(dialoguePath(dot.id), {...payload,requestId:attempt.id});
+    if(unknown.current===attempt)unknown.current=null;saveDialogueDraft(attemptKey,"");
+    return result;
+  }, onSuccess: () => { void queryClient.invalidateQueries({ queryKey: dialogueKey(dot) }); } });
+  const answer = async (text: string, complete: () => void, confirmed = false, ref = reference, modelRevision?: string) => {
+    if (text.length > 1500) {
+      setNotice("每条问题最多 1500 字，请分段后发送。原文已保留。");
       return PREVIEW_ONLY;
     }
-    const followUp = selected ? goalFollowUp(text) : null;
-    const intent = followUp?.intent ?? goalIntent(text, "new");
-    const operation = naturalOperation(text, selected ? "existing" : "new");
-    const addressed = <T extends { id: string; title: string },>(items: readonly T[]) =>
-      naturalCandidates(items.map(item => ({ ...item, code: sha256Hex(JSON.stringify(item.id)).slice(0, 8).toUpperCase() })), operation?.address ?? "");
-    if (current && operation?.address && !naturalExact({ ...current, code: sha256Hex(JSON.stringify(current.id)).slice(0, 8).toUpperCase() }, operation.address) && !(explicitChoice?.id === current.id && explicitChoice.text === text)) {
-      setNotice({ message: "本次对象与当前任务不一致，未执行操作。请明确选择本次任务。" });
+    const ticket = revision.current;
+    const info = dialogue.data ?? (await dialogue.refetch({ cancelRefetch: false })).data;
+    if (ticket !== revision.current || live.current !== originKey) return PREVIEW_ONLY;
+    if (!info?.model.available || !info.model.revision) {
+      setNotice(info?.model.reason ?? "尚未核实可用回答模型，请重试或查看设置帮助。");
       return PREVIEW_ONLY;
     }
-    if (!selected && operation) {
-      const ticket = ++routing.current;
-      const valid = () => ticket === routing.current && liveOrigin.current === originKey;
-      try {
-        let page = await api.get<WorkOrderSummaryPage>("/work-orders", { managed: 1, view: "summary", purpose: "composer", owner: dot.id, q: operation.address, limit: 40 });
-        if (!valid()) return PREVIEW_ONLY;
-        let matches = addressed(page.items);
-        if (!page.nextCursor && matches.length === 1 && (!operation.address || naturalExact(matches[0]!, operation.address))) {
-          const target = matches[0]!;
-          const scope = (await loadGoal(target.managed.goalId)).items;
-          if (!valid()) return PREVIEW_ONLY;
-          const detail = scope.find(w => w.id === target.id && w.managed?.revision === target.managed.revision && !w.managed.supersededBy &&
-            (w.dotId === dot.id || w.managed.coordination?.coordinatorId === dot.id));
-          if (!detail) throw new Error("原任务已变化");
-          const preview: GoalIntent = operation.action === "status" || operation.action === "evidence" ? { action: "query" } :
-            operation.action === "change" ? (["revise", "extend", "reassign"].includes(intent.action) ? intent : { action: "revise", text: operation.text }) : { action: operation.action, whole: operation.whole };
-          setSelectedGoal(target.managed.goalId); setSelected(target.id);
-          setRequest({ intent: preview, text, version: goalVersion(scope), fromChat: true, complete });
-          return PREVIEW_ONLY;
-        }
-        if (!matches.length) {
-          page = await api.get<WorkOrderSummaryPage>("/work-orders", { managed: 1, view: "summary", purpose: "composer", owner: dot.id, limit: 40 });
-          if (!valid()) return PREVIEW_ONLY;
-          matches = addressed(page.items);
-          // No fuzzy success after a failed lookup. The user deliberately picks
-          // a visible candidate, and sends the retained input again.
-          setChoose({ complete, items: page.items });
-          setNotice({ message: "未精确匹配。请选择本次任务，再核对原指令；未执行操作。" });
-        } else {
-          setChoose({ complete, items: matches });
-          setNotice({ message: "尚未精确匹配或存在多个候选。请选择本次任务，不会自动选择最近一项。" });
-        }
-      } catch {
-        if (valid()) setNotice({ message: "任务或授权尚未核实，请重新查询。原文仍保留，未执行操作。" });
-      }
+    if (!confirmed) {
+      setBilling({ text, complete, reference: ref, modelRevision: info.model.revision });
       return PREVIEW_ONLY;
     }
-    if (!selected && intent.action === "chat") return send(text);
-    if (current && followUp?.stop) {
-      setRequest(null);
-      setNotice({ message: "正在提交停止指令，尚未取得平台回执。", id: current.id });
-      try {
-        const result = await stop.pause(current, group, followUp.stop.whole);
-        if (intent.action === "pause") {
-          complete();
-          setNotice({ message: result.message, id: current.id });
-        } else {
-          setNotice(null);
-          setRequest({ intent, text, version: goalVersion(group), pausedRevision: result.revision, complete });
-        }
-      } catch {
-        setNotice({ message: "停止指令尚未确认。尚未提交修订或发送模型消息；请在原任务重试以核对原回执。", id: current.id });
-      }
+    if (modelRevision !== info.model.revision) {
+      setBilling(null);
+      setNotice("模型配置已变化，请重新核对本次回答的费用。");
       return PREVIEW_ONLY;
     }
-    if (intent.action === "query") {
-      const target = options[0];
-      const preview = scopedIntent(intent, text);
-      if (summaries.isPending || summaries.error) {
-        setNotice({ message: "任务列表尚未就绪，请稍后再查。未发送消息。" });
-        return PREVIEW_ONLY;
-      }
-      if (!selected && target && (preview.action === "query" || options.length === 1) && !filtered && !summaries.data?.nextCursor && options.every(o => o.managed.goalId === target.managed.goalId)) {
-        try {
-          const scope = (await loadGoal(target.managed.goalId)).items;
-          setSelectedGoal(target.managed.goalId);
-          setSelected(target.id);
-          setRequest({ intent: preview, text, version: goalVersion(scope), fromChat: true, complete });
-        } catch { setNotice({ message: "关联任务尚未核实，请刷新后重试。未发送消息。" }); }
-        return PREVIEW_ONLY;
-      }
-      if (!selected && !target && !filtered) {
-        setNotice({ message: "当前助手没有可核对的受管任务，未查到相应证据。没有调用模型或启动任务。" });
-        return PREVIEW_ONLY;
-      }
-    }
-    if (intent.action === "clarify" || (!current && intent.action !== "create")) {
-      setChoose(intent.action !== "clarify" && options.length > 0 ? { complete } : null);
-      setNotice({ message: intent.action === "clarify" ?
-        intent.message ?? "未发送。请只写一项操作，或通过任务详情核对。示例、引文与混合指令不能直接执行。" :
-        intent.action === "config" ? (options.length ? "未发送。请先选择对应任务，再到该任务的本版隔离会话核对配置要求。" :
-          "未发送。当前助手没有可选任务。请从对应任务的本版隔离会话核对配置要求。") :
-        options.length ? "未发送。选择本次指令要核对的任务。" : "没有可用任务。可先新建目标，尚未发送原文。" });
-      return PREVIEW_ONLY;
-    }
-    open(scopedIntent(intent, text), text, complete);
+    await send.mutateAsync({ text, reference: ref, confirmed, modelRevision });
+    complete();
+    if (ticket === revision.current) setBilling(null);
     return PREVIEW_ONLY;
   };
+  const route = async (text: string, complete: () => void, semantic: Semantic, target?: WorkOrderSummary) => {
+    if (readOnly) throw new ReadOnlyError();
+    const ticket = ++revision.current;
+    const valid = () => live.current === originKey && ticket === revision.current;
+    if (semantic.kind !== "fact" && semantic.kind !== "control") return PREVIEW_ONLY;
+    const operation = semantic.operation;
+    let selected = target;
+    if (!selected && reference?.reference.kind === "work_order") {
+      const ref=reference.reference;
+      const detail = await api.get<WorkOrder>(`/work-orders/${encodeURIComponent(ref.id)}`);
+      if (!valid()) return PREVIEW_ONLY;
+      if (!detail.managed || detail.managed.revision !== ref.revision || detail.managed.supersededBy) throw new Error("引用的事项版本已变化，请重新核对引用。");
+      selected = { id:detail.id,title:detail.title,dotId:detail.dotId,status:detail.status,updatedAt:detail.updatedAt,managed:detail.managed,inboxGroup:null };
+      if (operation.address && !naturalExact({ ...selected, code: sha256Hex(JSON.stringify(selected.id)).slice(0, 8).toUpperCase() }, operation.address)) throw new Error("本次点名对象与引用不一致，请移除原引用并明确选择本次事项。未执行操作。");
+    }
+    if (!selected) {
+      const page = await api.get<WorkOrderSummaryPage>("/work-orders", { managed: 1, view: "summary", purpose: "composer", owner: dot.id, q: operation.address, limit: 40 });
+      if (!valid()) return PREVIEW_ONLY;
+      const candidates = naturalCandidates(page.items.map(item => ({ ...item, code: sha256Hex(JSON.stringify(item.id)).slice(0, 8).toUpperCase() })), operation.address ?? "");
+      if (!referencedFact(text) && !page.nextCursor && candidates.length === 1 && (!operation.address || naturalExact(candidates[0]!, operation.address))) selected = candidates[0];
+      else {
+        const items = candidates.length ? candidates : page.items;
+        setChoose({ text, complete, semantic, items });
+        setNotice(items.length ? "你指哪一项？选择后沿用原句继续核对。" :
+          semantic.kind === "fact" ? "没有找到可核实的事项。请核对名称或编号。" :
+          "未找到可核实的对象，尚未停止任何任务。可用顶栏暂停 Dot 阻止新工作，并到详情核对在途执行。");
+        return PREVIEW_ONLY;
+      }
+    }
+    if(!selected)throw new Error("未选择可核对的事项，未执行操作。");
+    const selectedId=selected.id;const selectedRevision=selected.managed.revision;
+    const group = await api.get<ListPage<WorkOrder>>("/work-orders", { managed: 1, view: "goal", goalId: selected.managed.goalId });
+    if (!valid()) return PREVIEW_ONLY;
+    const current = group.items.find(order => order.id === selectedId && order.managed?.revision === selectedRevision && !order.managed.supersededBy && (order.dotId === dot.id || order.managed.coordination?.coordinatorId === dot.id));
+    if (!current) throw new Error("原事项已变化或不在当前可见范围，请重新核对。");
+    setChoose(null);
+    // Do not switch draft context while its retained original instruction is completing.
+    if (operation.action === "pause" || operation.action === "change" && operation.reason === "restriction") {
+      setNotice("正在提交停止，尚未核实在途动作是否停妥。");
+      const result = await stop.pause(current, group.items, operation.whole);
+      if (valid()) {
+        // The stop receipt is authoritative even when the follow-up read fails.
+        setNotice(result.message);
+        complete();
+        if (/改了什么|进度|进展|解释|告诉我|原因|为什么|到哪|怎么样/u.test(text)) {
+          let facts = "暂时无法读取后续记录，请到详情核对。";
+          try {
+            const latest = await api.get<WorkOrder>(`/work-orders/${encodeURIComponent(current.id)}`);
+            if (latest.managed && !latest.managed.supersededBy && latest.managed.goalId === current.managed!.goalId &&
+                (latest.dotId === dot.id || latest.managed.coordination?.coordinatorId === dot.id)) {
+              facts = statusAnswer([latest], text) + " " + (latest.progress?.slice(0, 300) || "尚无进度说明。") +
+                " 以上为平台记录，未另行检查文件。";
+            }
+          } catch { /* Keep the stop receipt visible. */ }
+          if (valid()) setNotice(result.message + " " + facts);
+        }
+      }
+      return PREVIEW_ONLY;
+    }
+    const intent: GoalIntent = semantic.kind === "fact" ? { action: "query" } : operation.action === "resume" || operation.action === "cancel" ? { action: operation.action, whole: operation.whole } : goalIntent(text);
+    setRequest({ current, orders: group.items, request: { intent, text, version: goalVersion(group.items), complete, fromChat: true } });
+    return PREVIEW_ONLY;
+  };
+  const submit = async (text: string, complete: () => void) => {
+    ++revision.current;
+    setError(null); setNotice(null); setConfig(null); setBilling(null); setChoose(null);
+    try {
+      if (configDraftFromText(text) || /^\s*\{[\s\S]*"(?:field|configEdits|patch|settings|changes)"\s*:/u.test(text)) { setConfig({kind:"edit",text}); return PREVIEW_ONLY; }
+      const semantic = conversationIntent(text, { source: "owner", reference: reference ? "explicit" : "none", entry: reference?.reference.kind === "work_order" ? "existing" : "new" });
+      if (semantic.kind === "clarify" && semantic.reason === "target" && referencedFact(text)) {
+        const resolved = conversationIntent(text, { source: "owner", reference: "explicit" });
+        if (resolved.kind === "fact") return await route(text, complete, resolved);
+      }
+      if (semantic.kind === "fact" || semantic.kind === "control") return await route(text, complete, semantic);
+      if (semantic.kind === "answer" && semantic.restrictions?.length && /^(?:本轮|这轮)?(?:暂时|先)?(?:不改|别改|不要取消|别恢复)[。！!]?$/u.test(text.trim())) {
+        setNotice("好的，这次不做变更。已有的执行和待批准事项保持原状态。");
+        complete();
+        return PREVIEW_ONLY;
+      }
+      if (semantic.kind === "proposal") { setProposal({ text, complete }); return PREVIEW_ONLY; }
+      if (semantic.kind === "config") {
+        if (semantic.intent === "declined") { setNotice("本轮不修改配置。原句已保留；已有待批准方案请在原预览中拒绝。"); return PREVIEW_ONLY; }
+        setConfig({ kind: semantic.intent === "help" ? "help" : "edit", text }); return PREVIEW_ONLY;
+      }
+      if (semantic.kind === "clarify") {
+        setNotice(semantic.explanation ?? "请明确本次要操作的对象和范围。原句已保留，尚未执行。");
+        return PREVIEW_ONLY;
+      }
+      return await answer(text, complete);
+    } catch (cause) { setError(cause); return PREVIEW_ONLY; }
+  };
   return <>
-    <Composer key={draftKey} initialText={drafts.get(draftKey)}
-      onDraftChange={(value, submitted) => {
-        if (submitted !== undefined && drafts.get(draftKey) !== submitted) return;
-        ++routing.current;setChoose(null);
-        if (value) { drafts.set(draftKey, value); setNotice(null); }
-        else drafts.delete(draftKey);
-      }}
-      placeholder={newTask ? "描述受管任务，发送后先核对范围和负责人" :
-        current ? "查询进度、先别继续、恢复、取消、修改、改派或追加" : "给 " + dot.name + " 发消息、查进度或描述新任务"}
-      disabledReason={disabledReason ?? (selected && !current ? "原任务已变化，请重新选择" : null)}
-      onSend={onSend} pending={pending || stop.isPending} error={error ?? stop.error ?? orders.error ?? (expanded ? summaries.error : null)}
-      controls={<>
-        <button type="button" ref={toggle} className="btn btn-sm btn-ghost goal-picker-toggle"
-          aria-expanded={expanded} aria-controls={panelId}
-          title={current ? `${current.title} · ${current.id}` : undefined}
-          onClick={() => setExpanded(value => !value)}>
-          <Icon name="clipboard" size="sm" />
-          任务
-          {targetLabel && <span className="goal-picker-target">· {targetLabel}</span>}
-          <Icon name="chevDown" size="sm" />
-        </button>
-        <div id={panelId} hidden={!expanded} className="goal-picker" role="group" aria-label="任务操作"
-          onKeyDown={e => {
-            if (e.key !== "Escape" || e.nativeEvent.isComposing) return;
-            e.preventDefault();
-            e.stopPropagation();
-            setExpanded(false);
-            toggle.current?.focus();
-          }}>
-          <div className="goal-picker-fields">
-            <input type="search" aria-label="搜索受管任务" placeholder="搜索已有任务" maxLength={256} value={search}
-              onChange={e => { setSearch(e.target.value); setCursor(undefined); }} />
-            <select aria-label="继续原任务" value={newTask ? "new" : selected}
-              disabled={pending || stop.isPending || !!disabledReason}
-              onChange={e => {
-                const create = e.target.value === "new";
-                ++routing.current;setExplicitChoice(null);stop.reset();
-                setNewTask(create);
-                setSelected(create ? "" : e.target.value);
-                setSelectedGoal(create ? null : options.find(o => o.id === e.target.value)?.managed.goalId ?? null);
-                setChoose(null);
-                setNotice(null);
-                setRequest(null);
-              }}>
-              <option value="">普通对话</option>
-              <option value="new">受管新任务 · 先预览</option>
-              {selected && !options.some(o => o.id === selected) && <option value={selected}>{current?.title ?? "正在核对原任务"}</option>}
-              {options.map(o => <option key={o.id} value={o.id}>{o.managed!.goalTitle} · {o.title} · {o.id}</option>)}
-            </select>
-          </div>
-          {(search || cursor || summaries.data?.nextCursor || summaries.error) && <div className="goal-picker-row">
-            {summaries.error ? <Button viewOnly size="sm" onClick={() => { setCursor(undefined); void summaries.refetch(); }}>重读任务</Button>
-              : <span className="muted small" role="status">{summaries.isPending ? "查找中…" : !options.length ? "没有匹配的任务" : `共 ${summaries.data.total} 项 · 按建单时间排序`}</span>}
-            {cursor && <Button viewOnly size="sm" onClick={() => setCursor(undefined)}>第一页</Button>}
-            {summaries.data?.nextCursor && <Button viewOnly size="sm" onClick={() => setCursor(summaries.data!.nextCursor!)}>更多任务</Button>}
-          </div>}
-          {current && <div className="goal-picker-row">
-            <Button viewOnly size="sm" onClick={() => open({ action: "query" })}>计划</Button>
-            <Button size="sm" onClick={() => open({ action: "extend", text: "" })}>追加</Button>
-            {(!current.managed!.paused || stop.isError) && !WORK_ORDER_TERMINAL.includes(current.status) &&
-              <Button size="sm" disabled={stop.isPending} onClick={() => void pause(current)}>{stop.isError ? "核对原停止回执" : "暂停"}</Button>}
-          </div>}
-        </div>
-      </>}
-      hint={notice ? <span role="status">{notice.message} {notice.id && <a className="link" href={links.workOrder(notice.id)}>查看任务</a>}
-        {choose && <select aria-label="为本次指令选择任务" style={{ maxWidth: "100%" }} value="" onChange={async event => {
-          const target = (choose.items ?? options).find(o => o.id === event.target.value);
-          const text = drafts.get(draftKey);
-          if (!target || !text) return;
-          const choiceTicket = ++routing.current;
-          let detail: WorkOrder | undefined;
-          try { detail = (await loadGoal(target.managed.goalId)).items.find(o => o.id === target.id); }
-          catch { setNotice({ message: "关联任务尚未核实，请重试。原文仍保留。" }); return; }
-          if (!detail || choiceTicket !== routing.current || liveOrigin.current !== originKey) return;
-          drafts.set(goalDraftKey(dot.id, dot.currentSessionId, dot.contextGeneration ?? 1, target.id, detail), text);
-          setSelectedGoal(target.managed.goalId);
-          setExplicitChoice({ id: target.id, text });
-          drafts.delete(draftKey);
-          setSelected(target.id);
-          setNotice({ message: "已选中本次任务。请再次发送原指令；明确停止会直接经平台生效。", id: target.id });
-          setChoose(null);
-        }}>
-          <option value="">先选择对应任务</option>
-          {(choose.items ?? options).map(o => <option key={o.id} value={o.id}>{o.managed!.goalTitle} · {o.title} · {o.id}</option>)}
-        </select>}
-      </span>
-        : current && expanded ? <Scope order={current} /> : undefined} />
-    {request?.intent.action === "create" && <GoalEditor owner={dot.role === "chief" ? "" : dot.id}
-      scope={null} origin={origin} request={request.intent.text} close={close} onSaved={request.complete} />}
-    {request && request.intent.action !== "create" && current && <LazyGoalAction request={request}
-      origin={origin} current={current} orders={group} close={close} done={done} />}
+    <Composer key={draftKey} placeholder="想聊什么，或者需要我做什么？" initialText={readDialogueDraft(draftKey)}
+      onDraftChange={(value, submitted) => { if (submitted !== undefined && readDialogueDraft(draftKey) !== submitted) return; saveDialogueDraft(draftKey, value); if (submitted === undefined) { ++revision.current; setChoose(null); setBilling(null); } }}
+      disabledReason={disabledReason} onSend={submit} pending={send.isPending} error={error ?? send.error ?? stop.error}
+      controls={reference ? <span className="dialogue-reference"><span title={reference.title}>回复 · {reference.title}</span><button type="button" aria-label="移除引用，恢复普通草稿" onClick={() => { ++revision.current; setChoose(null); setBilling(null); onReferenceChange(null); }}>×</button><small>更新于 {new Date(reference.updatedAt).toLocaleString()}</small></span> : undefined}
+      hint={<>{notice && <span role="status">{notice}</span>}{!notice && "普通问答只发送本条问题，明确引用时附上该条材料。本机回答保留 24 小时；草稿在本标签页保留。"}</>} />
+    <div className="dialogue-assistance">
+      {choose && <fieldset><legend>选择本次原句要核对的事项</legend><p>{choose.text}</p>{choose.items.map(item => <Button key={item.id} viewOnly size="sm" onClick={() => { void route(choose.text, choose.complete, choose.semantic, item).catch(setError); }}>{item.managed.goalTitle} · {item.title} · {item.id} · {new Date(item.updatedAt).toLocaleString()}</Button>)}{!choose.items.length && <p>未找到有权查看的候选。可到高级任务详情核对。</p>}</fieldset>}
+      {billing && <div className="notice"><p>将用当前 Dot 的模型回答这条消息，可能产生模型费用。只允许本次问题及明确引用。</p><p>{billing.text}</p><Button disabled={send.isPending || !!disabledReason} onClick={() => { void answer(billing.text, billing.complete, true, billing.reference,billing.modelRevision).catch(setError); }}>允许本次模型回答</Button><Button viewOnly onClick={() => setBilling(null)}>放弃</Button></div>}
+      {config?.kind === "help" && (settingsHelpTopic(config.text) === "builtin-agent" ? <MainConsoleSettingsHelp topic="builtin-agent" /> : <div className="notice"><p>可以直接查看对应设置；询问配置方法不需要任务。具体字段可在设置搜索中继续定位。</p><a className="link" href={/QQ/iu.test(config.text)?links.settings("private-bots","qq"):/Telegram/iu.test(config.text)?links.settings("private-bots","telegram"):/Codex|Claude|外部智能体/iu.test(config.text)?links.settings("runtimes"):links.settings("general")}>打开对应设置</a></div>)}
+      {config?.kind === "edit" && <MainConsoleConfigDraft key={config.text} text={config.text} />}
+      {dialogue.data && !dialogue.data.model.available && <p className="small muted">{dialogue.data.model.reason ?? "当前模型不能进行受限回答。"}仍可查看已有事实和本地设置帮助。</p>}
+      <ErrorBox error={dialogue.error} />
+    </div>
+    {proposal && <GoalEditor owner={dot.role === "chief" ? "" : dot.id} scope={null} origin={{ dotId: dot.id, sessionId: dot.currentSessionId }} request={proposal.text} close={() => setProposal(null)} onSaved={() => { proposal.complete(); setProposal(null); }} />}
+    {request && <LazyGoalAction {...request} orders={currentGroup.data?.items ?? request.orders} current={currentGroup.data?.items.find(item=>item.id===request.current.id) ?? request.current} origin={{ dotId: dot.id, sessionId: dot.currentSessionId }} close={() => setRequest(null)} done={(message) => { request.request.complete?.(); setRequest(null); setNotice(message); }} />}
   </>;
 }

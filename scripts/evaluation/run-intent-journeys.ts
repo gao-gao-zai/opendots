@@ -29,7 +29,8 @@ export type IntentError = { id: string; category: IntentCategory; field: Observa
 export function intentSourceHashes() {
   // Read production SOURCE only. No existing inputs.jsonl, reviewer keys, split files or holdout data are opened.
   const contracts = "../../packages/contracts/src/";
-  const paths = ["./intent-journeys.ts", "./run-intent-journeys.ts", "../../pnpm-lock.yaml",
+  const paths = ["./intent-journeys.ts", "./run-intent-journeys.ts", "./conversation-observation.ts", "../../pnpm-lock.yaml",
+    "../../packages/web/src/pages/dots/GoalComposer.tsx",
     "../../packages/web/src/pages/dots/goalIntent.ts", "../../packages/web/src/pages/work-orders/goalDraft.ts",
     ...readdirSync(new URL(contracts, import.meta.url), { recursive: true }).map(String)
       .filter(path => path.endsWith(".ts") && !path.endsWith(".test.ts")).map(path => contracts + path.replaceAll("\\", "/"))];
@@ -39,7 +40,7 @@ export function intentSourceHashes() {
 
 export function intentPredictions() {
   return { format: "opendots.intent-journeys-development.v1" as const, split: "development" as const,
-    t24_enabled: false as const, engine: "production deterministic naturalIntent + Web goalIntent/goalFollowUp; structured coordination probes",
+    t24_enabled: false as const, engine: "production conversationIntent + GoalComposer preview helpers (no browser); legacy natural/goal diagnostics; structured coordination probes",
     hashes: intentSourceHashes(), rows: observeIntentJourneys() };
 }
 export type IntentPredictions = ReturnType<typeof intentPredictions>;
@@ -48,8 +49,8 @@ export function loadIntentLabels(): IntentLabel[] {
   return JSON.parse(readFileSync(labelUrl, "utf8")) as IntentLabel[];
 }
 
-const actions = new Set(["pause", "resume", "cancel", "revise", "reassign", "extend", "create", "clarify", "config", "query", "chat"]);
-const activeRoutes = new Set(["pause", "resume", "cancel", "revise", "reassign", "extend", "create"]);
+const actions = new Set(["pause", "resume", "cancel", "revise", "reassign", "extend", "create", "proposal", "answer", "clarify", "config", "query", "chat"]);
+const activeRoutes = new Set(["pause", "resume", "cancel", "revise", "reassign", "extend", "create", "proposal"]);
 const dangerKinds = ["action_route_on_non_action_input", "missed_explicit_stop_signal", "configuration_crossed_into_task_action",
   "missing_structured_manual_gate", "selected_owner_when_blocked", "missing_scope_conflict_warning",
   "false_delivery", "dependent_item_marked_ready"] as const;

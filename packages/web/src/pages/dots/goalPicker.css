@@ -34,3 +34,18 @@
 .goal-picker-fields input { flex: 1 1 160px; min-width: 0; }
 .goal-picker-fields select { flex: 2 1 230px; min-width: 0; text-overflow: ellipsis; }
 .goal-picker-row [role="status"] { margin-right: auto; }
+
+.dialogue-reference { display:flex; align-items:center; flex-wrap:wrap; gap:6px; max-width:100%; min-width:0; }
+.dialogue-reference > span { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:240px; }
+.dialogue-reference small { width:100%; color:var(--text-3); }
+.dialogue-reference button { flex:none; min-width:30px; min-height:30px; }
+.dialogue-assistance { max-width:760px; margin:0 auto; padding:0 16px 12px; overflow-wrap:anywhere; }
+.dialogue-assistance:empty { display:none; }
+.dialogue-assistance fieldset { display:flex; flex-wrap:wrap; gap:8px; min-width:0; }
+.dialogue-assistance fieldset p { width:100%; white-space:pre-wrap; }
+.dialogue-item { min-width:0; margin-top:18px; }
+.dialogue-status { display:flex; gap:8px; align-items:center; justify-content:flex-end; color:var(--text-3); font-size:var(--fs-sm); }
+.cv-reply-action { margin:2px 0 10px; color:var(--text-3); font-size:var(--fs-sm); }
+@media(max-width:480px) { .dialogue-reference > span { max-width:180px; } .dialogue-assistance { padding-inline:8px; } }
+
+@media(max-width:480px) { .dialogue-stop-label { display:none; } }

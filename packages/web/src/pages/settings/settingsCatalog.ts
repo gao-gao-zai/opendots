@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 只索引静态标签和公开的字段名。搜索不读取设置值、密钥、任务或聊天记录。
-import { CONFIG_FIELDS } from "@opendots/contracts";
+import { BUILTIN_AGENT_ALIASES, CONFIG_FIELDS } from "@opendots/contracts";
 import { KEY_ACTIONS } from "../../lib/keybindings.ts";
 import type { IconName } from "../../components/icons.tsx";
 import { brainText, kbText, notifyText, rtText, t, tokenText } from "../../i18n/zh.ts";
@@ -116,6 +116,10 @@ const index = categories.flatMap(({ label, tabs: ids }) => ids.flatMap(tab => {
   });
   return [
     entry(page, undefined, true),
+    ...(tab === "runtimes" ? [{
+      hit: { tab, itemId: "rt:builtin", label: "轻量助手", trail: "外部智能体 / 更多设置", target: undefined },
+      aliases: [...BUILTIN_AGENT_ALIASES], context: [label, page.label],
+    }] : []),
     ...(tab === "private-bots" ? platforms.map(({ id, ...bot }) => ({
       hit: { tab, itemId: id, label: bot.label, trail: page.label, target: undefined },
       aliases: bot.aliases, context: [label, page.label],
@@ -131,6 +135,6 @@ const index = categories.flatMap(({ label, tabs: ids }) => ids.flatMap(tab => {
 export function searchSettings(query: string): SettingHit[] {
   return index.flatMap(({ hit, aliases, context }) => {
     const score = settingMatch(query, hit.label, aliases, context);
-    return score === null ? [] : [{ hit, score: score + (hit.target ? 0 : 1) }];
+    return score === null ? [] : [{ hit, score: score + ("itemId" in hit && hit.itemId === "rt:builtin" ? 25 : hit.target ? 0 : 1) }];
   }).sort((a, b) => b.score - a.score).map(({ hit }) => hit);
 }

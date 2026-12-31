@@ -2004,6 +2004,43 @@ it("C69 C70 private natural preview locates authorized task without a command or
   } finally { env.close(); }
 });
 
+it("W04 private ordinary answers and help survive an unavailable task list without creating work", async () => {
+  const env = await setup();
+  try {
+    const { device } = await localTask(env);
+    const count = env.store.find("workOrders", {}).length;
+    const snapshot = vi.spyOn(env.access, "snapshot").mockImplementation(() => { throw new Error("synthetic list unavailable"); });
+    for (const text of ["帮我写一首诗", "现在帮我写一封邮件", "解释一下‘暂停’", "能不能介绍缓存", "先不改"] ) {
+      const reply = await env.post("/intent", { preview: true, text }, device.cookie);
+      expect(reply.status).toBe(200);
+      expect(await reply.json(), text).toMatchObject({ kind: "answer" });
+    }
+    const help = await env.post("/intent", { preview: true, text: "如何配置轻量级agent？" }, device.cookie);
+    expect(await help.json()).toMatchObject({ kind: "config", intent: "help" });
+    expect(snapshot).not.toHaveBeenCalled();
+    expect(env.inputs).toHaveLength(0);
+    expect(env.store.find("workOrders", {})).toHaveLength(count);
+    snapshot.mockRestore();
+  } finally { env.close(); }
+});
+
+for (const platform of ["telegram", "qq"] as const) it("W04 " + platform + " ordinary drafts retain the existing explicit model fee confirmation", async () => {
+  const env = await setup();
+  try {
+    const dot = env.store.find("dots", { name: "项目助手" })[0]!;
+    const channel = privateChat(env, platform, dot.id);
+    for (const text of ["帮我写一首诗", "现在帮我写一封邮件", "解释一下‘暂停’", "能不能介绍缓存", "history"]) {
+      await channel.send(text);
+      expect(channel.cards.at(-1)!.buttons.some(button => button.label === "确认独立问答"), text).toBe(true);
+      expect(channel.cards.at(-1)!.lines.join(" "), text).toContain("调用一次模型，可能计费");
+    }
+    await channel.send("如何配置轻量级agent？");
+    expect(channel.cards.at(-1)!.lines.join(" ")).toContain("轻量助手");
+    expect(env.inputs).toHaveLength(0);
+    expect(env.store.find("workOrders", {})).toHaveLength(0);
+  } finally { env.close(); }
+});
+
 it("C71 private natural ambiguity and forged context cannot borrow another scope", async () => {
   const env = await setup();
   try {

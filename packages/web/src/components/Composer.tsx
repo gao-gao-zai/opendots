@@ -54,6 +54,7 @@ export function Composer({
 }) {
   const [text, setText] = useState(initialText);
   const edits = useRef(0);
+  const submitting = useRef(false);
   const ref = useRef<HTMLTextAreaElement>(null);
   const sendKeys = useKeybindings().bindings["composer.send"];
   const platform = currentPlatform();
@@ -72,7 +73,8 @@ export function Composer({
   }, [text]);
 
   const send = async () => {
-    if (!canSend) return;
+    if (!canSend || submitting.current) return;
+    submitting.current = true;
     try {
       const version = edits.current;
       await submitComposerText(text, onSend, () => {
@@ -82,7 +84,7 @@ export function Composer({
       });
     } catch {
       // 错误由 error 显示，保留输入内容。
-    }
+    } finally { submitting.current = false; }
   };
   const suggestion = canSend ? suggestDraft?.(text) : undefined;
   const sendLabel = pending ? t.common.sending : t.common.send;

@@ -3,7 +3,7 @@ import { X509Certificate } from "node:crypto";
 import { createServer, type Server } from "node:https";
 import { isIPv4 } from "node:net";
 import { getRequestListener } from "@hono/node-server";
-import { naturalIntent, naturalLookup, type ConsoleInfo, ConsoleAdmin, type Delivery } from "@opendots/contracts";
+import { conversationIntent, type ConsoleInfo, ConsoleAdmin, type Delivery } from "@opendots/contracts";
 import { Hono, type Context } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { z } from "zod";
@@ -82,7 +82,13 @@ export function restrictedApp(origin: string, access: Access) {
     const device = auth(c);
     const { text, current, chosen, preview } = await parse(c, z.strictObject({ preview: z.literal(true).optional(), text: z.string().trim().min(1).max(1500), current: Thread.optional(), chosen: z.literal(true).optional() }));
     // Older pages only understand navigation hints and do not need any task data.
-    if (!preview && !current && !chosen) return c.json(naturalLookup(text) ?? { kind: naturalIntent(text, "new").kind });
+    if (!preview && !current && !chosen) {
+      const route = conversationIntent(text, { source: "owner" });
+      // Navigation-only compatibility for pages predating semantic previews.
+      return c.json(route.kind === "fact" ? { kind: route.operation.action, search: route.operation.address } :
+        route.kind === "answer" || route.kind === "config" && route.intent === "help" ? { kind: "query" } :
+        route.kind === "proposal" ? { kind: "create" } : { kind: "clarify" });
+    }
     return c.json(access.naturalPreview(device, text, current, chosen));
   });
   app.post("/orders", async c => {

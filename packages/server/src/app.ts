@@ -1499,6 +1499,7 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
   let receiptCleanup: ReturnType<typeof setInterval> | undefined;
   const goalPlanner: GoalPlanner = {
     receipts: goalReceipts,
+    disableDialogue: hostEnv.OPENDOTS_DISABLE_DIALOGUE === "1",
     disableNewGoals,
     resolveModel: opts.dot?.resolveModel ?? ((ref) => resolveDotModel(ref, { vault, settings })),
     streamSimple: opts.dot?.streamSimple, redact: redactText,

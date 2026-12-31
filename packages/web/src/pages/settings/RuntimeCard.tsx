@@ -1277,6 +1277,13 @@ export function RuntimeCard({ rt, env, open }: { rt: AgentRuntime; env: RuntimeC
   const route = useRoute();
   const selectedBySuggestion = route.page === "settings" && route.section === "runtimes" && route.itemId === rt.id;
   const [showConfig, setShowConfig] = useState(!!open?.config || selectedBySuggestion);
+  const selectedNotice = useRef<HTMLParagraphElement>(null);
+  useEffect(() => {
+    if (selectedBySuggestion) {
+      selectedNotice.current?.focus({ preventScroll: true });
+      selectedNotice.current?.scrollIntoView({ block: "center" });
+    }
+  }, [selectedBySuggestion]);
   useEffect(() => { if (selectedBySuggestion) setShowConfig(true); }, [selectedBySuggestion]);
 
   // 装好了服务端接着检测：标上"检测中"
@@ -1305,6 +1312,7 @@ export function RuntimeCard({ rt, env, open }: { rt: AgentRuntime; env: RuntimeC
 
   return (
     <FormRows className="rt-card">
+      {selectedBySuggestion && <p role="status" tabIndex={-1} ref={selectedNotice}>已定位到 {rt.name} 的更多设置。</p>}
       <BuiltinSuggestionDraft rt={rt} />
       <div className="set-row rt-head">
         <div className="lab">

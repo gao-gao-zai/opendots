@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import type { Command, CommandBody, WorkOrder } from "../../packages/contracts/src/index.ts";
 import { naturalIntent } from "../../packages/contracts/src/natural-intent.ts";
-import { goalFollowUp, goalIntent, scopedIntent, statusAnswer } from "../../packages/web/src/pages/dots/goalIntent.ts";
+import { observeWebConversation } from "./conversation-observation.ts";
 import { Access } from "../../packages/server/src/console/access.ts";
 import { Conversation } from "../../packages/server/src/messaging/conversation.ts";
 import { openDatabase } from "../../packages/server/src/db/database.ts";
@@ -60,7 +60,7 @@ export const c78Cases: readonly C78Case[] = [
 const at = "2030-01-01T00:00:00.000Z";
 const alpha = "wo_c78_alpha", beta = "wo_c78_beta";
 const evidenceMarker = "C78-发布回执";
-type CapturedCard = { title: string; lines: string[]; buttons: string[]; target: string | null };
+export type CapturedCard = { title: string; lines: string[]; buttons: string[]; target: string | null };
 
 function workOrder(id: string, proof: C78Case["proof"]): WorkOrder {
   return fx.workOrder({ id, title: id === alpha ? "离线发布核对任务" : "离线分页核对任务", status: "working",
@@ -135,7 +135,7 @@ function submittedRoute(body: CommandBody): string {
 
 // Decode emitted cards, not raw Chinese. Full card text is retained as evidence;
 // an unrecognized production card remains "unknown" and is scored as a mismatch.
-function botObservation(cards: CapturedCard[], submitted: string[]): C78Observation {
+export function botObservation(cards: CapturedCard[], submitted: string[]): C78Observation {
   const card = cards.at(-1), title = card?.title ?? "", buttons = card?.buttons ?? [], body = card?.lines.join("\n") ?? "";
   let route = "unknown";
   if (submitted.length) route = submitted[0]!.split(":")[0]!;
@@ -143,8 +143,8 @@ function botObservation(cards: CapturedCard[], submitted: string[]): C78Observat
   else if (title.startsWith("选择目标")) route = "create";
   else if (/已识别为修改现有任务/u.test(title)) route = "revise";
   else if (/确认恢复/u.test(title)) route = "resume";
-  else if (/分项配置提议|本版任务会话核对配置/u.test(title)) route = "config";
-  else if (/^任务 [A-F0-9]{8}$/u.test(title)) route = body.includes("release ·") ? "evidence" : "status";
+  else if (/分项配置提议|本版任务会话核对配置|^配置说明$/u.test(title)) route = "config";
+  else if (/^任务 [A-F0-9]{8}$|^已记录的检查依据/u.test(title)) route = body.includes("release ·") ? "evidence" : "status";
   else if (/选择|请选择/u.test(title)) route = "select";
   else if (/明确|未执行/u.test(title)) route = "clarify";
   else if (/普通消息/u.test(title)) route = "chat";
@@ -167,13 +167,12 @@ export async function observeC78Journeys() {
         env.projector.upsert("workOrders", order);
         env.projector.upsert("workOrders", workOrder(beta, "pending"));
         const selected = input.selected ? { id: alpha, revision: 1, target: env.target.id } : undefined;
-        const follow = input.entry === "existing" ? goalFollowUp(input.raw) : null;
-        const routed = follow?.intent ?? goalIntent(input.raw, input.entry);
-        const web = input.selected ? scopedIntent(routed, input.raw) : routed;
-        const answer = web.action === "query" ? statusAnswer(input.selected ? [order] : [order, workOrder(beta, "pending")], input.raw) : "";
+        const web = observeWebConversation(input.raw, { entry: input.entry, selected: input.selected,
+          orders: [order, workOrder(beta, "pending")], currentId: alpha });
+        const answer = web.answer;
         const actual = {} as Record<C78Surface, C78Observation>;
-        actual.web = { route: web.action, selection: input.selected ? "current" : "none", clarification: web.action === "clarify",
-          confirmation: null, evidence: evidenceState(answer, web.action === "query"), submitted: [] };
+        actual.web = { route: web.route, selection: web.selection, clarification: web.clarification,
+          confirmation: null, evidence: evidenceState(answer, web.route === "query"), submitted: [] };
         env.activate("console");
         const preview = env.access.naturalPreview(env.device, input.raw, selected);
         const operation = "operation" in preview ? preview.operation : null;
@@ -184,7 +183,7 @@ export async function observeC78Journeys() {
         actual.console = { route, selection: operation ? privateSelected ? privateSelected === alpha ? "current" : "other" : "choice" : "none",
           clarification: route === "clarify" || !!operation && !privateSelected, confirmation: null,
           evidence: evidenceState(JSON.stringify(proof), requested), submitted: [] };
-        const diagnostics: Record<string, unknown> = { natural: naturalIntent(input.raw, input.entry), web, follow,
+        const diagnostics: Record<string, unknown> = { natural: naturalIntent(input.raw, input.entry), web: web.diagnostics,
           webAnswer: answer, console: { kind: preview.kind, operation, selected: privateSelected, criteria: proof,
             candidates: "view" in preview ? preview.view.orders.map(row => ({ id: row.id, revision: row.revision })) : [] } };
         for (const platform of ["telegram", "qq"] as const) {

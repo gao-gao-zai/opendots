@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { randomUUID } from "node:crypto";
-import { CONFIG_FIELDS, ConfigField, ReferenceEdit, objectTextIsSafe,
-  type ConfigEdit, type ConfigValue, type CommandBody, type ImportChange, type ImportPreview } from "@opendots/contracts";
+import { CONFIG_FIELDS, ConfigField, ConfigEdit, ReferenceEdit, objectTextIsSafe,
+  type ConfigValue, type CommandBody, type ImportChange, type ImportPreview } from "@opendots/contracts";
 import { sha256Hex } from "@opendots/core";
 import type { CommandBus } from "../bus/command-bus.ts";
 import type { Db } from "../db/database.ts";
@@ -63,6 +63,7 @@ function referenceChange({ db, store }: Dependencies, edit: ReferenceEdit) {
 /** One expiring, session-bound preview. The client cannot provide a patch or replace the target on approval. */
 export class ConfigImports {
   private readonly pending = new Map<string, Pending>();
+  private readonly applied = new Map<string, { edit: ConfigEdit; preview: ImportPreview; version: string; expires: number }>();
   private readonly deps: Dependencies;
   private readonly active: (owner: string) => boolean;
   private readonly global: GlobalChange;
@@ -106,6 +107,20 @@ export class ConfigImports {
     const valid = () => connected() && this.active(owner);
     if (!valid()) return stale();
     for (const [key, p] of this.pending) if (p.preview.expires <= clock.nowMs()) this.pending.delete(key);
+    for (const [key, saved] of this.applied) if (saved.expires <= clock.nowMs()) this.applied.delete(key);
+    if (input.action === "restore") {
+      const saved = this.applied.get(owner);
+      if (!saved || saved.preview.id !== input.id || saved.preview.digest !== input.digest) return stale();
+      const current = this.plan(saved.edit);
+      if (current.before !== saved.edit.value || current.version !== saved.version) return stale();
+      const parsed = ConfigEdit.safeParse({ ...saved.edit, value: saved.preview.before });
+      if (!parsed.success) return stale();
+      const reverse = parsed.data;
+      const { preview } = this.prepare(reverse, randomUUID(), clock.nowMs() + 180_000);
+      this.pending.set(owner, { edit: reverse, preview });
+      this.applied.delete(owner);
+      return preview;
+    }
     if (input.action === "preview") {
       this.pending.delete(owner);
       const { preview } = this.prepare(input.edit, randomUUID(), clock.nowMs() + 180_000);
@@ -127,6 +142,12 @@ export class ConfigImports {
     const result = await bus.submitGuarded({ actor: "user", commandId, issuedAt: clock.now(), body }, current);
     if (this.pending.get(owner) === p) this.pending.delete(owner);
     if (result.status !== "accepted" || result.duplicate) return stale();
-    return { id, saved: true, commandId };
+    let verified = false;
+    try {
+      const readback = this.plan(p.edit);
+      verified = readback.before === p.edit.value;
+      if (verified) this.applied.set(owner, { edit: p.edit, preview: p.preview, version: readback.version, expires: clock.nowMs() + 180_000 });
+    } catch { /* A saved command does not prove the target remains readable or unchanged. */ }
+    return { id, digest, saved: true, commandId, verified, canRestore: verified };
   }
 }

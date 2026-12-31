@@ -2,7 +2,7 @@
 // probe（m1-spec 4.4）：`codex --version`、`codex login status`，再起一个短命的 app-server 读 `model/list`；
 // Windows 上加 `windowsSandbox/readiness`（只作参考，D-165）。这几个进程不经过进程管理器，各有超时。
 import { spawn as nodeSpawn } from "node:child_process";
-import { CODEX_CAPABILITIES, type DriverProbe } from "@opendots/contracts";
+import { CODEX_CAPABILITIES, type DriverProbe, type RuntimeDiagnostic } from "@opendots/contracts";
 import { appServerArgs, supportsHostWorkspaceWrite } from "./config.ts";
 import { JsonRpcConnection, type RpcTransport } from "./jsonrpc.ts";
 import type { LoginGeneration } from "./login-generation.ts";
@@ -209,15 +209,31 @@ export async function probeCodex(o: ProbeOptions | (Partial<ProbeOptions> & Pick
     ...o,
   };
   const messages: string[] = [];
+  const diagnostics: RuntimeDiagnostic[] = [];
+  const fail = (reason: RuntimeDiagnostic["reason"], nextAction: string) => { if (!diagnostics.length) diagnostics.push({ reason, nextAction }); };
+  const programFailure = (error: unknown, fallback: RuntimeDiagnostic["reason"] = "unknown") => {
+    const code = error && typeof error === "object" && "code" in error ? String(error.code) : "";
+    if (code === "EACCES" || code === "EPERM") fail("permission_denied", "请核对程序与 Codex 家目录的访问权限，再重新检测。");
+    else if (code === "ENOENT" || code === "ENOTDIR") {
+      const explicit = /[\\/]/u.test(opts.codexBinary);
+      fail(explicit ? "configured_path_invalid" : "not_found", explicit ? "请在更多设置核对已配置的 Codex 程序路径，再重新检测。" : "请确认 Codex 已安装且在主控进程的 PATH 中，再重新检测。");
+    } else fail(fallback, "请在终端核对 Codex 运行结果，再重新检测。");
+  };
   let version: string | null = null;
   try {
     const r = await runCommand(opts, opts.codexBinary, ["--version"], opts.env);
     version = r.code === 0 ? parseVersion(r.stdout + r.stderr) : null;
+    if (!version) fail("version_unreadable", "请在终端运行 codex --version，核对程序输出后重新检测。");
   } catch (e) {
+    programFailure(e, "version_unreadable");
     opts.logger.warn("codex --version 失败", { error: errorMessage(e) });
   }
   const vm = versionMessage(version);
-  if (vm) messages.push(vm);
+  const versionDiagnostic = diagnostics[0];
+  if (version === null && versionDiagnostic) {
+    const titles = { not_found: "未找到 Codex 程序", configured_path_invalid: "已配置的 Codex 程序路径失效", version_unreadable: "无法读取 Codex 版本", permission_denied: "读取 Codex 时权限不足", not_logged_in: "Codex 未登录", unknown: "Codex 检测原因未知" };
+    messages.push(titles[versionDiagnostic.reason]);
+  } else if (vm) messages.push(vm);
 
   let loggedIn: boolean | null = null;
   let loginGeneration: string | undefined;
@@ -227,19 +243,34 @@ export async function probeCodex(o: ProbeOptions | (Partial<ProbeOptions> & Pick
     try {
       // 0.169.0 把结果写在 stderr 上：已登录时退出码为 0。
       const r = await runCommand(opts, opts.codexBinary, ["login", "status"], opts.env);
-      loggedIn = r.code === 0;
-      if (!loggedIn) messages.push("Codex 没有登录，请在终端里运行 codex login");
+      const output = r.stdout + r.stderr;
+      if (r.code === 0) loggedIn = true;
+      else if (/permission denied|access denied|EACCES|EPERM|权限不足|拒绝访问/iu.test(output)) {
+        fail("permission_denied", "请核对 Codex 家目录与登录状态的读取权限，再重新检测。");
+        messages.push("读取 Codex 登录状态时权限不足");
+      } else if (/not logged in|not authenticated|未登录|没有登录/iu.test(output)) {
+        loggedIn = false;
+        fail("not_logged_in", "请本人在终端运行 codex login，再重新检测。");
+        messages.push("Codex 没有登录，请在终端里运行 codex login");
+      } else {
+        fail("unknown", "请在终端运行 codex login status，核对失败原因后重新检测。");
+        messages.push("无法确认 Codex 登录状态");
+      }
     } catch (e) {
+      programFailure(e);
       messages.push(`读不到 Codex 的登录状态：${errorMessage(e)}`);
     }
     try {
       ({ models, readiness, loginGeneration } = await queryAppServer(opts));
     } catch (e) {
+      programFailure(e);
       messages.push(`读取 Codex 模型列表失败：${errorMessage(e)}`);
     }
   }
   if (!loggedIn || !loginGeneration) opts.loginTracker?.clear();
+  const diagnostic = diagnostics[0];
   return {
+    ...(diagnostic ? { diagnostic, state: diagnostic.reason === "not_found" ? "not_installed" as const : diagnostic.reason === "not_logged_in" ? "needs_auth" as const : "error" as const } : {}),
     version,
     loggedIn,
     ...(loggedIn && loginGeneration && { loginGeneration }),

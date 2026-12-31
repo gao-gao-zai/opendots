@@ -232,6 +232,13 @@ it("detects explicit stop clauses without executing negations, quotations or cod
     expect(quotedStop(text), text).toBe(false);
 });
 
+it("A19 quoted task controls share the owner-clause parser in both word orders", () => {
+  for (const text of ["不要继续写文件，先告诉我现在改了什么", "先告诉我现在改了什么，另外不要继续写文件", "解释一下失败原因，先别发布"])
+    expect(quotedStop(text), text).toBe(true);
+  for (const text of ["解释一下‘暂停’", "解释一下‘不要继续写文件’", "如果，先别继续", "不要停止执行"])
+    expect(quotedStop(text), text).toBe(false);
+});
+
 it("uses one Telegram draft for cumulative sanitized body, no hidden fragments, then a formal message", async () => {
   const calls = responses({ ok: true }, { ok: true }, { ok: true, result: { message_id: 42 } });
   const safe = safeField(["第一段".repeat(40) + "标记开", "头结尾"], v => v.replace("标记开头结尾", "已脱敏"));

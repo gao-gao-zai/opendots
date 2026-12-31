@@ -103,6 +103,7 @@ export function codexRuntimeStatus(p: DriverProbe, capabilities: RuntimeStatus["
   return {
     state,
     version: p.version,
+    ...(p.diagnostic ? { diagnostic: p.diagnostic } : {}),
     ...(state === "ready" && p.loggedIn && p.loginGeneration ? { loginGeneration: p.loginGeneration } : {}),
     versionMessage: p.versionMessage ?? null,
     models: p.models,

@@ -29,3 +29,9 @@ it("C56 new intake preserves explicit multi-item requirements and the criteria f
   expect(naturalIntent("修复状态栏然后发布", "new")).toEqual({ kind: "clarify" });
   expect(naturalIntent("修改一下验收要求", "new")).toMatchObject({ kind: "change", reason: "revision" });
 });
+
+it("W02 text-only deliverables and polite questions remain conversation input", () => {
+  for (const text of ["帮我写一首诗", "现在帮我写一封邮件", "列出这段话的三个问题", "介绍一下缓存"])
+    expect(naturalIntent(text, "new"), text).toEqual({ kind: "chat" });
+  expect(naturalIntent("能不能解释上下文窗口", "new")).toEqual({ kind: "query" });
+});

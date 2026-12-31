@@ -38,3 +38,7 @@ describe("设置目录", () => {
     }
   });
 });
+
+it.each(["轻量级agent", "轻量级 Agent", "轻量助手", "内置 Agent"])("直接定位更多设置：%s", query => {
+  expect(searchSettings(query)[0]).toMatchObject({tab:"runtimes",itemId:"rt:builtin"});
+});

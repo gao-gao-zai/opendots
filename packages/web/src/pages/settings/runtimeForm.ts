@@ -114,6 +114,7 @@ export function needsSecret(rt: Pick<AgentRuntime, "kind" | "modelApi" | "claude
 export function attentionText(rt: AgentRuntime): string | null {
   const s = rt.status;
   if (!rt.enabled || s.state === "ready" || s.state === "unknown") return null;
+  if (s.diagnostic) return [s.message, s.diagnostic.nextAction].filter(Boolean).join("；");
   if (rt.kind === "codex" && s.state === "needs_auth") return rtText.codexLogin;
   return s.message && s.message !== INSTALLING_MESSAGE ? s.message : null;
 }

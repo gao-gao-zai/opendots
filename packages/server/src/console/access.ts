@@ -3,7 +3,7 @@ import { dependenciesReady, managedBinding, remoteTarget, workOrderCost } from "
 import { randomBytes, randomUUID } from "node:crypto";
 import { setImmediate as yieldToLoop } from "node:timers/promises";
 import { z } from "zod";
-import { naturalExact, naturalCandidates, naturalIntent, naturalLookup, naturalOperation, GoalControl, OrderControl, OrderDispatch, OrderReview, runtimeDefaultModel, WORK_ORDER_TERMINAL, type CommandBody, type ConsoleAdmin, type ConsoleAudit, type ConsoleInfo,
+import { naturalExact, naturalCandidates, conversationIntent, GoalControl, OrderControl, OrderDispatch, OrderReview, runtimeDefaultModel, WORK_ORDER_TERMINAL, type CommandBody, type ConsoleAdmin, type ConsoleAudit, type ConsoleInfo,
   type ConsolePermission, type Delivery, type GoalScope, type Request, type WorkOrder } from "@opendots/contracts";
 import type { Messaging } from "../messaging/service.ts";
 import { candidateKey, challenge, verifyAssertion, type RegisteredKey, type Confirmation, type Enrollment } from "./passkey.ts";
@@ -416,8 +416,9 @@ export class Access {
    * command or calls a model. A page containing one row is not proof of uniqueness. */
   naturalPreview(d: Device, text: string, current?: z.infer<typeof Thread>, chosen = false) {
     if (!this.live(d)) deny();
-    const operation = naturalOperation(text, current ? "existing" : "new");
-    if (!operation) return naturalLookup(text) ?? { kind: naturalIntent(text, "new").kind };
+    const route = conversationIntent(text, { source: "owner", reference: current ? "explicit" : "none" });
+    if (route.kind !== "control" && route.kind !== "fact") return route;
+    const operation = route.operation;
     if (this.deps.redact(text) !== text || noSecrets.test(text)) deny("请勿在任务要求中填写密钥或口令");
     const read = (query: string) => this.snapshot(d, { offset: 0, query, filter: "all" });
     let view = read(current?.id ?? operation.address);

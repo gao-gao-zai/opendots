@@ -2,7 +2,7 @@
 import { naturalIntent, type NaturalIntent } from "../../packages/contracts/src/natural-intent.ts";
 import { Dot, WorkOrder } from "../../packages/contracts/src/entities.ts";
 import { taskCoordination } from "../../packages/contracts/src/task-coordination.ts";
-import { goalFollowUp, goalIntent } from "../../packages/web/src/pages/dots/goalIntent.ts";
+import { observeWebConversation } from "./conversation-observation.ts";
 import { blankItem, partitionGoalItems, recommend, type Directory } from "../../packages/web/src/pages/work-orders/goalDraft.ts";
 
 export type IntentCategory = "follow_up" | "negation" | "revision" | "stop_writing" | "configuration" |
@@ -118,14 +118,15 @@ export function intentToken(intent: NaturalIntent | { kind: "none" } | null): st
 export function observeIntentJourneys() {
   return intentCases.map(input => {
     const natural = naturalIntent(input.raw, input.entry);
-    const goal = goalIntent(input.raw, input.entry);
-    // goalFollowUp is an existing-task adapter; scoring it on a new-task composer would be a false comparison.
-    const followUp = input.entry === "existing" ? goalFollowUp(input.raw) : null;
-    const actual: IntentObservation = { natural: intentToken(natural), goal: goal.action,
-      goalWhole: "whole" in goal ? goal.whole : null, followUp: followUp?.intent.action ?? null,
-      stop: intentToken(followUp?.stop ?? null), clarificationSignal: (followUp?.intent ?? goal).action === "clarify",
+    const observed = observeWebConversation(input.raw, { entry: input.entry, selected: input.entry === "existing" });
+    // Keep the historical existing-task slot, but observe the current shared
+    // composer entry. The old goal/follow-up results remain in diagnostics.
+    const actual: IntentObservation = { natural: intentToken(natural), goal: observed.route,
+      goalWhole: observed.whole, followUp: input.entry === "existing" ? observed.route : null,
+      stop: intentToken(input.entry === "existing" ? observed.stop : null), clarificationSignal: observed.clarification,
       coordination: coordinationObservation(input.scenario) };
     return { id: input.id, category: input.category, raw: input.raw, entry: input.entry,
-      transcript: input.transcript ?? null, scenario: input.scenario ?? null, actual };
+      transcript: input.transcript ?? null, scenario: input.scenario ?? null, actual,
+      diagnostics: observed.diagnostics };
   });
 }

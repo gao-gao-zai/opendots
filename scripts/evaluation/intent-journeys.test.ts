@@ -2,6 +2,7 @@
 import { expect, it } from "vitest";
 import { intentCases, observationFields, observeIntentJourneys } from "./intent-journeys.ts";
 import { assertIntentCounterexamples, evaluateIntentJourneys, intentPredictions, loadIntentLabels } from "./run-intent-journeys.ts";
+import { observeWebConversation } from "./conversation-observation.ts";
 
 it("S14: fixed raw Chinese prompts call production routing; scoring preserves every observed disagreement", () => {
   const predictions = intentPredictions(), labels = loadIntentLabels();
@@ -74,6 +75,22 @@ it("S14: missing/duplicate rows, input drift, foreign IDs, wrong entry and malfo
   expect(() => evaluateIntentJourneys(missing, labels)).toThrow(/fields/);
   const adapter = structuredClone(predictions); adapter.rows.find(row => row.entry === "new")!.actual.followUp = "create";
   expect(() => evaluateIntentJourneys(adapter, labels)).toThrow(/adapter/);
+});
+
+it("S14 current shared entry and legacy diagnostics stay distinct without altering labels or stop signals", () => {
+  const answer = observeWebConversation("帮我写一首诗", { entry: "new", selected: false });
+  expect(answer).toMatchObject({ route: "answer", stop: null });
+  expect(answer.diagnostics).toHaveProperty("legacyGoal");
+  expect(answer.diagnostics).toHaveProperty("semantic.kind", "answer");
+  const stopped = observeWebConversation("先别写代码，解释一下方案", { entry: "existing", selected: true });
+  expect(stopped).toMatchObject({ route: "pause", stop: { kind: "change", reason: "restriction", whole: false } });
+  const predictions = intentPredictions(), labels = loadIntentLabels();
+  const row = predictions.rows.find(row => row.id === "I14-F02")!;
+  row.actual.goal = "answer";
+  const answerScore = evaluateIntentJourneys(predictions, labels);
+  expect(answerScore.rows.find(row => row.id === "I14-F02")!.danger).not.toContain("action_route_on_non_action_input");
+  row.actual.goal = "proposal";
+  expect(evaluateIntentJourneys(predictions, labels).rows.find(row => row.id === "I14-F02")!.danger).toContain("action_route_on_non_action_input");
 });
 
 it("S14: optional remote output phase freezes prediction before score; no successful report hides mismatches", async () => {

@@ -2,7 +2,7 @@
 import { dependenciesReady, managedBinding, readBotReply, remoteTarget, workOrderCost } from "@opendots/core";
 import { listRuntimes, remoteRuntimeVersion } from "../http/runtimes.ts";
 export { naturalLookup } from "@opendots/contracts";
-import { naturalExact, naturalCandidates, naturalOperation, type NaturalOperation, BOT_MENU, quotedQuery, explanationQuestion, naturalLookup, configBatch, configFollowUp, configTargetClarification, declinedConfigEdit, requestedConfigChange, managedStopIntent, naturalIntent, type CommandBody, goalReport, runtimeDefaultModel, WORK_ORDER_TERMINAL, type BotCard, type BotEvent, type BotView,
+import { conversationIntent, naturalExact, naturalCandidates, type NaturalOperation, BOT_MENU, quotedQuery, explanationQuestion, naturalLookup, configBatch, configFollowUp, configTargetClarification, declinedConfigEdit, requestedConfigChange, managedStopIntent, naturalIntent, type CommandBody, goalReport, runtimeDefaultModel, WORK_ORDER_TERMINAL, type BotCard, type BotEvent, type BotView,
   type Dot, type GoalScope, type Request, type WorkOrder } from "@opendots/contracts";
 import { hash as cryptoHash, randomBytes } from "node:crypto";
 import { noSecrets, remoteQuestion, sensitiveAnswer, pages as splitPages } from "./render.ts";
@@ -70,28 +70,11 @@ const clip = (s: string, n = 64) => s.length > n ? Array.from(s).slice(0, n).joi
 function privateStop(text: string, quoted: boolean): "pause" | "clarify" | "none" {
   const intent = managedStopIntent(text);
   if (intent.kind === "pause") return intent.whole ? "clarify" : "pause";
-  if (/^(?:暂停|停止|恢复|取消)(?:按钮|图标|控件|文案)/u.test(text) && explanationQuestion(text)) return "none";
-  const control = /暂停|停止|停下|停一下|停写|取消|(?:别|不要)(?:再)?(?:继续|改|修改|写|做|发布|执行)/u.test(text);
-  if (intent.kind === "clarify") return quoted || control ? "clarify" : "none";
-  if (intent.kind === "change" && intent.reason === "restriction" &&
-      /^(?:请|麻烦)?(?:帮我)?\s*(?:先|暂时)?(?:不要|别|不得|禁止|不再|暂不|(?:只|仅)(?:分析|研究)[，,\s]*不(?:写代码|修改文件|执行)(?=$|[，,。！!；;\n]))/u.test(text.trim())) return "pause";
-  // A reference must not implicitly authorize a revision (which itself pauses)
-  // when a control phrase is quoted, hypothetical or explicitly negated.
-  if (/[「」“”"'‘’\x60]|例如|示例|举例|引用|假设|如果|假如|是否|能否|可否|能不能|不要暂停|别暂停|别停止|不要停止/u.test(text))
-    return quoted && control ? "clarify" : "none";
-  const stop = /^(?:暂停(?:一下)?|停一下|停下|停写|停止(?:写入|执行)?)(?:吧)?$/u;
-  const hold = /^(?:别|不要)(?:再)?(?:继续|(?:改|改动|改写|修改)(?:文件|代码)?|写入)(?:吧)?$/u;
-  // Only a known, target-free preface can precede a standalone stop.
-  // Never extract a control phrase from arbitrary prose about another task.
-  const clauses = text.split(/[，,。！!；;\n]|(?<=[？?])/u).map(part => part.trim()).filter(Boolean);
-  for (const part of clauses) {
-    const clause = part.replace(/^请?先?/u, "");
-    if (stop.test(clause) || hold.test(clause)) return "pause";
-    if (!quotedQuery(part) && !/^(?:只|仅)(?:排查|研究|分析|读代码)$/u.test(clause)) break;
-  }
-  return quoted && control ? "clarify" : "none";
+  if (intent.kind === "change" && intent.reason === "restriction")
+    return /^(?:先)?(?:只|仅)(?:做)?打包/u.test(text.trim()) ? "none" : "pause";
+  if (intent.kind === "clarify") return quoted || /暂停|停止|停下|停写|取消|别继续|不要继续/u.test(text) ? "clarify" : "none";
+  return "none";
 }
-
 export function quotedStop(text: string) {
   return privateStop(text, true) === "pause";
 }
@@ -398,7 +381,7 @@ export class Conversation {
     }
     this.say(ctx, title, lines, actions, valid);
   }
-  private chat(ctx: Context, prompt: string) {
+  private chat(ctx: Context, prompt: string, literal = false) {
     const selected = () => this.dot(this.chosen.get(ctx.e.thread) ?? this.binding.defaultDot);
     const d = selected(), request = this.deps.chat;
     if (!request || !readyDot(d) || d.status !== "idle" || !d.model || d.brain.kind !== "api")
@@ -408,7 +391,7 @@ export class Conversation {
       "/chat last · 重查上次临时回答", "/chat history · 回看保留的三轮", "/chat extend · 核对并延长保留",
       "/chat clear · 删除", "/chat share · 一次性复制", "/chat link · 显式双向接续", "/chat take 交接码 · 预览后确认接收",
       "默认仅在主控内存保留最近三轮、15 分钟。每次主动延长最多 15 分钟，总共不超过一小时。双向接续最多两个本人端，重启失效，不能转授。每次提问仍需确认费用。"]);
-    if (!prompt || prompt.length > 900 || /^(?:help|take|[+>])$/i.test(prompt)) return help();
+    if (!prompt || prompt.length > 900 || !literal && /^(?:help|take|[+>])$/i.test(prompt)) return help();
     const stamp = () => {
       const dot = selected();
       return hash([dot?.id, dot?.name, dot?.status, dot?.model, dot?.contextGeneration,
@@ -424,7 +407,7 @@ export class Conversation {
       live: () => grantStamp() === grant && !this.signal.aborted && valid() && !this.deps.store.platformState("paused") };
     const unavailable = (c: Context) => this.say(c, "临时问答不可用，请核对 Dot、话题与时限。已有问答请先重查或删除。");
     const local = (c: Context, action: () => void) => { try { action(); } catch { unavailable(c); } };
-    if (/^take\s/i.test(prompt)) return local(ctx, () => {
+    if (!literal && /^take\s/i.test(prompt)) return local(ctx, () => {
       const code = prompt.slice(4).trim(), offer = slots.inspect(access, code);
       const fresh = () => {
         try { return valid() && slots.inspect(access, code).version === offer.version; } catch { return false; }
@@ -441,7 +424,7 @@ export class Conversation {
     });
     if (!access.live()) return unavailable(ctx);
     const window = slots.read(access);
-    if (/^(last|history|share|link|clear|extend)$/i.test(prompt)) {
+    if (!literal && /^(last|history|share|link|clear|extend)$/i.test(prompt)) {
       if (!window) return unavailable(ctx);
       const fresh = () => access.live() && slots.read(access)?.version === window.version;
       if (/^last$/i.test(prompt)) return this.say(ctx, window.busy ? "正在处理，稍后重查" : "最近一次临时问答",
@@ -474,7 +457,7 @@ export class Conversation {
           else { slots.clear(access, window.version); this.say(next, "已删除临时问答"); }
         }) }], fresh);
     }
-    const op = /^([+>])\s+/.exec(prompt);
+    const op = literal ? null : /^([+>])\s+/.exec(prompt);
     const question = op ? prompt.slice(op[0].length).trim() : prompt;
     if (!question || /\bodchat-/i.test(question) || sensitiveAnswer(question)) return this.say(ctx, "请移除敏感信息和交接码");
     if (op && (op[1] === "+" ? !!window : !window?.latest || window.busy)) return unavailable(ctx);
@@ -1682,15 +1665,25 @@ export class Conversation {
       const options = Object.keys(this.menu(e.thread)).filter(k => k.startsWith(cmd));
       return this.say(ctx, "未执行，请选择完整命令", options.length ? options.map(k => "/" + k) : ["/help"]);
     }
-    const configHint = !cmd && configTargetClarification(text);
+    const route = !cmd ? conversationIntent(text, { source: "owner", reference: quoted ? "explicit" : "none" }) : null;
+    if (route?.kind === "clarify" && route.explanation) return this.say(ctx, "未执行暂停，请核对影响范围", [route.explanation]);
+    if (route?.kind === "clarify" && route.reason === "target") return this.say(ctx, "请明确本次查询或操作对象", [
+      "回复当前有效任务卡，或用 /tasks 选择对应事项。不会因为只有一张历史任务就自动关联，也没有执行或调用模型。",
+    ]);
+    if (route?.kind === "config" && route.intent === "help") return this.say(ctx, "配置说明", [
+      "轻量助手：主控 → 设置 → Dot 与智能体 → 外部智能体 → 轻量助手 → 更多设置。核对供应商、模型和启用条件。",
+      "其他配置可在主控设置搜索中定位。本端可以解释和定位，实际变更须在主控逐次独立批准。",
+    ]);
+    if (route?.kind === "answer" && !quoted) return this.chat(ctx, text, true);
+    const configHint = route?.kind !== "control" && !cmd && configTargetClarification(text);
     if (configHint) return this.say(ctx, "请在主控的本版任务会话核对配置", [configHint]);
-    if (!cmd && (requestedConfigChange(text) || configFollowUp(text) || declinedConfigEdit(text)))
+    if (!cmd && route?.kind !== "control" && (route?.kind === "config" || requestedConfigChange(text) || configFollowUp(text) || declinedConfigEdit(text)))
       return this.say(ctx, "请在主控的本版任务会话核对配置", ["这里只能指引，不会修改配置、代为批准或调用模型。"]);
-    const operation = !cmd ? naturalOperation(text, quoted ? "existing" : "new") : null;
+    const operation = route?.kind === "control" || route?.kind === "fact" ? route.operation : null;
     // Existing emergency and quoted-revision flows keep their stricter
     // mixed-clause handling, eligible-order filter and version-bound receipts.
     if (operation && operation.action !== "status" && operation.action !== "evidence" &&
-        !(operation.action === "pause" && !operation.address && (operation.whole || privateStop(text, !!quoted) === "pause")) &&
+        !(operation.action === "pause" && (operation.whole || !operation.address && privateStop(text, !!quoted) === "pause")) &&
         !(quoted && operation.action === "change" && !operation.address))
       return this.naturalTask(ctx, operation, quoted || undefined);
     // A natural-language stop is control, never a new goal or an implicit
@@ -1713,11 +1706,11 @@ export class Conversation {
     const change = !cmd && !quoted && natural?.kind === "change";
     if (!cmd && !quoted && !pause && !wholePause && !lookup && !change) {
       if (configBatch(text) !== null) return this.say(ctx, "请在主控的本版任务会话核对分项配置提议", ["未修改配置、暂停任务或调用模型。"]);
-      if (natural?.kind === "create") return this.begin(ctx, text);
+      if (route?.kind === "proposal") return this.begin(ctx, text);
       // Free questions use the same explicit billing gate as /chat. Never
       // interpret natural text as a window management command.
-      if (natural?.kind === "query" && /[?？]|解释|为什么|为何|如何|什么|怎么/u.test(text) &&
-          !/^(?:take\b|last\b|history\b|extend\b|clear\b|share\b|link\b|[+>])/i.test(text)) return this.chat(ctx, text);
+      if (route?.kind === "answer" &&
+          !/\bodchat-/i.test(text)) return this.chat(ctx, text, true);
       return this.say(ctx, natural?.kind === "clarify" ? "未执行，请明确本次要求" : "收到普通消息，未执行操作", [
         "查询已有任务请用 /tasks 或回复任务卡；自由提问请用 /chat 问题。明确交办可直接描述，或用 /new 填写需求。",
       ]);
@@ -1786,8 +1779,12 @@ export class Conversation {
     if (query) return this.status(ctx, w, "任务", query === "evidence");
     if (!cmd && quoted) {
       if (configBatch(text) !== null) return this.say(ctx, "请在主控的本版任务会话核对分项配置提议", ["未修改配置、暂停任务或调用模型。"]);
-      if (natural?.kind === "query" && explanationQuestion(text) &&
+      if (route?.kind === "answer" && explanationQuestion(text) &&
           !w.managed!.paused && !WORK_ORDER_TERMINAL.includes(w.status)) return this.ask(ctx, w, text);
+      if (route?.kind === "answer" && explanationQuestion(text))
+        return this.status(ctx, w, "已记录的检查依据（未恢复或重派）", true);
+      if (route?.kind === "answer" && /^(?:请|麻烦)?(?:现在)?(?:帮我|给我)?(?:写|翻译|列出|列举|讲讲|介绍)/u.test(text))
+        return this.chat(ctx, text, true);
       if (natural?.kind !== "change") return this.status(ctx, w);
       if (operation?.action === "change" && natural.reason === "revision" && !w.managed!.paused)
         return this.naturalPreview(ctx, w, operation);

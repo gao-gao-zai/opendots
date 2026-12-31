@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+import { RuntimeDiagnostic } from "./runtime-diagnostics.ts";
 import { ManagedBinding } from "./managed-context.ts";
 import { SkillPackage, WorkflowPolicy, DEFAULT_SKILL_IDS } from "./skills.ts";
 import { WorkOrderExecutionPolicy } from "./workflow.ts";
@@ -1202,6 +1203,7 @@ export type ModelPrice = z.infer<typeof ModelPrice>;
 
 /** 最近一次检测的结果（m4-spec 2.2、第 7 节）。 */
 export const RuntimeStatus = z.object({
+  diagnostic: RuntimeDiagnostic.optional(),
   loginGeneration: z.uuid().optional(),
   state: E.RuntimeState,
   version: z.string().nullable().default(null),

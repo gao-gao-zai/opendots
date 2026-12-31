@@ -998,3 +998,44 @@ describe("分项授权与外部 Agent 方案", () => {
     expect(store.get("dots", "other")?.name).not.toBe("新显示名");
   });
 });
+
+describe("普通主控配置草案读回与恢复", () => {
+  it("无业务授权也可预览；恢复另出新差异，要求新批准并拒绝旧摘要和跨会话", async () => {
+    const { h, store, inputs } = await setup();
+    const other = await pair(h);
+    const submit = (body: unknown, cookie = h.cookie) => h.request("POST", path + "/import", { body, cookie });
+    const item = await (await submit({ action: "preview", edit: { field: "notify.budget", value: false } })).json() as ImportPreview;
+    expect(store.settings().notify.budget).toBe(true);
+    const saved = await (await submit({ action: "apply", id: item.id, digest: item.digest, passphrase })).json() as {verified:boolean;canRestore:boolean};
+    expect(saved).toMatchObject({verified:true,canRestore:true});
+    expect(store.settings().notify.budget).toBe(false);
+    const restore = { action: "restore", id: item.id, digest: item.digest };
+    expect((await submit(restore, other)).status).toBe(409);
+    const reverse = await (await submit(restore)).json() as ImportPreview;
+    expect(reverse).toMatchObject({field:"notify.budget",before:false,after:true});
+    expect(reverse.id).not.toBe(item.id);
+    expect(store.settings().notify.budget).toBe(false);
+    expect((await submit({action:"apply",id:reverse.id,digest:reverse.digest})).status).toBe(400);
+    expect((await submit({action:"apply",id:reverse.id,digest:item.digest,passphrase})).status).toBe(409);
+    expect((await submit({action:"apply",id:reverse.id,digest:reverse.digest,passphrase})).status).toBe(200);
+    expect(store.settings().notify.budget).toBe(true);
+    expect(inputs).toEqual([]);
+  });
+  it("保存后发生写入，即使回到相同值也不恢复旧版本", async () => {
+    const { h, change } = await setup();
+    const submit = (body: unknown) => h.request("POST", path + "/import", { body });
+    const item = await (await submit({action:"preview",edit:{field:"notify.budget",value:false}})).json() as ImportPreview;
+    expect((await submit({action:"apply",id:item.id,digest:item.digest,passphrase})).status).toBe(200);
+    await change({type:"settings.update",payload:{patch:{notify:{budget:true}}}});
+    await change({type:"settings.update",payload:{patch:{notify:{budget:false}}}});
+    expect((await submit({action:"restore",id:item.id,digest:item.digest})).status).toBe(409);
+  });
+  it("恢复回执三分钟过期，不持有长期授权", async () => {
+    const { h, clock } = await setup();
+    const submit = (body: unknown) => h.request("POST", path + "/import", { body });
+    const item = await (await submit({action:"preview",edit:{field:"notify.budget",value:false}})).json() as ImportPreview;
+    expect((await submit({action:"apply",id:item.id,digest:item.digest,passphrase})).status).toBe(200);
+    clock.advance(180001);
+    expect((await submit({action:"restore",id:item.id,digest:item.digest})).status).toBe(409);
+  });
+});

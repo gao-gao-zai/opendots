@@ -34,6 +34,7 @@ import { VaultStateError } from "../secrets/errors.ts";
 import { registerConsoleSettings } from "../console/gateway.ts";
 import { registerMessaging } from "../messaging/http.ts";
 import { registerGoalPreview } from "./goal-preview.ts";
+import { registerDialogue } from "./dialogue.ts";
 import { registerWebSessionRoutes } from "./web-sessions.ts";
 
 /** 请求体上限：命令都很小，密钥和清除泄露内容也够用。 */
@@ -175,6 +176,7 @@ export function createHttpApp(deps: HttpAppDeps & TrayHttpDeps): Hono {
   registerMessaging(app, deps);
   registerConfigChanges(app, deps);
   registerGoalPreview(app, deps);
+  registerDialogue(app, deps);
   registerReadRoutes(app, deps);
   registerManagedContext(app, deps);
   registerMachineReadRoutes(app, deps, API_PREFIX);

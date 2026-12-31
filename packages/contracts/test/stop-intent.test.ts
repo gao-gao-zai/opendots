@@ -41,3 +41,12 @@ it("queries, configuration, examples and ordinary questions never infer a pause"
     "顺便让电脑助手看看磁盘为什么快满了，先不要删除文件"])
     expect(managedStopIntent(text), text).toEqual({ kind: "none" });
 });
+
+it("A19 independent trailing owner restrictions stop without scanning quoted or conditional instructions", () => {
+  for (const text of ["不要继续写文件，先告诉我现在改了什么", "先告诉我现在改了什么，另外不要继续写文件",
+    "解释一下失败原因，先别发布", "先查看状态，别写文件"])
+    expect(managedStopIntent(text), text).toMatchObject({ kind: "change", reason: "restriction" });
+  expect(managedStopIntent("停止当前检查")).toEqual({ kind: "pause", whole: false });
+  for (const text of ["解释一下‘不要继续写文件’", "如果，先别继续", "日志显示：先别继续", "不要停止执行"])
+    expect(managedStopIntent(text), text).toEqual({ kind: "none" });
+});

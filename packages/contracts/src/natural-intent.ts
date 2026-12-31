@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { declinedConfigEdit, configFollowUp, configTargetClarification, requestedConfigChange } from "./config-changes.ts";
 import { managedStopIntent, type ManagedStopIntent } from "./stop-intent.ts";
+import { materialInstruction, textOutputIntent } from "./conversation-language.ts";
 
 export type NaturalIntent = Exclude<ManagedStopIntent, { kind: "none" }> |
   { kind: "query" | "create" | "chat" };
@@ -24,11 +25,16 @@ export function naturalIntent(raw: string, entry: "new" | "existing" = "existing
   if (stop.kind === "pause" || stop.kind === "change" && stop.reason === "restriction") return stop;
   if (ambiguousOperation(raw) || declinedConfigEdit(raw) || configTargetClarification(raw) || requestedConfigChange(raw) || configFollowUp(raw)) return { kind: "clarify" };
   if (!text) return { kind: "chat" };
-  if (quoted.test(text)) return { kind: "clarify" };
-  if (/^(?:先|暂时)?(?:不要|别|不用|不必|不再|禁止|不得)/u.test(text)) return { kind: "clarify" };
+  if (quoted.test(text) || materialInstruction(text)) return { kind: question.test(text) ? "query" : "chat" };
+  if (stop.kind === "clarify" && /暂停|停止|停下|停写|别继续|不要继续|取消|恢复|别改|别发布/u.test(text)) return stop;
+  if (/^(?:这轮|本轮)?(?:先|暂时)?(?:不要|别|不用|不必|不再|禁止|不得|不改)/u.test(text)) return { kind: "chat" };
+  // Text-only work belongs to the conversation. Mentioning an external send,
+  // file write or background execution still requires a proposal.
+  const output = textOutputIntent(text);
+  if (output) return output === "proposal" ? { kind: "create" } : { kind: question.test(text) ? "query" : "chat" };
   // Questions about a task are local reads; mixed instructions remain ambiguous.
   if (question.test(text)) {
-    if (/还是|或是|能否|可否|能不能/u.test(text) || task.test(text) && !/吗|么|没|如何|怎么样|到哪|为什么|为何|什么|哪些|多少|是否|有没有|解释|说明/u.test(text)) return { kind: "clarify" };
+    if (task.test(text) && !/吗|么|没|如何|怎么样|到哪|为什么|为何|什么|哪些|多少|是否|有没有|解释|说明/u.test(text)) return { kind: "clarify" };
     if (text.split(/[，,。？?；;\n]|然后|同时|以及/u).slice(1).some(part => task.test(part.trim()))) return { kind: "clarify" };
     return { kind: "query" };
   }
@@ -58,9 +64,9 @@ export function naturalIntent(raw: string, entry: "new" | "existing" = "existing
 // 只匹配整句，避免“进度如何？别改文件”被当成查询，漏掉停写要求。
 export function quotedQuery(text: string) {
   const query = text.replace(/[？?！!。\s]+$/u, "").replace(/^(?:请|麻烦)?(?:查看|看看|查一下|看一下|看下|查)?(?:当前|现在)?(?:任务)?/, "");
-  if (/^(?:进度|状态|费用|预算)(?:如何|怎样了?|怎么样了?|呢|多少|是多少|到哪了|到哪一步了)?$/.test(query) ||
+  if (/^(?:进度|状态|费用|预算|计划|已有决定|已做决定)(?:如何|怎样了?|怎么样了?|呢|多少|是多少|到哪了|到哪一步了)?$/.test(query) ||
       /^(?:到哪一步了|做完了吗|完成了吗|怎么样了|花了多少钱)$/.test(query)) return "status";
-  if (/^(?:验收依据|验收证据|验收结果|证据)$/.test(query)) return "evidence";
+  if (/^(?:验收依据|验收证据|验收结果|检查依据|检查证据|检查结果|证据)$/.test(query)) return "evidence";
   return "";
 }
 
@@ -79,7 +85,8 @@ export function naturalLookup(text: string): { kind: "status" | "evidence"; sear
  * an explanation needs the isolated conversation, not just a progress card. */
 export function explanationQuestion(raw: string): boolean {
   const text = raw.trim();
-  return naturalIntent(text).kind === "query" && !naturalLookup(text) &&
+  const intent = naturalIntent(text);
+  return (intent.kind === "query" || intent.kind === "chat") && !naturalLookup(text) &&
     /解释|说明一下|为什么|为何|什么原因|帮我分析|怎么(?!样)|如何(?!(?:了)?[？?。!！\s]*$)/u.test(text);
 }
 
@@ -98,6 +105,12 @@ export type NaturalOperation = {
 
 export function naturalOperation(raw: string, entry: "new" | "existing" = "existing"): NaturalOperation | null {
   const text = raw.trim().replace(/[。！!]+$/u, "").replace(/^(?:请|麻烦)(?:帮我)?\s*/u, "");
+  const identified = /^(?:([A-Fa-f0-9]{8}|(?:wo[:_]|workOrder_)[\w:-]+)\s+([\s\S]+)|([\s\S]+?)\s+([A-Fa-f0-9]{8}|(?:wo[:_]|workOrder_)[\w:-]+))$/u.exec(text);
+  if (identified) {
+    const address = identified[1] ?? identified[4]!;
+    const operation = naturalOperation(identified[2] ?? identified[3]!, entry);
+    return operation && !operation.address ? { ...operation, address, text: raw.trim() } : null;
+  }
   const intent = naturalIntent(raw, entry);
   // Complete first emergency clauses retain the established stop semantics.
   if (intent.kind === "pause" || intent.kind === "change" && intent.reason === "restriction")

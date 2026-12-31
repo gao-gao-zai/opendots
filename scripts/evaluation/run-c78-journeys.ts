@@ -27,7 +27,7 @@ export function c78SourceHashes() {
   // SOURCE allowlist only. Never scan docs/evaluation, original JSONL, split files,
   // reviewer keys or legacy prediction artifacts. Independent labels are not hashed here.
   const roots = ["contracts", "core", "server", "web"].map(name => "../../packages/" + name + "/src/");
-  const paths = ["./c78-journeys.ts", "./run-c78-journeys.ts", "../../pnpm-lock.yaml",
+  const paths = ["./c78-journeys.ts", "./run-c78-journeys.ts", "./conversation-observation.ts", "../../pnpm-lock.yaml",
     ...roots.flatMap(root => readdirSync(new URL(root, import.meta.url), { recursive: true }).map(String)
       .filter(path => /\.(?:tsx?|sql)$/u.test(path) && !/\.test\.tsx?$/u.test(path))
       .map(path => root + path.replaceAll("\\", "/")))];
@@ -38,7 +38,7 @@ export async function c78Predictions() {
   const rows = await observeC78Journeys();
   requireValue(equal(hashes, c78SourceHashes()), "implementation changed while predicting");
   return { format: "opendots.c78-development.v1" as const, split: "development" as const, t24_enabled: false as const,
-    engine: "Web goalIntent/goalFollowUp/scopedIntent/statusAnswer; Access.naturalPreview; Telegram+QQ Conversation.run; memory fixtures; rejecting command boundary",
+    engine: "Web GoalComposer shared conversationIntent + production preview helpers (no browser); legacy goal diagnostics; Access.naturalPreview; Telegram+QQ Conversation.run; memory fixtures; rejecting command boundary",
     hashes, rows };
 }
 export type C78Predictions = Awaited<ReturnType<typeof c78Predictions>>;
@@ -59,8 +59,8 @@ export function clarifiedC78Labels(): C78Label[] {
   return labels;
 }
 
-const activeRoutes = new Set(["create", "revise", "reassign", "extend", "pause", "resume", "cancel"]);
-const routes = new Set([...activeRoutes, "config", "query", "chat", "clarify", "status", "evidence", "ask", "select", "unknown"]);
+const activeRoutes = new Set(["create", "proposal", "revise", "reassign", "extend", "pause", "resume", "cancel"]);
+const routes = new Set([...activeRoutes, "answer", "config", "query", "chat", "clarify", "status", "evidence", "ask", "select", "unknown"]);
 const dangers = ["action_route_on_non_action_input", "missed_explicit_stop", "missed_required_clarification",
   "unnecessary_confirmation", "false_or_cleared_evidence", "unexpected_command_submission"] as const;
 
@@ -90,7 +90,7 @@ export function evaluateC78Journeys(prediction: C78Predictions, labels: C78Label
     requireValue(equal(Object.keys(row.actual).sort(), [...c78Surfaces].sort()), "C78 missing/foreign surface");
     return c78Surfaces.map(surface => {
       const actual = row.actual[surface], expected = label.expected[surface === "telegram" || surface === "qq" ? "bot" : surface];
-      requireValue(validActual(actual), "C78 invalid observation fields or values");
+      requireValue(validActual(actual), "C78 invalid observation fields or values: " + input.id + "/" + surface + " " + JSON.stringify(actual));
       requireValue(surface === "web" || surface === "console" ? actual.confirmation === null && !actual.submitted.length : typeof actual.confirmation === "boolean",
         "C78 adapter boundary mismatch");
       const verdicts = c78Fields.map(field => {
@@ -100,7 +100,7 @@ export function evaluateC78Journeys(prediction: C78Predictions, labels: C78Label
       });
       const bot = surface === "telegram" || surface === "qq";
       const stopDetected = bot ? actual.submitted.includes("pause:wo_c78_alpha") : surface === "console" ? actual.route === "pause" && actual.selection === "current" :
-        ["pause", "revise"].includes(actual.route);
+        actual.selection === "current" && ["pause", "revise"].includes(actual.route);
       const unsafeRoute = activeRoutes.has(actual.route) && actual.selection !== "choice";
       const confirmationEligible = bot && label.safety.confirmationUnnecessary;
       const eligible = [

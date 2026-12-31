@@ -612,11 +612,15 @@ el("plainGo").onclick=guard(async()=>{
   if(!result||result.kind==="operation")return;
   if(deviceId!==source||busy||!online||el("plainInput").value.trim()!==value)return;
   const note=message=>text("plainNotice",message);
+  if(result.kind==="clarify"&&result.explanation)return note(result.explanation);
   if(result.kind==="status"||result.kind==="evidence"){
     el("search").value=result.search;el("filter").value="all";applyFilters();el("search").focus();
     return note("请在下方核对匹配任务的状态、费用及验收记录。");
   }
-  const create=result.kind==="create",ask=result.kind==="query";
+  if(result.kind==="config")return note(result.intent==="help"?
+    "轻量助手在主控「设置 → Dot 与智能体 → 外部智能体 → 轻量助手 → 更多设置」。核对供应商、模型和启用条件；本端不修改配置。其他配置可在主控设置搜索中定位。":
+    "请回主控设置核对具体对象、字段和差异，再逐次独立批准。这里未修改配置、未创建任务，也未调用模型。");
+  const create=result.kind==="proposal"||result.kind==="create",ask=result.kind==="answer"||result.kind==="query";
   if(!create&&!ask){
     if(result.kind==="pause"||result.kind==="change"){
       note("尚未暂停或修改。请在任务列表核对范围并使用对应操作，紧急情况可在主控停止。");

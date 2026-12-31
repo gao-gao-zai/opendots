@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { ambiguousOperation, declinedConfigEdit, naturalOperation, configFollowUp, configTargetClarification, dependentOrderIds, evidenceCleared, explanationQuestion, naturalIntent, configBatch, requestedConfigChange, type WorkOrder } from "@opendots/contracts";
+import { conversationIntent, ambiguousOperation, declinedConfigEdit, naturalOperation, configFollowUp, configTargetClarification, dependentOrderIds, evidenceCleared, explanationQuestion, naturalIntent, configBatch, requestedConfigChange, type WorkOrder } from "@opendots/contracts";
 
 export type GoalIntent =
   | { action: "pause" | "resume" | "cancel"; whole: boolean }
@@ -14,6 +14,8 @@ export function scopedIntent(intent: GoalIntent, text: string): GoalIntent {
 
 export function goalFollowUp(raw: string) {
   const intent = goalIntent(raw);
+  const route = conversationIntent(raw, { reference: "explicit", entry: "existing" });
+  if (route.kind === "answer" || route.kind === "fact" || route.kind === "config" || route.kind === "proposal") return { intent, stop: null };
   const operation = naturalOperation(raw);
   if (operation && operation.reason !== "restriction" && ["pause", "resume", "cancel"].includes(operation.action)) return { intent,
     stop: operation.action === "pause" ? { kind: "pause" as const, whole: operation.whole } : null };
@@ -37,6 +39,12 @@ export function goalFollowUp(raw: string) {
 // Only recognize complete, unambiguous instructions. This is a local preview,
 // never a command, approval, or instruction to the ordinary Dot runtime.
 export function goalIntent(raw: string, entry: "new" | "existing" = "existing"): GoalIntent {
+  const route = conversationIntent(raw, { entry, reference: entry === "existing" ? "explicit" : "none" });
+  if (route.kind === "answer" || route.kind === "config" && route.intent === "help") return { action: "chat" };
+  if (route.kind === "fact") return { action: "query" };
+  if (route.kind === "proposal") return entry === "existing" && /^顺便/u.test(raw.trim()) ?
+    { action: "extend", text: raw.trim().replace(/^顺便[：:\s]*/u, "") } : { action: "create", text: route.text };
+  if (route.kind === "clarify") return { action: "clarify" };
   // Both the Dot composer and an order's isolated conversation accept “把…改为…”.
   // A configuration request must never seed a revision of the work description.
   if (ambiguousOperation(raw)) return { action: "clarify" };

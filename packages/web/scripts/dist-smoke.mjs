@@ -31,9 +31,14 @@ const quota = { at: "2026-12-29T12:00:00Z", refreshing: false, automatic: false,
   { id: "provider:unknown", name: "未知供应商", kind: "provider", platform: "其他", status: "unsupported", source: "none", at: null, detail: "暂无官方查询接口", limitedUntil: null, refreshable: false, windows: [] },
 ] };
 const quotaActions = [];
+const dialogueModelRevision = "a".repeat(64);
+let ordinaryScenario="normal";
+let taskListReads=0;
+let dialogueReads=0;
 const events = new Set();
 const reads = new Map([
   ["/quotas", quota],
+  ["/dots/dot_1/dialogue", { items: [], model: {available: true, revision:dialogueModelRevision, reason:"仅合成模型",confirmationRequired:true} }],
   ["/private-bots/qq", {
     platform: "qq", enabled: false, configured: false, botId: "", connected: false, status: "未配置",
     allow: [], defaultDot: null, features: { markdown: false, buttons: false, stream: false, template: "" }, dots: [],
@@ -63,7 +68,7 @@ async function smoke() {
   const passed = [];
   async function check(label, predicate) {
     for (let i = 0; i < 400; i++) {
-      if (predicate()) { passed.push(label); return; }
+      if (predicate()) { passed.push(label); await fetch("/smoke/check?label=" + encodeURIComponent(label)); return; }
       await new Promise(resolve => setTimeout(resolve, 25));
     }
     throw new Error(label + " " + win.location.hash + " " + win.document.body?.innerText.slice(-320));
@@ -74,9 +79,78 @@ async function smoke() {
     frame.src = "/?startup#/dots";
     await check("missing entry", () => get('#startup[role="alert"] h1')?.textContent.includes("加载失败"));
     get("#startup a").click();
-    await check("default", () => get(".goal-picker-toggle") && get("[data-composer]:enabled"));
+    await check("default", () => get(".restricted-dialogue") && !get(".goal-picker-toggle") && get("[data-composer]:enabled"));
     await check("entry retry", () => !get("#startup") && win.location.hash === "#/dots" && win.location.search === "?startup");
     const initial = scripts();
+    const defaultComposer = () => get("[data-composer]");
+    // A second window can hide this tab and suspend animation frames.
+    const settle = () => new Promise(resolve => setTimeout(resolve, 0));
+    const setComposer = value => {
+      Object.getOwnPropertyDescriptor(Object.getPrototypeOf(defaultComposer()), "value").set.call(defaultComposer(), value);
+      defaultComposer().dispatchEvent(new win.Event("input", { bubbles: true }));
+    };
+    await check("ordinary model response completed",()=>win.performance.getEntriesByType("resource").some(entry=>new URL(entry.name).pathname==="/api/v1/dots/dot_1/dialogue" && entry.responseEnd>0));
+    await settle();
+    const ordinaryBefore=await (await fetch("/smoke/observations")).json();
+    if(ordinaryBefore.taskListReads!==0)throw new Error("ordinary entry preloaded task lists: "+ordinaryBefore.taskListReads);
+    for(const mode of ["none","unavailable"]) {
+      await fetch("/smoke/ordinary-mode?mode="+mode);
+      setComposer("解释一下‘暂停’这个词");await settle();get("button.send").click();
+      await check("ordinary no-list "+mode,()=>button("允许本次模型回答"));
+      button("放弃").click();await settle();
+      const observed=await (await fetch("/smoke/observations")).json();
+      if(observed.taskListReads!==ordinaryBefore.taskListReads)throw new Error("ordinary question queried tasks in "+mode);
+    }
+    await fetch("/smoke/ordinary-mode?mode=normal");
+    setComposer("普通聊天草稿");await settle();
+    defaultComposer().dispatchEvent(new win.KeyboardEvent("keydown", {key:"Enter",code:"Enter",isComposing:true,bubbles:true,cancelable:true}));
+    await check("IME retains draft", () => defaultComposer().value === "普通聊天草稿" && !get("dialog[open]"));
+    setComposer("如何配置轻量级agent？");await settle();
+    get("button.send").click();
+    await check("ordinary settings help", () => get(".dialogue-assistance")?.innerText.includes("轻量") && !get(".goal-picker-toggle") && !get("dialog[open]"));
+    setComposer("帮我写一首诗");await settle();
+    get("button.send").click();
+    await check("ordinary billing confirmation",()=>button("允许本次模型回答"));
+    button("允许本次模型回答").click();
+    await check("ordinary message queued",()=>button("撤回这条消息") && defaultComposer().value === "");
+    setComposer("新的普通草稿");await settle();
+    button("撤回这条消息").click();
+    await check("withdraw preserves newer draft",()=>get(".restricted-dialogue")?.innerText.includes("已撤回，未开始回答") && defaultComposer().value === "新的普通草稿");
+    await check("quoted answer available",()=>button("引用回复"));
+    button("引用回复").click();
+    await check("reply opens private draft",()=>get('.dialogue-reference') && defaultComposer().value==="");
+    setComposer("只属于引用的草稿");await settle();
+    get('[aria-label="移除引用，恢复普通草稿"]').click();
+    await check("remove quote restores plain draft",()=>!get('.dialogue-reference') && defaultComposer().value==="新的普通草稿");
+    button("引用回复").click();
+    await check("quote draft restored",()=>get('.dialogue-reference') && defaultComposer().value==="只属于引用的草稿");
+    get('[aria-label="移除引用，恢复普通草稿"]').click();
+    await check("quote removed twice",()=>defaultComposer().value==="新的普通草稿");
+    const other=win.open("/?second-window#/dots","opendots-smoke-second");
+    if(!other)throw new Error("synthetic second window did not open");
+    await check("second window loaded",()=>other.document.querySelector('[data-composer]:enabled'));
+    const otherText=other.document.querySelector('[data-composer]');
+    Object.getOwnPropertyDescriptor(Object.getPrototypeOf(otherText),"value").set.call(otherText,"第二窗口独立草稿");
+    otherText.dispatchEvent(new other.Event("input",{bubbles:true}));
+    await settle();
+    setComposer("第一窗口独立草稿");await settle();
+    await check("two windows keep separate drafts",()=>other.document.querySelector('[data-composer]').value==="第二窗口独立草稿" && defaultComposer().value==="第一窗口独立草稿");
+    other.close();
+    await fetch("/smoke/ordinary-mode?mode=many");
+    setComposer("刚才那个做完了吗");await settle();get('button.send').click();
+    await check("ambiguous original retained",()=>[...win.document.querySelectorAll('.dialogue-assistance legend')].some(item=>item.innerText==='选择本次原句要核对的事项') && defaultComposer().value==='刚才那个做完了吗');
+    get('.dialogue-assistance fieldset button').click();
+    await check("one choice continues original",()=>get('dialog[open]')?.innerText.includes('本次输入 · 刚才那个做完了吗') && get('dialog[open]')?.innerText.includes('仅查阅本机已有记录'));
+    get('dialog[open] .dialog-actions button').click();
+    await check("clarification close keeps input",()=>!get('dialog[open]') && defaultComposer().value==='刚才那个做完了吗');
+    await fetch("/smoke/ordinary-mode?mode=normal");
+    frame.width="390";
+    await check("ordinary narrow stop",()=>win.innerWidth===390 && get('[aria-label="紧急暂停 Dot"]')?.getClientRects().length && get('.composer').scrollWidth<=get('.composer').clientWidth+1);
+    frame.width="1100";
+    get('[aria-label="更多"][aria-haspopup="menu"]').click();
+    await check("explicit legacy entry", () => button("高级普通会话（可用工具）"));
+    button("高级普通会话（可用工具）").click();
+    await check("legacy tools warning", () => get(".goal-picker-toggle") && get("main")?.innerText.includes("原有工具能力"));
     const tasks = () => get(".goal-picker-toggle");
     const picker = () => get(".goal-picker");
     const taskSelect = () => get('select[aria-label="继续原任务"]');
@@ -319,6 +393,23 @@ const server = createServer((req, res) => {
     }).catch(result.reject);
     return;
   }
+  if (req.method === "POST" && (path === "/api/v1/dots/dot_1/dialogue" || path.startsWith("/api/v1/dots/dot_1/dialogue/"))) {
+    json(req).then(body=>{
+      const current=reads.get("/dots/dot_1/dialogue");
+      assert.equal(body.sessionId,"dss_1");
+      assert.equal(typeof body.contextGeneration,"number");
+      if(path.endsWith("/cancel")) {
+        const item=current.items.find(item=>path.includes(encodeURIComponent(item.id)));
+        assert.ok(item && item.state==="queued");item.state="cancelled";item.updatedAt=Date.now();
+        if(!current.items.some(row=>row.state==="answered"))current.items.push({id:"11111111-1111-4111-8111-111111111111",text:"合成历史问题",state:"answered",answer:"可引用的合成回答",createdAt:Date.now(),updatedAt:Date.now()});
+        return res.writeHead(200,{"Content-Type":"application/json"}).end(JSON.stringify(item));
+      }
+      assert.equal(body.confirmModel,true);assert.equal(body.modelRevision,dialogueModelRevision);assert.equal(typeof body.requestId,"string");
+      assert.equal(body.text,"帮我写一首诗");
+      const item={id:body.requestId,text:body.text,state:"queued",createdAt:Date.now(),updatedAt:Date.now()};current.items.push(item);
+      res.writeHead(200,{"Content-Type":"application/json"}).end(JSON.stringify(item));
+    }).catch(result.reject);return;
+  }
   res.setHeader("Cache-Control", "no-store");
   res.setHeader("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:");
   if (path === "/smoke/result" && req.method === "POST") {
@@ -326,6 +417,9 @@ const server = createServer((req, res) => {
     return;
   }
   if (req.method === "GET") {
+    if (path === "/smoke/check") { console.log("checked", new URL(req.url,"http://127.0.0.1").searchParams.get("label")); return res.end(); }
+    if (path === "/smoke/observations") return res.writeHead(200,{"Content-Type":"application/json"}).end(JSON.stringify({taskListReads,dialogueReads}));
+    if (path === "/smoke/ordinary-mode") { ordinaryScenario=new URL(req.url,"http://127.0.0.1").searchParams.get("mode") ?? "normal";return res.end(); }
     if (path === "/smoke") return res.writeHead(200, { "Content-Type": "text/html" }).end(
       '<!doctype html><iframe width="1100" height="800"></iframe><script src="/smoke.js"></script>');
     if (path === "/smoke.js") return res.writeHead(200, { "Content-Type": "text/javascript; charset=utf-8" }).end("(" + smoke + ")()");
@@ -369,9 +463,14 @@ const server = createServer((req, res) => {
       if (key === "/quotas" && new URL(req.url, "http://127.0.0.1").searchParams.get("dotId") === "dot_1") {
         return res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({ ...quota, currentId: quota.items[0].id }));
       }
+      if(key === "/dots/dot_1/dialogue")dialogueReads++;
       if (key === "/work-orders") {
+        taskListReads++;
+        if(ordinaryScenario === "unavailable")return res.writeHead(503,{"Content-Type":"application/json"}).end(JSON.stringify({error:{code:"unavailable",message:"合成任务列表故障"}}));
+        if(ordinaryScenario === "none")return res.writeHead(200,{"Content-Type":"application/json"}).end(JSON.stringify({items:[],total:0,nextCursor:null}));
         const params = new URL(req.url, "http://127.0.0.1").searchParams;
         if (params.get("view") === "summary" && params.get("purpose") === "composer") {
+          if(ordinaryScenario === "many")return res.writeHead(200,{"Content-Type":"application/json"}).end(JSON.stringify({items:board.slice(0,2).map(item=>({...item,managed:{goalId:"goal:"+item.id,goalTitle:"离线核对",revision:1},inboxGroup:null})),total:2,nextCursor:null}));
           const matches = board.filter(item => item.title.includes(params.get("q") || ""));
           const start = params.get("cursor") === "next" ? 40 : 0;
           const items = matches.slice(start, start + 40).map(item => ({ ...item,
@@ -400,7 +499,7 @@ server.listen(0, "127.0.0.1");
 await once(server, "listening");
 const profile = mkdtempSync(join(tmpdir(), "opendots-dist-"));
 const chrome = spawn(process.env.CHROME_BIN || "/usr/bin/google-chrome", [
-  "--headless", "--disable-gpu", "--no-first-run", "--disable-background-networking", "--disable-sync",
+  "--headless", "--disable-gpu", "--disable-popup-blocking", "--disable-background-timer-throttling", "--disable-renderer-backgrounding", "--disable-backgrounding-occluded-windows", "--no-first-run", "--disable-background-networking", "--disable-sync",
   "--disable-extensions", "--disable-component-update", "--no-proxy-server", "--user-data-dir=" + profile,
   "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1", "http://127.0.0.1:" + server.address().port + "/smoke",
 ], { stdio: "ignore" });
