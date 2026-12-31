@@ -42,8 +42,13 @@ function quotation(deps: HttpAppDeps, dot: Dot, log: DialogueLog, ref: DialogueR
   return [{ question: "引用本会话中的一条消息", answer: text }];
 }
 
-function modelInfo(deps: HttpAppDeps, dot: Dot) {
-  const revision = digest([dot.id, dot.role, dot.currentSessionId, dot.contextGeneration ?? 1, dot.brain.kind, dot.model]);
+function modelInfo(deps: HttpAppDeps, dot: Dot, log: DialogueLog) {
+  // A Dot with no managed orders can keep its generation across provider
+  // changes. Bind the effective billing and routing settings independently.
+  const provider = dot.model && deps.store.settings().providers.find(p => p.provider === dot.model!.provider);
+  const credential = dot.model?.apiKeySecret ?? provider?.apiKeySecret;
+  const revision = digest([dot.id, dot.role, dot.currentSessionId, dot.contextGeneration ?? 1, dot.brain.kind, dot.model,
+    dot.model?.baseUrl ?? provider?.baseUrl, provider?.price, credential, log.credentialRevision(credential)]);
   let reason: string | undefined;
   if (dot.brain.kind !== "api") reason = "外部大脑尚未验证无工具回答，请选用 API 模型。";
   else if (!dot.model) reason = "还没有配置回答模型，请在 Dot 的大脑中选择 API 模型。";
@@ -96,20 +101,29 @@ export function registerDialogue(app: Hono, deps: HttpAppDeps) {
       contextGeneration: Number(c.req.query("contextGeneration")) });
     if (!scope.success) throw badRequest("请核对当前会话。");
     const { dot, log, recover } = open(c, scope.data);
-    return c.json({ model: modelInfo(deps, dot), items: log.list().map(recover) });
+    return c.json({ model: modelInfo(deps, dot, log), items: log.list().map(recover) });
   });
 
   app.post(endpoint + "/:requestId/cancel", async c => {
     const scope = dialogueScope.safeParse(await readJsonObject(c));
     if (!scope.success) throw badRequest("请核对当前会话。");
-    const { log, update, recover } = open(c, scope.data);
+    const { dot, log, update, recover } = open(c, scope.data);
     const requestId = z.uuid().safeParse(c.req.param("requestId"));
     if (!requestId.success) throw badRequest("请核对消息编号。");
     const item = log.get(requestId.data);
     if (!item) throw changed();
     if (item.state === "cancelled") return c.json(item);
     if (recover(item).state !== "queued") throw new HttpError("conflict", "仅可撤回还在等待的消息。");
-    return c.json(update(item, "cancelled"));
+    const result = update(item, "cancelled");
+    const key = log.key(requestId.data);
+    const queue = queues.get(dot.id);
+    const index = queue?.findIndex(job => job.key === key) ?? -1;
+    // The running head is consumed only by pump's finally block.
+    if (queue && index > 0) {
+      queue.splice(index, 1);
+      live.delete(key);
+    }
+    return c.json(result);
   });
 
   app.post(endpoint, async c => {
@@ -125,7 +139,7 @@ export function registerDialogue(app: Hono, deps: HttpAppDeps) {
     }
     const valid = () => {
       const now = current();
-      const model = modelInfo(deps, now);
+      const model = modelInfo(deps, now, log);
       if (!model.available || model.revision !== modelRevision) throw changed();
       return quotation(deps, now, log, reference);
     };

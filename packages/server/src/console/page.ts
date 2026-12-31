@@ -603,7 +603,7 @@ function showNatural(result,value,source,request){
   }
 }
 el("plainClear").onclick=clearPlain;
-el("plainInput").oninput=()=>{++plainRequest;commandDismissed="";commandIndex=0;el("plainPreview").replaceChildren();text("plainNotice","");renderCommands()};
+el("plainInput").oninput=()=>{++plainRequest;plainContext=null;commandDismissed="";commandIndex=0;el("plainPreview").replaceChildren();text("plainNotice","");renderCommands()};
 el("plainGo").onclick=guard(async()=>{
   const source=deviceId,value=el("plainInput").value.trim();
   if(!source||busy||!online||!value)return;

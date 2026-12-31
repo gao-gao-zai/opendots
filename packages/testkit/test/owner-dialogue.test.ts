@@ -84,6 +84,40 @@ test("S1 duplicate, refresh and queued cancellation cannot start a second paid t
   } finally { gate.resolve(); await sc.close(); }
 });
 
+test("S1 cancelled questions release capacity immediately and queued billing binds the provider and credential", async () => {
+  const sc = await Scenario.create({ http: true, dots: [{ name: "总管", role: "chief", charter: "统筹" }] });
+  const gate = Promise.withResolvers<void>();
+  try {
+    const { input, post, cancel, wait, read } = await setup(sc);
+    expect(sc.app.store.find("workOrders", {})).toHaveLength(0);
+    const started = Promise.withResolvers<void>();
+    sc.model.script(async () => { started.resolve(); await gate.promise; return fauxAssistantMessage("完成"); });
+    const first = input("队首");
+    await post(first);
+    await started.promise;
+    const waiting = Array.from({ length: 7 }, (_, i) => input("问题 " + i));
+    for (const row of waiting) expect((await post(row)).body.state).toBe("queued");
+    const next = input("再次排队");
+    expect((await post(next)).status).not.toBe(200);
+    for (const row of waiting) expect((await cancel(row.requestId)).body.state).toBe("cancelled");
+    expect((await post(next)).body.state).toBe("queued");
+    const name = "OFFLINE_PROVIDER";
+    await sc.run("user", { type: "secret.put", payload: { name, ...sc.app.vault.encrypt("offline-first-value") } });
+    await sc.run("user", { type: "settings.update", payload: { patch: {
+      providers: [{ provider: "faux", label: "合成供应商", baseUrl: "https://offline.invalid", apiKeySecret: name }],
+    } } });
+    const providerRevision = (await read()).model.revision;
+    expect(providerRevision).not.toBe(first.modelRevision);
+    expect((await post(input("旧确认"))).status).toBe(409);
+    await sc.run("user", { type: "secret.put", payload: { name, ...sc.app.vault.encrypt("offline-second-value") } });
+    expect((await read()).model.revision).not.toBe(providerRevision);
+    expect((await post({ ...input("旧账户"), modelRevision: providerRevision })).status).toBe(409);
+    gate.resolve();
+    await wait(next.requestId, "failed");
+    expect(sc.model.requests).toHaveLength(1);
+  } finally { gate.resolve(); await sc.close(); }
+});
+
 test("S1 a lost reply is reconciled without a resend, the owner switch leaves status reads available", async () => {
   let sc = await Scenario.create({ http: true });
   try {

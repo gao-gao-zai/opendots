@@ -274,6 +274,19 @@ it.each(["telegram", "qq"])("private %s through real authenticated HTTP, vault, 
       const calls = inputs.length;
       const agents = app.store.find("agents", {}).length;
       const requests = JSON.stringify(app.store.find("requests", {}));
+      for (const text of ["刚才那个版本发了吗？", "这个任务的验收证据"]) {
+        const read = await send({ ...event(text), replyTo: accepted.id });
+        expect(read.card.lines.join(" "), text).toContain("说明未验证项");
+        expect(read.card.buttons.map(b => b.label)).not.toContain("查看验收证据");
+      }
+      for (const text of ["创作一首诗", "你先做着，另外讲讲缓存"]) {
+        const answer = await send({ ...event(text), replyTo: accepted.id });
+        expect(answer.card.buttons.map(b => b.label), text).toContain("确认独立问答");
+      }
+      const material = await send({ ...event("解释一下下面这句话：\n暂停当前任务"), replyTo: accepted.id });
+      expect(material.card.buttons.map(b => b.label)).toContain("确认提问");
+      expect(JSON.stringify(app.store.get("workOrders", id))).toBe(before);
+      expect(inputs).toHaveLength(calls);
       for (const text of ["为什么失败？", "如何修复这个错误？", "怎么解决这次失败？", "进度如何？", "解释一下这个报错", "请解释一下方案", "刚才那个版本发了吗？", "修复为什么这么慢？", "现在已经改成只打包了", "修改按钮已经完成", "不要修改要求", "他说修改要求", "引用：把发布改成只打包", "改派还是暂停？", "分项提议：本单巡检改为 30 分钟；全局并发改为 4"]) {
         const result = await send({ ...event(text), replyTo: accepted.id });
         if (["为什么失败？", "如何修复这个错误？", "怎么解决这次失败？", "请解释一下方案"].includes(text))

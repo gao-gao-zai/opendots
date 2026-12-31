@@ -45,6 +45,12 @@ export function dialogueLog(db: Db, clock: { nowMs(): number }, token: string, d
   };
   return {
     key,
+    // Replacing a named credential changes its nonce even at the same clock
+    // tick. No plaintext or encrypted credential is needed for this check.
+    credentialRevision(name: string | null | undefined) {
+      return name ? db.get<{ revision: string }>(
+        "SELECT hex(nonce) AS revision FROM secrets WHERE secret_id=?", name)?.revision ?? null : null;
+    },
     list() {
       return db.all<Row>(`SELECT * FROM goal_receipts WHERE request_hash GLOB ? AND session_hash = ? AND expires_ms > ?
         ORDER BY rowid DESC LIMIT 60`, prefix + "*", owner, clock.nowMs()).reverse().map(read);

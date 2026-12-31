@@ -1682,6 +1682,8 @@ export class Conversation {
     if (!cmd && route?.kind !== "control" && (route?.kind === "config" || requestedConfigChange(text) || configFollowUp(text) || declinedConfigEdit(text)))
       return this.say(ctx, "请在主控的本版任务会话核对配置", ["这里只能指引，不会修改配置、代为批准或调用模型。"]);
     const operation = route?.kind === "control" || route?.kind === "fact" ? route.operation : null;
+    if (quoted && route?.kind === "fact")
+      return this.naturalTask(ctx, route.operation, quoted);
     // Existing emergency and quoted-revision flows keep their stricter
     // mixed-clause handling, eligible-order filter and version-bound receipts.
     if (operation && operation.action !== "status" && operation.action !== "evidence" &&
@@ -1785,8 +1787,11 @@ export class Conversation {
           !w.managed!.paused && !WORK_ORDER_TERMINAL.includes(w.status)) return this.ask(ctx, w, text);
       if (route?.kind === "answer" && explanationQuestion(text))
         return this.status(ctx, w, "已记录的检查依据（未恢复或重派）", true);
-      if (route?.kind === "answer" && /^(?:请|麻烦)?(?:现在)?(?:帮我|给我)?(?:写|翻译|列出|列举|讲讲|介绍)/u.test(text))
+      if (route?.kind === "answer") {
+        if (route.restrictions?.length && !/[?？]/u.test(text))
+          return this.say(ctx, "未执行变更", ["本条没有修改任务或调用模型。已有批准仍需单独核对。"]);
         return this.chat(ctx, text, true);
+      }
       if (natural?.kind !== "change") return this.status(ctx, w);
       if (operation?.action === "change" && natural.reason === "revision" && !w.managed!.paused)
         return this.naturalPreview(ctx, w, operation);

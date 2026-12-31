@@ -1,6 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { expect, it } from "vitest";
 import { conversationIntent } from "../src/conversation-intent.ts";
+import { managedStopIntent } from "../src/stop-intent.ts";
+
+it("指令作为待解释的多行材料不触发停写，独立提出的停写仍生效", () => {
+  for (const text of ["解释一下下面这句话：\n暂停当前任务", "请翻译以下命令:\r\n停止当前检查", "分析下面的日志\n先别继续"]) {
+    expect(managedStopIntent(text)).toEqual({ kind: "none" });
+    for (const reference of ["none", "explicit"] as const)
+      expect(conversationIntent(text, { reference })).toEqual({ kind: "answer" });
+  }
+  expect(conversationIntent("解释失败原因，先别发布")).toMatchObject({ kind: "control", operation: { action: "pause" } });
+});
 
 it("S1 retains local evidence, reported changes and constraints on parallel proposals", () => {
   expect(conversationIntent("刚才那个版本发了吗？")).toMatchObject({ kind: "clarify", reason: "target" });

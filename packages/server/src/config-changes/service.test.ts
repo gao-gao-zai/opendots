@@ -1000,6 +1000,16 @@ describe("分项授权与外部 Agent 方案", () => {
 });
 
 describe("普通主控配置草案读回与恢复", () => {
+  it("原表单允许的超长指引可读回，不能用单项导入恢复时不承诺恢复", async () => {
+    const { h, change } = await setup();
+    await change({type:"settings.update",payload:{patch:{defaultOrchestrationGuide:"测".repeat(8001)}}});
+    const submit = (body: unknown) => h.request("POST", path + "/import", { body });
+    const item = await (await submit({action:"preview",edit:{field:"defaultOrchestrationGuide",value:"禁止联网"}})).json() as ImportPreview;
+    expect(item.before).toHaveLength(8001);
+    const saved = await submit({action:"apply",id:item.id,digest:item.digest,passphrase});
+    expect(await saved.json()).toMatchObject({verified:true,canRestore:false});
+    expect((await submit({action:"restore",id:item.id,digest:item.digest})).status).toBe(409);
+  });
   it("无业务授权也可预览；恢复另出新差异，要求新批准并拒绝旧摘要和跨会话", async () => {
     const { h, store, inputs } = await setup();
     const other = await pair(h);

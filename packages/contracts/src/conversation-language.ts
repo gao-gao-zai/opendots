@@ -24,7 +24,11 @@ export function instructionClauses(raw: string): string[] {
 /** A leading attribution/condition applies to the supplied material as a whole.
  * Ambiguous prose remains answer-only instead of extracting an embedded order. */
 export function materialInstruction(raw: string): boolean {
-  return /^(?:\s*>|\s*(?:例如|示例|举例|引用|假设|如果|假如|假定|他说|她说|用户说|日志(?:说|显示)|报告(?:说|显示)))/u.test(raw);
+  if (/^(?:\s*>|\s*(?:例如|示例|举例|引用|假设|如果|假如|假定|他说|她说|用户说|日志(?:说|显示)|报告(?:说|显示)))/u.test(raw)) return true;
+  // A colon or line break after an explicit introduction can delimit the
+  // supplied text just like quotation marks. Keep independent clauses such
+  // as “解释失败原因，先别发布” outside this rule.
+  return /^(?:(?:请|麻烦|帮我|给我|先)\s*)*(?:解释|翻译|分析|概括|总结|改写|解读|说明)(?:一下)?\s*(?:(?:下面|以下|下列)(?:的)?)?(?:这|那)?(?:一)?(?:段|条|句|份|个)?(?:话|文本|文字|内容|材料|命令|指令|消息|代码|日志|报错|示例|例子)?[ \t]*(?:[：:]|\r?\n)\s*\S/u.test(raw.trim());
 }
 
 /** Text deliverables can be completed inside an answer. Explicit destinations,

@@ -166,6 +166,7 @@ it("C56 private browser accepts the same plain lookup, plan and hold without iss
   const before = count();
   for (const [text, kind] of [
     ["查看导出任务的进度", "status"], ["看看验收证据", "evidence"], ["为什么失败？", "query"],
+    ["解释一下下面这句话：\n暂停当前任务", "query"],
     ["请帮我修复导出错误，并整理一份离线检查报告，先不要发布", "create"],
     ["修复导出，同时整理说明", "create"], ["先别继续，是否已经发出？", "pause"],
     ["把发布改成只打包", "change"], ["修复导出然后发布", "clarify"],

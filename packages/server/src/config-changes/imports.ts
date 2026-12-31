@@ -143,11 +143,20 @@ export class ConfigImports {
     if (this.pending.get(owner) === p) this.pending.delete(owner);
     if (result.status !== "accepted" || result.duplicate) return stale();
     let verified = false;
+    let canRestore = false;
+    this.applied.delete(owner);
     try {
       const readback = this.plan(p.edit);
       verified = readback.before === p.edit.value;
-      if (verified) this.applied.set(owner, { edit: p.edit, preview: p.preview, version: readback.version, expires: clock.nowMs() + 180_000 });
+      const reverse = ConfigEdit.safeParse({ ...p.edit, value: p.preview.before });
+      if (verified && reverse.success) {
+        // Previous values from native forms need not be valid imports.
+        const expires = clock.nowMs() + 180_000;
+        this.prepare(reverse.data, randomUUID(), expires);
+        this.applied.set(owner, { edit: p.edit, preview: p.preview, version: readback.version, expires });
+        canRestore = true;
+      }
     } catch { /* A saved command does not prove the target remains readable or unchanged. */ }
-    return { id, digest, saved: true, commandId, verified, canRestore: verified };
+    return { id, digest, saved: true, commandId, verified, canRestore };
   }
 }

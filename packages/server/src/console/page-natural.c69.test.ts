@@ -16,7 +16,7 @@ function fixture() {
     ui: (_tag: string, text: string, parent: Node) => { const child = node(text); parent.children.push(child); return child; },
     button: (_parent: Node, label: string, run: () => unknown) => buttons.push({ label, run }),
     api, send, confirm, deviceId: "device", plainRequest: 1, plainContext: null, topic: null, busy: false, online: true,
-    clearPlain: () => {}, guard: (fn: () => unknown) => fn, setNotice: vi.fn(), applyFilters: vi.fn() });
+    clearPlain: () => {}, renderCommands: vi.fn(), guard: (fn: () => unknown) => fn, setNotice: vi.fn(), applyFilters: vi.fn() });
   const start = JS.indexOf("async function previewNatural("), end = JS.indexOf('el("search").oninput=', start);
   expect(start).toBeGreaterThan(0); expect(end).toBeGreaterThan(start);
   new Script(JS.slice(start, end)).runInContext(context);
@@ -32,6 +32,16 @@ function fixture() {
 }
 const row = { id: "wo_one", code: "AABBCCDD", title: "本机检查", target: "target", revision: 1, status: "working", paused: true,
   ready: true, canAmend: true, description: "原要求", spent: 0, budget: 1, criteria: [{ status: "pending", title: "离线验证", evidence: "记录" }] };
+
+it("a different private input never silently inherits the last previewed order", () => {
+  const f = fixture();
+  f.show("status");
+  expect(f.context.plainContext).toMatchObject({ id: row.id });
+  f.el("plainInput").value = "暂停当前任务";
+  f.el("plainInput").oninput!();
+  expect(f.context.plainContext).toBeNull();
+  expect(f.send).not.toHaveBeenCalled();
+});
 
 it("C69 private candidate selection re-previews exact version and never executes on the first page", async () => {
   const f = fixture(); f.show("resume", { selected: null, more: true });

@@ -31,6 +31,8 @@ const quota = { at: "2026-12-29T12:00:00Z", refreshing: false, automatic: false,
   { id: "provider:unknown", name: "未知供应商", kind: "provider", platform: "其他", status: "unsupported", source: "none", at: null, detail: "暂无官方查询接口", limitedUntil: null, refreshable: false, windows: [] },
 ] };
 const quotaActions = [];
+let pauses = 0;
+const configActions = [];
 const dialogueModelRevision = "a".repeat(64);
 let ordinaryScenario="normal";
 let taskListReads=0;
@@ -116,6 +118,43 @@ async function smoke() {
     setComposer("新的普通草稿");await settle();
     button("撤回这条消息").click();
     await check("withdraw preserves newer draft",()=>get(".restricted-dialogue")?.innerText.includes("已撤回，未开始回答") && defaultComposer().value === "新的普通草稿");
+    const sendInput = async text => { setComposer(text); await settle(); get("button.send").click(); };
+    await sendInput("解释一下‘暂停’");
+    await check("S1 pause explanation", () => button("允许本次模型回答"));
+    button("放弃").click(); await settle();
+    await sendInput("先不改");
+    await check("S1 refusal", () => /不做变更|不修改设置/.test(get("main").innerText));
+    await fetch("/smoke/ordinary-mode?mode=single");
+    await sendInput("解释一下下面这句话：\n暂停当前任务");
+    await check("S1 multiline quoted stop is material", () => button("允许本次模型回答"));
+    button("放弃").click(); await settle();
+    await sendInput("停止当前检查");
+    await check("S1 immediate stop", () => get("main").innerText.includes("停止指令已生效") && !get("dialog[open]"));
+    await sendInput("暂停整个目标");
+    await check("S1 scope preview", () => button("确认暂停整个目标") && get('dialog[open] .goal-summary')?.innerText.includes("本次涉及"));
+    get("dialog[open] .dialog-actions button").click();
+    await check("S1 close without sending", () => !get("dialog[open]"));
+    await fetch("/smoke/ordinary-mode?mode=normal");
+    const draft = { field: "defaultOrchestrationGuide", value: "禁止联网" };
+    await sendInput(JSON.stringify(draft));
+    await check("S1 inline guide", () => button("核对方案差异") && get(".dialogue-assistance textarea")?.value.includes(draft.value));
+    button("核对方案差异").click();
+    const approval = () => button("本人批准并应用这一项");
+    const approve = async label => {
+      await check(label + " independent approval", () => approval()?.disabled && get('.dialogue-assistance input[type=password]')?.value === "");
+      const field = get('.dialogue-assistance input[type=password]');
+      Object.getOwnPropertyDescriptor(Object.getPrototypeOf(field), "value").set.call(field, "synthetic-only");
+      field.dispatchEvent(new win.Event("input", { bubbles: true }));
+      await settle();
+      approval().click();
+      await check(label + " readback", () => button("重新核对恢复差异") && get(".dialogue-assistance").innerText.includes("已保存并读回一致"));
+    };
+    await approve("S1 apply");
+    button("重新核对恢复差异").click();
+    await approve("S1 restore");
+    const observed = await (await fetch("/smoke/observations")).json();
+    if (observed.pauses !== 1 || observed.config !== "preview,apply,restore,apply") throw new Error("Unexpected command sequence");
+    setComposer("新的普通草稿"); await settle();
     await check("quoted answer available",()=>button("引用回复"));
     button("引用回复").click();
     await check("reply opens private draft",()=>get('.dialogue-reference') && defaultComposer().value==="");
@@ -393,6 +432,31 @@ const server = createServer((req, res) => {
     }).catch(result.reject);
     return;
   }
+  if (req.method === "POST" && path === "/api/v1/work-orders/wo_1/control") {
+    json(req).then(body => {
+      assert.equal(++pauses, 1);
+      assert.equal(body.action, "pause");
+      assert.equal(body.revision, 1);
+      res.writeHead(200, {"Content-Type":"application/json"}).end(JSON.stringify({ commandId: body.commandId, sequence: 0, result: { revision: 2 } }));
+    }).catch(result.reject);
+    return;
+  }
+  if (req.method === "POST" && path === "/api/v1/config-changes/import") {
+    json(req).then(body => {
+      const step = configActions.length;
+      assert.equal(body.action, ["preview", "apply", "restore", "apply"][step]);
+      configActions.push(body.action);
+      const id = step < 2 ? "draft" : "reverse";
+      if (step === 0) assert.deepEqual(body.edit, { field: "defaultOrchestrationGuide", value: "禁止联网" });
+      else assert.equal(body.id, step === 2 ? "draft" : id);
+      if (body.action === "apply") assert.equal(body.passphrase, "synthetic-only");
+      const reply = body.action === "apply" ? { id, digest: id, saved: true, commandId: "local-" + id, verified: true, canRestore: true } :
+        { id, digest: id, expires: Date.now() + 180000, label: "默认指引", field: "defaultOrchestrationGuide", targetLabel: "全局设置",
+          before: step === 0 ? null : "禁止联网", after: step === 0 ? "禁止联网" : null, impact: "合成示例" };
+      res.writeHead(200, {"Content-Type":"application/json"}).end(JSON.stringify(reply));
+    }).catch(result.reject);
+    return;
+  }
   if (req.method === "POST" && (path === "/api/v1/dots/dot_1/dialogue" || path.startsWith("/api/v1/dots/dot_1/dialogue/"))) {
     json(req).then(body=>{
       const current=reads.get("/dots/dot_1/dialogue");
@@ -418,7 +482,7 @@ const server = createServer((req, res) => {
   }
   if (req.method === "GET") {
     if (path === "/smoke/check") { console.log("checked", new URL(req.url,"http://127.0.0.1").searchParams.get("label")); return res.end(); }
-    if (path === "/smoke/observations") return res.writeHead(200,{"Content-Type":"application/json"}).end(JSON.stringify({taskListReads,dialogueReads}));
+    if (path === "/smoke/observations") return res.writeHead(200,{"Content-Type":"application/json"}).end(JSON.stringify({taskListReads,dialogueReads,pauses,config:configActions.join(",")}));
     if (path === "/smoke/ordinary-mode") { ordinaryScenario=new URL(req.url,"http://127.0.0.1").searchParams.get("mode") ?? "normal";return res.end(); }
     if (path === "/smoke") return res.writeHead(200, { "Content-Type": "text/html" }).end(
       '<!doctype html><iframe width="1100" height="800"></iframe><script src="/smoke.js"></script>');
@@ -470,6 +534,11 @@ const server = createServer((req, res) => {
         if(ordinaryScenario === "none")return res.writeHead(200,{"Content-Type":"application/json"}).end(JSON.stringify({items:[],total:0,nextCursor:null}));
         const params = new URL(req.url, "http://127.0.0.1").searchParams;
         if (params.get("view") === "summary" && params.get("purpose") === "composer") {
+          if (ordinaryScenario === "single") return res.writeHead(200, {"Content-Type":"application/json"}).end(JSON.stringify({
+            items: board.slice(0,2).map((item,i) => ({ ...item, status: i ? "completed" : "working",
+              managed: { goalId: "goal:" + item.id, goalTitle: "离线核对", revision: 1 }, inboxGroup: null })),
+            total: 2, nextCursor: null,
+          }));
           if(ordinaryScenario === "many")return res.writeHead(200,{"Content-Type":"application/json"}).end(JSON.stringify({items:board.slice(0,2).map(item=>({...item,managed:{goalId:"goal:"+item.id,goalTitle:"离线核对",revision:1},inboxGroup:null})),total:2,nextCursor:null}));
           const matches = board.filter(item => item.title.includes(params.get("q") || ""));
           const start = params.get("cursor") === "next" ? 40 : 0;

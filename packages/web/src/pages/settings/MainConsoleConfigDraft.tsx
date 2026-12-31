@@ -52,7 +52,8 @@ export function MainConsoleConfigDraft({ draft, text }: { draft?: ConfigEdit; te
     {item && <><ImportedDifference item={item}/><TextField label="本人核验密钥库口令" type="password" autoComplete="new-password" value={passphrase} onChange={setPassphrase}/>
       <Button disabled={busy || !passphrase || Date.now() >= item.expires} onClick={() => void send("apply")}>本人批准并应用这一项</Button>
       <Button disabled={busy} onClick={() => { setItem(undefined); setPassphrase(""); }}>放弃本次预览</Button></>}
-    {saved && <><p>操作编号 <code>{saved.commandId}</code></p>{saved.canRestore && <Button disabled={busy} onClick={() => void send("restore")}>重新核对恢复差异</Button>}</>}
+    {saved && <><p>操作编号 <code>{saved.commandId}</code></p>{saved.canRestore && <Button disabled={busy} onClick={() => void send("restore")}>重新核对恢复差异</Button>}
+      {saved.verified && !saved.canRestore && <p>原值无法通过单项导入恢复，请在原设置表单中核对。</p>}</>}
     {notice && <p role="status">{notice}</p>}
   </div>;
 }

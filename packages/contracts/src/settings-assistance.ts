@@ -9,11 +9,14 @@ export function settingsHelpTopic(text: string): "builtin-agent" | undefined {
 }
 /** Data only, never approval: explicit single-field requests or a single JSON object. */
 export function configDraftFromText(text: string): ConfigEdit | undefined {
-  if (text.length > 16000 || /(?:先不改|不修改|不要|别|暂不|禁止|不得|如果|假如|例如|示例)/u.test(text)) return;
+  if (text.length > 16000) return;
   const raw = text.trim();
+  // A guide or charter may itself contain instructions and prohibitions.
+  // Only the complete strict object is a draft, never its surrounding prose.
   if (raw.startsWith("{")) {
     try { return ConfigEdit.safeParse(JSON.parse(raw)).data; } catch { return; }
   }
+  if (/(?:先不改|不修改|不要|别|暂不|禁止|不得|如果|假如|例如|示例)/u.test(raw)) return;
   const parsed = requestedConfigChange(raw);
   if (parsed) return ConfigEdit.safeParse(parsed).data;
   const model = /^(?:请)?(?:帮我)?(?:把|将)?\s*(?:codex\.defaultModel|Codex\s*默认模型)\s*(?:改为|改成|设为|设置为)\s*([A-Za-z0-9][A-Za-z0-9_./:+-]*|清空|null)[。!！]?$/iu.exec(raw);
