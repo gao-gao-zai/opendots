@@ -126,7 +126,10 @@ function mount(){
         account:null,candidate:null,configVersion:"11111111-1111-4111-8111-111111111111",allow:["dot_1"],defaultDot:"dot_1",
         features:{markdown:false,buttons:false,stream:false,template:""},dots:[{id:"dot_1",name:"演示助手"}]});
     }
+    const reading=(init?.method??"GET")==="GET"&&new URL(url,location.href).pathname.endsWith("/config-changes");
+    const read=reading ? (window.exercise.configRead={done:false}) : null;
     const response=await fetch(url,init);
+    if(read)read.done=response.ok;
     if(init?.method==="POST"){const body=JSON.parse(init.body);writes.push({route:new URL(url,location.href).pathname,status:response.status,action:body.action,ownerProof:!!body.passphrase,digestBound:!!body.digest})}
     return response;
   }});
@@ -160,7 +163,16 @@ async function run(){
   await until("explicit grant requested in conversation",()=>doc().querySelector("#actual-conversation select")?.value==="maxConcurrentAgents");
   check(state().writes.length===0&&state().sent===0&&draft.value==="把全局并发改为 4","proposal-opens-inline-with-draft-without-grant-or-send");
   await until("actual config and managed conversation",()=>buttons(doc(),"限时允许查询和提议")[0]?.disabled===false&&doc().querySelector("#actual-conversation [data-composer]"));
-  const refresh=async predicate=>{button(doc(),"刷新提议和回执").click();await until("config refresh",()=>!button(doc(),"刷新提议和回执").disabled&&predicate())};
+  const refresh=async predicate=>{
+    const ready=()=>!button(doc(),"刷新提议和回执").disabled;
+    await until("config refresh enabled",ready);
+    // Auto-refresh may already show this card. Wait for this click's GET before trying another action.
+    const previous=state().configRead;
+    button(doc(),"刷新提议和回执").click();
+    const current=state().configRead;
+    if(!current||current===previous)throw Error("Config refresh did not start");
+    await until("config refresh",()=>current.done&&ready()&&predicate());
+  };
   const grant=async field=>{const select=doc().querySelector("#actual-conversation select");select.value=field;select.dispatchEvent(new (doc().defaultView.Event)("change",{bubbles:true}));await until("selected field",()=>doc().body.innerText.includes("把 "+field+" 设为"));await until("grant enabled",()=>!button(doc(),"限时允许查询和提议").disabled);const count=state().writes.length;button(doc(),"限时允许查询和提议").click();await until("grant receipt",()=>state().writes.length>count&&!button(doc(),"限时允许查询和提议").disabled)};
   const send=async text=>{const input=doc().querySelector("#actual-conversation [data-composer]"),before=state().sent;type(input,text);await until("composer enabled",()=>!doc().querySelector("#actual-conversation button.send").disabled);doc().querySelector("#actual-conversation button.send").click();await until("managed message receipt",()=>state().sent===before+1&&input.value==="")};
   await grant("patrolIntervalMin");
@@ -203,7 +215,10 @@ async function run(){
   check(!card(doc(),high).querySelector('input[type="password"]'),"owner-proof-input-cleared");snapshot("real-global-setting-saved",card(doc(),high));
   await send("把 patrolIntervalMin 设为 60");backend=await fixture("state");const revoked=backend.operations[0].id;await refresh(()=>!!card(doc(),revoked));
   const section=[...doc().querySelectorAll("section")].find(s=>s.querySelector("h2,h3")?.textContent==="负责本单的 Dot 巡检间隔"&&buttons(doc(),"撤销授权",s).length);
-  button(doc(),"撤销授权",section).click();await until("revoked pending operation",()=>card(doc(),revoked)?.innerText.includes("配置已变化"));backend=await fixture("state");check(backend.patrol===null&&!backend.grants.some(g=>g.field==="patrolIntervalMin"),"revocation-invalidates-real-pending-proposal");
+  const beforeRevoke=state().writes.length;
+  button(doc(),"撤销授权",section).click();
+  await until("revoke response",()=>state().writes.slice(beforeRevoke).some(w=>w.action==="revoke"&&w.status===200));
+  await until("revoked pending operation",()=>card(doc(),revoked)?.innerText.includes("配置已变化"));backend=await fixture("state");check(backend.patrol===null&&!backend.grants.some(g=>g.field==="patrolIntervalMin"),"revocation-invalidates-real-pending-proposal");
   const replay=await fixture("replay",{id:revoked});check(replay.status===409,"revoked-difference-cannot-be-replayed");
   await grant("patrolIntervalMin");await send("把 patrolIntervalMin 设为 45");backend=await fixture("state");const stale=backend.operations[0].id;await refresh(()=>!!card(doc(),stale));
   await fixture("pause-version");button(doc(),"批准并应用本次差异",card(doc(),stale)).click();await until("old-page conflict",()=>state().writes.at(-1)?.status===409);
