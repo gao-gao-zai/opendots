@@ -376,6 +376,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\package\build-window
 
 | 文件 | 内容 |
 | --- | --- |
+| [v0.3.0 设计稿](docs/v0.3.0/README.md) | 待评审的产品需求、技术架构、开发计划、交互设计与验收标准 |
 | [`docs/design.md`](docs/design.md) | 总设计：OpenDots 做什么、为什么这么做。事实来源 |
 | [`docs/decisions.md`](docs/decisions.md) | 决策记录（D-01 起）：每一条决定、来由，以及后来有没有被修订 |
 | `docs/m1-spec.md` … `docs/m7-spec.md` | 各里程碑的细化设计：接口、状态机、命令和事件、表结构、API、测试计划 |

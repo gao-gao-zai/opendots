@@ -378,6 +378,7 @@ The design documents and implementation notes are written mainly in Chinese.
 
 | File | What it is |
 | --- | --- |
+| [v0.3.0 design proposal](docs/v0.3.0/README.md) | Proposed product requirements, architecture, development plan, interaction design and acceptance criteria (in Chinese) |
 | [`docs/design.md`](docs/design.md) | The overall design: what OpenDots does and why. The source of truth |
 | [`docs/decisions.md`](docs/decisions.md) | Decision log (D-01 onward): every decision, its reasoning, and whether it was later revised |
 | `docs/m1-spec.md` … `docs/m7-spec.md` | Detailed design for each milestone: interfaces, state machines, commands and events, tables, API, test plan |
