@@ -74,16 +74,65 @@ async function smoke() {
     frame.src = "/?startup#/dots";
     await check("missing entry", () => get('#startup[role="alert"] h1')?.textContent.includes("加载失败"));
     get("#startup a").click();
-    await check("default", () => get('select[aria-label="继续原任务"] option[value="wo_1"]') && get("[data-composer]:enabled"));
+    await check("default", () => get(".goal-picker-toggle") && get("[data-composer]:enabled"));
     await check("entry retry", () => !get("#startup") && win.location.hash === "#/dots" && win.location.search === "?startup");
     const initial = scripts();
-    const select = get('select[aria-label="继续原任务"]');
-    select.value = "wo_1";
-    select.dispatchEvent(new win.Event("change", { bubbles: true }));
-    await check("selection", () => button("计划"));
-    const input = get("[data-composer]");
-    Object.getOwnPropertyDescriptor(win.HTMLTextAreaElement.prototype, "value").set.call(input, "保留草稿");
-    input.dispatchEvent(new win.Event("input", { bubbles: true }));
+    const tasks = () => get(".goal-picker-toggle");
+    const picker = () => get(".goal-picker");
+    const taskSelect = () => get('select[aria-label="继续原任务"]');
+    const searchTasks = () => get('input[aria-label="搜索受管任务"]');
+    const message = () => get("[data-composer]");
+    const typeInto = (el, value) => {
+      Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el), "value").set.call(el, value);
+      el.dispatchEvent(new win.Event("input", { bubbles: true }));
+    };
+    const pick = value => {
+      taskSelect().value = value;
+      taskSelect().dispatchEvent(new win.Event("change", { bubbles: true }));
+    };
+    await check("tasks initially collapsed", () => tasks()?.textContent.trim() === "任务" &&
+      tasks().getAttribute("aria-expanded") === "false" && tasks().getAttribute("aria-controls") === picker()?.id &&
+      !picker().getClientRects().length && !searchTasks().getClientRects().length && !taskSelect().getClientRects().length);
+    typeInto(message(), "普通聊天草稿");
+    tasks().click();
+    await check("tasks expand in place", () => tasks().getAttribute("aria-expanded") === "true" &&
+      searchTasks()?.getClientRects().length && taskSelect().querySelector('option[value="wo_1"]') && button("更多任务"));
+    button("更多任务").click();
+    await check("composer next page", () => taskSelect().querySelector('option[value="wo_41"]') && button("第一页"));
+    button("第一页").click();
+    await check("composer first page", () => taskSelect().querySelector('option[value="wo_1"]') && !button("第一页"));
+    typeInto(searchTasks(), "找不到的任务");
+    await check("task search empty", () => picker().innerText.includes("没有匹配的任务") && !button("更多任务"));
+    typeInto(searchTasks(), "修登录页");
+    await check("task search result", () => taskSelect().options.length === 3 && taskSelect().querySelector('option[value="wo_1"]'));
+    searchTasks().focus();
+    searchTasks().dispatchEvent(new win.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    await check("tasks escape preserves chat draft", () => picker().hidden && win.document.activeElement === tasks() &&
+      message().value === "普通聊天草稿");
+    tasks().click();
+    await check("reopen restores task filter", () => !picker().hidden && searchTasks().value === "修登录页" && taskSelect().options.length === 3);
+    pick("new");
+    await check("new task separate draft", () => message().value === "" && tasks().innerText.includes("先预览"));
+    typeInto(message(), "新任务草稿");
+    tasks().click();
+    await check("new task mode stays visible", () => picker().hidden && tasks().innerText.includes("新建") && message().value === "新任务草稿");
+    tasks().click();
+    await check("open new task", () => !picker().hidden);
+    pick("");
+    await check("chat draft restored", () => message().value === "普通聊天草稿");
+    pick("wo_1");
+    await check("selection", () => button("计划")?.getClientRects().length && button("追加") && button("暂停"));
+    typeInto(message(), "保留草稿");
+    tasks().click();
+    await check("collapsed task identifies target", () => picker().hidden && tasks().innerText.includes("修登录页") &&
+      !button("计划").getClientRects().length && message().value === "保留草稿");
+    tasks().click();
+    await check("selected task still active", () => !picker().hidden && taskSelect().value === "wo_1" && message().value === "保留草稿");
+    frame.width = "320";
+    await check("compact task controls", () => win.innerWidth === 320 && picker().scrollWidth <= picker().clientWidth + 1 &&
+      get(".composer-bar").scrollWidth <= get(".composer-bar").clientWidth + 1 &&
+      searchTasks().getBoundingClientRect().bottom <= taskSelect().getBoundingClientRect().top);
+    frame.width = "1100";
     button("计划").click();
     await check("goal", () => get("dialog[open]")?.innerText.includes("仅查阅本机已有记录") && scripts().length > initial.length);
     get("dialog[open] .dialog-actions button").click();
@@ -322,6 +371,15 @@ const server = createServer((req, res) => {
       }
       if (key === "/work-orders") {
         const params = new URL(req.url, "http://127.0.0.1").searchParams;
+        if (params.get("view") === "summary" && params.get("purpose") === "composer") {
+          const matches = board.filter(item => item.title.includes(params.get("q") || ""));
+          const start = params.get("cursor") === "next" ? 40 : 0;
+          const items = matches.slice(start, start + 40).map(item => ({ ...item,
+            managed: { goalId: "goal:" + item.id, goalTitle: "离线核对", revision: 1 }, inboxGroup: null }));
+          return res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({
+            items, total: matches.length, nextCursor: start + 40 < matches.length ? "next" : null,
+          }));
+        }
         if (params.get("view") === "index") return res.writeHead(200, { "Content-Type": "application/json" })
           .end(JSON.stringify(page(...board.map(({ id, createdAt, title }) => ({ id, createdAt, title })))));
         if (params.get("view") === "board" && params.get("managed") === "1") {

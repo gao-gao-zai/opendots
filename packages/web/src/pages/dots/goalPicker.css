@@ -1,0 +1,36 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* Expand above the toolbar so the button and send arrow stay in place. */
+.composer-bar:has(> .goal-picker) { flex-wrap: wrap; }
+.goal-picker-toggle {
+  min-width: 0;
+  max-width: calc(100% - 48px);
+  border-radius: 999px;
+}
+.goal-picker-toggle svg { flex: none; }
+.goal-picker-toggle[aria-expanded="true"], .goal-picker-toggle:has(.goal-picker-target) {
+  color: var(--text);
+  background: var(--bg-subtle);
+}
+.goal-picker-toggle[aria-expanded="true"] svg:last-child { transform: rotate(180deg); }
+.goal-picker-target { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.goal-picker {
+  order: -1;
+  flex: 0 0 100%;
+  min-width: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--sp-2);
+  max-height: min(36dvh, 260px);
+  overflow-y: auto;
+  padding: 10px 0 6px;
+  border-top: 1px solid var(--border);
+}
+.goal-picker-fields, .goal-picker-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2);
+}
+.goal-picker-fields input { flex: 1 1 160px; min-width: 0; }
+.goal-picker-fields select { flex: 2 1 230px; min-width: 0; text-overflow: ellipsis; }
+.goal-picker-row [role="status"] { margin-right: auto; }

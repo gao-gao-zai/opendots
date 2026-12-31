@@ -147,6 +147,13 @@ it("专业助手只列出自己的单，总 Dot 协调后可看到整个计划�
   const page = (id: string) => render(createElement(GoalComposer, {
     dot: dot({ id, role: id === "chief" ? "chief" : "specialist" }), pending: false, error: null, disabledReason: null, send: async () => {},
   }));
+  for (const id of ["chief", "dot_1"]) {
+    const html = page(id);
+    expect(html).toContain('aria-expanded="false"');
+    expect(html).toMatch(/<div[^>]*hidden[^>]*aria-label="任务操作"/);
+    expect(html).toContain('placeholder="搜索已有任务"');
+    expect(html).not.toContain("新任务或新匹配项请回第一页查看");
+  }
   expect(page("dot_1")).toContain("交付清单 · first");
   expect(page("dot_1")).not.toContain("交付清单 · second");
   expect(page("chief")).toContain("交付清单 · second");

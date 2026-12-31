@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { useRef, useState } from "react";
+import { useId, useRef, useState } from "react";
 import { naturalExact, naturalCandidates, naturalOperation, sha256Hex, WORK_ORDER_TERMINAL, type Dot, type WorkOrder } from "@opendots/contracts";
 import { useServices } from "../../api/services.ts";
 import { type WorkOrderSummary, type WorkOrderSummaryPage, goalWorkOrdersKey } from "../../api/workOrderSummary.ts";
 import type { ListPage } from "../../api/keys.ts";
 import { useGoalWorkOrders, useWorkOrderSummary } from "../../api/queries.ts";
 import { Button } from "../../components/Button.tsx";
+import { Icon } from "../../components/icons.tsx";
 import { Composer, PREVIEW_ONLY } from "../../components/Composer.tsx";
 import { links } from "../../lib/router.ts";
 import { GoalEditor, useDirectory } from "../work-orders/GoalButton.tsx";
@@ -14,6 +15,7 @@ import type { GoalRequest } from "./GoalAction.tsx";
 import { LazyGoalAction } from "./LazyGoalAction.tsx";
 import { goalDraftKey, goalFollowUp, goalIntent, scopedIntent, goalVersion, type GoalIntent } from "./goalIntent.ts";
 import { useGoalStop } from "./useGoalStop.ts";
+import "./goalPicker.css";
 
 function Scope({ order }: { order: WorkOrder }) {
   const d = useDirectory();
@@ -26,9 +28,16 @@ export function GoalComposer({ dot, pending, error, send, disabledReason }: {
   const { api, queryClient } = useServices();
   const [selected, setSelected] = useState("");
   const [selectedGoal, setSelectedGoal] = useState<string | null>(null);
+  const [expanded, setExpanded] = useState(false);
+  const toggle = useRef<HTMLButtonElement>(null);
+  const panelId = useId();
   const [search, setSearch] = useState("");
   const [cursor, setCursor] = useState<string>();
-  const summaries = useWorkOrderSummary({ purpose: "composer", owner: dot.id, q: search, cursor, limit: 40 });
+  // A hidden filter must not narrow the task candidates used by a chat instruction.
+  const filtered = expanded && !!(cursor || search);
+  const summaries = useWorkOrderSummary({
+    purpose: "composer", owner: dot.id, q: expanded ? search : "", cursor: expanded ? cursor : undefined, limit: 40,
+  });
   const orders = useGoalWorkOrders(selectedGoal);
   const loadGoal = (goalId: string) => queryClient.fetchQuery({ queryKey: goalWorkOrdersKey(goalId), queryFn: () => api.get<ListPage<WorkOrder>>("/work-orders", { managed: 1, view: "goal", goalId }) });
   const [newTask, setNewTask] = useState(false);
@@ -44,6 +53,7 @@ export function GoalComposer({ dot, pending, error, send, disabledReason }: {
   const options = summaries.error ? [] : summaries.data?.items ?? [];
   const current = managed.find(o => o.id === selected && (o.dotId === dot.id || o.managed!.coordination?.coordinatorId === dot.id));
   const group = current ? managed : [];
+  const targetLabel = newTask ? "新建 · 先预览" : selected ? current?.title ?? "正在核对原任务" : null;
   const origin = { dotId: dot.id, sessionId: dot.currentSessionId };
   const stop = useGoalStop(JSON.stringify([dot.id, dot.currentSessionId, dot.contextGeneration ?? 1]));
   const draftKey = goalDraftKey(dot.id, dot.currentSessionId, dot.contextGeneration ?? 1, newTask ? "new" : selected, current);
@@ -144,7 +154,7 @@ export function GoalComposer({ dot, pending, error, send, disabledReason }: {
         setNotice({ message: "任务列表尚未就绪，请稍后再查。未发送消息。" });
         return PREVIEW_ONLY;
       }
-      if (!selected && target && (preview.action === "query" || options.length === 1) && !cursor && !search && !summaries.data?.nextCursor && options.every(o => o.managed.goalId === target.managed.goalId)) {
+      if (!selected && target && (preview.action === "query" || options.length === 1) && !filtered && !summaries.data?.nextCursor && options.every(o => o.managed.goalId === target.managed.goalId)) {
         try {
           const scope = (await loadGoal(target.managed.goalId)).items;
           setSelectedGoal(target.managed.goalId);
@@ -153,7 +163,7 @@ export function GoalComposer({ dot, pending, error, send, disabledReason }: {
         } catch { setNotice({ message: "关联任务尚未核实，请刷新后重试。未发送消息。" }); }
         return PREVIEW_ONLY;
       }
-      if (!selected && !target && !cursor && !search) {
+      if (!selected && !target && !filtered) {
         setNotice({ message: "当前助手没有可核对的受管任务，未查到相应证据。没有调用模型或启动任务。" });
         return PREVIEW_ONLY;
       }
@@ -181,36 +191,59 @@ export function GoalComposer({ dot, pending, error, send, disabledReason }: {
       placeholder={newTask ? "描述受管任务，发送后先核对范围和负责人" :
         current ? "查询进度、先别继续、恢复、取消、修改、改派或追加" : "给 " + dot.name + " 发消息、查进度或描述新任务"}
       disabledReason={disabledReason ?? (selected && !current ? "原任务已变化，请重新选择" : null)}
-      onSend={onSend} pending={pending || stop.isPending} error={error ?? stop.error ?? orders.error ?? summaries.error}
+      onSend={onSend} pending={pending || stop.isPending} error={error ?? stop.error ?? orders.error ?? (expanded ? summaries.error : null)}
       controls={<>
-        <span className="muted small">按建单时间排列；新任务或新匹配项请回第一页查看。</span>
-        <input type="search" aria-label="搜索受管任务" maxLength={256} value={search} style={{ maxWidth: "30%" }} onChange={e => { setSearch(e.target.value); setCursor(undefined); }} />
-        {cursor && <Button viewOnly size="sm" onClick={() => setCursor(undefined)}>第一页</Button>}
-        {summaries.error && <Button viewOnly size="sm" onClick={() => { setCursor(undefined); void summaries.refetch(); }}>重读任务</Button>}
-        {summaries.data?.nextCursor && <Button viewOnly size="sm" onClick={() => setCursor(summaries.data!.nextCursor!)}>更多任务</Button>}
-        <select aria-label="继续原任务" value={newTask ? "new" : selected} style={{ maxWidth: "48%", minWidth: 0 }}
-          disabled={pending || stop.isPending || !!disabledReason}
-          onChange={e => {
-            const create = e.target.value === "new";
-            ++routing.current;setExplicitChoice(null);stop.reset();
-            setNewTask(create);
-            setSelected(create ? "" : e.target.value);
-            setSelectedGoal(create ? null : options.find(o => o.id === e.target.value)?.managed.goalId ?? null);
-            setChoose(null);
-            setNotice(null);
-            setRequest(null);
+        <button type="button" ref={toggle} className="btn btn-sm btn-ghost goal-picker-toggle"
+          aria-expanded={expanded} aria-controls={panelId}
+          title={current ? `${current.title} · ${current.id}` : undefined}
+          onClick={() => setExpanded(value => !value)}>
+          <Icon name="clipboard" size="sm" />
+          任务
+          {targetLabel && <span className="goal-picker-target">· {targetLabel}</span>}
+          <Icon name="chevDown" size="sm" />
+        </button>
+        <div id={panelId} hidden={!expanded} className="goal-picker" role="group" aria-label="任务操作"
+          onKeyDown={e => {
+            if (e.key !== "Escape" || e.nativeEvent.isComposing) return;
+            e.preventDefault();
+            e.stopPropagation();
+            setExpanded(false);
+            toggle.current?.focus();
           }}>
-          <option value="">普通对话</option>
-          <option value="new">受管新任务 · 先预览</option>
-          {selected && !options.some(o => o.id === selected) && <option value={selected}>{current?.title ?? "正在核对原任务"}</option>}
-          {options.map(o => <option key={o.id} value={o.id}>{o.managed!.goalTitle} · {o.title} · {o.id}</option>)}
-        </select>
-        {current && <>
-          <Button viewOnly size="sm" onClick={() => open({ action: "query" })}>计划</Button>
-          <Button size="sm" onClick={() => open({ action: "extend", text: "" })}>追加</Button>
-          {(!current.managed!.paused || stop.isError) && !WORK_ORDER_TERMINAL.includes(current.status) &&
-            <Button size="sm" disabled={stop.isPending} onClick={() => void pause(current)}>{stop.isError ? "核对原停止回执" : "暂停"}</Button>}
-        </>}
+          <div className="goal-picker-fields">
+            <input type="search" aria-label="搜索受管任务" placeholder="搜索已有任务" maxLength={256} value={search}
+              onChange={e => { setSearch(e.target.value); setCursor(undefined); }} />
+            <select aria-label="继续原任务" value={newTask ? "new" : selected}
+              disabled={pending || stop.isPending || !!disabledReason}
+              onChange={e => {
+                const create = e.target.value === "new";
+                ++routing.current;setExplicitChoice(null);stop.reset();
+                setNewTask(create);
+                setSelected(create ? "" : e.target.value);
+                setSelectedGoal(create ? null : options.find(o => o.id === e.target.value)?.managed.goalId ?? null);
+                setChoose(null);
+                setNotice(null);
+                setRequest(null);
+              }}>
+              <option value="">普通对话</option>
+              <option value="new">受管新任务 · 先预览</option>
+              {selected && !options.some(o => o.id === selected) && <option value={selected}>{current?.title ?? "正在核对原任务"}</option>}
+              {options.map(o => <option key={o.id} value={o.id}>{o.managed!.goalTitle} · {o.title} · {o.id}</option>)}
+            </select>
+          </div>
+          {(search || cursor || summaries.data?.nextCursor || summaries.error) && <div className="goal-picker-row">
+            {summaries.error ? <Button viewOnly size="sm" onClick={() => { setCursor(undefined); void summaries.refetch(); }}>重读任务</Button>
+              : <span className="muted small" role="status">{summaries.isPending ? "查找中…" : !options.length ? "没有匹配的任务" : `共 ${summaries.data.total} 项 · 按建单时间排序`}</span>}
+            {cursor && <Button viewOnly size="sm" onClick={() => setCursor(undefined)}>第一页</Button>}
+            {summaries.data?.nextCursor && <Button viewOnly size="sm" onClick={() => setCursor(summaries.data!.nextCursor!)}>更多任务</Button>}
+          </div>}
+          {current && <div className="goal-picker-row">
+            <Button viewOnly size="sm" onClick={() => open({ action: "query" })}>计划</Button>
+            <Button size="sm" onClick={() => open({ action: "extend", text: "" })}>追加</Button>
+            {(!current.managed!.paused || stop.isError) && !WORK_ORDER_TERMINAL.includes(current.status) &&
+              <Button size="sm" disabled={stop.isPending} onClick={() => void pause(current)}>{stop.isError ? "核对原停止回执" : "暂停"}</Button>}
+          </div>}
+        </div>
       </>}
       hint={notice ? <span role="status">{notice.message} {notice.id && <a className="link" href={links.workOrder(notice.id)}>查看任务</a>}
         {choose && <select aria-label="为本次指令选择任务" style={{ maxWidth: "100%" }} value="" onChange={async event => {
@@ -234,7 +267,7 @@ export function GoalComposer({ dot, pending, error, send, disabledReason }: {
           {(choose.items ?? options).map(o => <option key={o.id} value={o.id}>{o.managed!.goalTitle} · {o.title} · {o.id}</option>)}
         </select>}
       </span>
-        : current ? <Scope order={current} /> : undefined} />
+        : current && expanded ? <Scope order={current} /> : undefined} />
     {request?.intent.action === "create" && <GoalEditor owner={dot.role === "chief" ? "" : dot.id}
       scope={null} origin={origin} request={request.intent.text} close={close} onSaved={request.complete} />}
     {request && request.intent.action !== "create" && current && <LazyGoalAction request={request}
