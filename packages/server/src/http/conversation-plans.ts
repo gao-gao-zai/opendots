@@ -144,7 +144,7 @@ export function registerConversationPlans(app: Hono, deps: HttpAppDeps) {
       const row: PlanRecord = { ...content, text: body.text, reference: body.reference, referenceHash: digest(quotes),
         createdAt: now, id, seed: randomUUID(), bindings: [], labels: [], approveUntil: now + launchWindow };
       row.items = content.items.map(edit => {
-        const result = catalog()(edit, original(row), true);
+        const result = catalog()(edit, original(row), "preview");
         row.bindings.push(result.binding);
         row.labels.push(selectedLabels(result.view));
         return result.item;
@@ -171,7 +171,14 @@ export function registerConversationPlans(app: Hono, deps: HttpAppDeps) {
           return row.bindings[i]!;
         }
         [edit.title, edit.description, edit.criterion].forEach(checkText);
-        const refreshed = catalog()(edit, original(row));
+        const prior = row.items[i]!;
+        // Only fill unique downstream choices after an explicit selection. Never
+        // replace a specified target, silently choose among ties or approve here.
+        const suggest = edit.projectId && edit.projectId !== prior.projectId ? "project"
+          : edit.workspaceId && edit.workspaceId !== prior.workspaceId ? "workspace"
+          : edit.dotId && edit.dotId !== prior.dotId ? "owner" : false;
+        const refreshed = catalog()(edit, original(row), suggest);
+        body.items[i] = refreshed.item;
         row.labels[i] = selectedLabels(refreshed.view);
         return refreshed.binding;
       });

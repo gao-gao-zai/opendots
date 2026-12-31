@@ -10,7 +10,7 @@ import { afterEach, expect, test, vi } from "vitest";
 import { CODEX_RUNTIME_ID, supportsGoalExecution, type ConversationPlan, type PlanEdit, type PlanItem } from "@opendots/contracts";
 import { goalCost } from "@opendots/core";
 import { QuotaService } from "../../server/src/quotas/service.ts";
-import { FakeAgentSession, Scenario, type ScenarioOptions } from "../src/index.ts";
+import { FakeAgentSession, Scenario, fauxAssistantMessage, type ScenarioOptions } from "../src/index.ts";
 import { API, browser, send, type Res } from "./m5-d-token-helpers.ts";
 
 const REQUEST = "请只读检查项目 A 的导出错误";
@@ -505,5 +505,70 @@ test("S2 new runtime default after preview cannot inherit a single action approv
   await j.sc.run("user", { type: "settings.update", payload: { patch: { codex: { defaultModel: "another-model" } } } });
   expect((await planCall(j, { action: "approve", id: card.id, version: card.version, selected: [0] })).status).toBe(409);
   expect((await list(j))[0]!.items[0]!.issues.length).toBeGreaterThan(0);
+  assertNoExecution(j);
+});
+
+test("X02 selected quotation, duplicate approval, and unrelated cache question stay separate", async () => {
+  const j = await setup();
+  const base = "/dots/" + encodeURIComponent(j.sc.dotId) + "/dialogue";
+  const read = async () => {
+    const origin = scope(j);
+    const res = await j.call("GET", base + "?sessionId=" + encodeURIComponent(origin.sessionId ?? "") +
+      "&contextGeneration=" + origin.contextGeneration);
+    expect(res.status, res.text).toBe(200);
+    return res.json;
+  };
+  async function discuss(text: string, answer: string) {
+    const model = (await read()).model;
+    const requestId = randomUUID();
+    j.sc.model.script(fauxAssistantMessage(answer));
+    const sent = await j.call("POST", base, { ...scope(j), requestId, text, confirmModel: true, modelRevision: model.revision });
+    expect(sent.status, sent.text).toBe(200);
+    await expect.poll(async () => (await read()).items.find((i: { id: string }) => i.id === requestId)?.answer,
+      { timeout: 12000 }).toBe(answer);
+    return requestId;
+  }
+  const ref = await discuss("项目 A 有哪些检查办法？给我两种方案，不要改文件",
+    "方案一：检查项目 A 的测试目录\n方案二：只读检查项目 A 的导出模块");
+  const prepared = await planCall(j, { action: "preview", requestId: randomUUID(),
+    text: "按刚才第二个方案办，先别发布", reference: { kind: "reply", id: ref } });
+  expect(prepared.status, prepared.text).toBe(200);
+  const plan = prepared.json as ConversationPlan;
+  assertReady(j, plan);
+  expect(j.sc.find("workOrders")).toEqual([]);
+  expect(plan.restrictions).toEqual(expect.arrayContaining(["不要改文件", "先别发布"]));
+  const sent = { action: "approve", id: plan.id, version: plan.version, selected: [0] };
+  const pair = await Promise.all([planCall(j, sent), planCall(j, sent)]);
+  expect(pair.some(r => r.status === 200), pair.map(r => r.text).join(" / ")).toBe(true);
+  expect(pair.every(r => r.status === 200 || r.status === 409)).toBe(true);
+  await j.sc.settle();
+  const order = j.sc.one("workOrders");
+  expect(order.description).toContain("导出模块");
+  expect(order.description).not.toContain("测试目录");
+  const agent = j.sc.one("agents");
+  expect(agent).toMatchObject({ preset: "read_only", network: false, effectiveNetwork: false });
+  const native = j.sc.codex.session(agent.id)!;
+  expect(native.turns).toHaveLength(1);
+  expect(native.turns[0]?.text).toContain("先别发布");
+  await discuss("顺便解释一下缓存是什么？", "缓存暂存数据，以便之后更快地读取。");
+  expect(j.sc.find("workOrders")).toHaveLength(1);
+  expect(j.sc.get("workOrders", order.id).description).toBe(order.description);
+  expect(j.sc.find("agentTurns")).toHaveLength(1);
+  expect(native.turns).toHaveLength(1);
+  expect(native.turns[0]?.text).not.toContain("缓存");
+  assertSourceUnchanged(j);
+});
+
+test("S2 selecting a project once prepares unique downstream choices without dispatch", async () => {
+  const j = await setup();
+  const reply = await planCall(j, { action: "preview", requestId: randomUUID(), text: "请只读检查项目 未指定 的导出错误" });
+  expect(reply.status).toBe(200);
+  const card = reply.json as ConversationPlan;
+  expect(card.items[0]).toMatchObject({ projectId: null, workspaceId: null, dotId: null, runtimeId: null });
+  const response = await planCall(j, { action: "edit", id: card.id, version: card.version,
+    items: [{ ...edits(card.items[0]!), projectId: j.sc.projectId }] });
+  expect(response.status).toBe(200);
+  expect(response.json.version).not.toBe(card.version);
+  assertReady(j, response.json as ConversationPlan);
   assertNoExecution(j);
 });

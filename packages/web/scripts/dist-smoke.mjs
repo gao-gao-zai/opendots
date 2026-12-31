@@ -235,7 +235,7 @@ async function smoke() {
     if (!chooseProject.innerText.includes('机器 B') || !chooseProject.innerText.includes('/b')) throw new Error('S2 same-name alternatives missing identity');
     chooseProject.value = 'project-a'; chooseProject.dispatchEvent(new win.Event('change', { bubbles: true })); await settle();
     planButton(ambiguousPlan, '更新计划并重新核对').click();
-    await check('S2 clarification continues original without resending', () => planCard('同名项目澄清')?.innerText.includes('固定工作区 · /a/worktree') && !planButton(planCard('同名项目澄清'), '允许这次只读检查').disabled && defaultComposer().value === '');
+    await check('S2 clarification continues original without resending', () => planCard('同名项目澄清')?.innerText.includes('固定工作区 · /a/worktree') && planButton(planCard('同名项目澄清'), '允许这次只读检查')?.disabled === false && defaultComposer().value === '');
     if ((await observations()).planApprovals !== planBefore.planApprovals + 2) throw new Error('S2 clarification granted execution');
     const rejected = await makePlan('检查 A 项目导出错误，资格拒绝检查', '资格拒绝检查');
     if (planButton(rejected, '允许这次只读检查') || !rejected.innerText.includes('合成隔离条件不满足')) throw new Error('S2 ineligible executor is approvable');

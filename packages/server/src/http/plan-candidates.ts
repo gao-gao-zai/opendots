@@ -39,12 +39,12 @@ export function planDirectory({ store, clock, quotas }: Env, source: Dot) {
   const queued = new Map<string, number>();
   for (const a of store.find("agents", { status: "queued" }))
     queued.set(a.runtimeId, 1 + (queued.get(a.runtimeId) ?? 0));
-  return (edit: PlanEdit, original: string, suggest = false) => {
+  return (edit: PlanEdit, original: string, suggest: "preview" | "project" | "workspace" | "owner" | false = false) => {
     const item = { ...edit };
     const issues: string[] = [];
     const wording = item.title + "\n" + item.description;
     const mentioned = directory.filter(p => named(wording, p.name));
-    if (suggest) {
+    if (suggest === "preview") {
       const namedId = unique(mentioned.map(p => ({ id: p.id, label: p.name })));
       item.projectId = namedId ?? (!mentioned.length && !/(?:项目|仓库|工作区)\s*\S/u.test(wording) ? unique(projects) : null);
     }
@@ -55,7 +55,7 @@ export function planDirectory({ store, clock, quotas }: Env, source: Dot) {
       ...((w.status !== "ready" || w.machineId !== null || w.kind === "merge_temp" || w.workOrderId) &&
         { reason: "需要就绪且未被其他任务占用的本机工作区" }),
     }));
-    if (suggest) item.workspaceId = unique(workspaces.filter(w => !w.reason));
+    if (suggest === "preview" || suggest === "project") item.workspaceId ??= unique(workspaces.filter(w => !w.reason));
     const workspace = spaces.find(w => w.id === item.workspaceId && w.projectId === project?.id) ?? null;
     if (!workspace || workspaces.find(w => w.id === item.workspaceId)?.reason) issues.push("请核对并固定一个可用的工作区。");
     const scope = project ? { kind: "project" as const, projectId: project.id, workspaceId: workspace?.id } : undefined;
@@ -64,7 +64,7 @@ export function planDirectory({ store, clock, quotas }: Env, source: Dot) {
         (limited.has(dot.id) ? "负责人已达到费用上限" : null);
       return { id: dot.id, label: dot.name + " · " + dot.id, ...(reason && { reason }) };
     });
-    if (suggest && project) {
+    if (suggest && suggest !== "owner" && project && !item.dotId) {
       const namedOwners = owners.filter((_, i) => named(wording, specialists[i]!.name));
       const available = owners.filter(x => !x.reason);
       const defaults = available.filter(o => resourceDefault(specialists.find(d => d.id === o.id)!, scope!));
@@ -92,7 +92,7 @@ export function planDirectory({ store, clock, quotas }: Env, source: Dot) {
       id: c.runtimeId, label: [byId(c.runtimeId)?.name, c.accountId, c.model ?? "驱动默认模型", c.runtimeId].join(" · "),
       ...(c.status !== "eligible" && { reason: c.reasons.map(r => r.message).join("。") }),
     }));
-    if (suggest) {
+    if (suggest && !item.runtimeId) {
       const requested = executors.filter(o => named(wording, byId(o.id)!.name));
       item.runtimeId = requested.length ? unique(requested) : unique(executors.filter(o => !o.reason));
     }
