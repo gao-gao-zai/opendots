@@ -59,6 +59,7 @@ import { effectMachineId } from "./remote/effect-machine.ts";
 import { isMachineUnavailableError, MachineUnavailableError } from "./remote/errors.ts";
 import { remoteSandboxOptions } from "./remote/sandbox.ts";
 import { Git, GitError } from "./git/index.ts";
+import { FairQueue } from "./runtime/fair-queue.ts";
 import { HttpError, PairingManager, createHttpApp, startHttpServer, type RunningHttpServer } from "./http/index.ts";
 import { createAcpRegistryCache, listRuntimes } from "./http/runtimes.ts";
 import { contextWindowVia } from "./http/memory-reads.ts";
@@ -1512,6 +1513,7 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
   };
   const goalReceipts = new GoalReceipts(db, clock);
   let receiptCleanup: ReturnType<typeof setInterval> | undefined;
+  const dialogueQueue = new FairQueue(2, 8, 32);
   const goalPlanner: GoalPlanner = {
     receipts: goalReceipts,
     disablePlans,
@@ -1555,6 +1557,7 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
       privateConsole,
       messaging,
       goalPlanner,
+      dialogueQueue,
       sink: bus,
       feed: bus,
       output,
@@ -1820,7 +1823,7 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
   };
 
   /** 静默：stop() 去掉关 HTTP、关数据库、放实例锁（m5-spec 10.3 第 2 步）。 */
-  const runQuiesce = async (): Promise<void> => {
+  const runQuiesce = async (dialogueDrained: Promise<void>): Promise<void> => {
     // 关口在 quiesce() 里已经设为 maintenance，第 6 步也已经停下。
     // 密钥库正在切换的（改口令、开启、关闭、轮换）：写 .next、提交、改名那一段等它做完；还在算 Argon2 的算完自己放弃。
     // 之后不再开始新的解锁、切换、重置（审查 E1-KF-1）。要在 bus.idle() 之前：那一段还要提交命令。
@@ -1849,6 +1852,7 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
     await processes.cleanupPlatformContainer().catch(() => {});
     await processes.releaseInstance?.().catch(() => {});
     await mcp.stop().catch(() => {});
+    await dialogueDrained;
     await spend.stop().catch((e: unknown) => logger.warn("关闭花费记账失败", { error: String(e) }));
     await modelProxy.stop().catch(() => {});
     // 已经收到的适配器事件提交完，之后不再提交任何命令
@@ -1964,12 +1968,13 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
         // 同步设好：之后 unlock() 不再开始第 6 步，正在做的到下一个检查点停下
         quiesceRequested = true;
         gate.quiesce();
+        const dialogueDrained = dialogueQueue.stop();
         quotas.stop();
         privateConsole.stop();
         messaging.stop();
         // 等第 6 步停下来再停各个服务：quiesce() 返回以后不会再有东西启动
         if (unlocking) await unlocking.catch(() => {});
-        await runQuiesce();
+        await runQuiesce(dialogueDrained);
       })();
       return quiescing;
     },
@@ -1984,6 +1989,7 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
           // 还在做第 6 步的：quiesce() 让它在下一个检查点停下、等它停下，再静默
           await app.quiesce();
         } finally {
+          await dialogueQueue.stop();
           if (app.http) await app.http.close().catch(() => {});
           app.http = null;
           gate.stopped();

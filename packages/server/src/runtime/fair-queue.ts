@@ -3,13 +3,20 @@ export interface FairJob {
   key: string;
   flow: string;
   run(): Promise<void>;
+  discard?(): void;
 }
 
 /** Independent short requests have their own bounded capacity. A flow is serial;
  * a busy flow cannot occupy another flow's place. No job is retried here. */
 export class FairQueue {
   private readonly waiting = new Map<string, FairJob[]>();
-  private readonly running = new Map<string, FairJob>();
+  private readonly running = new Map<string, Promise<void>>();
+  private readonly shutdown = new AbortController();
+  private readonly cutoff = new AbortController();
+  private draining?: Promise<void>;
+
+  get signal() { return this.shutdown.signal; }
+  get deadline() { return this.cutoff.signal; }
   private readonly keys = new Set<string>();
   private scheduled = false;
 
@@ -30,6 +37,7 @@ export class FairQueue {
   snapshot() { return { running: this.running.size, queued: this.keys.size - this.running.size }; }
 
   add(job: FairJob): boolean {
+    if (this.signal.aborted) return false;
     if (this.keys.has(job.key)) return true;
     if (this.size() >= this.maxTotal || this.size(job.flow) >= this.maxPerFlow) return false;
     const queue = this.waiting.get(job.flow) ?? [];
@@ -52,8 +60,24 @@ export class FairQueue {
     return false;
   }
 
+  /** Abort live calls immediately but let the provider report final usage before
+   * the caller closes its command bus. A non-cooperative provider cannot hold
+   * the service open indefinitely. Jobs must observe the hard deadline too. */
+  stop(): Promise<void> {
+    if (this.draining) return this.draining;
+    const timer = setTimeout(() => this.cutoff.abort(), 5_000);
+    this.draining = Promise.all(this.running.values()).then(() => {}).finally(() => clearTimeout(timer));
+    this.shutdown.abort();
+    for (const jobs of this.waiting.values()) for (const job of jobs) {
+      this.keys.delete(job.key);
+      try { job.discard?.(); } catch { /* An interrupted queued receipt also recovers as unsent on read. */ }
+    }
+    this.waiting.clear();
+    return this.draining;
+  }
+
   private schedule(): void {
-    if (this.scheduled) return;
+    if (this.scheduled || this.signal.aborted) return;
     this.scheduled = true;
     setImmediate(() => { this.scheduled = false; this.pump(); });
   }
@@ -66,14 +90,14 @@ export class FairQueue {
       const job = queue.shift()!;
       this.waiting.delete(flow);
       if (queue.length) this.waiting.set(flow, queue);
-      this.running.set(flow, job);
-      void Promise.resolve().then(() => job.run()).catch(() => {
+      const done = Promise.resolve().then(() => this.signal.aborted ? job.discard?.() : job.run()).catch(() => {
         // The caller owns its receipt. A possibly billed request is never replayed.
       }).finally(() => {
         this.running.delete(flow);
         this.keys.delete(job.key);
         this.schedule();
       });
+      this.running.set(flow, done);
     }
   }
 }

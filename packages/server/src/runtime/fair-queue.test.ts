@@ -28,3 +28,21 @@ it("deduplicates receipt identities, cancels unstarted work, and never retries a
   gate.open(); await turn(); await turn();
   expect(calls).toBe(1); expect(queue.snapshot()).toEqual({ running: 0, queued: 0 });
 });
+
+it("drops unsent jobs, waits for final usage and closes admission during shutdown", async () => {
+  const queue = new FairQueue(), live = latch();
+  let sent = 0, discarded = 0, drained = false;
+  queue.add({ key: "active", flow: "dot", run: async () => { sent++; await live.done; } });
+  queue.add({ key: "queued", flow: "dot", run: async () => { sent++; }, discard: () => { discarded++; } });
+  await turn();
+  const done = queue.stop();
+  expect(queue.stop()).toBe(done);
+  void done.then(() => { drained = true; });
+  await turn();
+  expect(queue.signal.aborted).toBe(true);
+  expect(queue.deadline.aborted).toBe(false);
+  expect(queue.add({ key: "other", flow: "other", run: async () => { sent++; } })).toBe(false);
+  expect({ sent, discarded, drained }).toEqual({ sent: 1, discarded: 1, drained: false });
+  live.open(); await done;
+  expect(queue.snapshot()).toEqual({ running: 0, queued: 0 });
+});

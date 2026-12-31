@@ -4,7 +4,8 @@ import { fauxAssistantMessage } from "@earendil-works/pi-ai";
 import { CommandBody } from "@opendots/contracts";
 import { decide } from "@opendots/core";
 import { Hono } from "hono";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
+import { FairQueue } from "../runtime/fair-queue.ts";
 import { CommandBus } from "../bus/command-bus.ts";
 import { openDatabase } from "../db/database.ts";
 import { createFaux, Gate, gated } from "../dot/testing/faux.ts";
@@ -29,7 +30,8 @@ async function fixture() {
     type: "dot.turn.record", payload: { dotId: dot.id, sessionId: dot.currentSessionId!, dotTurnId: "background-turn", phase: "start", purpose: "batch" },
   }) })).toMatchObject({ status: "accepted" });
   const { faux, streamSimple } = createFaux();
-  const deps = { store, sink: bus, feed: bus, clock, sessions, gate: () => "open", goalPlanner: {
+  const queue = new FairQueue();
+  const deps = { dialogueQueue: queue, store, sink: bus, feed: bus, clock, sessions, gate: () => "open", goalPlanner: {
     receipts: new GoalReceipts(db, clock), resolveModel: async () => ({ model: faux.getModel() }), streamSimple, redact: (s: string) => s,
   } } as unknown as HttpAppDeps;
   const app = new Hono(); registerDialogue(app, deps);
@@ -46,7 +48,7 @@ async function fixture() {
     const res = await request("POST", base, { ...scope, text, requestId: id, modelRevision: model.revision, confirmModel: true });
     expect(res.status).toBe(200); return id;
   };
-  return { db, store, bus, faux, read, send, request, scope, base, dot, clock };
+  return { db, store, bus, faux, queue, deps, read, send, request, scope, base, dot, clock };
 }
 
 it("accepts unrelated knowledge questions beside a background turn and exposes queued/cancelled receipts without creating execution", async () => {
@@ -92,4 +94,32 @@ it("accepts a stop while the independent model is blocked and never starts a can
     expect(turns[0]).toMatchObject({ modelRequests: 1, errorKind: "other" });
     expect(turns[0]!.endedAt).not.toBeNull();
   } finally { gate.open(); await f.bus.idle(); f.db.close(); }
+});
+
+it("bounds shutdown for a provider ignoring abort and never commits a late answer", async () => {
+  const f = await fixture();
+  let entered!: () => void;
+  const started = new Promise<void>(resolve => { entered = resolve; });
+  let release!: () => void;
+  const blocked = new Promise<never>((_, reject) => { release = () => reject(Error("late provider failure")); });
+  f.deps.goalPlanner!.streamSimple = () => { entered(); return blocked; };
+  try {
+    const id = await f.send("解释缓存是什么");
+    await started;
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const drained = f.queue.stop();
+    await vi.advanceTimersByTimeAsync(5_000);
+    await drained;
+    vi.useRealTimers();
+    expect(f.queue.deadline.aborted).toBe(true);
+    const readTurn = () => f.store.find("dotTurns", { dotId: f.dot.id }).filter(t => t.purpose === "private_chat");
+    const turns = readTurn();
+    expect(turns).toHaveLength(1);
+    expect(turns[0]).toMatchObject({ modelRequests: 1, errorKind: "other" });
+    expect(turns[0]!.endedAt).not.toBeNull();
+    expect((await f.read()).items.find(item => item.id === id)?.state).toBe("failed");
+    release();
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(readTurn()).toEqual(turns);
+  } finally { vi.useRealTimers(); await f.bus.idle(); f.db.close(); }
 });

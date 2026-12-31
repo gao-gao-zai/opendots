@@ -59,7 +59,7 @@ function modelInfo(deps: HttpAppDeps, dot: Dot, log: DialogueLog) {
 
 export function registerDialogue(app: Hono, deps: HttpAppDeps) {
   const endpoint = API_PREFIX + "/dots/:id/dialogue";
-  const requests = new FairQueue(2, 8, 32);
+  const requests = deps.dialogueQueue ?? new FairQueue(2, 8, 32);
 
   function open(c: Context, scope: Scope) {
     c.header("Cache-Control", "no-store");
@@ -100,7 +100,7 @@ export function registerDialogue(app: Hono, deps: HttpAppDeps) {
   app.post(endpoint + "/:requestId/cancel", async c => {
     const scope = dialogueScope.safeParse(await readJsonObject(c));
     if (!scope.success) throw badRequest("请核对当前会话。");
-    const { dot, log, update, recover } = open(c, scope.data);
+    const { log, update, recover } = open(c, scope.data);
     const requestId = z.uuid().safeParse(c.req.param("requestId"));
     if (!requestId.success) throw badRequest("请核对消息编号。");
     const item = log.get(requestId.data);
@@ -137,32 +137,35 @@ export function registerDialogue(app: Hono, deps: HttpAppDeps) {
     if (requests.size(dot.id) >= 8 || requests.size() >= 32) throw new HttpError("busy", "等待回答的问题较多，请稍后再试。");
     const at = deps.clock.nowMs();
     const item = log.put({ id: requestId, text, reference, state: "queued", createdAt: at, updatedAt: at }, true);
-    requests.add({ key, flow: dot.id, run: async () => {
-      if (log.get(requestId)?.state !== "queued") return;
-      let started = false;
-      const unchanged = () => digest(valid()) === digest(quoted);
-      try {
-        if (!unchanged()) throw changed();
-        update(item, "answering");
-        started = true;
-        const controller = new AbortController();
-        const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(60_000)]);
-        const permitted = () => !signal.aborted && log.get(requestId)?.state === "answering" && unchanged();
-        // Stops and changed grants bypass the model queue. Only this active turn
-        // holds a listener, and usage is still settled by privateChat's finally.
-        const off = deps.feed.subscribe(() => {
-          try { if (!permitted()) controller.abort(); }
-          catch { controller.abort(); }
-        });
+    requests.add({ key, flow: dot.id,
+      discard: () => update(item, "failed", { error: "等待期间服务已中断，未发送。" }),
+      run: async () => {
+        if (log.get(requestId)?.state !== "queued") return;
+        let started = false;
+        const unchanged = () => digest(valid()) === digest(quoted);
         try {
-          const answer = await privateChat(deps, planner)(dot.id, text, false, key, signal, permitted, quoted);
-          if (!permitted() || sensitiveAnswer(answer)) throw changed();
-          update(item, "answered", { answer });
-        } finally { off(); }
-      } catch {
-        update(item, "failed", { error: started ? unavailable : "会话、引用或模型已变化，未发送。" });
-      }
-    } });
+          if (!unchanged()) throw changed();
+          update(item, "answering");
+          started = true;
+          const controller = new AbortController();
+          const signal = AbortSignal.any([controller.signal, requests.signal, AbortSignal.timeout(60_000)]);
+          const permitted = () => !signal.aborted && log.get(requestId)?.state === "answering" && unchanged();
+          // Stops and changed grants bypass the model queue. Only this active turn
+          // holds a listener, and usage is still settled by privateChat's finally.
+          const off = deps.feed.subscribe(() => {
+            try { if (!permitted()) controller.abort(); }
+            catch { controller.abort(); }
+          });
+          try {
+            const answer = await privateChat(deps, planner, requests.deadline)(dot.id, text, false, key, signal, permitted, quoted);
+            if (!permitted() || sensitiveAnswer(answer)) throw changed();
+            update(item, "answered", { answer });
+          } finally { off(); }
+        } catch {
+          update(item, "failed", { error: started ? unavailable : "会话、引用或模型已变化，未发送。" });
+        }
+      },
+    });
     return c.json(log.get(requestId) ?? item);
   });
 }

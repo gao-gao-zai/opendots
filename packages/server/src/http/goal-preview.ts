@@ -258,7 +258,7 @@ export type PrivateChat = (dotId: string, prompt: string, detailed: boolean, com
 
 // Only a separately confirmed short window may provide previous turns. No project, task or tool context.
 export function privateChat(deps: Pick<HttpAppDeps, "clock" | "ids" | "sink" | "store" | "gate">,
-    planner: GoalPlanner): PrivateChat {
+    planner: GoalPlanner, deadline?: AbortSignal): PrivateChat {
   return async (dotId, input, detailed, command, signal, permitted, history = []) => {
     const dot = deps.store.get("dots", dotId);
     if (!dot || !input.trim() || input.length > 1500 || planner.redact(input) !== input || noSecrets.test(input) ||
@@ -286,10 +286,25 @@ export function privateChat(deps: Pick<HttpAppDeps, "clock" | "ids" | "sink" | "
       const text = planner.redact(response.content.filter(x => x.type === "text").map(x => x.text).join("").trim());
       if (!text || text.length > 8000 || noSecrets.test(text)) throw Error();
       return text;
-    }, undefined, "private_chat");
+    }, undefined, "private_chat", deadline);
     check();
     return reply;
   };
+}
+
+// A delayed SDK result must not resume the receipt writer after service shutdown.
+// The normal abort signal goes to the provider first. Only the hard cutoff
+// settles a non-responsive call without usage, retaining its model request count.
+async function beforeDeadline<T>(pending: Promise<T>, deadline?: AbortSignal): Promise<T> {
+  if (!deadline) return pending;
+  let expire!: () => void;
+  const expired = new Promise<never>((_, reject) => {
+    expire = () => reject(deadline.reason);
+    if (deadline.aborted) expire();
+    else deadline.addEventListener("abort", expire, { once: true });
+  });
+  try { return await Promise.race([pending, expired]); }
+  finally { deadline.removeEventListener("abort", expire); }
 }
 
 // All isolated requests share the same metering and duplicate protection.
@@ -297,6 +312,7 @@ async function chiefTurn<T>(
     deps: Pick<HttpAppDeps, "clock" | "ids" | "sink">, planner: GoalPlanner, chief: Dot, commandId: string | undefined,
     signal: AbortSignal, context: ReturnType<typeof normalizeContext>, guard: () => void,
     consume: (response: AssistantMessage) => T, beforeSend?: () => void, purpose: "goal_preview" | "private_chat" = "goal_preview",
+    deadline?: AbortSignal,
 ) {
     if (!chief.model) throw new HttpError("invalid_state", "请先配置总 Dot 的模型");
     const dotTurnId = commandId ? "preview-" + createHash("sha256").update(commandId).digest("hex") : deps.ids.newId("dotTurn");
@@ -314,12 +330,13 @@ async function chiefTurn<T>(
     let usage = {};
     let success = false;
     try {
-      const { model, apiKey } = await planner.resolveModel(chief.model);
+      const { model, apiKey } = await beforeDeadline(planner.resolveModel(chief.model), deadline);
       const stream = planner.streamSimple ?? (await import("@earendil-works/pi-ai/compat")).streamSimple;
       guard();
       beforeSend?.();
       requests++;
-      const response = await (await stream(model, context, { signal, cacheRetention: "none", maxTokens: 4096, sessionId, apiKey })).result();
+      const pending = stream(model, context, { signal, cacheRetention: "none", maxTokens: 4096, sessionId, apiKey });
+      const response = await beforeDeadline(Promise.resolve(pending).then(s => s.result()), deadline);
       const u = response.usage;
       if (u) usage = { inputTokens: u.input, outputTokens: u.output, cacheReadTokens: u.cacheRead, cacheWriteTokens: u.cacheWrite,
         toolCalls: response.content.filter(x => x.type === "toolCall").length,
