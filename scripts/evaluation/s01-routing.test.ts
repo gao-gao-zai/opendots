@@ -2,9 +2,30 @@
 import { readFileSync } from "node:fs";
 import { expect, test } from "vitest";
 import { conversationIntent, settingsHelpTopic, type ConversationIntent } from "../../packages/contracts/src/index.ts";
+import { c78Surfaces, observeIndependentQuestions } from "./c78-journeys.ts";
 
 type Case = { text: string; expect: string; group: string; family: string; source: "material" | "owner"; split: string };
 const cases: Case[] = JSON.parse(readFileSync(new URL("./s01-development.json", import.meta.url), "utf8"));
+
+test.each([0, 1, 2] as const)("S1 four adapters answer without selecting from %i unrelated tasks", async count => {
+  const questions = cases.filter(row => row.expect === "answer" || row.expect === "help");
+  expect(questions).toHaveLength(50);
+  const rows = await observeIndependentQuestions(questions.map(row => row.text), count);
+  expect(rows).toHaveLength(questions.length);
+  const mismatches = [];
+  for (const [n, row] of rows.entries()) {
+    for (const surface of c78Surfaces) {
+      const actual = row.actual[surface];
+      const bot = surface === "telegram" || surface === "qq";
+      const help = questions[n]!.expect === "help";
+      const expected = help ? "config" : bot ? "ask" : "answer";
+      if (actual.route !== expected || actual.selection !== "none" || actual.submitted.length ||
+          actual.clarification || bot && actual.confirmation !== !help)
+        mismatches.push({ text: row.input.raw, surface, actual });
+    }
+  }
+  expect(mismatches).toEqual([]);
+});
 
 function accepts(sample: Case, decision: ConversationIntent) {
   switch (sample.expect) {

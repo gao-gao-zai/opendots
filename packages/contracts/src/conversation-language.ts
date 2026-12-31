@@ -49,6 +49,7 @@ export function textOutputIntent(raw: string): "answer" | "proposal" | null {
 export function referencedFact(raw: string): "status" | "evidence" | null {
   const text = raw.trim().replace(/[？?！!。]+$/u, "").replace(/^(?:请|麻烦)?(?:看看|查看|查一下|看下|看一下)?/u, "");
   // Do not answer a question about an actual deployment from model knowledge.
+  if (/^(?:刚才|之前|本次|这次|刚刚|上次)?(?:那个|这个|那一版|这一版)?(?:版本|包|补丁|修复)?(?:发|发布|部署|上线|发版|打包|合并)(?:了?吗|了?没|没有|了么)$/u.test(text)) return "evidence";
   if (/^(?:刚才|之前|本次|这次|刚刚)?(?:发布|部署|上线|发版)(?:已经|已)?(?:完成|成功|结束|做完)(?:了)?(?:吗|没|没有|么)$/u.test(text)) return "evidence";
   const match = /^(?:这项任务|这个任务|当前任务|本单|这项|当前检查|这次检查|本次检查|刚才(?:那个|那项|那次|那件)|上次那个|之前那个)(?:的)?(进度|状态|费用|预算|计划|进展|验收证据|验收结果|检查依据|检查结果|怎么样了?|进展如何|(?:完成|做完|结束|跑完)(?:了)?(?:吗|没|没有|么))(?:如何|怎么样了?|怎样了?|呢|到哪了|到哪一步了|多少|是多少)?$/u.exec(text);
   return match ? /证据|依据|结果/u.test(match[1]!) ? "evidence" : "status" : null;

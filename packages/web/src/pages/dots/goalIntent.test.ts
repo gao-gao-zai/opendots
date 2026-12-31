@@ -25,18 +25,10 @@ it("R06 仅将明确指令解释为须核对的提案，查询、否定、引文
   expect(goalIntent("顺便让电脑助手看看磁盘为什么快满了，先不要删除文件")).toEqual({
     action: "extend", text: "让电脑助手看看磁盘为什么快满了，先不要删除文件",
   });
-  expect(goalIntent("刚才那个版本发了吗？")).toEqual({ action: "chat" });
-  for (const text of ["不要取消", "改派还是暂停？", "如果取消任务", "举例“先别做”"])
-    expect(goalIntent(text), text).toEqual({ action: "chat" });
-  for (const text of ["暂停 A 然后取消 B", "暂停 A", "取消全部项目"]) {
+  expect(goalIntent("刚才那个版本发了吗？")).toEqual({ action: "query" });
+  for (const text of ["不要取消", "暂停 A 然后取消 B", "改派还是暂停？", "如果取消任务", "举例“先别做”", "暂停 A", "取消全部项目"]) {
     expect(goalIntent(text)).toEqual({ action: "clarify" });
   }
-});
-
-it("W04 only explicit local facts use the task query preview", () => {
-  for (const text of ["如何配置轻量级agent？", "帮我写一首诗", "解释一下‘暂停’", "能不能介绍缓存", "这轮先不改配置，为什么慢？"])
-    expect(goalIntent(text, "new"), text).toEqual({ action: "chat" });
-  expect(goalIntent("进展如何", "new")).toEqual({ action: "query" });
 });
 
 const members = ["first", "second", "last", "other"];

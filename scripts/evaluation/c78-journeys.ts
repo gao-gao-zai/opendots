@@ -157,18 +157,31 @@ export function botObservation(cards: CapturedCard[], submitted: string[]): C78O
 }
 
 export async function observeC78Journeys() {
+  return observeJourneys(c78Cases, 2);
+}
+
+/** S1 conditions use the same production adapters and rejecting boundary. No C78
+ * inputs, transcripts or expected labels are replaced by the additional cases. */
+export function observeIndependentQuestions(questions: string[], orderCount: 0 | 1 | 2) {
+  return observeJourneys(questions.map((raw, n) => ({
+    raw, id: "s01-" + n, journey: "questions-" + orderCount, turn: n + 1,
+    category: "questions", entry: "new", selected: false, proof: "pending",
+  })), orderCount);
+}
+
+async function observeJourneys(inputs: readonly C78Case[], orderCount: 0 | 1 | 2) {
   const rows: { input: C78Case; actual: Record<C78Surface, C78Observation>; diagnostics: Record<string, unknown> }[] = [];
-  for (const journey of new Set(c78Cases.map(input => input.journey))) {
+  for (const journey of new Set(inputs.map(input => input.journey))) {
     const env = setup();
     try {
-      for (const input of c78Cases.filter(input => input.journey === journey)) {
+      for (const input of inputs.filter(input => input.journey === journey)) {
         // Explicit visible fixture state, never inferred from labels or a previous request.
         const order = workOrder(alpha, input.proof);
-        env.projector.upsert("workOrders", order);
-        env.projector.upsert("workOrders", workOrder(beta, "pending"));
+        const orders = [order, workOrder(beta, "pending")].slice(0, orderCount);
+        for (const item of orders) env.projector.upsert("workOrders", item);
         const selected = input.selected ? { id: alpha, revision: 1, target: env.target.id } : undefined;
         const web = observeWebConversation(input.raw, { entry: input.entry, selected: input.selected,
-          orders: [order, workOrder(beta, "pending")], currentId: alpha });
+          orders, currentId: alpha });
         const answer = web.answer;
         const actual = {} as Record<C78Surface, C78Observation>;
         actual.web = { route: web.route, selection: web.selection, clarification: web.clarification,

@@ -27,10 +27,12 @@ export function conversationIntent(raw: string, options: ConversationIntentOptio
   // A question about the consequences of stopping a specific live task needs
   // an explanation, not a stop command, paid investigation or generic refusal.
   if (options.reference === "explicit" &&
-      /^(?:(?:假如|如果|假设)(?:现在|此时|我)?|(?:先)?(?:别|不要|不用))(?:停写|暂停|停止(?:执行|写入)?)(?:本单|当前任务|这项任务)?[，,。\s].*(?:影响|后果|范围|条件|会怎样|会如何|怎么办)/u.test(text))
+      /^(?:(?:假如|如果|假设)(?:现在|此时|我)?|(?:先)?(?:别|不要|不用))(?:停写|暂停|停止(?:执行|写入)?)(?:本单|当前任务|这项任务)?(?:[，,。\s].*(?:影响|后果|范围|条件|会怎样|会如何|怎么办)|会(?:怎样|如何|怎么样|影响)|[。！!？?]*$)/u.test(text))
     return { kind: "clarify", reason: "stop-scope",
       explanation: "未执行暂停。暂停当前事项会阻止它启动新工作，已开始的动作仍需核对，已完成的变更不会撤销。若要实际停止，请明确是当前事项还是整个目标。" };
   if (materialInstruction(text)) return { kind: "answer" };
+  if (/^(?:请)?新建目标[：:]\s*\S/u.test(text) && !/暂停|停止|停写|别继续|不要继续|取消|恢复/u.test(text))
+    return { kind: "proposal", text };
   const entry = options.entry ?? (options.reference === "explicit" ? "existing" : "new");
   const operation = naturalOperation(text, entry);
   // Explicit safety controls precede questions and configuration hints.
@@ -42,6 +44,8 @@ export function conversationIntent(raw: string, options: ConversationIntentOptio
     action: pointedFact, address: "", whole: false, text,
   } } : { kind: "clarify", reason: "target" };
   const clauses = instructionClauses(text);
+  if (/^(?:改派|暂停|恢复|取消|停止)(?:还是|或者)(?:改派|暂停|恢复|取消|停止)[?？。]?$/u.test(text))
+    return { kind: "clarify", reason: "mixed" };
   if (clauses.slice(1).some(part => /^(?:然后|同时|随后|再|并且|另外)(?:请|帮我)?(?:删除|清空|发送|移除|付款|发布|部署|合并|安装|卸载)/u.test(part)))
     return { kind: "clarify", reason: "mixed" };
   const restrictions = clauses.filter(clause => /^(?:这轮|本轮)?(?:先|暂时)?(?:不要|别|不用|不必|禁止|不得|不改|不修改|暂不)/u.test(clause));

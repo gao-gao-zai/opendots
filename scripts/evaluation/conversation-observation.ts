@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { conversationIntent, naturalCandidates, naturalExact, referencedFact, sha256Hex, type WorkOrder } from "../../packages/contracts/src/index.ts";
+import { conversationIntent, naturalCandidates, naturalExact, referencedFact, requestedConfigChange, sha256Hex, type WorkOrder } from "../../packages/contracts/src/index.ts";
 import { goalFollowUp, goalIntent, statusAnswer } from "../../packages/web/src/pages/dots/goalIntent.ts";
 
 /** Observes the production shared entry used by GoalComposer plus its production
@@ -41,7 +41,8 @@ export function observeWebConversation(raw: string, input: {
       } else if (operation.action === "resume" || operation.action === "cancel") whole = operation.whole;
       if (semantic.kind === "fact" && (!input.orders || selected)) answer = input.orders && selected ? statusAnswer([selected], raw) : "";
     }
-  } else if (semantic.kind === "proposal" || semantic.kind === "config") selection = "none";
+  } else if (semantic.kind === "proposal" || semantic.kind === "config" &&
+      !(semantic.intent === "follow-up" || requestedConfigChange(raw)?.field === "patrolIntervalMin")) selection = "none";
   return { route, selection, clarification, whole, stop, answer,
     diagnostics: { semantic, legacyGoal, legacyFollow } };
 }

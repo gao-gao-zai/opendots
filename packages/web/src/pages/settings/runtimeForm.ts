@@ -35,6 +35,7 @@ const STATE_DOT: Record<AgentRuntime["status"]["state"], DotKind> = {
 export function runtimeStateView(rt: Pick<AgentRuntime, "status" | "enabled">, probing: boolean): { kind: DotKind; label: string } {
   if (probing) return { kind: "todo", label: runtimeStateLabel.probing };
   if (!rt.enabled) return { kind: "idle", label: runtimeStateLabel.disabled };
+  if (rt.status.diagnostic?.reason === "not_found") return { kind: "idle", label: "未找到程序" };
   return { kind: STATE_DOT[rt.status.state], label: runtimeStateLabel[rt.status.state] };
 }
 

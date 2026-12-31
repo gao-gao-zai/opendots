@@ -3,6 +3,12 @@ import { expect, it } from "vitest";
 import { conversationIntent } from "../src/conversation-intent.ts";
 
 it("S1 retains local evidence, reported changes and constraints on parallel proposals", () => {
+  expect(conversationIntent("刚才那个版本发了吗？")).toMatchObject({ kind: "clarify", reason: "target" });
+  expect(conversationIntent("刚才那个版本发了吗？", { reference: "explicit" })).toMatchObject({ kind: "fact", operation: { action: "evidence" } });
+  expect(conversationIntent("改派还是暂停？")).toMatchObject({ kind: "clarify" });
+  expect(conversationIntent("新建目标：整理检查报告")).toMatchObject({ kind: "proposal" });
+  expect(conversationIntent("列出运行状态 | 不作变更")).toMatchObject({ kind: "proposal" });
+  expect(conversationIntent("列出几个日常例子")).toMatchObject({ kind: "answer" });
   expect(conversationIntent("刚才发布已经完成了吗？", { reference: "explicit" })).toMatchObject({ kind: "fact", operation: { action: "evidence" } });
   expect(conversationIntent("现在已经改为仅生成离线归档了", { reference: "explicit" })).toMatchObject({ kind: "fact" });
   const text = "整理离线核对记录，同时核对版本，先不要联网";

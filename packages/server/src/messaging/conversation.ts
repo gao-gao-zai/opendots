@@ -1667,13 +1667,15 @@ export class Conversation {
     }
     const route = !cmd ? conversationIntent(text, { source: "owner", reference: quoted ? "explicit" : "none" }) : null;
     if (route?.kind === "clarify" && route.explanation) return this.say(ctx, "未执行暂停，请核对影响范围", [route.explanation]);
-    if (route?.kind === "clarify" && route.reason === "target") return this.say(ctx, "请明确本次查询或操作对象", [
+    if (route?.kind === "clarify" && route.reason === "target") return this.say(ctx, "未执行，请明确本次查询或操作对象", [
       "回复当前有效任务卡，或用 /tasks 选择对应事项。不会因为只有一张历史任务就自动关联，也没有执行或调用模型。",
     ]);
     if (route?.kind === "config" && route.intent === "help") return this.say(ctx, "配置说明", [
       "轻量助手：主控 → 设置 → Dot 与智能体 → 外部智能体 → 轻量助手 → 更多设置。核对供应商、模型和启用条件。",
       "其他配置可在主控设置搜索中定位。本端可以解释和定位，实际变更须在主控逐次独立批准。",
     ]);
+    if (route?.kind === "answer" && declinedConfigEdit(text))
+      return this.say(ctx, "请在主控的本版任务会话核对配置", ["没有修改配置或发送给模型。已有待批方案需在原预览中另行拒绝。"]);
     if (route?.kind === "answer" && !quoted) return this.chat(ctx, text, true);
     const configHint = route?.kind !== "control" && !cmd && configTargetClarification(text);
     if (configHint) return this.say(ctx, "请在主控的本版任务会话核对配置", [configHint]);

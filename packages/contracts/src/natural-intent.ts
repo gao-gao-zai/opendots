@@ -30,7 +30,8 @@ export function naturalIntent(raw: string, entry: "new" | "existing" = "existing
   if (/^(?:这轮|本轮)?(?:先|暂时)?(?:不要|别|不用|不必|不再|禁止|不得|不改)/u.test(text)) return { kind: "chat" };
   // Text-only work belongs to the conversation. Mentioning an external send,
   // file write or background execution still requires a proposal.
-  const output = textOutputIntent(text);
+  const criteriaForm = entry === "new" && task.test(description) && /\s\|\s*\S/u.test(text);
+  const output = criteriaForm ? null : textOutputIntent(text);
   if (output) return output === "proposal" ? { kind: "create" } : { kind: question.test(text) ? "query" : "chat" };
   // Questions about a task are local reads; mixed instructions remain ambiguous.
   if (question.test(text)) {

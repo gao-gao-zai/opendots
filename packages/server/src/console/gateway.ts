@@ -3,7 +3,7 @@ import { X509Certificate } from "node:crypto";
 import { createServer, type Server } from "node:https";
 import { isIPv4 } from "node:net";
 import { getRequestListener } from "@hono/node-server";
-import { conversationIntent, type ConsoleInfo, ConsoleAdmin, type Delivery } from "@opendots/contracts";
+import { conversationIntent, naturalIntent, type ConsoleInfo, ConsoleAdmin, type Delivery } from "@opendots/contracts";
 import { Hono, type Context } from "hono";
 import { bodyLimit } from "hono/body-limit";
 import { z } from "zod";
@@ -85,6 +85,7 @@ export function restrictedApp(origin: string, access: Access) {
     if (!preview && !current && !chosen) {
       const route = conversationIntent(text, { source: "owner" });
       // Navigation-only compatibility for pages predating semantic previews.
+      if (route.kind === "control") return c.json({ kind: naturalIntent(text, "new").kind });
       return c.json(route.kind === "fact" ? { kind: route.operation.action, search: route.operation.address } :
         route.kind === "answer" || route.kind === "config" && route.intent === "help" ? { kind: "query" } :
         route.kind === "proposal" ? { kind: "create" } : { kind: "clarify" });

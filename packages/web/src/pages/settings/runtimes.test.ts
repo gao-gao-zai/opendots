@@ -183,6 +183,9 @@ describe("状态和安装", () => {
     expect(runtimeStateView(on("ready"), false)).toEqual({ kind: "run", label: "可用" });
     expect(runtimeStateView(on("needs_auth"), false)).toEqual({ kind: "wait", label: "要登录" });
     expect(runtimeStateView(on("not_installed"), false)).toEqual({ kind: "idle", label: "没装" });
+    expect(runtimeStateView({ enabled: true, status: {
+      ...on("not_installed").status, diagnostic: { reason: "not_found", nextAction: "核对 PATH" },
+    } }, false)).toEqual({ kind: "idle", label: "未找到程序" });
     expect(runtimeStateView(on("error"), false)).toEqual({ kind: "err", label: "出错" });
     expect(runtimeStateView(runtime({ enabled: true }), false)).toEqual({ kind: "idle", label: "未知" });
     expect(runtimeStateView(on("error"), true)).toEqual({ kind: "todo", label: "检测中" });

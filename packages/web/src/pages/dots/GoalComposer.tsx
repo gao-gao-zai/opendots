@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { useEffect, useRef, useState } from "react";
 import { useMutation } from "@tanstack/react-query";
-import { configDraftFromText, settingsHelpTopic, conversationIntent, referencedFact, naturalCandidates, naturalExact, sha256Hex, type Dot, type WorkOrder } from "@opendots/contracts";
+import { configDraftFromText, declinedConfigEdit, requestedConfigChange, settingsHelpTopic, conversationIntent, referencedFact, naturalCandidates, naturalExact, sha256Hex, WORK_ORDER_TERMINAL, type Dot, type WorkOrder } from "@opendots/contracts";
 import { useGoalWorkOrders } from "../../api/queries.ts";
 import { useServices } from "../../api/services.ts";
 import type { ListPage } from "../../api/keys.ts";
@@ -85,8 +85,9 @@ export function GoalComposer({ dot, disabledReason, reference, onReferenceChange
     if (readOnly) throw new ReadOnlyError();
     const ticket = ++revision.current;
     const valid = () => live.current === originKey && ticket === revision.current;
-    if (semantic.kind !== "fact" && semantic.kind !== "control") return PREVIEW_ONLY;
-    const operation = semantic.operation;
+    if (semantic.kind !== "fact" && semantic.kind !== "control" && semantic.kind !== "config") return PREVIEW_ONLY;
+    const operation = semantic.kind === "config" ? { action: "status" as const, address: "", whole: false } : semantic.operation;
+    const stopping = operation.action === "pause" || operation.action === "change" && operation.reason === "restriction";
     let selected = target;
     if (!selected && reference?.reference.kind === "work_order") {
       const ref=reference.reference;
@@ -99,7 +100,11 @@ export function GoalComposer({ dot, disabledReason, reference, onReferenceChange
     if (!selected) {
       const page = await api.get<WorkOrderSummaryPage>("/work-orders", { managed: 1, view: "summary", purpose: "composer", owner: dot.id, q: operation.address, limit: 40 });
       if (!valid()) return PREVIEW_ONLY;
-      const candidates = naturalCandidates(page.items.map(item => ({ ...item, code: sha256Hex(JSON.stringify(item.id)).slice(0, 8).toUpperCase() })), operation.address ?? "");
+      // An untargeted stop concerns active work. A named or quoted item must never be silently replaced.
+      const rows = stopping && !operation.address && !reference && !page.nextCursor
+        ? page.items.filter(item => !WORK_ORDER_TERMINAL.includes(item.status))
+        : page.items;
+      const candidates = naturalCandidates(rows.map(item => ({ ...item, code: sha256Hex(JSON.stringify(item.id)).slice(0, 8).toUpperCase() })), operation.address ?? "");
       if (!referencedFact(text) && !page.nextCursor && candidates.length === 1 && (!operation.address || naturalExact(candidates[0]!, operation.address))) selected = candidates[0];
       else {
         const items = candidates.length ? candidates : page.items;
@@ -118,9 +123,9 @@ export function GoalComposer({ dot, disabledReason, reference, onReferenceChange
     if (!current) throw new Error("原事项已变化或不在当前可见范围，请重新核对。");
     setChoose(null);
     // Do not switch draft context while its retained original instruction is completing.
-    if (operation.action === "pause" || operation.action === "change" && operation.reason === "restriction") {
+    if (stopping && !operation.whole) {
       setNotice("正在提交停止，尚未核实在途动作是否停妥。");
-      const result = await stop.pause(current, group.items, operation.whole);
+      const result = await stop.pause(current, group.items);
       if (valid()) {
         // The stop receipt is authoritative even when the follow-up read fails.
         setNotice(result.message);
@@ -140,7 +145,11 @@ export function GoalComposer({ dot, disabledReason, reference, onReferenceChange
       }
       return PREVIEW_ONLY;
     }
-    const intent: GoalIntent = semantic.kind === "fact" ? { action: "query" } : operation.action === "resume" || operation.action === "cancel" ? { action: operation.action, whole: operation.whole } : goalIntent(text);
+    const intent: GoalIntent = semantic.kind === "config" ? { action: "config" }
+      : semantic.kind === "fact" ? { action: "query" }
+      : stopping ? { action: "pause", whole: true }
+      : operation.action === "resume" || operation.action === "cancel" ? { action: operation.action, whole: operation.whole }
+      : goalIntent(text);
     setRequest({ current, orders: group.items, request: { intent, text, version: goalVersion(group.items), complete, fromChat: true } });
     return PREVIEW_ONLY;
   };
@@ -155,6 +164,11 @@ export function GoalComposer({ dot, disabledReason, reference, onReferenceChange
         if (resolved.kind === "fact") return await route(text, complete, resolved);
       }
       if (semantic.kind === "fact" || semantic.kind === "control") return await route(text, complete, semantic);
+      if (semantic.kind === "answer" && declinedConfigEdit(text)) {
+        setNotice("这次不修改设置。已有待批方案请在原预览中另行拒绝。");
+        complete();
+        return PREVIEW_ONLY;
+      }
       if (semantic.kind === "answer" && semantic.restrictions?.length && /^(?:本轮|这轮)?(?:暂时|先)?(?:不改|别改|不要取消|别恢复)[。！!]?$/u.test(text.trim())) {
         setNotice("好的，这次不做变更。已有的执行和待批准事项保持原状态。");
         complete();
@@ -162,6 +176,11 @@ export function GoalComposer({ dot, disabledReason, reference, onReferenceChange
       }
       if (semantic.kind === "proposal") { setProposal({ text, complete }); return PREVIEW_ONLY; }
       if (semantic.kind === "config") {
+        if (semantic.intent === "follow-up" || requestedConfigChange(text)?.field === "patrolIntervalMin") {
+          if (reference?.reference.kind === "work_order") return await route(text, complete, semantic);
+          setNotice("请在原设置预览中核对读回和恢复。涉及特定助手的巡检或授权时，请引用对应事项，再核对本版授权与回执。");
+          return PREVIEW_ONLY;
+        }
         if (semantic.intent === "declined") { setNotice("本轮不修改配置。原句已保留；已有待批准方案请在原预览中拒绝。"); return PREVIEW_ONLY; }
         setConfig({ kind: semantic.intent === "help" ? "help" : "edit", text }); return PREVIEW_ONLY;
       }
