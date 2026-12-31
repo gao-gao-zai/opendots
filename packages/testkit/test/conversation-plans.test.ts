@@ -8,7 +8,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect, test, vi } from "vitest";
 import { CODEX_RUNTIME_ID, TurnPreflightError, supportsGoalExecution, type ConversationPlan, type PlanEdit, type PlanItem } from "@opendots/contracts";
-import { goalCost } from "@opendots/core";
+import { coordinationProjection, goalCost } from "@opendots/core";
 import { readLocalQuota } from "../../server/src/quotas/cli.ts";
 import { QuotaService } from "../../server/src/quotas/service.ts";
 import { FakeAgentSession, Scenario, fauxAssistantMessage, type ScenarioOptions } from "../src/index.ts";
@@ -656,4 +656,183 @@ test("S2 uses the real quota service and one explicit, identity-bound refresh, w
   expect(j.sc.get("agents", id).status).toBe("running");
   expect(startsFor(j, id)).toBe(1);
   expect(cli).toHaveBeenCalledTimes(1);
+});
+
+async function group(j: Journey, text: string) {
+  const routed = j.sc.find("dots", { role: "chief" })[0] ?? j.sc.get("dots", j.sc.dotId);
+  const post = (body: Record<string, unknown>) => j.call("POST", "/dots/" + routed.id + "/plans", {
+    sessionId: routed.currentSessionId, contextGeneration: routed.contextGeneration ?? 1, ...body,
+  });
+  const p = await post({ action: "preview", requestId: randomUUID(), text });
+  expect(p.status, p.text).toBe(200);
+  const plan = p.json as ConversationPlan;
+  expect(plan.items.map(i => i.issues)).toEqual(plan.items.map(() => []));
+  const send = (selected: number[]) => post({ action: "approve_group", id: plan.id, version: plan.version, selected });
+  return { post, send, plan };
+}
+
+async function acceptCheck(j: Journey, item: PlanItem, waitingId?: string) {
+  const { agentId, orderId } = item.attempt!;
+  const session = j.sc.codex.session(agentId)!;
+  await session.submitReport({ status: "done", summary: EVIDENCE, changes: "只读" });
+  session.endTurn();
+  await j.sc.settle();
+  const order = j.sc.get("workOrders", orderId);
+  expect(order.status).toBe("working");
+  if (waitingId) expect(startsFor(j, waitingId)).toBe(0);
+  const r = await j.command("/work-orders/" + encodeURIComponent(orderId) + "/review", {
+    revision: 1, criterionId: order.managed!.criteria[0]!.id, status: "passed", evidence: EVIDENCE,
+  });
+  expect(r.status, r.text).toBe(200);
+  await j.sc.settle();
+}
+
+test("S3 an atomic group advances only the approved successor on current acceptance, not on report or retry", async () => {
+  const j = await setup({ fakeCodex: { costSource: "unmetered" } });
+  const { plan, send, post } = await group(j, REQUEST + "；第一项通过后检查项目 A 的文档；核对项目 A 的缓存");
+  expect(plan.items[1]?.dependsOn).toEqual([0]);
+  expect((await send([1, 2])).status).toBe(400);
+  expect((await send([0, 0])).status).toBe(400);
+  expect((await post({ action: "approve", id: plan.id, version: plan.version, selected: [0] })).status).toBe(400);
+  assertNoExecution(j);
+  const approved = await send([0, 1]);
+  expect(approved.status, approved.text).toBe(200);
+  await j.sc.settle();
+  const card = approved.json as ConversationPlan;
+  const a = card.items[0]!.attempt!, b = card.items[1]!.attempt!;
+  expect(card.state).toBe("partial");
+  expect(card.items[2]!.attempt).toBeUndefined();
+  expect(a.goalId).toBeTruthy();
+  expect(b.goalId).toBe(a.goalId);
+  expect(j.sc.get("workOrders", b.orderId).managed?.dependsOn).toEqual([a.orderId]);
+  expect(startsFor(j, a.agentId)).toBe(1);
+  expect(startsFor(j, b.agentId)).toBe(0);
+  const projection = () => coordinationProjection(j.sc.app.store, j.sc.get("workOrders", b.orderId))!;
+  expect(projection().result.duties.find(d => d.workOrderId === b.orderId)?.kind).toBe("wait");
+  expect((await send([0, 1])).status).toBe(200);
+  expect((await send([0, 1, 2])).status).toBe(409);
+  await acceptCheck(j, card.items[0]!, b.agentId);
+  expect(startsFor(j, b.agentId)).toBe(1);
+  expect(j.sc.find("agents")).toHaveLength(2);
+  const fresh = (await list(j))[0]!;
+  expect(fresh.items[0]!.attempt!.outcome).toBe("verified");
+  expect(fresh.items[1]!.attempt!.outcome).toBe("active");
+  expect(fresh.items[2]!.attempt).toBeUndefined();
+});
+
+test("S3 chief groups independent checks, another question and a member pause leave the other result deliverable", async () => {
+  const j = await setup({ fakeCodex: { costSource: "unmetered" } }, true);
+  const { post, send } = await group(j, REQUEST + "；请核对项目 A 的说明文档；先别发布");
+  const answers = await Promise.all([send([0, 1]), send([0, 1])]);
+  const response = answers.find(x => x.status === 200);
+  expect(response, answers.map(r => r.text).join("\n")).toBeDefined();
+  const card = response!.json as ConversationPlan;
+  await j.sc.settle();
+  const a = card.items[0]!.attempt!, b = card.items[1]!.attempt!;
+  expect(startsFor(j, a.agentId)).toBe(1);
+  expect(startsFor(j, b.agentId)).toBe(1);
+  expect(j.sc.find("workOrders")).toHaveLength(2);
+  const chief = j.sc.one("dots", { role: "chief" });
+  const origin = { sessionId: chief.currentSessionId, contextGeneration: chief.contextGeneration ?? 1 };
+  const base = "/dots/" + chief.id + "/dialogue";
+  const read = async () => (await j.call("GET", base + "?sessionId=" + encodeURIComponent(origin.sessionId!) +
+    "&contextGeneration=" + origin.contextGeneration)).json;
+  const model = (await read()).model;
+  const requestId = randomUUID();
+  j.sc.model.script(fauxAssistantMessage("缓存用于复用先前的结果。"));
+  const sent = await j.call("POST", base, { ...origin, requestId, text: "什么是缓存？", confirmModel: true, modelRevision: model.revision });
+  expect(sent.status, sent.text).toBe(200);
+  await expect.poll(async () => (await read()).items.find((i: { id: string }) => i.id === requestId)?.answer,
+    { timeout: 12000 }).toBe("缓存用于复用先前的结果。");
+  const stop = await j.command("/work-orders/" + encodeURIComponent(a.orderId) + "/control", { revision: 1, action: "pause" });
+  expect(stop.status, stop.text).toBe(200);
+  await j.sc.settle();
+  await acceptCheck(j, card.items[1]!);
+  const result = (await post({ action: "list" })).json.plans[0] as ConversationPlan;
+  expect(result.items[0]!.attempt!.outcome).toBe("stopped");
+  expect(result.items[1]!.attempt!.outcome).toBe("verified");
+  expect(j.sc.find("agents")).toHaveLength(2);
+  expect(j.sc.find("agentTurns")).toHaveLength(2);
+});
+
+test("S3 an unavailable named specialist cannot be silently replaced by the only eligible default", async () => {
+  const j = await setup({}, true);
+  const { dotId } = await j.sc.run("user", { type: "dot.create", payload: { name: "回归助手", charter: "复核回归结果",
+    projectIds: [j.sc.projectId], permissionCeiling: "read_only", model: { provider: "faux", modelId: "faux-1" } } }) as { dotId: string };
+  await j.sc.settle();
+  await j.sc.run("user", { type: "dot.archive", payload: { dotId, confirm: true } });
+  const chief = j.sc.one("dots", { role: "chief" });
+  for (const name of ["回归助手", "外部助手"]) {
+    const p = await j.call("POST", "/dots/" + chief.id + "/plans", { sessionId: chief.currentSessionId,
+      contextGeneration: chief.contextGeneration ?? 1, action: "preview", requestId: randomUUID(), text: REQUEST + "，交给" + name });
+    expect(p.status, p.text).toBe(200);
+    const item = (p.json as ConversationPlan).items[0]!;
+    expect(item.dotId).toBeNull();
+    expect(item.issues.join("")).toContain("指定的负责人");
+    expect(item.owners.map(o => o.id)).toEqual([j.sc.dotId]);
+  }
+  assertNoExecution(j);
+});
+
+test("S3 competing group decisions with different first items cannot both create a shared member", async () => {
+  const j = await setup({ fakeCodex: { costSource: "unmetered" } });
+  const { send, post } = await group(j, REQUEST + "；检查项目 A 的文档；核对项目 A 的缓存");
+  const attempts = await Promise.all([send([0, 1]), send([1, 2])]);
+  expect(attempts.map(a => a.status).sort(), attempts.map(a => a.text).join(" ")).toEqual([200, 409]);
+  await j.sc.settle();
+  const result = (await post({ action: "list" })).json.plans[0] as ConversationPlan;
+  expect(result.items[1]?.attempt).toBeDefined();
+  expect(result.items.filter(x => x.attempt)).toHaveLength(2);
+  expect(j.sc.find("workOrders")).toHaveLength(2);
+  expect(j.sc.find("agents")).toHaveLength(2);
+  expect(j.sc.find("agentTurns")).toHaveLength(2);
+});
+
+test("S3 changing the draft or losing capacity invalidates a whole approval without a partial start", async () => {
+  const j = await setup();
+  const { send, post, plan } = await group(j, REQUEST + "；检查项目 A 的文档");
+  const edit = await post({ action: "edit", id: plan.id, version: plan.version,
+    items: plan.items.map((item,i) => ({...edits(item), ...(i === 1 && { description: "只检查项目 A 的中文文档" }) })) });
+  expect(edit.status, edit.text).toBe(200);
+  expect((await send([0, 1])).status).toBe(409);
+  j.quota = "exhausted";
+  expect((await post({ action: "approve_group", id: plan.id, version: edit.json.version, selected: [0, 1] })).status).toBe(409);
+  assertNoExecution(j);
+});
+
+test("S3 no successor is sent until the accepted result's outstanding cost is reconciled", async () => {
+  const j = await setup({ fakeCodex: { costSource: "token_estimate" } });
+  const { send } = await group(j, REQUEST + "，然后核对项目 A 的文档");
+  const approved = await send([0, 1]);
+  expect(approved.status, approved.text).toBe(200);
+  const card = approved.json as ConversationPlan;
+  await j.sc.settle();
+  const a = card.items[0]!.attempt!, b = card.items[1]!.attempt!;
+  await acceptCheck(j, card.items[0]!, b.agentId);
+  expect(goalCost(j.sc.app.store, j.sc.get("workOrders", a.orderId)).unresolved).toBe(1);
+  expect(startsFor(j, b.agentId)).toBe(0);
+  const turn = j.sc.one("agentTurns", { agentId: a.agentId });
+  const paid = await j.command("/work-orders/" + encodeURIComponent(a.orderId) + "/reconcile-cost", {
+    revision: 1, turnId: turn.id, expectedSeq: turn.spend?.seq ?? null, costUsd: 0.01, evidence: "合成测试账单已核实费用 USD 0.01",
+  });
+  expect(paid.status, paid.text).toBe(200);
+  await j.sc.settle();
+  expect(startsFor(j, b.agentId)).toBe(1);
+});
+
+test("S3 group pause cancels the queued successor and the old decision remains read-only", async () => {
+  const j = await setup({ fakeCodex: { costSource: "unmetered" } });
+  const { send } = await group(j, REQUEST + "；第一项通过后核对项目 A 的文档");
+  const card = (await send([0, 1])).json as ConversationPlan;
+  await j.sc.settle();
+  const [a,b] = card.items.map(x => x.attempt!);
+  const pause = await j.command("/goals/" + a!.goalId + "/control", { action: "pause",
+    revisions: card.items.map(x => ({ workOrderId: x.attempt!.orderId, revision: 1 })) });
+  expect(pause.status, pause.text).toBe(200);
+  await j.sc.settle();
+  expect((await send([0, 1])).status).toBe(200);
+  await j.sc.settle();
+  expect(j.sc.get("workOrders", b!.orderId).managed?.paused).toBe(true);
+  expect(startsFor(j, b!.agentId)).toBe(0);
+  expect(j.sc.find("agentTurns")).toHaveLength(1);
 });

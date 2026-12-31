@@ -64,6 +64,12 @@ export function conversationIntent(raw: string, options: ConversationIntentOptio
     return { kind: "config", intent: "edit", text };
   if (/配置|设置|轻量(?:级\s*agent|助手)|内置\s*agent/iu.test(text) && /怎么|如何|介绍|解释|在哪|哪里|位置|区别|是什么|哪些/u.test(text))
     return { kind: "config", intent: "help", text };
+  // Only propose consecutive inspections. A question or mixed action still uses normal disambiguation.
+  if (entry === "new" && !/[？?「」“”]|怎么|如何|为什么|是否|暂停|停止|取消|不要|删除|发送|发布|安装|部署|合并|付款|改写|修改/u.test(text)) {
+    const checks = text.split(/[，,；;]\s*(?=然后|接着)/u);
+    if (checks.length > 1 && checks.every((s, i) => (i ? /^(?:然后|接着)(?:再)?(?:检查|核对|分析|排查|核查)\s*\S/u :
+      /^(?:请|帮我|先)?(?:检查|核对|分析|排查|核查)\s*\S/u).test(s.trim()))) return { kind: "proposal", text };
+  }
   if (operation) return { kind: operation.action === "status" || operation.action === "evidence" ? "fact" : "control", operation };
   if (/^(?:顺便|另外)(?:让|请|找).{1,30}(?:助手|Dot).*(?:看看|检查|排查|调查|修复|整理)/iu.test(text)) return { kind: "proposal", text };
   const natural = naturalIntent(text, entry);

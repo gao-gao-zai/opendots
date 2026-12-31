@@ -38,6 +38,8 @@ export const SETTING_GROUPS: SettingGroup[] = [
     title: "并发",
     fields: [
       { path: "maxConcurrentAgents", label: "同时运行的 Agent 上限", kind: "int", min: 1 },
+      { path: "maxConcurrentAgentsPerProject", label: "单项目同时运行的 Agent 上限", kind: "nullableNumber", min: 1, step: 1,
+        hint: "同一项目的工作区共享名额。留空沿用全局上限，调低不打断正在运行的任务。" },
       { path: "maxConcurrentHostAgents", label: "同时运行的电脑任务上限", hint: "电脑任务也计入 Agent 总并发上限；默认 1", kind: "int", min: 1 },
     ],
   },
@@ -179,10 +181,11 @@ export function setPath<T>(obj: T, path: string, value: unknown): T {
 
 /** 字段的值能不能保存；返回问题说明，没问题返回 null。 */
 export function fieldProblem(f: SettingField, v: unknown): string | null {
+  if (f.path === "maxConcurrentAgentsPerProject" && v === undefined) return null;
   if (f.kind === "nullableNumber" && v === null) return null;
   if (f.kind === "int" || f.kind === "number" || f.kind === "nullableNumber") {
     if (typeof v !== "number" || Number.isNaN(v)) return `${f.label}：请填一个数`;
-    if (f.kind === "int" && !Number.isInteger(v)) return `${f.label}：请填整数`;
+    if ((f.kind === "int" || f.path === "maxConcurrentAgentsPerProject") && !Number.isSafeInteger(v)) return `${f.label}：请填整数`;
     if (f.min !== undefined && v < f.min) return `${f.label}：不能小于 ${f.min}`;
     if (f.max !== undefined && v > f.max) return `${f.label}：不能大于 ${f.max}`;
   }
@@ -220,6 +223,7 @@ export function pickPatch(original: Settings, edited: Settings, keys: readonly (
 /** "常规"分区管的顶层段。 */
 export const GENERAL_KEYS: readonly (keyof Settings)[] = [
   "maxConcurrentAgents",
+  "maxConcurrentAgentsPerProject",
   "maxConcurrentHostAgents",
   "runaway",
   "watchdog",

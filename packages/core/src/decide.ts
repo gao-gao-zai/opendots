@@ -155,6 +155,12 @@ export function decide(view: StateView, cmd: Command, ctx: DecideContext): Decid
   h(d, handled as Command & { body: CommandOf<CommandType> });
   // 排队判断（schedule）不是这条命令的话：它新建的投递不算外部程序发的。
   d.viaClient = null;
+  // Rebuilding a missing owner notification cannot be a trigger for any
+  // queued delivery, agent, approval review, or other external effect.
+  if (cmd.body.type === "coordination.recheck") {
+    if (d.eventCount === 0) throw new Error("协调复查没有产生提醒变更");
+    return { ...d.output(), scheduling: d.scheduling };
+  }
   rememberStoppedTurns(d);
   // 没有沙箱的服务器上还没开始的 Codex（m7-spec 8.3）：不是完全访问的转为 failed，完全访问的要有写明风险、你批过的卡片。
   holdNoSandboxSpawns(d);

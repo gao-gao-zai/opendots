@@ -59,7 +59,7 @@ export function recordFailedChecks(d: Draft, checkRunId: string) {
     d.get("commandConfigs", repair.checkId)?.updatedAt === repair.checkVersion;
   const criteria = m.criteria.map((c): typeof c => {
     const name = c.rule?.checkName;
-    if (verified && c.status === "failed" && c.source === "check" && !c.evidenceClearedAt &&
+    if (verified && c.status === "failed" && c.source === "check" && !c.evidenceClearedAt && !c.evidenceExpiredAt &&
         c.checkRunId === repair.failedCheck && c.turnId === repair.failedTurn && name === run.results[0]?.name)
       return { id: c.id, title: c.title, rule: c.rule, status: "pending" };
     if (!name || c.status !== "pending") return c;
@@ -164,6 +164,20 @@ export function observeDeliveryHead(d: Draft, workspaceId: string, head: string)
   }
 }
 
+/** Invalidate every consumer even if it has no shared text yet. Same transaction as source loss. */
+export function invalidateSourceEvidence(d: Draft, sourceId: string, reason: string): string[] {
+  const source = must(d, "workOrders", sourceId, "来源任务单"), m = source.managed;
+  if (!m) return [];
+  const affected = new Set<string>();
+  for (const id of m.members ?? []) {
+    if (affected.has(id) || id === sourceId) continue;
+    const order = d.get("workOrders", id), current = order?.managed;
+    if (order && current && !current.supersededBy && current.goalId === m.goalId && current.dependsOn.includes(sourceId))
+      for (const key of invalidate(d, order, current, reason)) affected.add(key);
+  }
+  return [...affected];
+}
+
 function invalidate(d: Draft, target: WorkOrder, m: ManagedOrder, reason: string) {
   const members = (m.members ?? [target.id]).map(key => must(d, "workOrders", key, "关联任务单"));
   if (members.some(o => o.managed?.goalId !== m.goalId || o.managed.supersededBy)) reject("conflict", "目标成员已变化");
@@ -181,7 +195,8 @@ function invalidate(d: Draft, target: WorkOrder, m: ManagedOrder, reason: string
     d.update("workOrders", wo.id, {
       ...(!closed && { status: "working" as const, result: null, progress: null, closedAt: null, acceptedAt: null }),
       managed: { ...prev, revision, paused: true, blockedBy: reason, accepted: undefined, inputs: [],
-        history: rememberVersion(wo, prev, d.now, reason), criteria: resetCriteria(prev, revision) },
+        history: rememberVersion(wo, prev, d.now, reason), criteria: resetCriteria(prev, revision),
+        deliverySummary: undefined, deliverySummaryVersion: (prev.deliverySummaryVersion ?? 0) + 1 },
     });
   }
   return [...affected];

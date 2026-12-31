@@ -147,7 +147,7 @@ export function memorySummary(orders: WorkOrder[], input: SummaryInput): Summary
     if (m.recovery && !m.recovery.confirmedAt) return "执行结果待核实";
     if (w.status !== "canceled" && (m.blockedBy || m.changedHead ||
         (!WORK_ORDER_TERMINAL.includes(w.status) && w.plan.some(s => s.managed && s.status === "blocked")) ||
-        m.criteria.some(c => c.status === "failed" || c.evidenceClearedAt))) return "受阻任务";
+        m.criteria.some(c => c.status === "failed" || c.evidenceClearedAt || c.evidenceExpiredAt))) return "受阻任务";
     if (WORK_ORDER_TERMINAL.includes(w.status)) return "最近交付结果";
     return !m.accepted && !m.paused && !m.agentId && w.status === "working" ? "待接单" : null;
   };

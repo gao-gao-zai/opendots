@@ -537,7 +537,7 @@ export class Access {
           criteria: m.criteria.map(c => ({ id: c.id, title: redact(c.title), status: c.status,
             rule: permissions.includes("revise") ? { checkName: c.rule?.checkName && redact(c.rule.checkName),
               applicableWhen: c.rule?.applicableWhen && redact(c.rule.applicableWhen) } : undefined,
-            ...(c.evidenceClearedAt ? { evidence: "证据已清除，当前无法复核" } : {
+            ...((c.evidenceClearedAt || c.evidenceExpiredAt) ? { evidence: c.evidenceClearedAt ? "证据已清除，当前无法复核" : "证据已标记过期，当前无法复核" } : {
               evidence: c.evidence && redact(c.evidence).slice(0, 500),
               source: c.source, reviewedAt: c.reviewedAt, commit: c.checkpointCommit, proofHead: c.proofHead,
               tree: c.checkTree, check: c.checkRunId,

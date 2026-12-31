@@ -56,3 +56,5 @@ export { workflowAgentProblem, workflowEffectBlockers, workflowPlanHash, workflo
 export { noSandboxRiskCleared } from "./handlers/agent.ts";
 export * from "./managed-context.ts";
 export { workspacePathKey } from "./workspace-path.ts";
+
+export { coordinationProjection } from "./task-duties.ts";

@@ -493,3 +493,29 @@ it("keeps only version references on the superseded order without transferring i
   expect(old.managed?.history.at(-1)?.inputs).toMatchObject([reference(a)]);
   expect(JSON.stringify([old, s.get("workOrders", workOrderId)])).not.toContain("仅披露此摘要");
 });
+
+it("S3 a project check and a materials result have separate versions, handovers and delivery decisions", () => {
+  const { s, item, project, open } = fixture();
+  const research = createDot(s, { name: "资料校订" });
+  const backup = createDot(s, { name: "资料接续" });
+  const [code, notes] = open(project, { ...item, dotId: research, description: "内部说明勿转发" }) as [string, string];
+  s.run("user", dispatch(code));
+  const agent = s.get("workOrders", code).managed!.agentId!;
+  boot(s, agent);
+  s.run("user", control(notes, 1, "pause"));
+  const moved = s.run("user", CommandBody.parse({ type: "work_order.reassign",
+    payload: { revision: 2, workOrderId: notes, item: { ...item, dotId: backup } } })).result as { workOrderId: string };
+  const replacement = moved.workOrderId;
+  expect(JSON.stringify(s.get("workOrders", replacement))).not.toContain("内部说明勿转发");
+  expect(s.try("user", review(notes, 2)).ok).toBe(false);
+  s.run("user", control(replacement, 1, "revise"));
+  expect(s.try("user", review(replacement, 1)).ok).toBe(false);
+  report(s, agent); endTurn(s, agent);
+  expect(s.get("workOrders", code).status).toBe("working");
+  s.run("user", review(code));
+  const reportNow = () => goalReport(s.state.find("workOrders", {}))!.state;
+  expect(reportNow()).toMatchObject({ status: "partial", total: 2, completed: 1 });
+  s.run("user", review(replacement, 2));
+  expect(reportNow()).toMatchObject({ status: "completed", total: 2, completed: 2 });
+  expect(s.state.find("agentTurns", {})).toHaveLength(1);
+});

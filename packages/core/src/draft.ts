@@ -53,7 +53,7 @@ export interface NewEffect {
 
 export interface DecideOutput {
   /** Internal observation only, never persisted in a command result. */
-  scheduling?: Partial<Record<"maxConcurrentAgents" | "maxConcurrentHostAgents" | "info.maxConcurrent" | "info.maxQueuedPerDot"
+  scheduling?: Partial<Record<"maxConcurrentAgents" | "maxConcurrentAgentsPerProject" | "maxConcurrentHostAgents" | "info.maxConcurrent" | "info.maxQueuedPerDot"
     | "workspace.initTimeoutMin" | "workspace.checkTimeoutMin" | (typeof INFO_TASK_CONFIG_FIELDS)[number], number>>;
   events: EventBody[];
   effects: NewEffect[];

@@ -142,7 +142,7 @@ export function managedGroup(order: WorkOrder) {
   if (m.recovery && !m.recovery.confirmedAt) return "执行结果待核实";
   if (order.status !== "canceled" && (m.blockedBy || m.changedHead ||
       (!WORK_ORDER_TERMINAL.includes(order.status) && order.plan.some(step => step.managed && step.status === "blocked")) ||
-      m.criteria.some(c => c.status === "failed" || c.evidenceClearedAt)))
+      m.criteria.some(c => c.status === "failed" || c.evidenceClearedAt || c.evidenceExpiredAt)))
     return "受阻任务";
   if (WORK_ORDER_TERMINAL.includes(order.status)) return "最近交付结果";
   if (!m.accepted && !m.paused && !m.agentId && order.status === "working") return "待接单";

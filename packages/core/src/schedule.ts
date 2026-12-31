@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 排队的 Agent、存着的消息、待送答案、排队的合并、排队的信息搜集：每条命令之后检查一遍（5.1、4.9、6.6，m2-spec 2.4）。
-import { AGENT_HOLDS_SLOT, WORK_ORDER_TERMINAL, accountIdFor, type Agent } from "@opendots/contracts";
+import { AGENT_HOLDS_SLOT, WORK_ORDER_TERMINAL, accountIdFor, type Agent, type AgentTurn } from "@opendots/contracts";
 import { agentMetered, anyCapConfigured, capStatus, totalCapStatus } from "./cost.ts";
 import { dispatchWorkflowOperations } from "./handlers/workflow.ts";
 import { workflowAgentProblem, workflowWorkspaceBlocker } from "./handlers/workflow-state.ts";
@@ -121,6 +121,15 @@ function blocker(d: Draft, a: Agent, memo: CostMemo): Blocker | null {
   const cost = costBlocker(d, a, memo);
   if (cost) return cost;
   if (freeSlots(d) <= 0) return "concurrency";
+  const projectLimit = d.settings().maxConcurrentAgentsPerProject;
+  const projectId = a.workspaceId ? d.get("workspaces", a.workspaceId)?.projectId : null;
+  if (projectLimit != null && projectId) {
+    d.scheduling.maxConcurrentAgentsPerProject = projectLimit;
+    const active = d.find("agents", { status: [...AGENT_HOLDS_SLOT] })
+      .filter(other => other.id !== a.id && !(other.status === "stopping" && other.stopping?.timedOut) &&
+        other.workspaceId && d.get("workspaces", other.workspaceId)?.projectId === projectId);
+    if (active.length >= projectLimit) return "concurrency";
+  }
   if (a.executionKind === "host") {
     // 电脑任务的并发按机器各算（m7-spec 11.2）：本机看设置里的上限，服务器看机器设置里的（默认 1）。
     const machineId = a.machineId ?? null;
@@ -173,7 +182,54 @@ function allowManagedQueue(d: Draft, a: Agent) {
   return false;
 }
 
-/** 名额、写锁都满足时启动；先来先启动（D-150）。 */
+/** One FIFO per Dot and work object, rotated by the last durable turn start.
+ * Only the small candidate set is read; no in-memory cursor is lost on restart.
+ * Older unserved work wins ties, and blocked flows do not block unrelated work. */
+export function fairAgentOrder(d: Draft, rows: readonly Agent[]): Agent[] {
+  if (rows.length < 2) return [...rows];
+  const recent = new Map<string, AgentTurn[]>();
+  const groups = new Map<string, { rows: Agent[]; served: string; dotServed: string; at: string }>();
+  for (const agent of rows) {
+    const dotKey = agent.dotId ?? "user";
+    // A bounded durable window gives forgotten/long-waiting work an aging boost.
+    // Do not issue a query for every historical work order in a large queue.
+    let turns = recent.get(dotKey);
+    if (!turns) {
+      turns = d.find("agentTurns", { dotId: agent.dotId }, { orderBy: "startedAt", desc: true, limit: 32 });
+      recent.set(dotKey, turns);
+    }
+    const position = (turn: AgentTurn | undefined) => turn ? turn.startedAt + ":" + turn.id : "";
+    const key = JSON.stringify([dotKey, agent.workOrderId ?? agent.id]);
+    const group = groups.get(key) ?? { rows: [],
+      served: position(turns.find(turn => agent.workOrderId ? turn.workOrderId === agent.workOrderId : turn.agentId === agent.id)),
+      dotServed: position(turns[0]), at: agent.queuedAt ?? agent.updatedAt };
+    group.rows.push(agent);
+    groups.set(key, group);
+  }
+  const buckets = [...groups.entries()].sort(([ak, a], [bk, b]) =>
+    a.dotServed.localeCompare(b.dotServed) || a.served.localeCompare(b.served) || a.at.localeCompare(b.at) || ak.localeCompare(bk));
+  // Each dequeue appends at most one work object and one Dot. In particular
+  // thousands of distinct orders on the same Dot must not rescan the backlog.
+  type Flow = { rows: Agent[]; next: number };
+  const dots = new Map<string, { flows: Flow[]; next: number }>();
+  for (const [, group] of buckets) {
+    const key = group.rows[0]!.dotId ?? "user";
+    const dot = dots.get(key) ?? { flows: [] as Flow[], next: 0 };
+    dot.flows.push({ rows: group.rows, next: 0 });
+    dots.set(key, dot);
+  }
+  const ready = [...dots.values()];
+  const out: Agent[] = [];
+  for (const dot of ready) {
+    const flow = dot.flows[dot.next++]!;
+    out.push(flow.rows[flow.next++]!);
+    if (flow.next < flow.rows.length) dot.flows.push(flow);
+    if (dot.next < dot.flows.length) ready.push(dot);
+  }
+  return out;
+}
+
+/** Existing admission checks still own budgets, capabilities and write locks. */
 function startAgents(d: Draft): void {
   dispatchWorkflowOperations(d);
   // Suspending idle sessions preserves their native thread; their process records
@@ -188,7 +244,8 @@ function startAgents(d: Draft): void {
   const resting = d.pendingRestingAgents()
     .filter(a => !a.archivePending)
     .sort((x, y) => (x.updatedAt < y.updatedAt ? -1 : x.updatedAt > y.updatedAt ? 1 : 0));
-  for (const a0 of [...queued, ...resting]) {
+  const waiting = [...queued, ...resting];
+  for (const a0 of freeSlots(d) > 0 ? fairAgentOrder(d, waiting) : waiting) {
     const a = d.get("agents", a0.id)!;
     if (a.status !== "queued" && !(isResumableIdle(a.status) && hasSomethingToSend(a))) continue;
     if (!allowManagedQueue(d, a)) continue;

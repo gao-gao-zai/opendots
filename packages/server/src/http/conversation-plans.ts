@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { randomUUID } from "node:crypto";
-import { Command, PlanEdit, type ConversationPlan, type PlanItem } from "@opendots/contracts";
+import { Command, PlanEdit, evidenceCleared, satisfied, type ConversationPlan, type PlanItem } from "@opendots/contracts";
+import { dependenciesReady, executionProofCurrent, managedAgentProblem, unresolvedCost } from "@opendots/core";
 import type { Hono } from "hono";
 import { z } from "zod";
 import { sensitiveAnswer } from "../messaging/render.ts";
@@ -21,6 +22,7 @@ const input = z.discriminatedUnion("action", [
   address.extend({ action: z.literal("edit"), items: z.array(PlanEdit).min(1).max(64) }),
   address.extend({ action: z.literal("save") }),
   address.extend({ action: z.literal("discard") }),
+  address.extend({ action: z.literal("approve_group"), selected: z.array(z.int().min(0).max(63)).min(2).max(16) }),
   address.extend({ action: z.literal("approve"), selected: z.tuple([z.int().min(0).max(63)]) }),
 ]);
 export type PlanRecord = ReturnType<typeof planContent> & {
@@ -45,20 +47,38 @@ const launchWindow = 600_000;
 const actionReceipt = z.object({ planId: z.uuid(), index: z.int(), version: z.string(), fingerprint: z.string(),
   workOrderIds: z.tuple([z.string()]), agentId: z.string() });
 
-/** One durable decision per member. Neither a second storage write nor a browser acknowledgement
- * is required after committing a dispatch. Reads can only reconcile its actual outcome. */
+type Decision = z.infer<typeof actionReceipt>;
+const batchReceipt = z.object({ members: z.array(actionReceipt).min(2).max(16), workOrderIds: z.array(z.string()) });
+
+// The first selected position owns the single durable receipt for a batch. Expand
+// it on reads, never by writing separate receipts after the transaction.
 function decisions(deps: HttpAppDeps, row: PlanRecord) {
-  const receipts = row.items.map((_, i) => {
+  const receipts: (Decision | "unconfirmed" | null)[] = row.items.map(() => null);
+  function record(i: number, receipt: Decision) {
+    if (i < 0 || i >= receipts.length) throw stale();
+    receipts[i] = receipts[i] || receipt.planId !== row.id || receipt.index !== i ||
+      receipt.fingerprint !== row.bindings[i] ? "unconfirmed" : receipt;
+  }
+  for (let i = 0; i < row.items.length; i++) {
     const receipt = deps.store.receipt(attemptKey(row.id, i));
-    if (!receipt) return null;
+    if (!receipt) continue;
+    if (receipt.commandType !== "goal.approve_plan" || receipt.status !== "accepted") {
+      receipts[i] = "unconfirmed";
+      continue;
+    }
     const data = actionReceipt.safeParse(receipt.result);
-    if (receipt.commandType !== "goal.approve_plan" || receipt.status !== "accepted" || !data.success ||
-        data.data.planId !== row.id || data.data.index !== i || data.data.fingerprint !== row.bindings[i])
-      return "unconfirmed" as const;
-    return data.data;
-  });
-  const version = digest([row.seed, receipts]);
-  return { version, receipts };
+    if (data.success) record(i, data.data);
+    else {
+      const batch = batchReceipt.safeParse(receipt.result);
+      if (!batch.success) throw stale();
+      const { members, workOrderIds } = batch.data;
+      if (members[0]!.index !== i || members.length !== workOrderIds.length ||
+          members.some((m, j) => m.version !== members[0]!.version || (j > 0 && members[j - 1]!.index >= m.index) ||
+            m.workOrderIds[0] !== workOrderIds[j])) throw stale();
+      for (const member of members) record(member.index, member);
+    }
+  }
+  return { version: digest([row.seed, receipts]), receipts };
 }
 
 function attempt(deps: HttpAppDeps, result: z.infer<typeof actionReceipt>): PlanItem["attempt"] {
@@ -71,7 +91,32 @@ function attempt(deps: HttpAppDeps, result: z.infer<typeof actionReceipt>): Plan
   const state = !same || !agent || !m ? "unknown" : m.recovery && !m.recovery.confirmedAt ? "result_unknown"
     : agent.status === "stopping" ? "stopping" : order?.status === "canceled" ? "cancelled"
     : m.paused ? "paused" : agent.status;
-  return { orderId, agentId: result.agentId, revision: m?.revision ?? 1, state };
+  const base = { orderId, agentId: result.agentId, revision: m?.revision ?? 1, state };
+  if (!same || !agent || !m || !order || m.agentId !== agent.id || m.supersededBy)
+    return { ...base, outcome: "changed", note: "原项已变更或已转交，请查原记录。旧批准不会用于新版本。" };
+  const current = { ...base, goalId: m.goalId };
+  if (state === "result_unknown") return { ...current, outcome: "unknown", note: "请先核实原轮次和费用，不能重复执行。" };
+  if (state === "stopping" || m.paused || order.status === "canceled")
+    return { ...current, outcome: "stopped", note: state === "stopping" ? "已阻止新执行，仍在等待停止回执。" : "本项不再推进，请在原记录核对在途动作。" };
+  if (m.planApproval?.revision !== m.revision || m.blockedBy || m.changedHead || evidenceCleared(m, id => deps.store.get("workOrders", id)?.managed))
+    return { ...current, outcome: "changed", note: "依据已失效或版本发生变化，请重新核对。" };
+  if (order.status === "completed") {
+    if (!m.criteria.length || !m.criteria.every(c => satisfied(c) && executionProofCurrent(deps.store, order.id, agent, c)))
+      return { ...current, outcome: "changed", note: "原验收结论已存档，当前依据不齐。" };
+    const pending = deps.store.find("agentTurns", { workOrderId: order.id }).some(unresolvedCost);
+    return pending ? { ...current, outcome: "review", note: "结果已验收，仍需核实费用。" }
+      : { ...current, outcome: "verified", note: "已按当前版本验收，可查看结果与依据。" };
+  }
+  if (agent.status === "failed" || m.criteria.some(c => c.status === "failed"))
+    return { ...current, outcome: "failed", note: "检查未通过，请查看失败事实和处理建议。" };
+  if (agent.status === "queued") {
+    const issue = managedAgentProblem(deps.store, agent, deps.clock.now());
+    return { ...current, outcome: "waiting", canPause: true,
+      note: issue ?? (!dependenciesReady(deps.store, m) ? "等待前置验收。" : "已批准，等待可用的执行名额。") };
+  }
+  if (["idle", "completed", "archived", "stopped", "interrupted"].includes(agent.status))
+    return { ...current, outcome: "review", note: "尚未验收，请核对执行记录和有效依据。" };
+  return { ...current, outcome: "active", canPause: true, note: "正在办理，可单独暂停或转到原任务。" };
 }
 
 export function registerConversationPlans(app: Hono, deps: HttpAppDeps) {
@@ -83,7 +128,7 @@ export function registerConversationPlans(app: Hono, deps: HttpAppDeps) {
     if (!token || !planner?.receipts || planner.disablePlans || planner.disableNewGoals)
       throw new HttpError("maintenance", "对话计划未开启。");
     const parsed = input.safeParse(await readJsonObject(c));
-    if (!parsed.success) throw badRequest("请核对计划、会话和本次选择。一次只能批准一项检查。");
+    if (!parsed.success) throw badRequest("请核对计划、会话和本次选择。一次可批准 1 至 16 项已列明的检查。");
     const body = parsed.data;
     const dotId = c.req.param("id")!;
     function current() {
@@ -153,9 +198,17 @@ export function registerConversationPlans(app: Hono, deps: HttpAppDeps) {
     }
     const row = get(body.id);
     const { version, receipts } = decisions(deps, row);
-    const index = body.action === "approve" ? body.selected[0] : -1;
-    const done = receipts[index];
-    if (done && done !== "unconfirmed" && done.version === body.version) return c.json(view(row));
+    const selected = body.action === "approve" || body.action === "approve_group" ? body.selected : [];
+    const index = selected[0] ?? -1;
+    if (selected.some((n, j) => !row.items[n] || (j > 0 && n <= selected[j - 1]!)))
+      throw badRequest("请按原顺序选择不同的检查。");
+    if (selected.some(i => receipts[i])) {
+      // Only the exact original decision may be replayed. A single approved item
+      // cannot be regrouped to silently add a second grant.
+      const originalIndices = receipts.flatMap((r, i) => r && r !== "unconfirmed" && r.version === body.version ? [i] : []);
+      if (originalIndices.length === selected.length && selected.every((n, j) => n === originalIndices[j])) return c.json(view(row));
+      throw stale();
+    }
     if (row.discarded || version !== body.version || receipts.every(Boolean)) throw stale();
     if (body.action === "save" || body.action === "discard")
       return c.json(view(log.put({ ...row, seed: randomUUID(), saved: true, discarded: body.action === "discard" })));
@@ -171,6 +224,9 @@ export function registerConversationPlans(app: Hono, deps: HttpAppDeps) {
           return row.bindings[i]!;
         }
         [edit.title, edit.description, edit.criterion].forEach(checkText);
+        const edges = edit.dependsOn ?? [];
+        if (new Set(edges).size !== edges.length || edges.some(j => j >= i || receipts[j]))
+          throw badRequest("请在本批待批准项中选择排在当前项之前的前置检查。");
         const prior = row.items[i]!;
         // Only fill unique downstream choices after an explicit selection. Never
         // replace a specified target, silently choose among ties or approve here.
@@ -185,20 +241,37 @@ export function registerConversationPlans(app: Hono, deps: HttpAppDeps) {
       return c.json(view(log.put({ ...row, items: body.items, bindings, seed: randomUUID(),
         approveUntil: Math.min(now + launchWindow, row.createdAt + lifetime) })));
     }
-    const edit = row.items[index];
-    if (done || !edit || now >= row.approveUntil || !deps.sink.submitGuarded) throw stale();
-    const result = catalog()(edit, original(row));
-    const { rt, candidate, binding } = result;
-    if (!rt || !candidate || result.view.issues.length || binding !== row.bindings[index]) throw stale();
-    const budgetUsd = edit.budgetUsd ?? undefined;
+    if (!selected.length || now >= row.approveUntil || !deps.sink.submitGuarded) throw stale();
+    // Do not strand a dependent on the far side of a separate decision. The
+    // owner can change the edges on the preview before approving a subset.
+    for (const [i, item] of row.items.entries()) {
+      if (item.dependsOn?.some(j => selected.includes(i) !== selected.includes(j)))
+        throw badRequest("有前置关系的检查需要一起核准。可先调整计划中的前置项。");
+    }
+    const checks = selected.map(i => {
+      const edit = row.items[i]!;
+      const { rt, candidate, binding, view: choice } = catalog()(edit, original(row));
+      if (!rt || !candidate || choice.issues.length || binding !== row.bindings[i]) throw stale();
+      const budgetUsd = edit.budgetUsd ?? undefined;
+      return {
+        edit,
+        item: { title: edit.title, description: instructions(edit, row.restrictions), dotId: edit.dotId,
+          criteria: [edit.criterion], scope: { kind: "project", projectId: edit.projectId, workspaceId: edit.workspaceId },
+          dependsOn: edit.dependsOn?.map(j => selected.indexOf(j)), budgetUsd },
+        pin: { index: i, fingerprint: binding, dispatch: { runtimeId: rt.id, runtimeVersion: {
+          accountId: rt.accountId, updatedAt: rt.updatedAt, defaultModel: candidate.model }, reserveUsd: budgetUsd } },
+      };
+    });
+    const keys = checks.map(({ item }) => digest([item.scope, item.description.trim(), item.criteria]));
+    if (new Set(keys).size !== keys.length) throw badRequest("同一范围内有重复的检查，请先区分成果或只批准其中一项。");
+    const budgetUsd = checks.every(c => c.item.budgetUsd !== undefined)
+      ? checks.reduce((sum, c) => sum + c.item.budgetUsd!, 0) : undefined;
     const commandId = attemptKey(row.id, index);
     const cmd = Command.safeParse({ commandId, actor: "user", issuedAt: deps.clock.now(), body: {
-      type: "goal.approve_plan", payload: { planId: row.id, version, index, expires: row.approveUntil, fingerprint: binding,
-        goal: { title: edit.title, origin: { dotId, sessionId: body.sessionId, resourceGeneration: body.contextGeneration },
-          budgetUsd, items: [{ title: edit.title, description: instructions(edit, row.restrictions), dotId: edit.dotId,
-            criteria: [edit.criterion], scope: { kind: "project", projectId: edit.projectId, workspaceId: edit.workspaceId }, budgetUsd }] },
-        dispatch: { runtimeId: rt.id, runtimeVersion: { accountId: rt.accountId, updatedAt: rt.updatedAt,
-          defaultModel: candidate.model }, reserveUsd: budgetUsd } },
+      type: "goal.approve_plan", payload: { planId: row.id, version, expires: row.approveUntil, ...checks[0]!.pin,
+        ...(checks.length > 1 && { companions: checks.slice(1).map(c => c.pin) }),
+        goal: { title: checks[0]!.item.title, origin: { dotId, sessionId: body.sessionId, resourceGeneration: body.contextGeneration },
+          budgetUsd, items: checks.map(c => c.item) } },
     } });
     if (!cmd.success) throw badRequest("计划内容超出范围，请缩短或调整后重新核对。");
     const guard = () => {
@@ -208,8 +281,11 @@ export function registerConversationPlans(app: Hono, deps: HttpAppDeps) {
         if (deps.store.receipt(commandId)) return true; // protected body comparison in the bus
         if (decisions(deps, latest).version !== version || latest.approveUntil <= deps.clock.nowMs()) return false;
         verifyReference();
-        const check = planDirectory(deps, dot)(edit, original(latest));
-        return !check.view.issues.length && check.binding === binding;
+        const verify = planDirectory(deps, dot);
+        return checks.every(({ edit, pin }) => {
+          const check = verify(edit, original(latest));
+          return !check.view.issues.length && check.binding === pin.fingerprint;
+        });
       } catch { return false; }
     };
     const outcome = await deps.sink.submitGuarded(cmd.data, guard);

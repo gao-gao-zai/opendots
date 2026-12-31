@@ -31,13 +31,19 @@ export function planContent(text: string, quote?: { question: string; answer: st
     .filter(x => prohibition.test(x) || restrictedClause.test(x) || hardLimit(x) || readLimit(x)))];
   const sourceLabel = quote ? quote.question.slice(0, 96) : undefined;
   const decisions = selected ? [pick![0] + " · " + selected] : [];
-  const work = text.replace(/^(?:请)?新建目标[：:]\s*/u, "").split(/[\n；;]|(?:，|,)\s*(?:另外|另请|还要)|(?:以及|并分别)/u)
+  const work = text.replace(/^(?:请)?新建目标[：:]\s*/u, "").split(/[\n；;]|[，,]\s*(?=然后|接着)|(?:，|,)\s*(?:另外|另请|还要)|(?:以及|并分别)/u)
     .map(t => t.replace(/^\s*(?:[-*]|\d+[.、)）])\s*/u, "").trim()).filter(t => t && !prohibition.test(t));
   if (!work.length || work.length > 64) throw badRequest("请写明需要检查的事项，每张计划最多保留 64 项。");
   const items = work.map((task, index) => {
     const content = selected && !index ? selected : task;
     const amount = /(?:软预算|预留)\s*(?:USD|\$)?\s*(\d+(?:\.\d+)?)\s*(?:美元|USD)/iu.exec(task);
+    // An explicit sequence proposes an acceptance gate, never a grant to share a report.
+    const sequence = /^(?:然后|接着|再(?:请|做|查|检查|核对|分析)|上(?:一|个)项(?:通过|完成)后)/u.test(task);
+    const after = /^(?:等|待)?第([一二三四五六七八九十\d]+)项(?:验收)?(?:通过|完成)后/u.exec(task);
+    const prior = after ? numeral(after[1]!) - 1 : index - 1;
+    if (after && (prior < 0 || prior >= index)) throw badRequest("请将前置检查列在当前项之前。");
     const parsed = PlanEdit.safeParse({
+      ...((after || (index > 0 && sequence)) && { dependsOn: [prior] }),
       title: content.slice(0, 160), description: content,
       criterion: "说明检查结果，列出可复核的文件位置或证据，并标明仍无法确认的部分。",
       projectId: null, workspaceId: null, dotId: null, runtimeId: null, budgetUsd: amount ? Number(amount[1]) : null,

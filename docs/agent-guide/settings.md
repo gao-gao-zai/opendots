@@ -169,6 +169,7 @@
 | 字段 | 默认值与影响 |
 | --- | --- |
 | `maxConcurrentAgents` | `6`，同时运行的 Agent 总上限，电脑任务也占名额。 |
+| `maxConcurrentAgentsPerProject` | 可选正整数。同一项目所有工作区共享此上限，仍受全局上限约束。留空或设为 `null` 恢复继承。调低不打断在途任务。请本人在设置中搜索「单项目并发」修改，当前不可通过配置提议代改。 |
 | `maxConcurrentHostAgents` | `1`，本机电脑任务的额外并发上限，远端机器各用自己的设置。 |
 | `runaway` | `toolCallsPerBatch=30`（每批工具调用）和 `modelRequestsPerBatch=40`（每批模型请求）。从一批投递进入 Dot 开始计数，下一批清零，触发后 Dot 暂停。`dailyCostUsd=null` 是每个 Dot 的默认日预算，见下文。 |
 | `watchdog` | `intervalSec=30`（巡查周期，正整数秒）。以下各项均以分钟计，须为正数。`runningSilentMin=10`（运行无动静）、`stoppingTimeoutMin=2`（停止超时）、`approvalRemindMin=15`、`approvalRepeatMin=30`（首次及重复审批提醒）、`blockingQuestionMin=10`、`asyncQuestionMin=30`（两类提问提醒）、`drainCommandsMin=2`（中断后等命令退出）、`finishingStuckMin=30`（收尾卡住）、`idleCloseMin=10`（空闲关闭进程）。 |

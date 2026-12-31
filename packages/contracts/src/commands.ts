@@ -141,12 +141,8 @@ export const MEMORY_BODY_MAX = 20_000;
 /** 一轮最多计多少条记忆的使用（m3-spec 4.6），再多的忽略。 */
 export const MEMORY_USAGE_MAX_PER_TURN = 50;
 
-/** Internal owner decision only. Deliberately absent from generic HTTP/MCP/remote routes. */
-export const GoalApprovePlan = z.strictObject({
-  planId: z.uuid(), version: z.string().regex(/^[a-f0-9]{64}$/),
-  index: z.int().nonnegative().max(Number.MAX_SAFE_INTEGER),
-  expires: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
-  goal: GoalCreate,
+const planDispatch = z.strictObject({
+  index: z.int().nonnegative().max(63),
   dispatch: z.strictObject({
     runtimeId: z.string().trim().min(1).max(256),
     runtimeVersion: z.strictObject({
@@ -158,8 +154,20 @@ export const GoalApprovePlan = z.strictObject({
   fingerprint: z.string().regex(/^[a-f0-9]{64}$/),
 });
 
+/** Internal owner decision only. Deliberately absent from generic HTTP/MCP/remote routes. */
+export const GoalApprovePlan = planDispatch.extend({
+  planId: z.uuid(), version: z.string().regex(/^[a-f0-9]{64}$/),
+  expires: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
+  goal: GoalCreate,
+  // Same immutable decision, one pin and at most one native check per listed member.
+  companions: z.array(planDispatch).min(1).max(15).optional(),
+});
+
 export const CommandBody = z.discriminatedUnion("type", [
   cmd("goal.approve_plan", GoalApprovePlan),
+  cmd("coordination.recheck", z.strictObject({
+    workOrderId: z.string().min(1).max(256), revision: z.int().positive(), sourceSequence: z.int().positive(),
+  })),
   cmd("goal.create", GoalCreate),
   cmd("goal.extend", GoalExtend),
   cmd("goal.control", GoalControl),

@@ -59,6 +59,8 @@ export const PENDING_PROPOSALS_MAX_RANGE = { min: 1, max: 20 } as const;
 
 export const Settings = z.object({
   maxConcurrentAgents: z.number().int().positive().default(6),
+  /** Optional project admission cap; absent preserves the existing global limit. */
+  maxConcurrentAgentsPerProject: z.number().int().positive().nullable().optional(),
   maxConcurrentHostAgents: z.number().int().positive().default(1),
   runaway: z
     .object({

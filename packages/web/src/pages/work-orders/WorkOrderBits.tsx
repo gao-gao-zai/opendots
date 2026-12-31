@@ -27,7 +27,7 @@ export function OriginTag({ wo }: { wo: WorkOrder }) {
 }
 
 export function PlanProgress({ wo }: { wo: WorkOrder }) {
-  const p = wo.managed ? { done: wo.managed.criteria.filter((c) => c.status === "passed").length, total: wo.managed.criteria.length } : planProgress(wo.plan);
+  const p = wo.managed ? { done: wo.managed.criteria.filter((c) => c.status === "passed" && !c.evidenceClearedAt && !c.evidenceExpiredAt).length, total: wo.managed.criteria.length } : planProgress(wo.plan);
   if (p.total === 0) return <span className="muted small">还没有计划</span>;
   return (
     <span className="small" title={wo.managed ? "已通过 / 验收项" : "做完和跳过的步数 / 总步数"}>

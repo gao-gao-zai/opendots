@@ -804,8 +804,9 @@ export const dotHandlers: H = {
       if (cmd.actor !== "runtime" || (!chat && dot.role !== "chief") || p.managedDeliveryId ||
           p.sessionId !== (chat ? "managed:chat:" : "managed:preview:") + p.dotTurnId)
         reject("forbidden", "无效的独立轮次");
-      if (p.phase === "start" && (dot.archivedAt || dot.status !== "idle" || dot.rotating || dot.compacting ||
-          dot.brain.kind !== "api" || !dot.model || d.platformState("paused") || d.count("dotTurns", { dotId: dot.id, endedAt: null }) ||
+      if (p.phase === "start" && (dot.archivedAt || (chat ? !["idle", "running"].includes(dot.status) : dot.status !== "idle") || dot.rotating || dot.compacting ||
+          dot.brain.kind !== "api" || !dot.model || d.platformState("paused") ||
+          d.find("dotTurns", { dotId: dot.id, endedAt: null }).some(turn => !chat || turn.purpose === "private_chat" || turn.purpose === "goal_preview") ||
           capStatus(d, dot.id, Date.parse(d.now)))) reject("invalid_state", "请检查 Dot 的可用性和预算");
     } else if (managed) {
       if (cmd.actor !== "runtime" || managed.dotId !== dot.id || managed.sessionId !== p.sessionId ||

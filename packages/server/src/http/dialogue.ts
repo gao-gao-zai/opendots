@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+import { FairQueue } from "../runtime/fair-queue.ts";
 import type { Dot } from "@opendots/contracts";
 import type { Context, Hono } from "hono";
 import { z } from "zod";
@@ -11,7 +12,6 @@ import { badRequest, HttpError } from "./errors.ts";
 import { privateChat } from "./goal-preview.ts";
 
 type Scope = z.infer<typeof dialogueScope>;
-type Job = { key: string; run: () => Promise<void> };
 const unavailable = "回答中断，可能已经产生费用。请核对用量，系统不会自动重发。";
 
 /** No execution tools or fallback to dot.message.send. A quoted message is data, never a new instruction. */
@@ -53,20 +53,13 @@ function modelInfo(deps: HttpAppDeps, dot: Dot, log: DialogueLog) {
   if (dot.brain.kind !== "api") reason = "外部大脑尚未验证无工具回答，请选用 API 模型。";
   else if (!dot.model) reason = "还没有配置回答模型，请在 Dot 的大脑中选择 API 模型。";
   else if (deps.store.platformState("paused") || dot.status === "paused") reason = "已暂停，仍可查阅本地状态与设置帮助。";
-  else if (dot.status !== "idle" || dot.rotating || dot.compacting) reason = "当前 Dot 暂时无法回答，可稍后再试或查看本地状态。";
+  else if (!["idle", "running"].includes(dot.status) || dot.rotating || dot.compacting) reason = "当前 Dot 暂时无法回答，可稍后再试或查看本地状态。";
   return { available: !reason, reason, revision, confirmationRequired: !reason };
 }
 
 export function registerDialogue(app: Hono, deps: HttpAppDeps) {
   const endpoint = API_PREFIX + "/dots/:id/dialogue";
-  const queues = new Map<string, Job[]>();
-  const live = new Set<string>();
-  function pump(dotId: string, queue: Job[]) {
-    const job = queue[0];
-    if (!job) { queues.delete(dotId); return; }
-    void job.run().catch(() => { /* Never retry a potentially billed request. A stale receipt shows interruption. */ })
-      .finally(() => { live.delete(job.key); queue.shift(); pump(dotId, queue); });
-  }
+  const requests = new FairQueue(2, 8, 32);
 
   function open(c: Context, scope: Scope) {
     c.header("Cache-Control", "no-store");
@@ -88,7 +81,7 @@ export function registerDialogue(app: Hono, deps: HttpAppDeps) {
     const update = (item: DialogueItem, state: DialogueItem["state"], extra?: Partial<DialogueItem>) =>
       log.put({ ...item, ...extra, state, updatedAt: deps.clock.nowMs() });
     const recover = (item: DialogueItem) => {
-      if (live.has(log.key(item.id))) return item;
+      if (requests.has(log.key(item.id))) return item;
       if (item.state === "queued" || item.state === "answering")
         return update(item, "failed", { error: item.state === "queued" ? "等待期间服务已中断，未发送。" : unavailable });
       return item;
@@ -116,13 +109,7 @@ export function registerDialogue(app: Hono, deps: HttpAppDeps) {
     if (recover(item).state !== "queued") throw new HttpError("conflict", "仅可撤回还在等待的消息。");
     const result = update(item, "cancelled");
     const key = log.key(requestId.data);
-    const queue = queues.get(dot.id);
-    const index = queue?.findIndex(job => job.key === key) ?? -1;
-    // The running head is consumed only by pump's finally block.
-    if (queue && index > 0) {
-      queue.splice(index, 1);
-      live.delete(key);
-    }
+    requests.cancel(key);
     return c.json(result);
   });
 
@@ -147,12 +134,10 @@ export function registerDialogue(app: Hono, deps: HttpAppDeps) {
     if ([text, ...quoted.flatMap(q => [q.question, q.answer])].some(value =>
       sensitiveAnswer(value) || planner.redact(value) !== value || /\bodchat-/i.test(value)))
       throw badRequest("请移除消息或引用中的敏感内容。");
-    const queue = queues.get(dot.id) ?? [];
-    if (queue.length >= 8 || live.size >= 32) throw new HttpError("busy", "等待回答的问题较多，请稍后再试。");
+    if (requests.size(dot.id) >= 8 || requests.size() >= 32) throw new HttpError("busy", "等待回答的问题较多，请稍后再试。");
     const at = deps.clock.nowMs();
     const item = log.put({ id: requestId, text, reference, state: "queued", createdAt: at, updatedAt: at }, true);
-    live.add(key);
-    queue.push({ key, run: async () => {
+    requests.add({ key, flow: dot.id, run: async () => {
       if (log.get(requestId)?.state !== "queued") return;
       let started = false;
       const unchanged = () => digest(valid()) === digest(quoted);
@@ -160,17 +145,24 @@ export function registerDialogue(app: Hono, deps: HttpAppDeps) {
         if (!unchanged()) throw changed();
         update(item, "answering");
         started = true;
-        const signal = AbortSignal.timeout(60_000);
+        const controller = new AbortController();
+        const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(60_000)]);
         const permitted = () => !signal.aborted && log.get(requestId)?.state === "answering" && unchanged();
-        const answer = await privateChat(deps, planner)(dot.id, text, false, key, signal, permitted, quoted);
-        if (!permitted() || sensitiveAnswer(answer)) throw changed();
-        update(item, "answered", { answer });
+        // Stops and changed grants bypass the model queue. Only this active turn
+        // holds a listener, and usage is still settled by privateChat's finally.
+        const off = deps.feed.subscribe(() => {
+          try { if (!permitted()) controller.abort(); }
+          catch { controller.abort(); }
+        });
+        try {
+          const answer = await privateChat(deps, planner)(dot.id, text, false, key, signal, permitted, quoted);
+          if (!permitted() || sensitiveAnswer(answer)) throw changed();
+          update(item, "answered", { answer });
+        } finally { off(); }
       } catch {
         update(item, "failed", { error: started ? unavailable : "会话、引用或模型已变化，未发送。" });
       }
     } });
-    queues.set(dot.id, queue);
-    if (queue.length === 1) pump(dot.id, queue);
     return c.json(log.get(requestId) ?? item);
   });
 }

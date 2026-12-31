@@ -8,6 +8,8 @@ export const PlanEdit = z.strictObject({
   description: z.string().trim().min(1).max(6000),
   criterion: z.string().trim().min(1).max(1000),
   projectId: choice, workspaceId: choice, dotId: choice, runtimeId: choice,
+  /** Earlier entries of this preview, never user-supplied order IDs. */
+  dependsOn: z.array(z.int().min(0).max(63)).max(15).optional(),
   budgetUsd: z.number().positive().max(10000).nullable(),
 });
 export type PlanEdit = z.infer<typeof PlanEdit>;
@@ -18,7 +20,9 @@ export interface PlanItem extends PlanEdit {
   workspaces: PlanOption[];
   owners: PlanOption[];
   executors: PlanOption[];
-  attempt?: { orderId: string; agentId: string; state: string; revision: number };
+  attempt?: { orderId: string; agentId: string; state: string; revision: number; goalId?: string;
+    outcome?: "changed" | "waiting" | "verified" | "review" | "stopped" | "unknown" | "failed" | "active";
+    note?: string; canPause?: boolean; };
 }
 export interface ConversationPlan {
   id: string;

@@ -13,3 +13,6 @@
 .conversation-plan-actions { display:flex; flex-wrap:wrap; gap:8px; margin-top:12px; }
 .conversation-plan-attempt { min-width:0; overflow-wrap:anywhere; }
 @media(max-width:480px) { .conversation-plan { padding:10px; } .conversation-plan-item { padding-inline:8px; } .conversation-plan-actions > button { flex:1 1 140px; } }
+
+.conversation-plan-item .plan-check { display:flex; align-items:center; gap:8px; overflow-wrap:anywhere; cursor:pointer; }
+.conversation-plan-item .plan-check input { width:16px; height:16px; flex:none; margin:0; accent-color:var(--accent); }

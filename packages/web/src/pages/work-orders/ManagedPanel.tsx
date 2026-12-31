@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { useState } from "react";
 import type { CoordinationRow, ManagedOrder, StepPlanDraft, WorkOrderDetail } from "@opendots/contracts";
-import { selectChecks, evidenceCleared, OrderControl, OrderDispatch, OrderReview, runtimeDefaultModel, satisfied } from "@opendots/contracts";
+import { selectChecks, evidenceCleared, evidenceUnavailable, OrderControl, OrderDispatch, OrderReview, runtimeDefaultModel, satisfied } from "@opendots/contracts";
 import { PlanFields, PlanSummary, type PlanDraft } from "./ManagedPlan.tsx";
 import { useCommand } from "../../api/commands.ts";
 import { qk } from "../../api/keys.ts";
@@ -17,6 +17,8 @@ import { WORK_ORDER_DONE } from "../../lib/status.ts";
 import { RecoveryGuide } from "./RecoveryGuide.tsx";
 import { AttemptEvidence, ProofReferences, useAttemptEvidence } from "./AcceptanceChecks.tsx";
 import { Reassign } from "./Reassign.tsx";
+import { EvidenceControls } from "./EvidenceControls.tsx";
+import { HistoryResult } from "./HistoryResult.tsx";
 import { DeliverySummary } from "./DeliverySummary.tsx";
 import { DeliveryInputs } from "./DeliveryInputs.tsx";
 import { GoalControls, useGoalDisconnected } from "./GoalControls.tsx";
@@ -50,13 +52,13 @@ function useManagedAction(wo: WorkOrderDetail, path: "control" | "dispatch" | "r
 
 function Evidence({ c }: { c: Criterion }) {
   return <>
-    <strong>{verdict[c.status]} · {c.title}</strong>
+    <strong>{evidenceUnavailable(c) ? "原记录" : ""}{verdict[c.status]} · {c.title}</strong>
     {c.rule?.applicableWhen && <p>适用条件 · {c.rule.applicableWhen}</p>}
     <p className="muted">{c.rule?.checkName ? "需要平台检查 · " + c.rule.checkName : "由本人核对产物和来源"}</p>
-    {c.status === "pending" && !c.evidence && !c.evidenceClearedAt && <p>尚未登记核对依据</p>}
-    {(c.status === "pending" || c.status === "na") && c.evidence && !c.evidenceClearedAt && <p>原因 · {c.evidence}</p>}
-    {c.status === "failed" && !c.evidenceClearedAt && <p>未通过 · {c.evidence}。请只修正「{c.title}」涉及的问题，修订后重验{c.rule?.checkName ?? "这一项及受影响的结果"}。不会自动重派。</p>}
-    {c.evidenceClearedAt ? <p>证据已清除，当前无法复核 · <DayTime iso={c.evidenceClearedAt} />
+    {c.status === "pending" && !c.evidence && !(c.evidenceClearedAt || c.evidenceExpiredAt) && <p>尚未登记核对依据</p>}
+    {(c.status === "pending" || c.status === "na") && c.evidence && !(c.evidenceClearedAt || c.evidenceExpiredAt) && <p>原因 · {c.evidence}</p>}
+    {c.status === "failed" && !(c.evidenceClearedAt || c.evidenceExpiredAt) && <p>未通过 · {c.evidence}。请只修正「{c.title}」涉及的问题，修订后重验{c.rule?.checkName ?? "这一项及受影响的结果"}。不会自动重派。</p>}
+    {(c.evidenceClearedAt || c.evidenceExpiredAt) ? <p>{c.evidenceClearedAt ? "证据引用已清除" : "证据已标记过期"}，当前无法复核 · <DayTime iso={(c.evidenceClearedAt ?? c.evidenceExpiredAt)!} />
       {c.reviewedAt && <> · 原核对时间 <DayTime iso={c.reviewedAt} /></>}</p> : c.evidence && <details className="fold">
       <summary>查看证据 · {c.source === "check" ? "平台检查" : "用户核对"}</summary>
       <div className="fold-body msg-text">{c.evidence}{c.reviewedAt && <p><DayTime iso={c.reviewedAt} /></p>}<ProofReferences proof={c} /></div>
@@ -351,7 +353,7 @@ export function ManagedPanel({ wo, m, compact = false }: Props & { compact?: boo
   const cleared = evidenceCleared(m, lookup);
   const waiting = m.dependsOn.filter((id) => !siblings.some((x) => x.id === id && x.status === "completed" && x.managed &&
     !x.managed.changedHead && !evidenceCleared(x.managed, lookup) && x.managed.criteria.every(satisfied)));
-  const settled = m.criteria.filter((c) => c.status === "passed").length;
+  const settled = m.criteria.filter((c) => c.status === "passed" && !evidenceUnavailable(c)).length;
   const expired = !!m.accepted && (m.accepted.revision !== m.revision || (!!owner && m.accepted.generation !== (owner.contextGeneration ?? 1)));
   const pendingRecovery = !!m.recovery && !m.recovery.confirmedAt;
   const ready = active && !pendingRecovery && !cleared && !disconnected && !m.paused && !m.blockedBy && !expired && !waiting.length && !orders.isPending && !orders.error;
@@ -401,7 +403,7 @@ export function ManagedPanel({ wo, m, compact = false }: Props & { compact?: boo
     </section>}
     {machineProblem && <p className="notice" role="status">{machineProblem}。断线期间请先核对停止回执。</p>}
     {!compact && !disconnected && <ManagedSettlement key={wo.id + ":" + m.revision} wo={wo} m={m} d={d} evidenceUnavailable={cleared} />}
-    {cleared && <p role="alert">本单或前置交付的依据已清除，当前无法复核。原判定仅供查阅，不能用于新的验收、共享或合并。</p>}
+    {cleared && <p role="alert">本单或前置交付的依据已清除或过期，当前无法复核。原判定仅供查阅，不能用于新的验收、共享或合并。</p>}
     {m.blockedBy && <p role="alert">{m.blockedBy}</p>}
     {expired && active && !m.paused && <p role="alert">原接单已过期，请核对当前权限和执行结果后修订。</p>}
     {!compact && !m.supersededBy && <div id={"managed-inputs-" + wo.id}><DeliveryInputs key={"DeliveryInputs:" + version} wo={wo} m={m} d={d} siblings={siblings}
@@ -441,9 +443,11 @@ export function ManagedPanel({ wo, m, compact = false }: Props & { compact?: boo
         <a href={links.workOrder(x.id)}>{x.title}</a>
       </li>)}</ul>
     </details>}
-    <h3>验收清单 · {settled} / {m.criteria.length} 已通过 · {m.criteria.filter(c => c.status === "na").length} 不适用</h3>
+    <h3>验收清单 · {settled} / {m.criteria.length} 已通过 · {m.criteria.filter(c => c.status === "na" && !evidenceUnavailable(c)).length} 不适用</h3>
+    {m.criteria.some(evidenceUnavailable) && <p>依据已失效的历史判定保留在下方，不计入当前通过数。</p>}
     {m.criteria.map((c) => <div className="card goal-summary" key={c.id}>
       <Evidence c={c} />
+      {!compact && <EvidenceControls order={wo} criterion={c} disconnected={disconnected} pending={control.isPending} send={control.send} />}
       {!compact && processing && c.status === "pending" && <Review key={"Review:" + version} wo={wo} m={m} c={c}
         blocked={m.changedHead ? "工作区提交已变化，请修订任务后重新核对。" : wo.plan.some(s => s.status !== "done")
           ? "请先确认所有执行步骤" : workflowId && workflow.data?.state !== "completed"
@@ -462,6 +466,7 @@ export function ManagedPanel({ wo, m, compact = false }: Props & { compact?: boo
       {active && !disconnected && m.paused && m.members?.includes(wo.id) && !d.error && !d.pending && (
         <Reassign key={"Reassign:" + version} d={d} currentId={wo.dotId} workOrderId={wo.id} revision={m.revision} />
       )}
+      <HistoryResult key={"history-result:" + wo.id + ":" + m.revision} order={wo} disconnected={disconnected} />
       {/* Keep pending manual previews mounted across revisions; the conversation rechecks its actual binding. */}
       {owner && !d.error && <div id={"managed-conversation-" + wo.id}><ManagedConversation key={"ManagedConversation:" + wo.id + ":" + (owner.contextGeneration ?? 1)} dot={owner} workOrderId={wo.id} m={m} ready={ready} openConfig={openConfig} /></div>}
       {m.history.map((h) => <details className="fold" key={h.revision}>

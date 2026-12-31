@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+import { investigationRevisionProblem } from "../investigation-review.ts";
+import { controlSourceEvidence } from "./source-evidence.ts";
 import { controlDeliverySummary, stepSourceFingerprint, summarySourceEvidence } from "./delivery-summary.ts";
 import { protectedBranch, revokeMerges } from "../managed-merge.ts";
 import { cancelAtRevision, creationCoordination } from "./goal-coordination.ts";
@@ -72,6 +74,37 @@ export function managedCheckpointProblem(view: StateView, agentId: string, works
   return null;
 }
 
+// A successor is authorised against the original member vector, not a newer
+// successful check that happens to occupy the same position after takeover.
+function approvedDependencyProblem(d: StateView, target: ManagedOrder): string | null {
+  const pending = [target];
+  const seen = new Set<string>();
+  for (const m of pending) {
+    if (!dependenciesReady(d, m)) return "前置结果尚未验收或依据已失效";
+    for (const id of m.dependsOn) {
+      const order = d.get("workOrders", id);
+      const parent = order?.managed;
+      const pin = m.accepted?.dependencies.find(ref => ref.workOrderId === id);
+      if (!parent || !pin || !parent.planApproval || parent.planApproval.planId !== target.planApproval?.planId ||
+          parent.planApproval.version !== target.planApproval?.version || parent.revision !== pin.revision ||
+          parent.planApproval.revision !== parent.revision || parent.paused ||
+          parent.criteria.length !== pin.criterionIds.length || parent.criteria.some((c, i) => c.id !== pin.criterionIds[i]))
+        return "前置交付已变更，请重新核对办理范围";
+      if (seen.has(id)) continue;
+      seen.add(id);
+      const agent = parent.agentId ? d.get("agents", parent.agentId) : null;
+      if (seen.size > 15 || !order || !agent || !parent.executionSessionId ||
+          dispatchSession(d, order, parent) !== parent.executionSessionId ||
+          (parent.recovery && !parent.recovery.confirmedAt) ||
+          parent.criteria.some(c => !executionProofCurrent(d, id, agent, c)) ||
+          d.find("agentTurns", { workOrderId: id }).some(unresolvedCost))
+        return "前置交付的执行、费用或依据仍需核实";
+      pending.push(parent);
+    }
+  }
+  return null;
+}
+
 // Recheck the current grant at dequeue as well as on explicit dispatch.
 export function managedAgentProblem(d: StateView, a: Agent, now: string): string | null {
   const mismatch = workspaceOrderProblem(d, a.workspaceId, a.workOrderId, a.dotId);
@@ -82,6 +115,10 @@ export function managedAgentProblem(d: StateView, a: Agent, now: string): string
   if (m.recovery && !m.recovery.confirmedAt) return "上次执行结果待本人核实";
   const planProblem = approvedPlanAgentProblem(d, a, now);
   if (planProblem) return planProblem;
+  if (m.planApproval && m.dependsOn.length) {
+    const problem = approvedDependencyProblem(d, m);
+    if (problem) return problem;
+  }
   if (m.changedHead) return "工作区提交已变化，请重新核对任务";
   if (wo.plan.length) {
     const step = wo.plan.find(s => s.agentIds.includes(a.id));
@@ -264,11 +301,11 @@ function active(d: Draft, workOrderId: string, revision: number, allowStop = fal
   return { wo, m };
 }
 
-function ready(d: Draft, wo: WorkOrder, m: ManagedOrder) {
+function ready(d: Draft, wo: WorkOrder, m: ManagedOrder, reserveOnly = false) {
   if (m.recovery && !m.recovery.confirmedAt) reject("conflict", "请在主控核对未确认的原轮次");
   if (m.blockedBy) reject("invalid_state", m.blockedBy);
   if (m.paused || wo.status !== "working" || d.get("dots", wo.dotId)?.status === "paused") reject("invalid_state", "任务或负责人已暂停");
-  if (!dependenciesReady(d, m)) reject("invalid_state", "前置交付尚未通过验收或验收依据已清除");
+  if (!reserveOnly && !dependenciesReady(d, m)) reject("invalid_state", "前置交付尚未通过验收或验收依据已清除");
 }
 
 function requireSettled(d: Draft, wo: WorkOrder) {
@@ -557,6 +594,7 @@ export const goalHandlers: H = {
 
   "work_order.control"(d, cmd) {
     const p = cmd.body.payload;
+    if (p.action === "clear_evidence" || p.action === "expire_evidence") return controlSourceEvidence(d, cmd, p);
     if (p.action === "approve_summary" || p.action === "revoke_summary") return controlDeliverySummary(d, cmd, p);
     if (p.action === "cancel") return cancelAtRevision(d, cmd, p);
     if (p.action === "cancel_merge") {
@@ -577,6 +615,8 @@ export const goalHandlers: H = {
         reject("forbidden", "调查接续草案只能由本人在本机核对并修订");
       if (p.expectedInvestigationFingerprint !== taskInvestigation(wo, summarySourceEvidence(d, wo))?.sourceFingerprint)
         reject("conflict", "调查依据、费用或执行策略已变化，请重新核对新事实与草案");
+      const problem = investigationRevisionProblem(wo, summarySourceEvidence(d, wo), p);
+      if (problem) reject("conflict", problem);
     }
     if (p.action === "confirm_recovery") {
       const turn = must(d, "agentTurns", p.turnId, "原轮次");
@@ -739,7 +779,18 @@ export const goalHandlers: H = {
   "work_order.dispatch"(d, cmd) {
     const p = cmd.body.payload;
     const { wo, m } = active(d, p.workOrderId, p.revision);
-    ready(d, wo, m);
+    // In the original approval transaction only, reserve a queued slot for an
+    // explicitly approved successor. The scheduler and native call still require
+    // the exact predecessor revisions and their current evidence.
+    const pin = m.planApproval;
+    const reserveOnly = !!pin && !m.accepted && !m.agentId && !!m.dependsOn.length &&
+      cmd.actor === "user" && !d.viaClient && cmd.commandId.startsWith("cmd:plan:" + pin.planId + ":") &&
+      m.dependsOn.every(id => {
+        const parent = d.get("workOrders", id)?.managed;
+        return parent?.goalId === m.goalId && parent.planApproval?.planId === pin.planId &&
+          parent.planApproval.version === pin.version && !!parent.agentId;
+      });
+    ready(d, wo, m, reserveOnly);
     requireSettled(d, wo);
     const step = wo.plan.find(s => s.id === p.stepId);
     if (wo.executionPolicy.strategy === "workflow" || m.workflowTurnsUsed) reject("forbidden", "本单已绑定工作流，不能改用通用派发");

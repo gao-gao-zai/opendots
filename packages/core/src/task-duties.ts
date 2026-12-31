@@ -3,7 +3,7 @@ import { coordinationAgentIds, coordinationEvidence, taskDuties, type WorkOrder 
 import type { Draft } from "./draft.ts";
 import type { StateView } from "./state.ts";
 
-function projection(view: StateView, seed: WorkOrder) {
+export function coordinationProjection(view: StateView, seed: WorkOrder) {
   const m = seed.managed;
   if (!m || m.supersededBy) return null;
   const ids = m.members?.length ? m.members : [seed.id];
@@ -17,7 +17,7 @@ function projection(view: StateView, seed: WorkOrder) {
     const turns = coordinationAgentIds(order).flatMap(agentId => view.find("agentTurns", { agentId })
       .filter(turn => turn.workOrderId === order.id).sort((a, b) => b.ordinal - a.ordinal || b.id.localeCompare(a.id)).slice(0, 2));
     const runs = turns.flatMap(turn => { const run = turn.checkRunId ? view.get("checkRuns", turn.checkRunId) : null; return run ? [run] : []; });
-    return coordinationEvidence(order, turns, runs, agent?.workOrderId === order.id ? agent.queuedReason : undefined);
+    return coordinationEvidence(order, turns, runs, agent?.workOrderId === order.id ? agent.queuedReason : undefined, agent ?? undefined);
   });
   const result = taskDuties(group, evidence);
   // Only responsibilities and affected predecessors form an edge, never token/output updates.
@@ -35,7 +35,7 @@ export function reconcileTaskDuties(d: Draft): void {
   for (const { workOrderId, revision } of d.ctx.clearedEvidence ?? []) {
     const order = d.get("workOrders", workOrderId), m = order?.managed;
     if (!order || !m || m.supersededBy || m.revision !== revision || order.status === "canceled") continue;
-    if (!m.criteria.some(c => c.evidenceClearedAt) && !m.inputs?.some(i => i.summaryClearedAt)) continue;
+    if (!m.criteria.some(c => c.evidenceClearedAt || c.evidenceExpiredAt) && !m.inputs?.some(i => i.summaryClearedAt)) continue;
     seeds.set(m.goalId, order);
     cleared.add(m.goalId);
   }
@@ -50,10 +50,10 @@ export function reconcileTaskDuties(d: Draft): void {
     if (order?.managed && !order.managed.supersededBy) seeds.set(order.managed.goalId, order);
   }
   for (const seed of seeds.values()) {
-    const after = projection(d, seed);
+    const after = coordinationProjection(d, seed);
     if (!after) continue;
     const beforeSeed = d.base.get("workOrders", seed.id);
-    const before = beforeSeed ? projection(d.base, beforeSeed) : null;
+    const before = beforeSeed ? coordinationProjection(d.base, beforeSeed) : null;
     if (before?.key === after.key && !cleared.has(seed.managed!.goalId)) continue;
     const id = "ntf:goal-follow-up:" + encodeURIComponent(seed.managed!.goalId);
     const existing = d.get("notifications", id);

@@ -46,7 +46,7 @@ export function useAttemptEvidence(order: WorkOrder) {
     queryFn: () => api.get<CheckRun>("/check-runs/" + encodeURIComponent(id)),
   })) });
   const evidence = coordinationEvidence(order, turns, checks.flatMap(q => q.error || !q.data ? [] : [q.data]),
-    !agent.error && agent.data?.workOrderId === order.id ? agent.data.queuedReason : undefined);
+    !agent.error && agent.data?.workOrderId === order.id ? agent.data.queuedReason : undefined, !agent.error ? agent.data ?? undefined : undefined);
   const { turn, run } = evidence;
   const blocked = m.agentId ? blockReason(turn, run) : null;
   return { turn, run, blocked, evidence, pending: queries.some(q => q.isPending) || checks.some(q => q.isPending),

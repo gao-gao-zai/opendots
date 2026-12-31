@@ -256,13 +256,24 @@ async function smoke() {
     button('重新核对计划与状态').click();
     await check('S2 list restores same saved and partial cards', () => planCard('仅保存检查')?.innerText.includes('仅保存，未执行') && planCard('部分批准第一项')?.innerText.includes('部分已批准'));
     if ((await observations()).planApprovals !== planBefore.planApprovals + 3) throw new Error('S2 list implicitly approved execution');
+    const batchCard = await makePlan('检查 A 项目导出错误，然后核对文档', '分组核准第一项');
+    const batchBoxes = batchCard.querySelectorAll('.conversation-plan-item > .plan-check input');
+    if (batchBoxes.length !== 2 || planButton(batchCard, '仅批准第 2 项只读检查')) throw Error('S3 missing dependency gate');
+    batchBoxes[1].click();
+    await check('S3 split dependency blocked', () => batchCard.innerText.includes('请一起勾选') && planButton(batchCard, '批准所选 1 项只读检查')?.disabled);
+    batchBoxes[0].click();
+    await check('S3 explicit selection', () => planButton(batchCard, '批准所选 2 项只读检查')?.disabled === false);
+    planButton(batchCard, '批准所选 2 项只读检查').click();
+    await check('S3 batch status and controls', () => planCard('分组核准第一项')?.innerText.includes('等待第 1 项通过验收') &&
+      planButton(planCard('分组核准第一项'), '暂停第 1 项') && planButton(planCard('分组核准第一项'), '暂停整组（第 1、2 项）'));
+    if ((await observations()).planApprovals !== planBefore.planApprovals + 5) throw Error('S3 batch was not one atomic decision');
     frame.width = '390';
     await check('S2 narrow editable plan fits', () => win.innerWidth === 390 && planCards().every(card => card.scrollWidth <= card.clientWidth + 1) && get('[aria-label="紧急暂停 Dot"]')?.getClientRects().length);
     frame.width = '1100';
     // A real reload must recover structured cards, never the old approval event.
     frame.src = '/?s2-reload#/dots';
     await check('S2 reload recovers card content only', () => get('[data-composer]:enabled') && planCard('仅保存检查')?.innerText.includes('仅保存，未执行') && planCard('单项一次确认')?.innerText.includes('已有批准记录不会再次派发'));
-    if ((await observations()).planApprovals !== planBefore.planApprovals + 3) throw new Error('S2 browser reload replayed an approval');
+    if ((await observations()).planApprovals !== planBefore.planApprovals + 5) throw new Error('Browser reload replayed an approval');
     frame.width="390";
     await check("ordinary narrow stop",()=>win.innerWidth===390 && get('[aria-label="紧急暂停 Dot"]')?.getClientRects().length && get('.composer').scrollWidth<=get('.composer').clientWidth+1);
     frame.width="1100";
@@ -508,12 +519,12 @@ const server = createServer((req, res) => {
         assert.equal(typeof body.requestId, 'string'); assert.ok(body.requestId.length > 20);
         assert.equal(typeof body.text, 'string');
         if (planPreviews.has(body.requestId)) { const old = planPreviews.get(body.requestId); assert.equal(old.text, body.text); return reply(old); }
-        const title = body.text.includes('仅保存') ? '仅保存检查' : body.text.includes('放弃') ? '放弃检查' : body.text.includes('部分批准') ? '部分批准第一项' : body.text.includes('同名') ? '同名项目澄清' : body.text.includes('资格拒绝') ? '资格拒绝检查' : body.text.includes('丢失批准') ? '丢失批准回执' : '单项一次确认';
+        const title = body.text.includes('然后核对文档') ? '分组核准第一项' : body.text.includes('仅保存') ? '仅保存检查' : body.text.includes('放弃') ? '放弃检查' : body.text.includes('部分批准') ? '部分批准第一项' : body.text.includes('同名') ? '同名项目澄清' : body.text.includes('资格拒绝') ? '资格拒绝检查' : body.text.includes('丢失批准') ? '丢失批准回执' : '单项一次确认';
         const first = syntheticPlanItem(title, body.text.includes('同名'));
         if (title === '资格拒绝检查') first.issues = ['合成隔离条件不满足，不允许自动更换执行器'];
         const value = { id: 'plan-' + (planStore.size + 1), version: 'v1', state: 'preview', text: body.text,
           sourceLabel: '合成本会话中的明确输入', decisions: ['仅检查导出原因'], restrictions: ['禁止写入文件', '禁止发布'],
-          items: body.text.includes('部分批准') ? [first, syntheticPlanItem('部分批准剩余项')] : [first], expires: Date.now() + 86400000, approveUntil: Date.now() + 3600000 };
+          items: body.text.includes('然后核对文档') ? [first, { ...syntheticPlanItem('等待验收的第二项'), dependsOn: [0] }] : body.text.includes('部分批准') ? [first, syntheticPlanItem('部分批准剩余项')] : [first], expires: Date.now() + 86400000, approveUntil: Date.now() + 3600000 };
         planStore.set(value.id, value); planPreviews.set(body.requestId, value); return reply(value);
       }
       const current = planStore.get(body.id);
@@ -533,6 +544,16 @@ const server = createServer((req, res) => {
       } else if (body.action === 'save' || body.action === 'discard') {
         assert.deepEqual(Object.keys(body).sort(), ['action', 'contextGeneration', 'id', 'sessionId', 'version']);
         next.state = body.action === 'save' ? 'saved' : 'discarded';
+      } else if (body.action === 'approve_group') {
+        assert.deepEqual(Object.keys(body).sort(), ['action', 'contextGeneration', 'id', 'selected', 'sessionId', 'version']);
+        assert.deepEqual(body.selected, [0, 1]);
+        assert.deepEqual(next.items[1].dependsOn, [0]);
+        for (const i of body.selected) {
+          assert.ok(!next.items[i].attempt && !next.items[i].issues.length);
+          next.items[i].attempt = { orderId: 'synthetic-order-' + (++planApprovals), agentId: 'synthetic-agent-' + planApprovals,
+            goalId: 'synthetic-goal', state: i ? 'queued' : 'running', revision: 1, canPause: true, outcome: i ? 'waiting' : 'active' };
+        }
+        next.state = 'approved';
       } else {
         assert.equal(body.action, 'approve');
         assert.deepEqual(Object.keys(body).sort(), ['action', 'contextGeneration', 'id', 'selected', 'sessionId', 'version']);
@@ -716,9 +737,9 @@ try {
   assert.ok(!verdict.error, JSON.stringify(verdict));
   assert.ok(missing);
   assert.equal(quotaActions.length, 4, "only three explicit refreshes and one audited settings change");
-  assert.equal(planApprovals, 3, 'one single check, one selected partial member, one reconciled lost response');
+  assert.equal(planApprovals, 5, 'three individual checks plus one grouped pair');
   assert.ok(planReads > 1, 'plans must reload from structured records');
-  assert.deepEqual(planActions.map(action => action.action), ['save', 'discard', 'approve', 'approve', 'edit', 'approve']);
+  assert.deepEqual(planActions.map(action => action.action), ['save', 'discard', 'approve', 'approve', 'edit', 'approve', 'approve_group']);
   const initial = [...new Set(verdict.initial)];
   const bytes = initial.map(path => assets.get(path).data);
   const sum = files => files.reduce((n, file) => n + file.length, 0);

@@ -78,7 +78,7 @@ export function decodeStepDraft(text: string): StepPlanDraft | null {
 }
 
 export type CoordinationEvidence = { workOrderId: string; turn?: AgentTurn; run?: CheckRun;
-  queueReason?: Agent["queuedReason"]; previousFailed?: boolean;
+  awaitingPlanLaunch?: boolean; queueReason?: Agent["queuedReason"]; previousFailed?: boolean;
   related?: { stepId: string; turn: AgentTurn; run?: CheckRun }[] };
 
 /** Current plan participants only; never historical or unrelated agents. */
@@ -92,7 +92,7 @@ export function coordinationAgentIds(order: WorkOrder): string[] {
 
 /** Shared collector for core, server and owner UI. Bodies stay on the source order. */
 export function coordinationEvidence(order: WorkOrder, turns: readonly AgentTurn[], runs: readonly CheckRun[],
-  queueReason?: Agent["queuedReason"]): CoordinationEvidence {
+  queueReason?: Agent["queuedReason"], agent?: Agent): CoordinationEvidence {
   const m = order.managed;
   const latest = (agentId?: string) => turns.filter(t => agentId && t.agentId === agentId && t.workOrderId === order.id)
     .sort((a, b) => b.ordinal - a.ordinal || b.id.localeCompare(a.id));
@@ -113,7 +113,9 @@ export function coordinationEvidence(order: WorkOrder, turns: readonly AgentTurn
     const t = latest(agentId)[0];
     return t ? [{ stepId: step.id, turn: t, run: check(t) }] : [];
   });
-  return { workOrderId: order.id, turn, run: check(turn), queueReason,
+  const awaitingPlanLaunch = !!m?.planApproval && m.planApproval.revision === m.revision && !turn &&
+    agent?.workOrderId === order.id && agent.id === m.agentId && agent.status === "queued" && !agent.currentTurnId && !agent.briefSent;
+  return { workOrderId: order.id, turn, run: check(turn), queueReason, ...(awaitingPlanLaunch && { awaitingPlanLaunch }),
     previousFailed: participants.some(id => { const attempts = latest(id); return attempts.length > 1 && failed(attempts[0]) && failed(attempts[1]); }),
     ...(related.length && { related }) };
 }
@@ -121,7 +123,7 @@ export function coordinationEvidence(order: WorkOrder, turns: readonly AgentTurn
 /** Exact source cursor; hashes may use private material, but never expose its body. */
 export function deliverySummaryFingerprint(order: WorkOrder, evidence?: CoordinationEvidence): string | null {
   const m = order.managed;
-  if (!m || m.supersededBy || m.changedHead || m.blockedBy || m.criteria.some(c => c.evidenceClearedAt) ||
+  if (!m || m.supersededBy || m.changedHead || m.blockedBy || m.criteria.some(c => c.evidenceClearedAt || c.evidenceExpiredAt) ||
       m.inputs?.some(i => i.summaryClearedAt) || (m.recovery && !m.recovery.confirmedAt) ||
       !m.criteria.some(c => c.reviewedAt && c.source && (c.evidence?.trim() || c.checkRunId)) ||
       ["canceled", "rejected"].includes(order.status)) return null;
@@ -220,7 +222,7 @@ export function taskCoordination(orders: readonly WorkOrder[], evidence?: Coordi
     const source = index.get(input.workOrderId)?.managed;
     const criterion = source?.criteria.find(c => c.id === input.criterionId);
     return !o.managed!.dependsOn.includes(input.workOrderId) || !source || source.revision !== input.revision ||
-      !criterion || !satisfied(criterion) || criterion.evidenceClearedAt || input.summaryClearedAt ||
+      !criterion || !satisfied(criterion) || (criterion.evidenceClearedAt || criterion.evidenceExpiredAt) || input.summaryClearedAt ||
       (["turnId", "checkRunId", "checkpointCommit", "proofHead", "checkTree"] as const).some(key => criterion[key] !== input[key]);
   });
   // One report reads an immutable group. Resolve a shared predecessor once,
@@ -270,7 +272,7 @@ export function taskCoordination(orders: readonly WorkOrder[], evidence?: Coordi
     if (m.changedHead) reasons.push("产物版本已变化，原证据失效");
     if (m.blockedBy) reasons.push("前置材料失效，需修订并重新确认交接");
     if (inputProblem(o)) reasons.push("已引用摘要的来源版本或产物与当前记录不符，请重新确认最小交接");
-    if (evidenceCleared(m, lookup)) reasons.push("本单或前置证据已清除，当前无法复核");
+    if (evidenceCleared(m, lookup)) reasons.push("本单或前置证据已清除或过期，当前无法复核");
     if (na.some(c => !satisfied(c))) reasons.push("不适用项缺少适用条件或本人核对记录");
     if (!m.criteria.every(hasRecordedEvidence)) reasons.push("通过记录缺少来源、核对时间或依据；旧版未记录不能当作当前可复核成果");
     if (o.status === "completed" && (!m.criteria.length || !m.criteria.every(satisfied))) reasons.push("结束状态与验收记录冲突，不能计入交付");
@@ -306,13 +308,15 @@ export function taskCoordination(orders: readonly WorkOrder[], evidence?: Coordi
       state === "blocked" ? ((m.recovery && !m.recovery.confirmedAt) || participantDiagnosis.signals.includes("unknown") ? "先打开原轮次，核实进程、产物与账单；不要重发" : "在本单核对冲突或缺失依据；先暂停受影响动作，再修订并重验") :
       state === "failed" ? "核对失败原因，只修正相关问题；修订后重验失败项和依赖项，新增轮次需本人确认" :
       state === "paused" ? "核实在途动作后，由本人决定恢复；恢复不会自动重派" :
+      state === "waiting" && m.planApproval ? "等待前置项通过验收并完成对账。只推进已批准的检查，不共享报告。" :
       state === "waiting" ? "先打开未就绪的前置项；验收通过后，再在本单确认最小交付摘要" :
+      state === "running" && evidences.some(e => e.workOrderId === o.id && e.awaitingPlanLaunch) ? "已排队，尚未发出。启动前会再次核对范围、费用和有效期。" :
       state === "running" ? "查看执行与平台检查，结束后由本人核对本步；缺回执时不要重发" :
       state === "review" ? "全部步骤已有核对记录，请在验收清单逐项核对产物及版本" :
       m.inputs?.length !== m.dependsOn.length && m.dependsOn.length ? "依赖已就绪，请先在前置交付中逐项确认允许引用的最小摘要" :
       !m.accepted ? "在本单确认接单、范围与依赖；派发仍需单独选择执行器并确认" :
       "打开就绪步骤，核对执行器、权限和费用后确认一次派发";
-    const references = m.criteria.filter(c => !c.evidenceClearedAt && (c.turnId || c.checkRunId || c.checkpointCommit || c.checkTree)).map(c => ({
+    const references = m.criteria.filter(c => !(c.evidenceClearedAt || c.evidenceExpiredAt) && (c.turnId || c.checkRunId || c.checkpointCommit || c.checkTree)).map(c => ({
       criterion: c.title, turnId: c.turnId, checkRunId: c.checkRunId, commit: c.checkpointCommit, tree: c.checkTree,
     }));
     return { id, title: o.title, revision: m.revision, state, reasons, next, dependencies, steps, passed, failed, unchecked,
@@ -367,7 +371,7 @@ export function taskDiagnosis(order: WorkOrder, evidence?: CoordinationEvidence,
   const signals: CoordinationDiagnosis["signals"] = [];
   const facts: string[] = [], uncertainties = [...blockers];
   const add = (signal: CoordinationDiagnosis["signals"][number]) => { if (!signals.includes(signal)) signals.push(signal); };
-  const cleared = m.criteria.some(c => c.evidenceClearedAt) || !!m.inputs?.some(i => i.summaryClearedAt);
+  const cleared = m.criteria.some(c => c.evidenceClearedAt || c.evidenceExpiredAt) || !!m.inputs?.some(i => i.summaryClearedAt);
   const t = !cleared && evidence?.workOrderId === order.id && evidence.turn?.workOrderId === order.id &&
     evidence.turn.agentId === m.agentId && !!m.agentId ? evidence.turn : undefined;
   const r = t && evidence?.run && evidence.run.id === t.checkRunId && evidence.run.turnId === t.id &&
@@ -378,7 +382,7 @@ export function taskDiagnosis(order: WorkOrder, evidence?: CoordinationEvidence,
   }
   if (!cleared && evidence?.turn && !t) { add("stale"); uncertainties.push("迟到或其他归属的执行记录不作为本版证据，需核对原轮次"); }
   if (!cleared && evidence?.run && !r) { add("stale"); uncertainties.push("检查与本轮或工作区不匹配，未采信其结果"); }
-  if (!cleared && m.agentId && !t && !evidence?.turn && (order.status === "completed" || evidence?.workOrderId === order.id)) {
+  if (!cleared && m.agentId && !t && !evidence?.turn && (order.status === "completed" || (evidence?.workOrderId === order.id && !evidence.awaitingPlanLaunch))) {
     add("unknown"); uncertainties.push("本版执行记录尚未读到，请先核实原轮次，不能按旧汇总判定交付");
   }
   if (m.paused) { add("paused"); facts.push("本单已暂停，恢复不会自动重派"); }
@@ -482,7 +486,7 @@ export function taskDiagnosis(order: WorkOrder, evidence?: CoordinationEvidence,
     signals.includes("environment") ? "environment" : checkFailed ? "check" :
     t && (t.status === "failed" || t.status === "interrupted" || t.checkpointError || t.scope?.outOfScope.length) ? "execution" : failed ? "acceptance" : "none";
   const recheckCriteria = m.criteria.flatMap((c, i) => c.status === "failed" || c.status === "pending" ||
-    c.evidenceClearedAt || signals.includes("conflict") || signals.includes("stale") ? [i + 1] : []);
+    (c.evidenceClearedAt || c.evidenceExpiredAt) || signals.includes("conflict") || signals.includes("stale") ? [i + 1] : []);
   // A failed execution or incomplete checkpoint can invalidate old passes
   // without identifying a single affected criterion. Never silently reuse them.
   if (!recheckCriteria.length && signals.includes("failed"))
@@ -506,8 +510,8 @@ export function taskDiagnosis(order: WorkOrder, evidence?: CoordinationEvidence,
     summary: `第 ${m.revision} 版：通过 ${m.criteria.filter(c => c.status === "passed").length}，失败 ${m.criteria.filter(c => c.status === "failed").length}，待验 ${m.criteria.filter(c => c.status === "pending").length}`,
     facts, uncertainties: [...new Set(uncertainties)], recheckCriteria,
     ...(comparisons.length && { comparisons }),
-    criteria: m.criteria.map((c, i) => ({ number: i + 1, title: c.title, status: c.status, available: !c.evidenceClearedAt,
-      ...(!c.evidenceClearedAt && { source: c.source, reviewedAt: c.reviewedAt, turnId: c.turnId,
+    criteria: m.criteria.map((c, i) => ({ number: i + 1, title: c.title, status: c.status, available: !(c.evidenceClearedAt || c.evidenceExpiredAt),
+      ...(!(c.evidenceClearedAt || c.evidenceExpiredAt) && { source: c.source, reviewedAt: c.reviewedAt, turnId: c.turnId,
         checkRunId: c.checkRunId, commit: c.checkpointCommit, tree: c.checkTree }) })),
     ...(t && { execution: { turnId: t.id, status: t.status, reportStatus: t.report?.status, failureKind: t.failure?.kind,
       checkRunId: r?.id, checkStatus: r?.status, commit: t.checkpointCommit ?? undefined, tree: r?.tree ?? undefined,
@@ -575,7 +579,7 @@ export function taskDuties(orders: readonly WorkOrder[], evidence?: Coordination
     } else if (unavailable.length) {
       kind = "wait"; title = "跟进未就绪的前置交付";
       nextCheck = "任一相关前置任务的验收、失败、取消、版本或证据发生变化后复查";
-    } else if (m.dependsOn.length && m.inputs?.length !== m.dependsOn.length) {
+    } else if (!m.planApproval && m.dependsOn.length && m.inputs?.length !== m.dependsOn.length) {
       kind = "handoff"; title = "确认已验收上游的最小交接";
       nextCheck = "本人确认全部最小摘要及来源版本后复查；不会复制原始报告";
     } else if (row.state === "running") {

@@ -32,6 +32,9 @@ export class ManagedRuntime {
   private readonly lastSession = new Map<string, string>();
   private readonly active = new Map<string, { delivery: Delivery; abort: AbortController; done: Promise<void>; guard?: () => boolean }>();
   private off?: () => void;
+  private readonly queuedIds = new Set<string>();
+  private lastDot: string | undefined;
+  private readonly maxConcurrent = 2;
 
   private readonly deps: Deps;
 
@@ -51,7 +54,7 @@ export class ManagedRuntime {
       } else if (!["dot.updated", "dot.turn.updated", "work_order.updated", "platform.paused", "machine.updated", "machine.deleted",
         "workspace.updated", "project.updated", "agent.updated", "agent_turn.updated", "check_run.updated", "leak.purged"].includes(body.type)) return;
       for (const entry of this.active.values()) if (!this.current(entry.delivery) || entry.guard?.() === false) entry.abort.abort();
-      for (const dotId of this.waiting.keys()) this.pump(dotId);
+      this.pumpAll();
     });
     // Local pending IDs and the start receipt are committed by the bus. Never recover ephemeral
     // console/bot authority, configuration grants or an already-started, possibly billed turn.
@@ -63,10 +66,13 @@ export class ManagedRuntime {
         contexts.discard(id);
       } else this.enqueue(dl);
     }
-    for (const id of this.waiting.keys()) this.pump(id);
+    this.pumpAll();
   }
 
   private enqueue(dl: Delivery) {
+    if (this.queuedIds.has(dl.id) || [...this.active.values()].some(entry => entry.delivery.id === dl.id) ||
+        this.deps.store.get("dotTurns", "managed:" + dl.id) || this.deps.store.receipt(ids.dotTurnStart("managed:" + dl.id))) return;
+    this.queuedIds.add(dl.id);
     const sessions = this.waiting.get(dl.dotId) ?? new Map<string, Delivery[]>();
     const key = dl.managed!.sessionId;
     const queue = sessions.get(key) ?? [];
@@ -90,19 +96,33 @@ export class ManagedRuntime {
     return { order, model: dot.model };
   }
 
+  inspect() { return { running: this.active.size, queued: this.queuedIds.size, limit: this.maxConcurrent }; }
+
+  private pumpAll(): void {
+    const ids = [...this.waiting.keys()];
+    const index = this.lastDot ? ids.indexOf(this.lastDot) : -1;
+    const order = index < 0 ? ids : [...ids.slice(index + 1), ...ids.slice(0, index + 1)];
+    for (const id of order) {
+      if (this.active.size >= this.maxConcurrent) break;
+      this.pump(id);
+    }
+  }
+
   private pump(dotId: string): void {
     const sessions = this.waiting.get(dotId);
     if (!sessions) return;
     for (const [key, queue] of sessions) {
       for (let i = queue.length - 1; i >= 0; --i) {
         if (this.current(queue[i]!)) continue;
+        this.queuedIds.delete(queue[i]!.id);
         this.deps.contexts.discard(queue[i]!.id);
         queue.splice(i, 1);
       }
       if (!queue.length) sessions.delete(key);
     }
     if (!sessions.size) { this.waiting.delete(dotId); return; }
-    if (this.active.has(dotId) || this.deps.store.get("dots", dotId)?.status !== "idle") return;
+    if (this.active.has(dotId) || this.deps.store.get("dots", dotId)?.status !== "idle" ||
+        this.deps.store.count("dotTurns", { dotId, endedAt: null })) return;
     const last = this.lastSession.get(dotId);
     if (last && sessions.has(last)) {
       const previous = sessions.get(last)!;
@@ -111,13 +131,15 @@ export class ManagedRuntime {
     }
     const [key, queue] = sessions.entries().next().value!;
     const delivery = queue.shift()!;
+    this.queuedIds.delete(delivery.id);
+    this.lastDot = dotId;
     this.lastSession.set(dotId, key);
     if (!queue.length) sessions.delete(key);
     if (!sessions.size) this.waiting.delete(dotId);
     const abort = new AbortController();
     const done = this.run(delivery, abort).catch(this.deps.onError).finally(() => {
       this.active.delete(dotId);
-      this.pump(dotId);
+      this.pumpAll();
     });
     this.active.set(dotId, { delivery, abort, done });
   }
@@ -131,6 +153,7 @@ export class ManagedRuntime {
       for (const queue of sessions.values()) for (const dl of queue) this.deps.contexts.discard(dl.id);
     }
     this.waiting.clear();
+    this.queuedIds.clear();
     for (const entry of this.active.values()) entry.abort.abort();
     await this.drain();
   }
@@ -140,7 +163,9 @@ export class ManagedRuntime {
     this.off = undefined;
     // Normal shutdown keeps only unstarted local deliveries. Explicit cancel() drops them.
     this.waiting.clear();
+    this.queuedIds.clear();
     this.lastSession.clear();
+    this.lastDot = undefined;
     await this.cancel();
   }
 

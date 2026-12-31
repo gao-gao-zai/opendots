@@ -165,7 +165,7 @@ function clearOrderEvidence(before: WorkOrder, after: WorkOrder, at: string, red
   if (changed && after.status === "completed" && after.result != null) {
     // work_order.review 还会把已通过的各项依据拼进交付结果。
     after.result = redactor.text(m.criteria.map(c => c.title + " — " +
-      (c.evidenceClearedAt ? "证据已清除，当前无法复核" : c.evidence ?? "")).join("\n"));
+      ((c.evidenceClearedAt || c.evidenceExpiredAt) ? "证据已清除或过期，当前无法复核" : c.evidence ?? "")).join("\n"));
   }
   for (const [i, version] of m.history.entries()) clear(version.criteria, old.history[i]!.criteria);
   for (const [i, input] of (m.inputs ?? []).entries()) {

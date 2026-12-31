@@ -2,6 +2,7 @@
 import { QuotaService } from "./quotas/service.ts";
 import { readLocalQuota } from "./quotas/cli.ts";
 import { ManagedContexts } from "./managed-context/store.ts";
+import { CoordinationRuntime } from "./coordination/runtime.ts";
 import { ManagedRuntime } from "./managed-context/runtime.ts";
 // 把各模块接成一个完整的 OpenDots 服务。main.ts 和 testkit 的场景测试都用它：
 // 测试只替换最外层的边界（Codex 适配器、Dot 的模型、时钟），中间全用真代码（9.4）。
@@ -1037,6 +1038,10 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
     submitConsoleReply: (command, guard) => bus.submitGuarded(command, guard),
     onError: () => logger.warn("受管会话调用失败，未自动重试"),
   });
+  const coordinationRuntime = new CoordinationRuntime({
+    db, store, sink: bus, feed: bus, clock, enabled: () => !gate.isHeld(),
+    onError: () => logger.warn("协调复查暂未完成，将按当前事实补查"),
+  });
   const dots = new DotRuntimeManager({
     sink: bus,
     feed: bus,
@@ -1762,6 +1767,7 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
     stillStarting();
     await dots.start();
     managedRuntime.start();
+    coordinationRuntime.start();
     // 外部大脑的 Dot（A 块，m5-spec 2.14）：和 pi 的 Dot 一样，在执行器跑 dot.wake 之前恢复。
     stillStarting();
     await externalDots.start();
@@ -1825,6 +1831,7 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
     await Promise.race([probing, new Promise<void>((r) => setTimeout(r, CODEX_PROBE_SETTLE_MS).unref())]);
     // 不再认领动作，结束所有子进程（不然 Codex 会在没人管的情况下接着跑）。
     await executor.stop({ abort: true });
+    await coordinationRuntime.stop();
     await managedRuntime.stop();
     await dots.stop().catch(() => {});
     await externalDots.stop().catch((e: unknown) => logger.warn("关闭外部大脑的 Dot 失败", { error: String(e) }));
@@ -1858,6 +1865,7 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
     app.http = null;
     machines.kill();
     await executor.stop({ abort: true });
+    await coordinationRuntime.stop();
     await managedRuntime.stop();
     await dots.stop().catch(() => {});
     await externalDots.stop({ crash: true }).catch(() => {});

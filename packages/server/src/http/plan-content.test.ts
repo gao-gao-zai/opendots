@@ -8,6 +8,14 @@ describe("S2 explicit selection and read-only planning", () => {
     expect(conversationIntent(text, { reference: "explicit", entry: "new" }).kind).toBe("proposal");
     expect(conversationIntent(text, { source: "material" }).kind).toBe("answer");
   });
+  it("separates a consecutive pair of checks without treating a mixed operation as an inspection", () => {
+    const text = "检查 A 项目导出错误，然后核对文档";
+    expect(conversationIntent(text, { entry: "new" }).kind).toBe("proposal");
+    expect(planContent(text).items.map(i => i.dependsOn ?? [])).toEqual([[], [0]]);
+    expect(conversationIntent(text, { source: "material" }).kind).toBe("answer");
+    expect(conversationIntent("检查 A 项目导出错误，然后发布", { entry: "new" }).kind).toBe("clarify");
+    expect(conversationIntent("检查 A 项目导出错误，然后核对文档可以吗？", { entry: "new" }).kind).not.toBe("proposal");
+  });
   it("never turns a question or a stop instruction into an approval or proposal", () => {
     for (const text of ["只读检查有什么用？", "如何配置轻量级agent?", "请只读检查 A，另外不要继续写文件", "按刚才第二个方案办，暂停当前任务"])
       expect(conversationIntent(text, { reference: "explicit" }).kind).not.toBe("proposal");

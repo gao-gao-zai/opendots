@@ -98,6 +98,7 @@ export function withGoalTools(base: ReturnType<typeof managedTools>, dl: Deliver
       }
       if (name === "goal_evidence" && empty.safeParse(args).success) {
         return [heading, ...m.criteria.map(c => {
+          if (c.evidenceExpiredAt) return c.title + " · 证据已过期，无法复核";
           if (c.evidenceClearedAt) return c.title + " · 证据已清除，无法复核";
           return [c.title, verdict[c.status], c.source === "owner" ? "本人核对" : c.source === "check" ? "平台检查" : null,
             c.reviewedAt, c.checkRunId && "检查 " + c.checkRunId, c.checkpointCommit && "提交 " + c.checkpointCommit,
@@ -115,7 +116,7 @@ export function withGoalTools(base: ReturnType<typeof managedTools>, dl: Deliver
         if (!p.success || now?.id !== step.id || o.managed?.agentId !== snapshot.m.agentId) return denied;
         const index = p.data.criterion - 1;
         const c = m.criteria[index];
-        if (!c || c.id !== criteria[index]?.id || c.evidenceClearedAt || c.status !== "pending") return denied;
+        if (!c || c.id !== criteria[index]?.id || c.evidenceClearedAt || c.evidenceExpiredAt || c.status !== "pending") return denied;
         return [heading, "待验草稿 · 步骤 " + now.id + " · " + now.title + " → " + c.title,
           "模型说明 · " + p.data.summary, "尚未验收。请本人核对执行回执、步骤及验收项，不能将这份说明作为通过依据。"].join("\n");
       }

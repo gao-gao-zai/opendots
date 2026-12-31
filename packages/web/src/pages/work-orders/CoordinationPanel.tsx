@@ -41,7 +41,6 @@ function InvestigationWorksheet({ order, evidence, disconnected }: {
       <Button viewOnly size="sm" disabled={blocked} onClick={() => { void copy(); }}>复制清单及申请材料</Button>
       <Button viewOnly size="sm" disabled={disconnected} onClick={reset}>按当前证据重建清单</Button>
       {notice && <p role="status">{notice}</p>}
-      <InvestigationContinuation order={order} evidence={evidence} disconnected={disconnected} />
     </div>
   </details>;
 }
@@ -109,6 +108,8 @@ export function CoordinationPanel({ orders, evidence, disconnected, currentId, o
               平台检查子项 {check.number} · {check.status}{check.exitCode !== null && <> · 退出码 {check.exitCode}</>}
             </p>)}
             {!!row.diagnosis.recheckCriteria.length && <p>需重新核对的原验收项 · {row.diagnosis.recheckCriteria.join("、")}</p>}
+            <InvestigationContinuation key={row.id + ":" + row.revision} order={orders.find(o => o.id === row.id)!}
+              evidence={evidences.find(e => e.workOrderId === row.id)} disconnected={disconnected} />
             <InvestigationWorksheet order={orders.find(o => o.id === row.id)!}
               evidence={evidences.find(e => e.workOrderId === row.id)} disconnected={disconnected} />
             <ul>{row.diagnosis.actions.map(action => <li key={action.kind}>

@@ -31,7 +31,7 @@ it("从 025 升级后，按目标和 Agent 的生产查询保留完整历史并�
       store.find("processes", { agentId: "ag_1" }).map(p => p.id),
     ];
     expect(rows()).toEqual([["a", "c"], ["p1", "p2"]]);
-    expect(runMigrations(db)).toEqual(["026_active_order_indexes.sql", "027_order_summaries.sql", "028_purge_follow_up.sql", "029_remote_continuations.sql", "030_work_order_read_models.sql", "031_watchdog_scalar_projection.sql", "032_agent_steering.sql", "033_conversation_plans.sql"]);
+    expect(runMigrations(db)).toEqual(["026_active_order_indexes.sql", "027_order_summaries.sql", "028_purge_follow_up.sql", "029_remote_continuations.sql", "030_work_order_read_models.sql", "031_watchdog_scalar_projection.sql", "032_agent_steering.sql", "033_conversation_plans.sql", "034_coordination_runtime.sql"]);
     expect(runMigrations(db)).toEqual([]);
     expect(rows()).toEqual([["a", "c"], ["p1", "p2"]]);
     // 027 backfills current rows only, with the same transaction boundary as the source order.

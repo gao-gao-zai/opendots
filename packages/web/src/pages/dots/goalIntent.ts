@@ -108,7 +108,7 @@ export function goalVersion(orders: readonly WorkOrder[]) {
     o.managed?.agentId, o.managed?.mergeVersion, o.managed?.blockedBy, o.managed?.accepted, o.managed?.changedHead,
     o.managed?.recovery, o.managed?.coordination?.coordinatorId,
     o.managed?.inputs?.map(i => [i.workOrderId, i.revision, i.criterionId, i.summaryClearedAt]),
-    o.managed?.criteria.map(c => [c.id, c.status, c.reviewedAt, c.evidenceClearedAt, c.checkRunId]),
+    o.managed?.criteria.map(c => [c.id, c.status, c.reviewedAt, c.evidenceClearedAt, c.evidenceExpiredAt, c.checkRunId]),
     o.plan.map(step => [step.id, step.status])]).sort() });
 }
 

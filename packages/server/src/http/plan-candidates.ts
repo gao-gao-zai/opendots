@@ -32,7 +32,8 @@ export function planDirectory({ store, clock, quotas }: Env, source: Dot) {
   const projects: PlanOption[] = directory.map(p => ({ id: p.id, label: p.name + " · " +
     (p.machineId ? "远端 " + p.machineId : "本机") + " · " + p.rootPath + " · " + p.id,
     ...(p.machineId && { reason: "此计划只支持本机项目" }) }));
-  const specialists = store.find("dots", {}).filter(d => d.role === "specialist" && !d.archivedAt &&
+  const known = store.find("dots", {}).filter(d => d.role === "specialist");
+  const specialists = known.filter(d => !d.archivedAt &&
     (source.role === "chief" || d.id === source.id));
   const spaces = store.find("workspaces", {});
   const limited = new Set(specialists.filter(d => capStatus(store, d.id, nowMs)).map(d => d.id));
@@ -64,15 +65,21 @@ export function planDirectory({ store, clock, quotas }: Env, source: Dot) {
         (limited.has(dot.id) ? "负责人已达到费用上限" : null);
       return { id: dot.id, label: dot.name + " · " + dot.id, ...(reason && { reason }) };
     });
-    if (suggest && suggest !== "owner" && project && !item.dotId) {
-      const namedOwners = owners.filter((_, i) => named(wording, specialists[i]!.name));
+    // Never fall back to a default when the owner asked for someone else.
+    // Keep out-of-scope identities out of the picker and of the explanation.
+    const mentionedOwners = known.filter(d => named(wording, d.name));
+    const namedOwners = owners.filter(o => mentionedOwners.some(d => d.id === o.id));
+    const unavailable = namedOwners.length !== mentionedOwners.length ||
+      (!mentionedOwners.length && /(?:请让|交给|指派给|指定|由|让|找)\s*[^，。；,;\n]{1,28}(?:助手|核查员|专员|Dot)/iu.test(wording));
+    if (suggest && suggest !== "owner" && project && !item.dotId && !unavailable) {
       const available = owners.filter(x => !x.reason);
       const defaults = available.filter(o => resourceDefault(specialists.find(d => d.id === o.id)!, scope!));
       item.dotId = namedOwners.length ? unique(namedOwners) : unique(defaults) ?? unique(available);
     }
     const owner = specialists.find(d => d.id === item.dotId);
     const ownerProblem = owners.find(o => o.id === item.dotId)?.reason;
-    if (!owner || ownerProblem) issues.push(ownerProblem ?? "请选择有此项目权限的专业 Dot。");
+    if (!owner && unavailable) issues.push("指定的负责人已归档、不在当前可选范围或无法识别。请明确选择本项目可用的专业 Dot。");
+    else if (!owner || ownerProblem) issues.push(ownerProblem ?? "请选择有此项目权限的专业 Dot。");
     const paused = source.archivedAt || source.rotating || source.compacting || !["idle", "running"].includes(source.status) ||
       store.platformState("paused");
     if (paused) issues.push("当前已暂停或会话不可用，请稍后重新核对。");

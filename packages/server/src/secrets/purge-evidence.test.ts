@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { deliverySummaryFingerprint, goalReport, WorkOrder, type Command } from "@opendots/contracts";
+import { evidenceControlFingerprint, deliverySummaryFingerprint, goalReport, WorkOrder, type Command } from "@opendots/contracts";
 import { decide, dependenciesReady, managedBinding } from "@opendots/core";
 import { afterEach, expect, it } from "vitest";
 import { CommandBus } from "../bus/command-bus.ts";
@@ -184,4 +184,21 @@ it("C31：只清除已同意的交付摘要也使摘要失效，事件重建不�
   new Projector(db).upsert("dots", h.dot); new Projector(db).upsert("dots", chief);
   expect(h.store.get("workOrders", id)?.managed?.deliverySummary?.clearedAt).toBeTruthy();
   expect(currentDeliverySummary(h.store, h.store.get("workOrders", id)!)).toBeUndefined();
+});
+
+
+it("S3：清除另一项时不把已过期证据正文重新拼入完成结果，重建也不复活", async () => {
+  const { address, order, run, review, purge } = await setup();
+  expect((await review(4, "private-expired-proof", 1, 1)).status).toBe("accepted");
+  expect((await review(4, needle, 1, 2)).status).toBe("accepted");
+  const source = order(4);
+  expect((await run({ type: "work_order.control", payload: { ...address(4), action: "expire_evidence", criterionId: "r1-c1", confirmed: true,
+    expectedFingerprint: evidenceControlFingerprint(source, "r1-c1")! } })).status).toBe("accepted");
+  expect(order(4).result).not.toContain("private-expired-proof");
+  purge();
+  expect(order(4).managed!.criteria[0]!.evidenceExpiredAt).toBeTruthy();
+  expect(order(4).result).not.toContain("private-expired-proof");
+  expect(order(4).result).toContain("无法复核");
+  rebuildProjections(db);
+  expect(order(4).result).not.toContain("private-expired-proof");
 });

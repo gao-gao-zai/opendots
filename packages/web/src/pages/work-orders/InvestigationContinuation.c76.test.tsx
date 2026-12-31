@@ -16,6 +16,11 @@ it("C76 actual coordination panel wires fact/evidence confirmation to explicit c
     "不会自动恢复、派发、重试或计费"]) expect(html).toContain(part);
   expect(html).toMatch(/<button[^>]*disabled[^>]*>生成带依据的最小接续预览/);
   expect(html).not.toContain("接续修订预览 · 第 2 版");
+  expect(html.indexOf("失败事实、修订草案与新增费用")).toBeLessThan(html.indexOf("只读调查清单与下一步申请材料"));
+  expect(html).toContain("平台已整理本版事实和最小动作建议");
+  expect(html).toContain("原验收项 1");
+  expect(html).toContain("仅保留分析，由本人接管");
+  expect(html).toContain("不会把修复标为完成");
 });
 
 it("C76 disconnected facts cannot generate or save a continuation and settled goals expose no new continuation action", () => {

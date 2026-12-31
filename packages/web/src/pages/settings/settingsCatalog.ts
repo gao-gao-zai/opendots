@@ -68,6 +68,7 @@ const groups: Partial<Record<SettingsTab, SettingGroup[]>> = {
   schedules: SCHEDULE_GROUPS, memory: MEMORY_GROUPS, info: INFO_LIMIT_GROUPS, "approval-review": REVIEW_GROUPS,
 };
 const fieldAliases: Record<string, string[]> = {
+  maxConcurrentAgentsPerProject: ["单项目并发", "项目并发限制", "项目配额"],
   maxConcurrentAgents: ["全局并发", "Agent 并发上限", "并发数量"],
   maxConcurrentHostAgents: ["本机并发", "电脑任务并发"],
   "patrol.intervalMin": ["巡检间隔", "巡检频率", "默认巡检间隔"],

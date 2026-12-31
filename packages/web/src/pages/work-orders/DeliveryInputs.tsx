@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { useState } from "react";
-import { evidenceCleared, OrderControl, type ManagedOrder, type WorkOrder } from "@opendots/contracts";
+import { useEffect, useState } from "react";
+import { evidenceCleared, minimumDeliveryDraft, OrderControl, type ManagedOrder, type WorkOrder } from "@opendots/contracts";
 import { Button } from "../../components/Button.tsx";
 import { ConfirmDialog } from "../../components/Dialog.tsx";
 import { FormRows, SelectRow, TextAreaRow } from "../../components/fields.tsx";
@@ -27,7 +27,7 @@ export function DeliveryInputs({ wo, m, d, siblings, ready, pending, send }: Pro
   const editable = ready && !!dot && !m.accepted && !m.agentId && m.criteria.every(c => c.status === "pending");
   const lookup = (id: string) => siblings.find(x => x.id === id)?.managed;
   const sources = siblings.flatMap(x => {
-    if (!x.managed || x.managed.changedHead || !m.dependsOn.includes(x.id) || x.status !== "completed" || m.inputs?.some(i => i.workOrderId === x.id)) return [];
+    if (!x.managed || evidenceCleared(x.managed, lookup) || x.managed.changedHead || !m.dependsOn.includes(x.id) || x.status !== "completed" || m.inputs?.some(i => i.workOrderId === x.id)) return [];
     const revision = x.managed.revision;
     return x.managed.criteria.filter(c => c.status === "passed").map(c => ({
       value: JSON.stringify({ workOrderId: x.id, revision, criterionId: c.id }),
@@ -35,6 +35,9 @@ export function DeliveryInputs({ wo, m, d, siblings, ready, pending, send }: Pro
     }));
   });
   const selected = sources.find(x => x.value === choice);
+  const sourceOrder = selected && siblings.find(x => x.id === JSON.parse(selected.value).workOrderId);
+  const sourceDraft = sourceOrder ? minimumDeliveryDraft(sourceOrder) : undefined;
+  useEffect(() => { setSummary(sourceDraft ?? ""); setDialog(null); }, [sourceDraft, choice]);
   const revoke = typeof dialog === "number" ? m.inputs?.[dialog] : undefined;
   const affected = new Set([wo.id]);
   for (const id of affected) for (const x of siblings) if (x.managed?.dependsOn.includes(id)) affected.add(x.id);
@@ -68,10 +71,13 @@ export function DeliveryInputs({ wo, m, d, siblings, ready, pending, send }: Pro
       <summary>从已验收的前置项分享摘要</summary>
       <div className="fold-body">
         <FormRows>
-          <SelectRow label="引用的版本与依据" value={choice} onChange={v => { setChoice(v); setSummary(""); }}
+          <SelectRow label="引用的版本与依据" value={choice} onChange={v => { setChoice(v); const sourceId = sources.find(s => s.value === v)?.value;
+              const source = sourceId && siblings.find(x => x.id === JSON.parse(sourceId).workOrderId);
+              setSummary(source ? minimumDeliveryDraft(source) ?? "" : ""); }}
             options={[{ value: "", label: "请选择" }, ...sources]} />
-          <TextAreaRow label="允许接手者阅读的摘要" hint="请重新撰写，最多 1500 字。不要填写私有路径、凭据或无关资料。" value={summary} onChange={setSummary} />
+          <TextAreaRow label="允许接手者阅读的摘要" hint="已按来源端结构化验收状态起草。请删改后核对受众，最多 1500 字。原报告与聊天不会自动带入。" value={summary} onChange={setSummary} />
         </FormRows>
+        <Button disabled={pending || (!choice && !summary)} onClick={() => { setChoice(""); setSummary(""); setDialog(null); }}>放弃未批准草稿</Button>
         <Button disabled={pending || !selected || !summary.trim() || summary.trim().length > 1500} onClick={() => setDialog("share")}>预览分享</Button>
       </div>
     </details>}
@@ -94,6 +100,7 @@ export function DeliveryInputs({ wo, m, d, siblings, ready, pending, send }: Pro
         <p>平台将复核负责人的当前授权和前置验收，记录接单。不会调用模型或派发执行器。</p>
       </> : dialog === "share" && <>
         <p>{selected?.label}</p><p className="msg-text">{summary}</p>
+        <p>接手者 · {dot?.name} · 仅本单第 {m.revision + 1} 版的隔离会话及获准执行器，不向其他 Dot 共享。</p>
         <p>仅向本单的隔离对话和执行器提供这段摘要。确认将创建新版本，旧会话不会转入。</p>
       </>}
     </ConfirmDialog>

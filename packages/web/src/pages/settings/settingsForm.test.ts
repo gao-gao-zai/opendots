@@ -18,8 +18,21 @@ import {
 
 describe("settingsForm", () => {
   it("字段路径都对得上默认设置", () => {
-    for (const g of [...SETTING_GROUPS, ...BUDGET_GROUPS]) for (const f of g.fields) expect(getPath(DEFAULT_SETTINGS, f.path), f.path).not.toBeUndefined();
+    for (const g of [...SETTING_GROUPS, ...BUDGET_GROUPS]) for (const f of g.fields) {
+      if (f.path === "maxConcurrentAgentsPerProject") expect(getPath(DEFAULT_SETTINGS, f.path) ?? null).toBeNull();
+      else expect(getPath(DEFAULT_SETTINGS, f.path), f.path).not.toBeUndefined();
+    }
     expect(settingsProblems(DEFAULT_SETTINGS)).toEqual([]);
+  });
+
+  it("单项目并发上限可单独保存、恢复继承，不能设成小数或零", () => {
+    const path = "maxConcurrentAgentsPerProject";
+    const field = SETTING_GROUPS.flatMap(g => g.fields).find(f => f.path === path)!;
+    for (const v of [undefined, null, 1, 3]) expect(fieldProblem(field, v)).toBeNull();
+    for (const v of [0, -1, 1.5, Infinity]) expect(fieldProblem(field, v)).toBeTruthy();
+    const edited = setPath(DEFAULT_SETTINGS, path, 2);
+    expect(settingsPatch(DEFAULT_SETTINGS, edited)).toEqual({ [path]: 2 });
+    expect(settingsPatch(edited, setPath(edited, path, null))).toEqual({ [path]: null });
   });
 
   it("记忆和压缩（m3-spec 8.6）：字段路径都对得上默认设置；usage 挪到这一页，标签改成压缩触发点和硬上限", () => {

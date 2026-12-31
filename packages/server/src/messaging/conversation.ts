@@ -909,7 +909,7 @@ export class Conversation {
     }
     if (evidence) for (const c of m.criteria) {
       lines.push([c.id, c.status, c.title].join(" · "));
-      if (c.evidenceClearedAt) { lines.push("证据已清除，当前无法复核"); continue; }
+      if (c.evidenceClearedAt || c.evidenceExpiredAt) { lines.push(c.evidenceClearedAt ? "证据已清除，当前无法复核" : "证据已标记过期，当前无法复核"); continue; }
       if (c.source) lines.push([c.source === "owner" ? "本人核对" : "自动检查", c.reviewedAt].filter(Boolean).join(" · "));
       if (c.evidence) lines.push(c.evidence);
       if (c.checkRunId) lines.push("检查编号 " + c.checkRunId);

@@ -25,7 +25,7 @@ export function RecoveryGuide({ m, attempt, pendingBills }: { m: ManagedOrder; a
   return <section className="goal-summary" aria-label="恢复与返工">
     {p?.state === "armed" && <p>已允许一次返工 · 有效至 <DayTime iso={p.expiresAt} />。仅在初次执行的指定检查返回退出码 1 时判定，未触发不会补发。暂停可撤销。</p>}
     {p?.state === "held" && <p>未自动返工 · {p.reason}。请人工核对。</p>}
-    {m.repairUsed && <p>本项的一次返工额度已占用。原失败记录保留，不会再次自动尝试。</p>}
+    {m.repairUsed && <p>本项的一次返工额度已占用。原失败记录保留，不会再次自动尝试。再次失败时先核对新的区分性事实与费用，可在协调区的失败事实卡选择仅保留分析、由本人接管。</p>}
     {p?.failedCheck && <p>原检查 <code>{p.failedCheck}</code>{p.retryTurn && <> · 返工轮次 <code>{p.retryTurn}</code></>}</p>}
     {!!steps.length && <><strong>恢复前请核对</strong><ol>{steps.map(s => <li key={s}>{s}</li>)}</ol></>}
   </section>;

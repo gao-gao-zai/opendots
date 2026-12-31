@@ -266,7 +266,7 @@ export function privateChat(deps: Pick<HttpAppDeps, "clock" | "ids" | "sink" | "
     const check = () => {
       const d = deps.store.get("dots", dotId);
       if (!permitted() || signal.aborted || (deps.gate?.() ?? "open") !== "open" || deps.store.platformState("paused") ||
-          !d || d.archivedAt || d.rotating || d.compacting || d.status !== "idle" || d.brain.kind !== "api" ||
+          !d || d.archivedAt || d.rotating || d.compacting || !["idle", "running"].includes(d.status) || d.brain.kind !== "api" ||
           !d.model || d.role !== dot.role || d.currentSessionId !== dot.currentSessionId ||
           d.contextGeneration !== dot.contextGeneration || JSON.stringify(d.model) !== JSON.stringify(dot.model))
         throw new HttpError("conflict", "授权或 Dot 状态已变化");

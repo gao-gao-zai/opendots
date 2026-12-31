@@ -75,7 +75,7 @@ export const OrderReview = z.strictObject({
 });
 const reference = z.strictObject({ ...address, criterionId: id });
 const summary = z.string().trim().min(1).max(1500);
-/** Owner-authored minimum result only. Never derive this text from reports or evidence. */
+/** Owner-confirmed minimum result. Structured drafts never copy report or evidence bodies. */
 export const DeliverySummaryText = z.string().trim().min(1).max(1000).refine(text =>
   !/(?:[\\/]|```|(?:sk-|ghp_|github_pat_|Bearer\s)[A-Za-z0-9_-]{8,}|-----BEGIN)/im.test(text),
   "交付摘要不能包含路径、网址、代码块或凭据，请只写可披露的成果和限制");
@@ -92,6 +92,10 @@ export const OrderControl = z.discriminatedUnion("action", [
     expectedVersion: z.int().nonnegative(), sourceFingerprint: z.string().regex(/^[a-f0-9]{64}$/),
     summary: DeliverySummaryText, confirmed: z.literal(true) }),
   z.strictObject({ ...address, action: z.literal("revoke_summary"), expectedVersion: z.int().positive() }),
+  z.strictObject({ ...address, action: z.literal("clear_evidence"), criterionId: id,
+    expectedFingerprint: z.string().regex(/^[a-f0-9]{64}$/), confirmed: z.literal(true) }),
+  z.strictObject({ ...address, action: z.literal("expire_evidence"), criterionId: id,
+    expectedFingerprint: z.string().regex(/^[a-f0-9]{64}$/), confirmed: z.literal(true) }),
   z.strictObject({ ...address, action: z.literal("confirm_recovery"), turnId: id, effectId: id,
     expectedSeq: z.int().nonnegative(), checked: z.literal(true) }),
   z.strictObject({ ...address, action: z.literal("workflow"), runtimeId: id, designModel: id, implementationModel: id,
@@ -142,7 +146,7 @@ const Criterion = z.object({
   turnId: id.optional(), checkRunId: id.optional(), checkpointCommit: id.optional(), checkTree: id.optional(),
   id, title: z.string(), status: z.enum(["pending", "passed", "failed", "na"]),
   evidence: z.string().optional(), reviewedAt: z.string().optional(), source: z.enum(["owner", "check"]).optional(),
-  evidenceClearedAt: z.string().optional(),
+  evidenceClearedAt: z.string().optional(), evidenceExpiredAt: z.string().optional(),
 });
 const Accepted = z.object({
   dotId: id, revision, generation: revision, scopeId: id, at: z.string(),
@@ -221,6 +225,7 @@ export function mergeCheckpoints(plan: WorkOrder["plan"], m: ManagedOrder): z.in
 }
 
 export function satisfied(c: ManagedOrder["criteria"][number]) {
+  if (c.evidenceClearedAt || c.evidenceExpiredAt) return false;
   return c.status === "passed" || (c.status === "na" && !!c.rule?.applicableWhen && !!c.reviewedAt);
 }
 
@@ -230,7 +235,7 @@ export function evidenceCleared(m: ManagedOrder, lookup: (id: string) => Managed
   const seen = new Set<string>();
   while (pending.length) {
     const current = pending.pop()!;
-    if (current.criteria.some(c => c.evidenceClearedAt) || current.inputs?.some(i => i.summaryClearedAt)) return true;
+    if (current.criteria.some(c => c.evidenceClearedAt || c.evidenceExpiredAt) || current.inputs?.some(i => i.summaryClearedAt)) return true;
     for (const id of current.dependsOn) {
       if (seen.has(id)) continue;
       seen.add(id);
@@ -251,7 +256,7 @@ export function goalSummary(orders: readonly WorkOrder[]) {
     const o = byId.get(key);
     if (!o?.managed) missing++;
     else if (o.managed.recovery && !o.managed.recovery.confirmedAt) unconfirmed++;
-    else if ((o.managed.blockedBy || o.managed.changedHead) && o.status !== "canceled") missing++;
+    else if ((o.managed.blockedBy || o.managed.changedHead || evidenceCleared(o.managed, id => byId.get(id)?.managed)) && o.status !== "canceled") missing++;
     else if (o.status === "completed" && o.managed.criteria.length && o.managed.criteria.every(satisfied)) completed++;
     else if (o.status === "canceled") canceled++;
     else if (o.status === "failed" || o.status === "rejected" || o.managed.criteria.some(c => c.status === "failed") ||
@@ -286,7 +291,7 @@ export function goalReport(orders: readonly WorkOrder[]) {
     const waiting = m.dependsOn.some(key => indexed.get(key)?.status !== "completed" || indexed.get(key)?.managed?.changedHead);
     const status = m.recovery && !m.recovery.confirmedAt ? "执行结果待核实，请在主控核对原轮次" :
       order.status === "canceled" ? "已取消" : evidenceCleared(m, key => indexed.get(key)?.managed)
-      ? (order.status === "completed" ? "已验收，证据已清除，当前无法复核" : "证据已清除，当前无法复核")
+      ? (order.status === "completed" ? "已验收，证据已清除或过期，当前无法复核" : "证据已清除或过期，当前无法复核")
       : m.changedHead ? "提交变化，原证据失效" : m.blockedBy ? "前置材料失效，待修订" : order.status === "completed" && m.criteria.every(satisfied)
       ? "已验收" : failed.length ? "验收未通过" : order.status === "failed" ? "执行失败" : order.status === "rejected" ? "已拒单" :
       order.plan.some(s => s.managed && s.status === "blocked") ? "步骤受阻" : m.paused ? "暂停中" : waiting ? "等待前置项" :

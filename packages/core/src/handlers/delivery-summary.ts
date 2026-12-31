@@ -11,7 +11,7 @@ export function summarySourceEvidence(d: Pick<Draft, "find" | "get">, order: Wor
   const turns = coordinationAgentIds(order).flatMap(agentId => d.find("agentTurns", { agentId })
     .filter(t => t.workOrderId === order.id).sort((a, b) => b.ordinal - a.ordinal || b.id.localeCompare(a.id)).slice(0, 2));
   const runs = turns.flatMap(t => { const run = t.checkRunId ? d.get("checkRuns", t.checkRunId) : null; return run ? [run] : []; });
-  return coordinationEvidence(order, turns, runs, agent?.workOrderId === order.id ? agent.queuedReason : undefined);
+  return coordinationEvidence(order, turns, runs, agent?.workOrderId === order.id ? agent.queuedReason : undefined, agent ?? undefined);
 }
 /** Owner-only local preview. This creates neither a delivery nor an execution permission. */
 export function controlDeliverySummary(d: Draft, cmd: Command, p: SummaryControl) {

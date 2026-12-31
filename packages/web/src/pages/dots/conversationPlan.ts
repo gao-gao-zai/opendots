@@ -14,7 +14,7 @@ export function planPreviewKey(dot: Dot, text: string, reference?: DialogueRefer
 export function planEdit(item: PlanEdit): PlanEdit {
   return { title: item.title, description: item.description, criterion: item.criterion,
     projectId: item.projectId, workspaceId: item.workspaceId, dotId: item.dotId,
-    runtimeId: item.runtimeId, budgetUsd: item.budgetUsd };
+    runtimeId: item.runtimeId, ...(item.dependsOn?.length && { dependsOn: item.dependsOn }), budgetUsd: item.budgetUsd };
 }
 export function planEdits(plan: ConversationPlan): PlanEdit[] { return plan.items.map(planEdit); }
 export function planEditsValid(edits: PlanEdit[]) { return edits.every(item => PlanEdit.safeParse(planEdit(item)).success); }

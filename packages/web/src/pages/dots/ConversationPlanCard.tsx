@@ -2,6 +2,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import type { ConversationPlan, Dot, PlanEdit, PlanOption } from "@opendots/contracts";
+import { useCommand } from "../../api/commands.ts";
 import { useServices } from "../../api/services.ts";
 import { Button } from "../../components/Button.tsx";
 import { ErrorBox } from "../../components/ui.tsx";
@@ -29,7 +30,8 @@ export function ConversationPlans({ dot, proposal, disabledReason, created, lega
   const [previewFailed, setPreviewFailed] = useState(false);
   const [previewVersion, setPreviewVersion] = useState(0);
   const plans = useQuery({ queryKey: key, queryFn: () => api.post<{ plans: ConversationPlan[] }>(path, { ...planOrigin(dot), action: "list" }),
-    retry: false, refetchInterval: false });
+    retry: false, refetchInterval: query => query.state.data?.plans.some(plan =>
+      plan.items.some(item => item.attempt && ["active", "waiting"].includes(item.attempt.outcome ?? ""))) ? 10_000 : false });
   useEffect(() => {
     if (!proposal || readOnly || disabledReason) return;
     let current = true;
@@ -101,6 +103,7 @@ export function ConversationPlanCard({ plan, blocked, act, reload }: {
   act: (body: Record<string, unknown>) => Promise<void>; reload: () => Promise<boolean>;
 }) {
   const readOnly = useReadOnly();
+  const [selected, setSelected] = useState<number[]>([]);
   const [edits, setEdits] = useState<PlanEdit[]>(() => planEdits(plan));
   const [busy, setBusy] = useState(false);
   const [uncertain, setUncertain] = useState(false);
@@ -120,12 +123,20 @@ export function ConversationPlanCard({ plan, blocked, act, reload }: {
   const expired = plan.expires <= now;
   const disabled = busy || uncertain || !!blocked || readOnly || terminal || expired;
   const update = (index: number, edit: PlanEdit) => { setEdits(previous => previous.map((item, i) => i === index ? edit : item)); setNotice(""); };
-  async function submit(action: "edit" | "save" | "discard" | "approve", selected?: number[]) {
+  const pending = plan.items.filter(item => !item.attempt);
+  const grouped = pending.length > 1 && !terminal;
+  const linked = (index: number) => !!plan.items[index]?.dependsOn?.length || plan.items.some(item => item.dependsOn?.includes(index));
+  const split = plan.items.some((item, index) => item.dependsOn?.some(parent => selected.includes(index) !== selected.includes(parent)));
+  const canBatch = selected.length >= 2 && selected.length <= 16 && !split &&
+    selected.every(i => planCanApprove(plan, plan.items[i]!, now));
+  async function submit(action: "edit" | "save" | "discard" | "approve" | "approve_group", selected?: number[]) {
+    if (action === "approve_group" && !canBatch) return;
     if (lock.current || disabled || (changed && action !== "edit") || (action === "edit" && !validEdits)) return;
     lock.current = true; setBusy(true); setError(null); setNotice("");
     try {
       await act({ action, id: plan.id, version: plan.version, ...(action === "edit" ? { items: edits.map(planEdit) } : {}), ...(selected && { selected }) });
-      setNotice(action === "edit" ? "已重新核对修改后的计划；尚未批准新增执行。" : action === "save" ? "仅保存计划，没有创建任务或启动检查。" : action === "discard" ? "已放弃未批准的计划。" : "已提交本人对这一项检查的批准，请按下方状态核对结果。");
+      setNotice(action === "edit" ? "已重新核对修改后的计划；尚未批准新增执行。" : action === "save" ? "仅保存计划，没有创建任务或启动检查。" : action === "discard" ? "已放弃未批准的计划。" :
+        action === "approve_group" ? "已提交所选检查。等待前置验收的项目不会提前启动。" : "已提交本人对这一项检查的批准，请按下方状态核对结果。");
     } catch (cause) { setError(cause); setUncertain(true); }
     finally { lock.current = false; setBusy(false); }
   }
@@ -137,9 +148,10 @@ export function ConversationPlanCard({ plan, blocked, act, reload }: {
       <p>编辑计划不会移除原句中的禁令；范围与条件变化后须按新卡核对。</p>
     </details>
     {!!plan.restrictions.length && <div className="notice">{plan.restrictions.map((text, i) => <p key={i}>本次禁止 · {text}</p>)}</div>}
-    <p>仅批准一项明确的只读检查，禁止外部联网。预算只作预留，不能保证硬性费用上限；要求硬上限时不能通过此路径批准。</p>
+    <PlanProgress plan={plan} reload={reload} />
+    <p>每项只允许一次只读检查，禁止外部联网。预算只作预留，不能保证硬性费用上限；要求硬上限时不能通过此路径批准。</p>
     {!terminal && plan.approveUntil > now && <p className="small muted">最晚启动时间为 {new Date(plan.approveUntil).toLocaleString()}。超过此时间需重新核对，已发出的检查不会重发。</p>}
-    {plan.items.length >= 16 && <p role="status">每次只批准一项，其余事项保留在计划中。</p>}
+    {grouped && <p>可单独批准独立项，也可勾选 2 至 16 项一起办理。前置验收通过后才会启动后续检查，不会自动共享报告。未选项保留为草稿。</p>}
     {plan.items.map((item, index) => {
       const edit = edits[index]!;
       const itemDisabled = disabled || !!item.attempt;
@@ -147,12 +159,18 @@ export function ConversationPlanCard({ plan, blocked, act, reload }: {
       const approved = !!item.attempt;
       return <fieldset key={index} disabled={itemDisabled} className="conversation-plan-item">
         <legend>第 {index + 1} 项 · {approved ? "已有批准记录" : "未批准"}</legend>
+        {grouped && !approved && <label className="plan-check">
+          <input type="checkbox" checked={selected.includes(index)} disabled={changed || !planCanApprove(plan, item, now) ||
+            (!selected.includes(index) && selected.length >= 16)}
+            onChange={event => setSelected(event.target.checked ? [...selected, index].sort((a, b) => a - b) : selected.filter(i => i !== index))} />
+          一起办理第 {index + 1} 项</label>}
         <strong>{item.title}</strong><p className="msg-text">{item.description}</p>
         <p>验收依据 · {item.criterion}</p>
         <p>{item.projects.find(option => option.id === item.projectId)?.label || "项目待澄清"} · {item.workspaces.find(option => option.id === item.workspaceId)?.label || "固定工作区待澄清"}</p>
         <p>{item.owners.find(option => option.id === item.dotId)?.label || "负责人待澄清"} · {item.executors.find(option => option.id === item.runtimeId)?.label || "执行器与账户待澄清"}</p>
         <p>{item.budgetUsd === null ? "尚未指定预算预留，按当前平台费用策略核对。" : `预算预留 ${item.budgetUsd} 美元，不能保证硬性费用上限。`}</p>
-        <details><summary>调整目标、范围、负责人和预算</summary><div className="conversation-plan-fields">
+        {!!item.dependsOn?.length && <p>等待第 {item.dependsOn.map(i => i + 1).join("、")} 项通过验收</p>}
+        <details><summary>调整目标、范围、前置项和预算</summary><div className="conversation-plan-fields">
         <label><span>目标</span><input aria-label={`第 ${index + 1} 项目标`} value={edit.title} maxLength={160} onChange={event => update(index, { ...edit, title: event.target.value })} /></label>
         <label><span>检查范围与要求</span><textarea aria-label={`第 ${index + 1} 项检查范围与要求`} value={edit.description} rows={3} maxLength={6000} onChange={event => update(index, { ...edit, description: event.target.value })} /></label>
         <label><span>验收依据</span><textarea aria-label={`第 ${index + 1} 项验收依据`} value={edit.criterion} rows={2} maxLength={1000} onChange={event => update(index, { ...edit, criterion: event.target.value })} /></label>
@@ -160,14 +178,32 @@ export function ConversationPlanCard({ plan, blocked, act, reload }: {
         <ResourceSelect label={`第 ${index + 1} 项固定工作区`} value={edit.workspaceId} options={item.workspaces} disabled={itemDisabled || edit.projectId !== item.projectId} onChange={value => resource("workspaceId", value)} />
         <ResourceSelect label={`第 ${index + 1} 项负责人`} value={edit.dotId} options={item.owners} disabled={itemDisabled || edit.projectId !== item.projectId || edit.workspaceId !== item.workspaceId} onChange={value => resource("dotId", value)} />
         <ResourceSelect label={`第 ${index + 1} 项执行器与账户`} value={edit.runtimeId} options={item.executors} disabled={itemDisabled || edit.projectId !== item.projectId || edit.workspaceId !== item.workspaceId || edit.dotId !== item.dotId} onChange={value => resource("runtimeId", value)} />
+        {index > 0 && !approved && edits.slice(0, index).map((earlier, i) => plan.items[i]?.attempt ? null :
+          <label key={i} className="plan-check">
+            <input type="checkbox" checked={!!edit.dependsOn?.includes(i)}
+              disabled={!edit.dependsOn?.includes(i) && (edit.dependsOn?.length ?? 0) >= 15}
+              onChange={event => update(index, { ...edit, dependsOn: event.target.checked
+                ? [...(edit.dependsOn ?? []), i].sort((a, b) => a - b) : edit.dependsOn?.filter(j => j !== i) })} />
+            先验收第 {i + 1} 项 · {earlier.title}</label>)}
         <label><span>预算预留（美元，可留空）</span><input aria-label={`第 ${index + 1} 项预算预留`} type="number" min="0" max="10000" step="any" value={edit.budgetUsd ?? ""} onChange={event => update(index, { ...edit, budgetUsd: event.target.value === "" ? null : Number(event.target.value) })} /></label>
         </div></details>
         {!!item.issues.length && <div role="status">{item.issues.map((issue, i) => <p key={i}>{issue}</p>)}</div>}
-        {!approved && !item.issues.length && <Button variant="primary" disabled={disabled || changed || !planCanApprove(plan, item, now)} onClick={() => { void submit("approve", [index]); }}>{plan.items.length === 1 ? "允许这次只读检查" : `仅批准第 ${index + 1} 项只读检查`}</Button>}
+        {!approved && !linked(index) && !item.issues.length && <Button variant="primary" disabled={disabled || changed || !!selected.length || !planCanApprove(plan, item, now)} onClick={() => { void submit("approve", [index]); }}>{plan.items.length === 1 ? "允许这次只读检查" : `仅批准第 ${index + 1} 项只读检查`}</Button>}
         {item.attempt && <div className="conversation-plan-attempt"><p role="status">检查状态 · {planAttemptLabel(item.attempt.state)}。已有批准记录不会再次派发。</p>
+          {item.attempt.note && <p>{item.attempt.note}</p>}
           <a className="link" href={links.workOrder(item.attempt.orderId)}>查看原任务与检查记录</a><p className="small muted">执行记录 {item.attempt.agentId} · 任务版本 {item.attempt.revision}</p></div>}
       </fieldset>;
     })}
+    {grouped && !!selected.length && <div className="notice">
+      <p>已选第 {selected.map(i => i + 1).join("、")} 项，各执行一次。{selected.every(i => plan.items[i]?.budgetUsd != null)
+        ? "合计预留 " + Number(selected.reduce((sum, i) => sum + plan.items[i]!.budgetUsd!, 0).toFixed(8)) + " 美元。"
+        : "部分项目未设预留，实际费用待执行后核对。"}</p>
+      {split && <p role="status">请一起勾选有关联的前后项，或调整前置关系后重新核对。</p>}
+      <div className="conversation-plan-actions">
+        <Button variant="primary" disabled={disabled || changed || !canBatch} onClick={() => { void submit("approve_group", selected); }}>批准所选 {selected.length} 项只读检查</Button>
+        <Button viewOnly disabled={busy} onClick={() => setSelected([])}>清空选择</Button>
+      </div>
+    </div>}
     {changed && <p role="status">本地修改尚未核对。先更新计划卡，核对新的范围、候选与费用后再批准。</p>}
     {changed && !validEdits && <p role="alert">请补齐目标、检查要求和验收依据；预算可留空，填写时须大于 0 且不超过 10000 美元。</p>}
     {blocked && <p role="alert">{blocked}</p>}
@@ -184,4 +220,39 @@ export function ConversationPlanCard({ plan, blocked, act, reload }: {
     {notice && <p role="status">{notice}</p>}
     <p className="small muted">计划 {plan.id} · 版本 {plan.version} · 保留至 {new Date(plan.expires).toLocaleString()}。刷新只恢复卡片与真实状态，不恢复任何批准。</p>
   </article>;
+}
+
+type ProgressItem = { index: number; attempt: NonNullable<ConversationPlan["items"][number]["attempt"]> };
+
+function PlanProgress({ plan, reload }: { plan: ConversationPlan; reload: () => Promise<boolean> }) {
+  const jobs: ProgressItem[] = plan.items.flatMap(({ attempt }, index) => attempt ? [{ index, attempt }] : []);
+  if (!jobs.length) return null;
+  const groups = new Map<string, ProgressItem[]>();
+  for (const job of jobs) {
+    const id = job.attempt.goalId;
+    if (id) groups.set(id, [...(groups.get(id) ?? []), job]);
+  }
+  const verified = jobs.filter(j => j.attempt.outcome === "verified");
+  const decisions = jobs.filter(j => ["changed", "failed", "review", "unknown"].includes(j.attempt.outcome ?? ""));
+  return <section aria-label="办理进度">
+    <p role="status">已核实 {verified.length} / {jobs.length} 项{decisions.length ? " · 需你核对 " + decisions.length + " 项" : ""}</p>
+    {verified.map(({ index, attempt }) => <p key={index}><a className="link" href={links.workOrder(attempt.orderId)}>查看已验收的第 {index + 1} 项</a></p>)}
+    {[...groups].map(([id, group]) => group.some(job => job.attempt.canPause)
+      ? <PlanPause key={id} goalId={id} group={group} reload={reload} /> : null)}
+  </section>;
+}
+
+function PlanPause({ goalId, group, reload }: { goalId: string; group: ProgressItem[]; reload: () => Promise<boolean> }) {
+  const cmd = useCommand((item: ProgressItem | null) => item ?
+    { method: "POST", path: "/work-orders/" + encodeURIComponent(item.attempt.orderId) + "/control",
+      body: { action: "pause", revision: item.attempt.revision } } :
+    { method: "POST", path: "/goals/" + encodeURIComponent(goalId) + "/control",
+      body: { action: "pause", revisions: group.map(({ attempt }) => ({ workOrderId: attempt.orderId, revision: attempt.revision })) } },
+    { reuseUnknownReceipt: true, onSuccess: () => { void reload(); } });
+  return <div className="conversation-plan-actions">
+    {group.map(job => job.attempt.canPause &&
+      <Button key={job.index} size="sm" disabled={cmd.isPending} onClick={() => cmd.mutate(job)}>暂停第 {job.index + 1} 项</Button>)}
+    {group.length > 1 && <Button size="sm" disabled={cmd.isPending} onClick={() => cmd.mutate(null)}>暂停整组（第 {group.map(x => x.index + 1).join("、")} 项）</Button>}
+    <ErrorBox error={cmd.error} />
+  </div>;
 }
