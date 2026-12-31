@@ -13,7 +13,7 @@ import type {
   SpendSource,
   SteerResult,
 } from "@opendots/contracts";
-import { ids } from "@opendots/contracts";
+import { ids, TurnPreflightError } from "@opendots/contracts";
 import { checkSandbox, type SandboxExpectation } from "./config.ts";
 import { JsonRpcConnection, RpcClosedError, RpcError, type InboundNotification, type InboundRequest } from "./jsonrpc.ts";
 import { errorMessage, type AdapterLogger } from "./logger.ts";
@@ -204,7 +204,12 @@ export class CodexSession implements AgentSession {
     if (this.awaitingTurn !== null) throw new Error("上一次 turn/start 还没有响应");
     this.awaitingTurn = input.turnId;
     try {
-      if (this.verifyLogin) await this.verifyLogin();
+      if (this.verifyLogin) {
+        try { await this.verifyLogin(); }
+        catch (error) {
+          throw new TurnPreflightError(error instanceof Error ? error.message : "无法核对登录或批准，未发送检查。");
+        }
+      }
       await this.connection.request(
         "turn/start",
         { threadId, input: textInput(input.text) },

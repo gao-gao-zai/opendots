@@ -56,7 +56,7 @@ const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
 export type ThreadConfigInput = Pick<
   OpenSessionInput,
-  "cwd" | "model" | "reasoningEffort" | "preset" | "network" | "env" | "inheritEnv" | "denyRead" | "tmpDir" | "developerInstructions" | "mcpServers" | "executionKind" | "writeRoots" | "nativeAutoReview"
+  "cwd" | "model" | "reasoningEffort" | "preset" | "network" | "env" | "inheritEnv" | "denyRead" | "tmpDir" | "developerInstructions" | "mcpServers" | "executionKind" | "writeRoots" | "nativeAutoReview" | "offlinePlan"
 > & {
   disabledMcpServers?: string[];
   /** 这次会话的权限配置名（newPermissionProfileName）。不给时 buildThreadConfig 现生成一个，expectedSandbox 必须给。 */
@@ -126,19 +126,34 @@ export function isOfflineHost(input: Pick<ThreadConfigInput, "executionKind" | "
   return input.executionKind === "host" && input.preset !== "full_access" && !input.network;
 }
 
+/** S2 checks reuse the host tool restrictions without taking on host filesystem/root semantics. */
+export function isOfflineToolSession(input: Pick<ThreadConfigInput, "executionKind" | "preset" | "network" | "offlinePlan">): boolean {
+  return isOfflineHost(input) || input.offlinePlan === true;
+}
+
+/** Only the platform's loopback reporting service remains available to restricted tool sessions. */
+export function offlineToolConfigProblem(input: ThreadConfigInput): string | null {
+  if (input.offlinePlan && (input.executionKind === "host" || input.preset !== "read_only" || input.network))
+    return "断网计划检查只支持只读、关闭联网的项目工作区";
+  if (!isOfflineToolSession(input)) return null;
+  const subject = input.offlinePlan ? "断网计划检查" : "断网电脑任务";
+  for (const server of input.mcpServers) {
+    let url: URL;
+    try { url = new URL(server.url); } catch { return `${subject}的汇报 MCP 必须使用本机 HTTP 地址`; }
+    if (server.name !== AGENT_MCP_SERVER_NAME || !["http:", "https:"].includes(url.protocol) || !["127.0.0.1", "[::1]"].includes(url.hostname))
+      return `${subject}只允许平台注入的本机汇报 MCP`;
+  }
+  return null;
+}
+
 /** 平台负责目录归属和真实路径校验；适配器仍拒绝缺失、相对路径和宽于具体工作目录的写入根。 */
 export function hostConfigProblem(input: ThreadConfigInput): string | null {
   if (input.executionKind !== "host") return null;
   const path = /^[a-z]:[\\/]|^\\\\/i.test(input.cwd) ? win32 : posix;
   const canonical = (p: string) => path.isAbsolute(p) && p !== path.parse(p).root && !p.includes("\0") && path.normalize(p) === p;
   if (!canonical(input.cwd)) return "电脑任务的工作目录必须是规范化的绝对路径";
-  if (isOfflineHost(input)) {
-    for (const server of input.mcpServers) {
-      let url: URL;
-      try { url = new URL(server.url); } catch { return "断网电脑任务的汇报 MCP 必须使用本机 HTTP 地址"; }
-      if (server.name !== AGENT_MCP_SERVER_NAME || !["http:", "https:"].includes(url.protocol) || !["127.0.0.1", "[::1]"].includes(url.hostname)) return "断网电脑任务只允许平台注入的本机汇报 MCP";
-    }
-  }
+  const offlineProblem = offlineToolConfigProblem(input);
+  if (offlineProblem) return offlineProblem;
   if (!hostWritable(input)) return null;
   if (!input.tmpDir || !canonical(input.tmpDir)) return "仅工作目录可写的电脑任务必须提供独立临时目录";
   const roots = input.writeRoots;
@@ -227,13 +242,13 @@ export function denyReadConflictProblem(input: Pick<ThreadConfigInput, "cwd" | "
 
 /** `config` 字段：环境变量策略、MCP 注入、权限配置、思考强度。 */
 export function buildThreadConfig(input: ThreadConfigInput): ConfigObject {
-  const problem = hostConfigProblem(input) ?? denyReadConflictProblem(input);
+  const problem = hostConfigProblem(input) ?? offlineToolConfigProblem(input) ?? denyReadConflictProblem(input);
   if (problem) throw new Error(problem);
   const config: ConfigObject = {};
   if (input.reasoningEffort) config.model_reasoning_effort = input.reasoningEffort;
   config.shell_environment_policy = shellEnvironmentPolicy(input);
   const mcp: ConfigObject = {};
-  if (isOfflineHost(input)) {
+  if (isOfflineToolSession(input)) {
     config.web_search = "disabled";
     config.features = { apps: false, plugins: false };
     for (const name of input.disabledMcpServers ?? []) mcp[name] = { enabled: false };
@@ -243,7 +258,7 @@ export function buildThreadConfig(input: ThreadConfigInput): ConfigObject {
       url: s.url,
       http_headers: { Authorization: `Bearer ${s.bearerToken}` },
       default_tools_approval_mode: "approve",
-      ...(isOfflineHost(input) ? { enabled: true } : {}),
+      ...(isOfflineToolSession(input) ? { enabled: true } : {}),
     };
   }
   config.mcp_servers = mcp;
@@ -402,9 +417,9 @@ export function checkSandbox(resp: ThreadOpenResponse, expect: SandboxExpectatio
 }
 
 /** app-server 的命令行参数；Windows 上显式指定沙箱实现（D-164）。 */
-export function appServerArgs(platform: string, windowsSandbox: "mxc" | "elevated" | null, offlineHost = false): string[] {
+export function appServerArgs(platform: string, windowsSandbox: "mxc" | "elevated" | null, offlineTools = false): string[] {
   const args = ["app-server"];
   if (platform === "win32" && windowsSandbox) args.push("-c", `windows.sandbox="${windowsSandbox}"`);
-  if (offlineHost) args.push("--disable", "apps", "--disable", "plugins");
+  if (offlineTools) args.push("--disable", "apps", "--disable", "plugins");
   return args;
 }

@@ -7,11 +7,18 @@ import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, expect, test, vi } from "vitest";
-import { CODEX_RUNTIME_ID, supportsGoalExecution, type ConversationPlan, type PlanEdit, type PlanItem } from "@opendots/contracts";
+import { CODEX_RUNTIME_ID, TurnPreflightError, supportsGoalExecution, type ConversationPlan, type PlanEdit, type PlanItem } from "@opendots/contracts";
 import { goalCost } from "@opendots/core";
+import { readLocalQuota } from "../../server/src/quotas/cli.ts";
 import { QuotaService } from "../../server/src/quotas/service.ts";
 import { FakeAgentSession, Scenario, fauxAssistantMessage, type ScenarioOptions } from "../src/index.ts";
 import { API, browser, send, type Res } from "./m5-d-token-helpers.ts";
+
+// Even the full refresh integration test must never start a local CLI.
+vi.mock("../../server/src/quotas/cli.ts", async importOriginal => ({
+  ...await importOriginal<typeof import("../../server/src/quotas/cli.ts")>(),
+  readLocalQuota: vi.fn(async () => { throw new Error("Unexpected real quota call"); }),
+}));
 
 const REQUEST = "请只读检查项目 A 的导出错误";
 const FILES = {
@@ -45,7 +52,7 @@ function scope(j: Journey) {
 const path = (j: Journey) => "/dots/" + encodeURIComponent(j.sc.dotId) + "/plans";
 const rootWs = (j: Journey) => j.sc.one("workspaces", { kind: "project_root", projectId: j.sc.projectId }).id;
 
-async function setup(options: Pick<ScenarioOptions, "fakeCodex"> = {}, chief = false): Promise<Journey> {
+async function setup(options: Pick<ScenarioOptions, "fakeCodex"> = {}, chief = false, useSyntheticSnapshot = true): Promise<Journey> {
   const loginGeneration = randomUUID();
   const fakeCodex: NonNullable<ScenarioOptions["fakeCodex"]> = {
     ...options.fakeCodex,
@@ -85,7 +92,7 @@ async function setup(options: Pick<ScenarioOptions, "fakeCodex"> = {}, chief = f
     }),
     command: (route, body) => j.call("POST", route, { commandId: "web-s2-" + randomUUID(), ...body }),
   };
-  vi.spyOn(QuotaService.prototype, "selectionOverview").mockImplementation(() => {
+  if (useSyntheticSnapshot) vi.spyOn(QuotaService.prototype, "selectionOverview").mockImplementation(() => {
     if (j.quota === "unknown") return [];
     const runtime = j.sc.get("agentRuntimes", CODEX_RUNTIME_ID);
     const now = j.sc.clock!.peekMs();
@@ -95,7 +102,7 @@ async function setup(options: Pick<ScenarioOptions, "fakeCodex"> = {}, chief = f
       sharedAccountKey: "s2-synthetic-account",
       quota: {
         id: "quota-s2-synthetic", name: "合成 Codex 额度", kind: "runtime", platform: "Codex",
-        status: j.quota === "stale" ? "stale" : "ok", source: "reported",
+        status: j.quota === "stale" ? "stale" : "ok", source: "official",
         at: new Date(j.quota === "stale" ? now - 21 * 60_000 : now).toISOString(),
         detail: "离线合成样本，不读取真实账户", limitedUntil: null, refreshable: false,
         windows: [{ label: "synthetic requests", unit: "requests", remaining: j.quota === "exhausted" ? 0 : 20,
@@ -198,7 +205,7 @@ test("S2 owner previews, edits and approves project A once; real registration, n
   expect(j.sc.get("agents", attempt.agentId)).toMatchObject({ runtimeId: CODEX_RUNTIME_ID, preset: "read_only",
     network: false, effectiveNetwork: false, executionKind: "workspace", workspaceId: rootWs(j), machineId: null });
   const native = j.sc.codex.session(attempt.agentId)!;
-  expect(native.input).toMatchObject({ cwd: j.sc.repo, preset: "read_only", network: false, requiredLoginGeneration: j.loginGeneration });
+  expect(native.input).toMatchObject({ cwd: j.sc.repo, preset: "read_only", network: false, offlinePlan: true, requiredLoginGeneration: j.loginGeneration });
   expect(native.turns).toHaveLength(1);
   expect(native.turns[0]?.text).toContain(criterion);
 
@@ -571,4 +578,72 @@ test("S2 selecting a project once prepares unique downstream choices without dis
   expect(response.json.version).not.toBe(card.version);
   assertReady(j, response.json as ConversationPlan);
   assertNoExecution(j);
+});
+
+test("S2 hard limits added in acceptance criteria cannot be treated as an unrestricted check", async () => {
+  const j = await setup();
+  const initial = await preview(j);
+  assertReady(j, initial);
+  const edited = await planCall(j, { action: "edit", id: initial.id, version: initial.version,
+    items: [{ ...edits(initial.items[0]!), criterion: "核对所有导出，本次费用不得超过 1 美元" }] });
+  expect(edited.status).toBe(200);
+  expect(edited.json.items[0].issues.join()).toContain("硬上限");
+  expect((await planCall(j, { action: "approve", id: initial.id, version: edited.json.version, selected: [0] })).status).toBe(409);
+  assertNoExecution(j);
+});
+
+test("S2 final async login preflight rejects before the native call and does not require outcome recovery", async () => {
+  const j = await setup();
+  const start = vi.spyOn(FakeAgentSession.prototype, "startTurn").mockImplementationOnce(async function(this: FakeAgentSession) {
+    j.quota = "exhausted";
+    await Promise.resolve();
+    try { this.input.confirmManagedLaunch!(); }
+    catch { throw new TurnPreflightError("额度已用尽，未发送"); }
+    throw new Error("expected a revoked check");
+  });
+  const item = (await approve(j, await preview(j))).items[0]!.attempt!;
+  await j.sc.settle();
+  expect(start).toHaveBeenCalledTimes(1);
+  expect(startsFor(j, item.agentId)).toBe(0);
+  expect(j.sc.get("agents", item.agentId)).toMatchObject({ status: "failed", briefSent: false });
+  expect(j.sc.get("workOrders", item.orderId).managed?.recovery).toBeUndefined();
+  expect((await list(j))[0]!.items[0]!.attempt!.state).toBe("failed");
+});
+
+test("S2 editing away a qualified read restriction cannot authorize a wider workspace", async () => {
+  const j = await setup();
+  const result = await planCall(j, { action: "preview", requestId: randomUUID(), text: REQUEST + "，检查时不要读取 secrets 目录" });
+  const card = result.json as ConversationPlan;
+  expect(card.restrictions).toContain("检查时不要读取 secrets 目录");
+  const edited = await planCall(j, { action: "edit", id: card.id, version: card.version, items: [{
+    ...edits(card.items[0]!), title: "只读检查", description: "核查日志",
+  }] });
+  expect(edited.status).toBe(200);
+  expect(edited.json.items[0].issues.join()).toContain("额外的读取范围限制");
+  expect((await planCall(j, { action: "approve", id: card.id, version: edited.json.version, selected: [0] })).status).toBe(409);
+  assertNoExecution(j);
+});
+
+test("S2 uses the real quota service and one explicit, identity-bound refresh, with no probe during planning or approval", async () => {
+  const j = await setup({}, false, false);
+  const cli = vi.mocked(readLocalQuota);
+  cli.mockClear();
+  const initial = await preview(j);
+  expect(initial.items[0]!.runtimeId).toBeNull();
+  expect(cli).not.toHaveBeenCalled();
+  const snapshot = await j.call("GET", "/quotas");
+  const entries = snapshot.json.items as { refreshable: boolean; id: string }[];
+  const codex = entries.find(i => i.refreshable)!;
+  cli.mockImplementationOnce(async () => [{ label: "5h", remaining: 42, unit: "percent", resetsAt: null }]);
+  const refreshed = await j.call("POST", "/quotas/refresh", { id: codex.id });
+  expect(refreshed.status, refreshed.text).toBe(200);
+  expect(cli.mock.calls[0]?.[1].verification?.expected).toBe(j.loginGeneration);
+  const proposal = await preview(j);
+  assertReady(j, proposal);
+  const result = await approve(j, proposal);
+  await j.sc.settle();
+  const id = result.items[0]!.attempt!.agentId;
+  expect(j.sc.get("agents", id).status).toBe("running");
+  expect(startsFor(j, id)).toBe(1);
+  expect(cli).toHaveBeenCalledTimes(1);
 });

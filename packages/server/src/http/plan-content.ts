@@ -4,6 +4,12 @@ import { badRequest } from "./errors.ts";
 
 const numeral = (n: string) => /^\d+$/.test(n) ? Number(n) : "零一二三四五六七八九十".indexOf(n);
 const prohibition = /^(?:(?:本轮|这次|这轮|请|先|暂时|务必|也|并且|还|同时|千万|绝对|再|但|并)\s*)*(?:别|不要|不可|不能|不允许|不许|不用|不必|禁止|不得|严禁|不改|不写|不发布|暂不|勿|仅限|只允许)/u;
+// Keep the full clause, including qualified prohibitions such as
+// "排查时不要读取 secrets 目录". Never drop the user's scope by rewriting the title.
+const restrictedClause = /不要|不得|不许|不允许|不能|禁止|不可|严禁|勿|请别|先别|暂不|不改|不写|不发布|仅限|只允许|只能|仅可|不准|莫要|不读取|不查看|不访问|不打开|不检索|不扫描|(?:^|\s)别/u;
+export function readLimit(text: string) {
+  return /(?:不要|不得|不许|不能|不允许|禁止|不可|严禁|勿|别|不准|不|只允许|仅允许|只能|仅可|仅限|只可|只准).{0,14}(?:读取|查看|访问|打开|检索|扫描|翻阅|读写|触碰)|(?:do not|must not|never|only)\s+(?:read|access|open|inspect)\b/iu.test(text);
+}
 const ordinal = /第([一二三四五六七八九十\d]+)(?:个|种)?方案/u;
 const counter = /(?:^|[\n，,；;。])\s*(?:[-*#]+\s*)?(?:\*\*)?(?:(?:方案\s*|第)([一二三四五六七八九十\d]+)(?:[个种]?方案)?|([一二三四五六七八九十\d]+))(?:\*\*)?\s*(?:[.、:：)）]|\s)(?:\*\*)?\s*/gu;
 function chosen(answer: string, n: number) {
@@ -22,7 +28,7 @@ export function planContent(text: string, quote?: { question: string; answer: st
   const selected = pick && quote ? chosen(quote.answer, numeral(pick[1]!)) : null;
   const clauses = (s: string) => s.split(/[，,。；;\n]/u).map(t => t.trim()).filter(Boolean);
   const restrictions = [...new Set([...clauses(text), ...clauses(quote?.question ?? ""), ...clauses(selected ?? "")]
-    .filter(x => prohibition.test(x)))];
+    .filter(x => prohibition.test(x) || restrictedClause.test(x) || hardLimit(x) || readLimit(x)))];
   const sourceLabel = quote ? quote.question.slice(0, 96) : undefined;
   const decisions = selected ? [pick![0] + " · " + selected] : [];
   const work = text.replace(/^(?:请)?新建目标[：:]\s*/u, "").split(/[\n；;]|(?:，|,)\s*(?:另外|另请|还要)|(?:以及|并分别)/u)

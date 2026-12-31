@@ -7,6 +7,7 @@ import { antigravityWindows, codexWindows } from "./windows.ts";
 export class UnsupportedQuota extends Error {}
 
 interface LocalCli {
+  verification?: Parameters<typeof readCodexQuota>[2];
   spawn: ProbeSpawn;
   env: Record<string, string>;
   binary: string | null;
@@ -51,7 +52,7 @@ export async function readLocalQuota(kind: AgentRuntime["kind"], cli: LocalCli, 
     const result = await readCodexQuota({
       spawn: cli.spawn, env: cli.env, codexBinary: cli.binary ?? "codex",
       platform: cli.platform, windowsSandbox: cli.sandbox,
-    }, signal);
+    }, signal, cli.verification);
     return codexWindows(result);
   }
   if (kind !== "antigravity") throw new UnsupportedQuota();

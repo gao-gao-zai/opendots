@@ -47,3 +47,14 @@ describe("S2 explicit selection and read-only planning", () => {
     expect(hardLimit(text)).toBe(false);
   });
 });
+
+it("keeps scope restrictions with a leading qualifier when taking a numbered answer", () => {
+  const plan = planContent("按刚才第二个方案办，操作前不要启动服务", {
+    question: "项目 A 有哪些排查方案，检查时不要读取 secrets 目录",
+    answer: "方案一：检查项目 A 的测试目录\n方案二：检查项目 A 的日志目录",
+  });
+  expect(plan.restrictions).toEqual(["操作前不要启动服务", "检查时不要读取 secrets 目录"]);
+  const brief = instructions({ ...plan.items[0]!, description: "新的描述" }, plan.restrictions);
+  expect(brief).toContain("检查时不要读取 secrets 目录");
+  expect(brief).not.toContain("测试目录");
+});

@@ -156,7 +156,8 @@ function openProbe(o: AppProbe) {
 }
 
 /** 只查询当前 CLI 登录的额度。不会打开对话、启动 turn 或读取登录文件。 */
-export async function readCodexQuota(o: AppProbe, signal: AbortSignal) {
+export async function readCodexQuota(o: AppProbe, signal: AbortSignal,
+    verification?: { loginTracker: LoginGeneration; expected: string }) {
   signal.throwIfAborted();
   const { conn, initialize, close } = openProbe(o);
   const abort = () => close();
@@ -164,7 +165,16 @@ export async function readCodexQuota(o: AppProbe, signal: AbortSignal) {
   try {
     await initialize();
     signal.throwIfAborted();
-    return await conn.request("account/rateLimits/read", { excludeResetCreditDetails: true });
+    const verify = async () => {
+      if (!verification) return;
+      const generation = await verification.loginTracker.observe(conn, { timers: { setTimeout, clearTimeout }, timeoutMs: 5000 });
+      signal.throwIfAborted();
+      if (!generation || generation !== verification.expected) throw new Error("Codex 登录已变化，请重新检测后刷新额度");
+    };
+    await verify();
+    const limits = await conn.request("account/rateLimits/read", { excludeResetCreditDetails: true });
+    await verify();
+    return limits;
   } finally {
     signal.removeEventListener("abort", abort);
     if (!signal.aborted) close();

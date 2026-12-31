@@ -83,7 +83,7 @@ function reason(code: SelectionReasonCode, message: string, checkAfter?: string)
 function quotaProblems(quota: PlatformQuota | undefined, now: number, since: number): SelectionReason[] {
   if (!quota) return [reason("quota_unknown", "没有当前账户的可信额度样本，等待新证据")];
   const at = stamp(quota.at);
-  if (!Number.isFinite(at) || at > now || quota.source === "none")
+  if (!Number.isFinite(at) || at > now || quota.source !== "official")
     return [reason("quota_unknown", "额度来源或观测时间未知，等待新证据")];
   if (at < since) return [reason("account_changed", "额度样本早于当前账户或配置，需重新确认并等待新证据")];
   if (quota.limitedUntil && stamp(quota.limitedUntil) > now)

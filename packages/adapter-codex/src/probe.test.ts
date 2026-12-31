@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { describe, expect, it } from "vitest";
+import { LoginGeneration } from "./login-generation.ts";
 import { createCodexDriver } from "./driver.ts";
 import { silentAdapterLogger } from "./logger.ts";
 import { compareVersions, parseVersion, probeCodex, readCodexQuota, versionMessage, type ProbeChild, type ProbeOptions, type ProbeSpawn } from "./probe.ts";
@@ -318,6 +319,28 @@ it("协议基线提示与电脑任务的原生写入权限分别判断", async (
 });
 
 describe("readCodexQuota", () => {
+  it.each(["same", "before", "during"])("binds quota on the same connection before and after reading · %s", async when => {
+    const tracker = new LoginGeneration();
+    let user = "fixture-a";
+    let reads = 0;
+    const { spawn } = fakeSpawn({ appServer(c, line) {
+      if (line.method === "account/read") {
+        c.reply(line, { account: { type: "chatgpt", email: "fixture@example.invalid" }, userId: user });
+      } else if (line.method === "account/rateLimits/read") {
+        reads++;
+        if (when === "during") user = "fixture-b";
+        c.reply(line, { rateLimitsByLimitId: { codex: {} } });
+      } else appServerOk(c, line);
+    } });
+    const identity = await probeCodex({ ...opts(spawn), loginTracker: tracker });
+    expect(identity.loginGeneration).toBeTruthy();
+    if (when === "before") user = "fixture-b";
+    const result = readCodexQuota(opts(spawn), new AbortController().signal,
+      { loginTracker: tracker, expected: identity.loginGeneration! });
+    if (when === "same") await expect(result).resolves.toMatchObject({ rateLimitsByLimitId: { codex: {} } });
+    else await expect(result).rejects.toThrow("登录已变化");
+    expect(reads).toBe(when === "before" ? 0 : 1);
+  });
   it("only initializes and reads limits without a user turn", async () => {
     const calls: unknown[] = [];
     const { spawn, children } = fakeSpawn({ appServer(child, line) {

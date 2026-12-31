@@ -167,7 +167,13 @@ export interface DriverProbe {
   antigravitySandbox?: RuntimeAntigravitySandboxStatus | null;
 }
 
+/** Only the driver can assert that it failed before issuing the native turn request. */
+export class TurnPreflightError extends Error {
+  override readonly name = "TurnPreflightError";
+}
 export interface OpenSessionInput {
+  /** A single approved workspace check also excludes inherited tools and external services. */
+  offlinePlan?: boolean;
   /** 受管双模型分工须在本会话发起模型调用前再次核对。 */
   requiredLoginGeneration?: string;
   /** 等待账号核对期间工单可能已经暂停。仅限本机驱动同步回查，不传给 CLI。 */

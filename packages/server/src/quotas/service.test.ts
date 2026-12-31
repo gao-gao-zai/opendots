@@ -9,7 +9,7 @@ const window: QuotaWindow = { label: "5 小时", unit: "percent", remaining: 73,
 const base = Date.parse("2026-01-01T00:00:00Z");
 const api = { label: "团队", provider: "deepseek", apiKeySecret: "private-name", baseUrl: null };
 
-function fixture() {
+function fixture(verified = false) {
   let now = base;
   const clock = { now: () => new Date(now).toISOString(), nowMs: () => now };
   const settings = structuredClone(DEFAULT_SETTINGS);
@@ -24,42 +24,163 @@ function fixture() {
     get: (type: string, id: string) => type === "accounts" ? accounts.get(id) : undefined,
   } as unknown as ReadStore;
   const runtime = vi.fn(async (_rt: AgentRuntime, _signal: AbortSignal) => [window]);
+  const verifiedCodex = vi.fn(async (_rt: AgentRuntime, _signal: AbortSignal) => [window]);
   const reveal = vi.fn(() => "synthetic-key");
   const request = vi.fn(async () => Response.json({
     is_available: true, balance_infos: [{ currency: "CNY", total_balance: "9.12" }], user: "not-public",
   }));
   const open = vi.fn(() => true);
-  const service = new QuotaService({ store, clock, runtime, open, reveal, request, redact: s => s.replaceAll("synthetic-key", "[hidden]") });
+  const service = new QuotaService({ store, clock, runtime, ...(verified && { verifiedCodex }), open, reveal, request, redact: s => s.replaceAll("synthetic-key", "[hidden]") });
   const row = (platform = "Codex") => service.overview().items.find(i => i.platform === platform)!;
-  return { service, row, dots, accounts, runtimes, settings, codex, clock, open, reveal, runtime, request, advance: (ms: number) => { now += ms; } };
+  return { service, row, dots, accounts, runtimes, settings, codex, clock, open, reveal, runtime, verifiedCodex, request, advance: (ms: number) => { now += ms; } };
 }
 
 afterEach(() => vi.useRealTimers());
 
 describe("QuotaService", () => {
   it("joins runtime identity to the same passive cached projection without probes or secret reads", async () => {
-    const f = fixture();
+    const f = fixture(true);
+    f.codex.status.loginGeneration = "00000000-0000-4000-8000-000000000002";
     const current = () => f.service.selectionOverview().find(r => r.runtimeId === f.codex.id)!;
     expect(current()).toMatchObject({ runtimeId: f.codex.id, accountId: f.codex.accountId,
-      loginGeneration: null, quota: { status: "waiting", source: "none", windows: [] } });
+      loginGeneration: f.codex.status.loginGeneration, quota: { status: "waiting", source: "none", windows: [] } });
     expect(f.runtime).not.toHaveBeenCalled();
     expect(f.request).not.toHaveBeenCalled();
     expect(f.reveal).not.toHaveBeenCalled();
     await f.service.refresh(f.row().id);
     const row = current();
-    expect(row.quota).toEqual(f.row());
+    expect(row.quota).toMatchObject({ at: f.row().at, windows: f.row().windows, status: "ok", source: "official" });
     row.quota.windows[0]!.remaining = 0;
     expect(current().quota.windows[0]!.remaining).toBe(73);
     const oldKey = row.sharedAccountKey;
     f.codex.status.loginGeneration = "00000000-0000-4000-8000-000000000001";
     expect(current().sharedAccountKey).not.toBe(oldKey);
     expect(current().quota.windows).toEqual([]);
-    expect(f.runtime).toHaveBeenCalledTimes(1);
+    expect(f.runtime).not.toHaveBeenCalled();
+    expect(f.verifiedCodex).toHaveBeenCalledTimes(1);
     f.open.mockReturnValue(false);
     expect(f.service.selectionOverview()).toEqual([]);
     f.open.mockReturnValue(true);
     f.service.stop();
     expect(f.service.selectionOverview()).toEqual([]);
+  });
+
+  it.each([false, true])("keeps ordinary CLI results display-only when login identity is not proven (hook=%s)", async verified => {
+    const f = fixture(verified);
+    // No generation: even an installed verifier cannot bind the read to an approval.
+    await f.service.refresh(f.row().id);
+    expect(f.row()).toMatchObject({ source: "official", status: "ok", windows: [{ remaining: 73 }] });
+    expect(f.service.selectionOverview().find(r => r.runtimeId === f.codex.id)!.quota)
+      .toMatchObject({ source: "none", status: "waiting", windows: [], at: null });
+    expect(f.verifiedCodex).not.toHaveBeenCalled();
+    expect(f.runtime).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not trust ordinary CLI results merely because store loginGeneration is populated", async () => {
+    const f = fixture();
+    f.codex.status.loginGeneration = "00000000-0000-4000-8000-000000000001";
+    await f.service.refresh(f.row().id);
+    expect(f.row().source).toBe("official");
+    expect(f.service.selectionOverview().find(r => r.runtimeId === f.codex.id)!.quota.source).toBe("none");
+  });
+
+  it("does not attribute cached A samples or late A session reports to the newly probed account B", async () => {
+    const f = fixture(true);
+    f.codex.status.loginGeneration = "00000000-0000-4000-8000-000000000001";
+    await f.service.refresh(f.row().id);
+    expect(f.service.selectionOverview().find(r => r.runtimeId === f.codex.id)!.quota.source).toBe("official");
+    const generationB = "00000000-0000-4000-8000-000000000002";
+    f.advance(1000);
+    f.codex.status.loginGeneration = generationB;
+    f.codex.status.probedAt = f.clock.now();
+    f.advance(1000);
+    const at = f.clock.now();
+    f.accounts.set(f.codex.accountId, { id: f.codex.accountId, runtimeId: f.codex.id, driver: "codex", label: "account B",
+      updatedAt: at, limitedUntil: null, lastSnapshot: { at, usedPercent: 1, resetsAt: null, raw: null } });
+    // Receipt time is after B's probe, but this report has no originating identity proof.
+    expect(f.row()).toMatchObject({ source: "reported", status: "ok", windows: [{ remaining: 99 }] });
+    const selection = f.service.selectionOverview().find(r => r.runtimeId === f.codex.id)!;
+    expect(selection.loginGeneration).toBe(generationB);
+    expect(selection.quota).toMatchObject({ source: "none", status: "waiting", windows: [], at: null });
+    expect(f.runtime).not.toHaveBeenCalled();
+    expect(f.verifiedCodex).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps newer passive reports on the display while selection uses only verified official evidence", async () => {
+    const f = fixture(true);
+    f.codex.status.loginGeneration = "00000000-0000-4000-8000-000000000001";
+    await f.service.refresh(f.row().id);
+    f.advance(1000);
+    const at = f.clock.now();
+    f.accounts.set(f.codex.accountId, { id: f.codex.accountId, runtimeId: f.codex.id, driver: "codex", label: "local",
+      updatedAt: at, limitedUntil: null, lastSnapshot: { at, usedPercent: 1, resetsAt: null, raw: null } });
+    expect(f.row()).toMatchObject({ source: "reported", windows: [{ remaining: 99 }] });
+    expect(f.service.selectionOverview().find(r => r.runtimeId === f.codex.id)!.quota)
+      .toMatchObject({ source: "official", windows: [{ remaining: 73 }] });
+    f.advance(1_200_000);
+    expect(f.service.selectionOverview().find(r => r.runtimeId === f.codex.id)!.quota.status).toBe("stale");
+  });
+
+  it.each(["generation", "account", "updatedAt", "probedAt", "codexHome", "revision"])("rejects in-flight verified results after %s changes", async change => {
+    const f = fixture(true);
+    const original = "00000000-0000-4000-8000-000000000001";
+    f.codex.status.loginGeneration = original;
+    const deferred = Promise.withResolvers<QuotaWindow[]>();
+    f.verifiedCodex.mockImplementationOnce(() => deferred.promise);
+    const job = f.service.refresh(f.row().id);
+    await Promise.resolve();
+    expect(f.verifiedCodex).toHaveBeenCalledTimes(1);
+    f.advance(1000);
+    if (change === "generation") f.codex.status.loginGeneration = "00000000-0000-4000-8000-000000000002";
+    if (change === "account") f.codex.accountId = "account:B";
+    if (change === "updatedAt") f.codex.updatedAt = f.clock.now();
+    if (change === "probedAt") f.codex.status.probedAt = f.clock.now();
+    if (change === "codexHome") f.settings.codex.codexHome = "/different-profile";
+    if (change === "revision") f.service.changed();
+    expect(f.verifiedCodex.mock.calls[0]![0].status.loginGeneration).toBe(original);
+    deferred.resolve([window]);
+    await job;
+    expect(f.service.selectionOverview().find(r => r.runtimeId === f.codex.id)!.quota)
+      .toMatchObject({ source: "none", status: "waiting", windows: [] });
+    expect(f.runtime).not.toHaveBeenCalled();
+  });
+
+  it("does not fall back to an unverified CLI read when account verification fails", async () => {
+    const f = fixture(true);
+    f.codex.status.loginGeneration = "00000000-0000-4000-8000-000000000001";
+    f.verifiedCodex.mockRejectedValueOnce(new Error("identity mismatch"));
+    await f.service.refresh(f.row().id);
+    expect(f.row().status).toBe("error");
+    expect(f.runtime).not.toHaveBeenCalled();
+    expect(f.service.selectionOverview().find(r => r.runtimeId === f.codex.id)!.quota.source).toBe("none");
+  });
+
+  it("admits pinned official API samples and invalidates them after secret replacement", async () => {
+    const f = fixture();
+    f.codex.modelApi = { upstreamUrl: "https://api.deepseek.com", secretName: "private-name", useProxy: false };
+    const row = f.service.overview().items.find(r => r.kind === "runtime" && r.name === f.codex.name)!;
+    await f.service.refresh(row.id);
+    const current = () => f.service.selectionOverview().find(r => r.runtimeId === f.codex.id)!.quota;
+    expect(current()).toMatchObject({ status: "ok", source: "official", windows: [{ remaining: 9.12 }] });
+    f.service.changed("private-name");
+    expect(current()).toMatchObject({ status: "waiting", source: "none", windows: [] });
+    expect(f.runtime).not.toHaveBeenCalled();
+  });
+
+  it("does not bless an API response if its secret version changes while in flight", async () => {
+    const f = fixture();
+    f.codex.modelApi = { upstreamUrl: "https://api.deepseek.com", secretName: "private-name", useProxy: false };
+    const deferred = Promise.withResolvers<Response>();
+    f.request.mockImplementationOnce(() => deferred.promise);
+    const row = f.service.overview().items.find(r => r.kind === "runtime" && r.name === f.codex.name)!;
+    const job = f.service.refresh(row.id);
+    await Promise.resolve();
+    expect(f.request).toHaveBeenCalledTimes(1);
+    f.service.changed("private-name");
+    deferred.resolve(Response.json({ is_available: true, balance_infos: [{ currency: "CNY", total_balance: "42" }] }));
+    await job;
+    expect(f.service.selectionOverview().find(r => r.runtimeId === f.codex.id)!.quota)
+      .toMatchObject({ source: "none", status: "waiting", windows: [] });
   });
 
   it("gives shared API executor views one opaque account key without publishing secret identities", () => {

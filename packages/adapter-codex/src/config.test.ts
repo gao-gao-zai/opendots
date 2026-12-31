@@ -14,6 +14,10 @@ import {
   CODEX_DEFAULT_EXCLUDES,
   envPatternMatches,
   expectedSandbox,
+  hostConfigProblem,
+  isOfflineHost,
+  isOfflineToolSession,
+  offlineToolConfigProblem,
 } from "./config.ts";
 import type { ThreadOpenResponse } from "./protocol.ts";
 
@@ -205,6 +209,61 @@ describe("app-server 参数", () => {
     expect(appServerArgs("linux", "mxc")).toEqual(["app-server"]);
     expect(appServerArgs("win32", null)).toEqual(["app-server"]);
     expect(appServerArgs("win32", "elevated")).toEqual(["app-server", "-c", 'windows.sandbox="elevated"']);
+  });
+});
+
+describe("S2 只读计划的断网工具配置", () => {
+  const report = { name: "opendots_agent", url: "http://127.0.0.1:4777/mcp", bearerToken: "fixture" };
+  const plan = { ...INPUT, executionKind: "workspace" as const, preset: "read_only" as const, network: false,
+    offlinePlan: true, mcpServers: [report], disabledMcpServers: ["external", "opendots_agent"] };
+
+  it("项目计划复用断网工具策略，恢复时完整下发，平台汇报 MCP 保持可用", () => {
+    expect(isOfflineHost(plan)).toBe(false);
+    expect(isOfflineToolSession(plan)).toBe(true);
+    const params = buildThreadStartParams(plan);
+    expect(params.approvalPolicy).toBe("never");
+    expect(params.config).toMatchObject({
+      web_search: "disabled", features: { apps: false, plugins: false },
+      mcp_servers: { external: { enabled: false }, opendots_agent: {
+        enabled: true, url: report.url, http_headers: { Authorization: "Bearer fixture" },
+      } },
+      permissions: { opendots: { extends: ":read-only", filesystem: { "/data": "deny", "/home/u/.ssh": "deny" }, network: { enabled: false } } },
+    });
+    expect(buildThreadResumeParams(plan, "existing")).toEqual({ threadId: "existing", ...params, excludeTurns: true });
+    expect(appServerArgs("linux", null, isOfflineToolSession(plan))).toEqual(["app-server", "--disable", "apps", "--disable", "plugins"]);
+    expect(appServerArgs("win32", "mxc", isOfflineToolSession(plan))).toEqual(["app-server", "-c", 'windows.sandbox="mxc"', "--disable", "apps", "--disable", "plugins"]);
+  });
+
+  it("标记不能覆盖写入/联网请求，外部或冒名的注入 MCP 在配置生成前拒绝", () => {
+    for (const over of [{ preset: "workspace_write" as const }, { preset: "full_access" as const },
+      { network: true }, { executionKind: "host" as const }]) {
+      expect(offlineToolConfigProblem({ ...plan, ...over })).toContain("只读");
+      expect(() => buildThreadStartParams({ ...plan, ...over })).toThrow("只读");
+    }
+    for (const server of [{ ...report, name: "external" }, { ...report, url: "https://outside.invalid/mcp" },
+      { ...report, url: "file:///tmp/report" }, { ...report, url: "invalid" }]) {
+      expect(offlineToolConfigProblem({ ...plan, mcpServers: [server] })).not.toBeNull();
+      expect(() => buildThreadStartParams({ ...plan, mcpServers: [server] })).toThrow("MCP");
+    }
+    expect(offlineToolConfigProblem({ ...plan, mcpServers: [{ ...report, url: "http://[::1]:4777/mcp" }] })).toBeNull();
+  });
+
+  it("普通工作区保留原工具配置，S2 项目不套用电脑任务写入根", () => {
+    const ordinary = { ...plan, offlinePlan: false };
+    const params = buildThreadStartParams(ordinary);
+    expect(isOfflineToolSession(ordinary)).toBe(false);
+    expect(params.config).not.toHaveProperty("web_search");
+    expect(params.config).not.toHaveProperty("features");
+    expect(params.config?.mcp_servers).toEqual({ opendots_agent: {
+      url: report.url, http_headers: { Authorization: "Bearer fixture" }, default_tools_approval_mode: "approve",
+    } });
+    expect(hostConfigProblem(plan)).toBeNull();
+    expect(() => buildThreadStartParams({ ...plan, writeRoots: undefined, tmpDir: undefined })).not.toThrow();
+    const host = { ...ordinary, executionKind: "host" as const, preset: "workspace_write" as const,
+      cwd: "/host/work", tmpDir: "/host/tmp", writeRoots: undefined };
+    expect(isOfflineHost(host)).toBe(true);
+    expect(hostConfigProblem(host)).toContain("写入根");
+    expect(() => buildThreadStartParams(host)).toThrow("写入根");
   });
 });
 

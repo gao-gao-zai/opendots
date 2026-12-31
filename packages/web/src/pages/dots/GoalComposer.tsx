@@ -19,6 +19,7 @@ import { LazyGoalAction } from "./LazyGoalAction.tsx";
 import type { GoalRequest } from "./GoalAction.tsx";
 import { useGoalStop } from "./useGoalStop.ts";
 import { dialogueDraftKey, dialogueKey, dialogueOrigin, dialoguePath, readDialogueDraft, saveDialogueDraft, useDialogue, type DialogueItem, type ReplyReference } from "./dialogue.ts";
+import { planPreviewKey } from "./conversationPlan.ts";
 import { ConversationPlans, type PlanProposal } from "./ConversationPlanCard.tsx";
 import "./goalPicker.css";
 type Semantic = ReturnType<typeof conversationIntent>;
@@ -46,7 +47,7 @@ export function GoalComposer({ dot, disabledReason, reference, onReferenceChange
   const currentGroup = useGoalWorkOrders(request?.current.managed?.goalId ?? null);
   const draftKey = dialogueDraftKey(dot, reference?.reference);
   const previousDraftKey=useRef(draftKey);
-  useEffect(()=> {++revision.current;setBilling(null);setChoose(null);setConfig(null);if(previousDraftKey.current!==draftKey){previousDraftKey.current=draftKey;document.querySelector<HTMLTextAreaElement>("[data-composer]")?.focus();}},[draftKey]);
+  useEffect(()=> {++revision.current;setBilling(null);setChoose(null);setConfig(null);if(previousDraftKey.current!==draftKey){setProposal(null);setLegacyProposal(null);previousDraftKey.current=draftKey;document.querySelector<HTMLTextAreaElement>("[data-composer]")?.focus();}},[draftKey]);
   const send = useMutation({ mutationFn: async (body: { text: string; reference: ReplyReference | null; confirmed: boolean;modelRevision:string }) => {
     if (readOnly) throw new ReadOnlyError();
     const payload={ ...origin, text: body.text, ...(body.reference ? { reference: body.reference.reference } : {}), confirmModel: body.confirmed,modelRevision:body.modelRevision };
@@ -176,7 +177,12 @@ export function GoalComposer({ dot, disabledReason, reference, onReferenceChange
         complete();
         return PREVIEW_ONLY;
       }
-      if (semantic.kind === "proposal") { setProposal({ text, complete, reference }); return PREVIEW_ONLY; }
+      if (semantic.kind === "proposal") {
+        const storage = planPreviewKey(dot, text, reference?.reference);
+        const requestId = readDialogueDraft(storage) || crypto.randomUUID();
+        setProposal({ draftKey, requestId, text, complete, reference });
+        return PREVIEW_ONLY;
+      }
       if (semantic.kind === "config") {
         if (semantic.intent === "follow-up" || requestedConfigChange(text)?.field === "patrolIntervalMin") {
           if (reference?.reference.kind === "work_order") return await route(text, complete, semantic);
@@ -200,7 +206,7 @@ export function GoalComposer({ dot, disabledReason, reference, onReferenceChange
       controls={reference ? <span className="dialogue-reference"><span title={reference.title}>回复 · {reference.title}</span><button type="button" aria-label="移除引用，恢复普通草稿" onClick={() => { ++revision.current; setChoose(null); setBilling(null); onReferenceChange(null); }}>×</button><small>更新于 {new Date(reference.updatedAt).toLocaleString()}</small></span> : undefined}
       hint={<>{notice && <span role="status">{notice}</span>}{!notice && "普通问答只发送本条问题，明确引用时附上该条材料。本机回答保留 24 小时；草稿在本标签页保留。"}</>} />
     <div className="dialogue-assistance">
-      <ConversationPlans dot={dot} proposal={proposal} disabledReason={disabledReason} created={() => setProposal(null)}
+      <ConversationPlans key={draftKey} dot={dot} proposal={proposal?.draftKey === draftKey ? proposal : null} disabledReason={disabledReason} created={() => setProposal(null)}
         legacy={value => { setLegacyProposal(value); setProposal(null); }} />
       {choose && <fieldset><legend>选择本次原句要核对的事项</legend><p>{choose.text}</p>{choose.items.map(item => <Button key={item.id} viewOnly size="sm" onClick={() => { void route(choose.text, choose.complete, choose.semantic, item).catch(setError); }}>{item.managed.goalTitle} · {item.title} · {item.id} · {new Date(item.updatedAt).toLocaleString()}</Button>)}{!choose.items.length && <p>未找到有权查看的候选。可到高级任务详情核对。</p>}</fieldset>}
       {billing && <div className="notice"><p>将用当前 Dot 的模型回答这条消息，可能产生模型费用。只允许本次问题及明确引用。</p><p>{billing.text}</p><Button disabled={send.isPending || !!disabledReason} onClick={() => { void answer(billing.text, billing.complete, true, billing.reference,billing.modelRevision).catch(setError); }}>允许本次模型回答</Button><Button viewOnly onClick={() => setBilling(null)}>放弃</Button></div>}
@@ -209,7 +215,7 @@ export function GoalComposer({ dot, disabledReason, reference, onReferenceChange
       {dialogue.data && !dialogue.data.model.available && <p className="small muted">{dialogue.data.model.reason ?? "当前模型不能进行受限回答。"}仍可查看已有事实和本地设置帮助。</p>}
       <ErrorBox error={dialogue.error} />
     </div>
-    {legacyProposal && <GoalEditor owner={dot.role === "chief" ? "" : dot.id} scope={null} origin={{ dotId: dot.id, sessionId: dot.currentSessionId }} request={legacyProposal.text} close={() => setLegacyProposal(null)} onSaved={() => { legacyProposal.complete(); setLegacyProposal(null); }} />}
+    {legacyProposal?.draftKey === draftKey && <GoalEditor owner={dot.role === "chief" ? "" : dot.id} scope={null} origin={{ dotId: dot.id, sessionId: dot.currentSessionId }} request={legacyProposal.text} close={() => setLegacyProposal(null)} onSaved={() => { legacyProposal.complete(); setLegacyProposal(null); }} />}
     {request && <LazyGoalAction {...request} orders={currentGroup.data?.items ?? request.orders} current={currentGroup.data?.items.find(item=>item.id===request.current.id) ?? request.current} origin={{ dotId: dot.id, sessionId: dot.currentSessionId }} close={() => setRequest(null)} done={(message) => { request.request.complete?.(); setRequest(null); setNotice(message); }} />}
   </>;
 }

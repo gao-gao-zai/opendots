@@ -167,11 +167,12 @@ describe("S2 read-only execution selection", () => {
     expect(selectReadOnlyExecutors(input).eligibleRuntimeIds).toEqual(["a"]);
   });
 
-  it.each(["old", "none", "missing", "unknown", "future", "unsupported"])("keeps %s evidence distinct from zero and unlimited", variant => {
+  it.each(["old", "none", "reported", "missing", "unknown", "future", "unsupported"])("keeps %s evidence distinct from zero and unlimited", variant => {
     const input = fixture();
     const q = input.quotas[0]!.quota;
     if (variant === "old") input.nowMs = base + 20 * 60_000;
     if (variant === "none") q.source = "none";
+    if (variant === "reported") q.source = "reported";
     if (variant === "missing") input.quotas = [];
     if (variant === "unknown") q.windows[0]!.remaining = null;
     if (variant === "future") q.at = iso(120_000);

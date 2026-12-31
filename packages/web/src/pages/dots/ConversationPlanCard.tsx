@@ -11,7 +11,7 @@ import { dialogueOrigin, readDialogueDraft, saveDialogueDraft, type ReplyReferen
 import { changePlanResource, conversationPlansKey, conversationPlansPath, planAttemptLabel, planCanApprove, planEdit, planEditChanged, planEdits, planEditsValid, planOrigin, planPreviewKey, planStateLabel } from "./conversationPlan.ts";
 import "./conversationPlan.css";
 
-export type PlanProposal = { text: string; reference: ReplyReference | null; complete: () => void };
+export type PlanProposal = { draftKey: string; requestId: string; text: string; reference: ReplyReference | null; complete: () => void };
 
 /** This workspace only lists plans. Ordinary answers never depend on its result. */
 export function ConversationPlans({ dot, proposal, disabledReason, created, legacy }: {
@@ -35,7 +35,7 @@ export function ConversationPlans({ dot, proposal, disabledReason, created, lega
     let current = true;
     const currentSource = source;
     const storage = planPreviewKey(dot, proposal.text, proposal.reference?.reference);
-    const requestId = readDialogueDraft(storage) || crypto.randomUUID();
+    const { requestId } = proposal;
     saveDialogueDraft(storage, requestId);
     setBusy(true); setError(null); setPreviewFailed(false);
     void api.post<ConversationPlan>(path, { ...dialogueOrigin(dot), action: "preview", requestId, text: proposal.text,
@@ -44,7 +44,9 @@ export function ConversationPlans({ dot, proposal, disabledReason, created, lega
       await queryClient.cancelQueries({ queryKey: key });
       if (!current || live.current !== currentSource) return;
       queryClient.setQueryData<{ plans: ConversationPlan[] }>(key, old => ({ plans: [plan, ...(old?.plans ?? []).filter(p => p.id !== plan.id)] }));
-      // Keep the original preview ID for same-source retries after a lost response or a refresh.
+      // An unresolved retry keeps its ID. A later, explicit submission of the
+      // same words after a successful response must be a fresh, unapproved plan.
+      if (readDialogueDraft(storage) === requestId) saveDialogueDraft(storage, "");
       setBusy(false); proposal.complete(); created();
     }).catch(cause => { if (current && live.current === currentSource) { setError(cause); setPreviewFailed(true); } })
       .finally(() => { if (current) setBusy(false); });

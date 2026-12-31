@@ -34,7 +34,7 @@ import {
   remoteRuntimeId,
 } from "@opendots/contracts";
 import { decide, hostEffectWriteBlockers, workflowEffectBlockers } from "@opendots/core";
-import { CodexOpenError, appServerEnv, createCodexDriver, readWindowsSandboxReadiness, setupWindowsSandbox } from "@opendots/adapter-codex";
+import { CodexOpenError, LoginGeneration, appServerEnv, createCodexDriver, readWindowsSandboxReadiness, setupWindowsSandbox } from "@opendots/adapter-codex";
 import { agentStateDir, agentStateRoot, cleanupAgentStateDirsOnStart } from "./agents/dirs.ts";
 import { AgentSupervisor, SpawnRecorder } from "./agents/supervisor.ts";
 import { inspectHostEnvironment } from "./agents/host-environment.ts";
@@ -686,6 +686,7 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
   // Codex 的检测不收中止信号（probeCodex 一步接一步，当前一步的进程被结束了会接着起下一步）：入口包一层，
   // 静默时（runQuiesce）先关上它、结束正在跑的那一步，之后不会再起新的检测进程（m5-spec 10.3 第 2 步，审查 P1）。
   const codexProbes = closableProbeProcesses(processes);
+  const codexIdentity = new LoginGeneration();
   const driver: AgentDriver =
     opts.createDrivers?.codex?.(recorder) ??
     opts.createDriver?.(recorder) ??
@@ -703,7 +704,7 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
       trackSpend: true,
       // 检测（codex --version、login status、短命的 app-server）经进程管理器起，和 Claude、ACP 的检测一样（m6-checks F11）：
       // 登记成 owner_kind=runtime、放进容器，平台崩溃后重启时按记录清理，Windows 上进 odjob 的 Job。
-      probe: { spawn: managedProbeSpawn(codexProbes.processes, CODEX_RUNTIME_ID, paths.tmpDir) },
+      probe: { loginTracker: codexIdentity, spawn: managedProbeSpawn(codexProbes.processes, CODEX_RUNTIME_ID, paths.tmpDir) },
       trackLoginGeneration: true,
     });
 
@@ -1519,6 +1520,12 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
   const quotas = new QuotaService({
     store, clock, redact: redactText, reveal: name => vault.reveal(name),
     open: () => gate.gate() === "open" && !vault.isLocked(),
+    verifiedCodex: (rt, signal) => readLocalQuota("codex", {
+      platform, sandbox: winSandbox.effective(), binary: codexBinary(),
+      env: appServerEnv({ baseEnv, codexHome: codexHome() }),
+      spawn: managedProbeSpawn(codexProbes.processes, rt.id, paths.tmpDir),
+      verification: { loginTracker: codexIdentity, expected: rt.status.loginGeneration! },
+    }, signal),
     runtime: (rt, signal) => readLocalQuota(rt.kind, {
       platform, sandbox: winSandbox.effective(),
       binary: rt.kind === "codex" ? codexBinary() : rt.antigravity?.executable ?? null,

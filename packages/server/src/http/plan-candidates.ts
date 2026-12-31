@@ -5,7 +5,7 @@ import type { Db } from "../db/database.ts";
 import { selectReadOnlyExecutors } from "../execution-selection/select.ts";
 import type { HttpAppDeps } from "./deps.ts";
 import { digest } from "./dialogue-log.ts";
-import { hardLimit } from "./plan-content.ts";
+import { hardLimit, readLimit } from "./plan-content.ts";
 
 type Env = Pick<HttpAppDeps, "store" | "clock" | "quotas">;
 const named = (text: string, name: string) => {
@@ -76,8 +76,9 @@ export function planDirectory({ store, clock, quotas }: Env, source: Dot) {
     const paused = source.archivedAt || source.rotating || source.compacting || !["idle", "running"].includes(source.status) ||
       store.platformState("paused");
     if (paused) issues.push("当前已暂停或会话不可用，请稍后重新核对。");
-    const strict = hardLimit(original + "\n" + wording);
-    const fixed = onlyCurrent.test(original + "\n" + wording);
+    const limits = [original, wording, item.criterion].join("\n");
+    const strict = hardLimit(limits);
+    const fixed = onlyCurrent.test(limits);
     const authorized = runtimes.filter(rt => !fixed || rt.id === settings.agents.defaultRuntime);
     const pins = runtimes.map(rt => ({ runtimeId: rt.id, accountId: rt.accountId, loginGeneration: rt.status.loginGeneration ?? null }));
     const selection = selectReadOnlyExecutors({
@@ -98,6 +99,8 @@ export function planDirectory({ store, clock, quotas }: Env, source: Dot) {
     }
     const rt = byId(item.runtimeId);
     const candidate = selection.candidates.find(c => c.runtimeId === item.runtimeId);
+    if (readLimit(limits))
+      issues.push("本次有额外的读取范围限制，当前工作区不能证明已强制隔离。请先使用隔离的工作区并重新制定计划。");
     if (strict) issues.push("当前执行器无法保证费用硬上限。未执行，请改用可强制限额的方式。");
     if (fixed && item.runtimeId !== settings.agents.defaultRuntime) issues.push("已限制为当前默认账户，不会切换账户。");
     if (candidate?.status !== "eligible") issues.push(candidate?.reasons[0]?.message ?? "请选择已就绪、有可信额度且能强制只读的执行器。");

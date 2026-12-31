@@ -218,6 +218,12 @@ async function smoke() {
     planButton(discard, '放弃未批准的计划').click();
     await check('S2 discard creates no execution', () => planCard('放弃检查')?.innerText.includes('已放弃'));
     if ((await observations()).planApprovals !== planBefore.planApprovals) throw new Error('S2 discard dispatched a check');
+    const discardedId = planCard('放弃检查').dataset.planId;
+    await sendInput('检查 A 项目导出错误，放弃检查计划');
+    await check('S2 a fresh identical request after discard does not reuse its closed card', () =>
+      defaultComposer().value === '' && planCards().some(card => card.dataset.planId !== discardedId &&
+        card.innerText.includes('放弃检查') && card.innerText.includes('待核对') && planButton(card, '允许这次只读检查')?.disabled === false));
+    if ((await observations()).planApprovals !== planBefore.planApprovals) throw new Error('S2 repeating text approved a plan');
     const single = await makePlan('检查 A 项目导出错误，单项一次确认，禁止发布', '单项一次确认');
     const oneApproval = planButton(single, '允许这次只读检查');
     if (!oneApproval || oneApproval.disabled || get('dialog[open]')) throw new Error('S2 prepared check requires more business confirmation');

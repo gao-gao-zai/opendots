@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Codex 驱动（m1-spec 4.2、4.4）：每个 Agent 一个 `codex app-server` 进程（D-131），由平台的进程管理器启动。
 import { CODEX_CAPABILITIES, type AgentDriver, type AgentSession, type DriverProbe, type OpenSessionInput, type ProcessManager, type SpawnMachine } from "@opendots/contracts";
-import { appServerArgs, buildThreadResumeParams, buildThreadStartParams, checkSandbox, denyReadConflictProblem, expectedSandbox, hostConfigProblem, isOfflineHost, newPermissionProfileName, restrictsSlashTmp, supportsHostWorkspaceWrite, type ThreadConfigInput } from "./config.ts";
+import { appServerArgs, buildThreadResumeParams, buildThreadStartParams, checkSandbox, denyReadConflictProblem, expectedSandbox, hostConfigProblem, isOfflineToolSession, newPermissionProfileName, offlineToolConfigProblem, restrictsSlashTmp, supportsHostWorkspaceWrite, type ThreadConfigInput } from "./config.ts";
 import { detectCodexCostSource } from "./cost-source.ts";
 import { LoginGeneration } from "./login-generation.ts";
 import { RpcClosedError } from "./jsonrpc.ts";
@@ -90,7 +90,7 @@ export function createCodexDriver(deps: CodexDriverDeps): AgentDriver {
     // 每个会话一个猜不到的权限配置名（m7-spec 8.4）：仓库里的 .codex/config.toml 不能往我们的权限配置里加可写目录。
     const input: OpenSessionInput & Pick<ThreadConfigInput, "permissionProfile"> = { ...opened, permissionProfile: (deps.permissionProfileName ?? newPermissionProfileName)() };
     // 拒绝读取盖住工作目录、可写目录的（m7-spec 8.4）：不悄悄去掉，起进程之前就报错，走打开失败的路
-    const problem = hostConfigProblem(input) ?? denyReadConflictProblem(input);
+    const problem = hostConfigProblem(input) ?? offlineToolConfigProblem(input) ?? denyReadConflictProblem(input);
     if (problem) throw new CodexOpenError(problem, "");
     const windowsSandbox = resolveDep(deps.windowsSandbox);
     if (input.executionKind === "host" && input.preset === "workspace_write" && deps.platform !== "linux" && !(deps.platform === "win32" && windowsSandbox === "mxc")) {
@@ -106,7 +106,7 @@ export function createCodexDriver(deps: CodexDriverDeps): AgentDriver {
       agentId: input.agentId,
       generation: input.generation,
       command: resolveDep(deps.codexBinary),
-      args: appServerArgs(deps.platform, windowsSandbox, isOfflineHost(input)),
+      args: appServerArgs(deps.platform, windowsSandbox, isOfflineToolSession(input)),
       cwd: input.cwd,
       env: sessionEnv(deps, input),
     });
@@ -137,10 +137,11 @@ export function createCodexDriver(deps: CodexDriverDeps): AgentDriver {
         session.verifyLogin = verifyLogin;
       }
       let threadInput: ThreadConfigInput = input;
-      if (isOfflineHost(input)) {
+      const offlineSubject = input.offlinePlan ? "计划检查" : "电脑任务";
+      if (isOfflineToolSession(input)) {
         const effective = await conn.request("config/read", { cwd: input.cwd });
         const mcp = effective.config.mcp_servers;
-        if (mcp !== undefined && mcp !== null && (typeof mcp !== "object" || Array.isArray(mcp))) throw new Error("无法解析现有 MCP 配置，不能保证电脑任务关闭外部联网");
+        if (mcp !== undefined && mcp !== null && (typeof mcp !== "object" || Array.isArray(mcp))) throw new Error(`无法解析现有 MCP 配置，不能保证${offlineSubject}关闭外部联网`);
         threadInput = { ...input, disabledMcpServers: Object.keys(mcp ?? {}) };
       }
       let modelProvider: string | null = null;
@@ -150,11 +151,11 @@ export function createCodexDriver(deps: CodexDriverDeps): AgentDriver {
           throw new CodexOpenError("当前线程的模型或提供方与受管分工不符", "");
         modelProvider = r.modelProvider;
         sandboxMatches = session.attachThread(r, expect);
-        if ((input.executionKind === "host" || input.nativeAutoReview) && sandboxMatches === false) throw new Error(checkSandbox(r, expect).message);
+        if ((input.executionKind === "host" || input.offlinePlan || input.nativeAutoReview) && sandboxMatches === false) throw new Error(checkSandbox(r, expect).message);
       };
       if (input.resume) await conn.request("thread/resume", buildThreadResumeParams(threadInput, input.resume.nativeThreadId), { onResult });
       else await conn.request("thread/start", buildThreadStartParams(threadInput), { onResult });
-      if (isOfflineHost(input)) {
+      if (isOfflineToolSession(input)) {
         // 线程级清单核对也覆盖插件注入和恢复后遗留的 MCP；不能只相信配置写入成功。
         let cursor: string | null = null;
         const cursors = new Set<string>();
@@ -163,10 +164,10 @@ export function createCodexDriver(deps: CodexDriverDeps): AgentDriver {
           for (const server of page.data) {
             if (threadInput.disabledMcpServers?.includes(server.name) && server.runtimeStatus === "disabled" && !Object.keys(server.tools).length && !server.resources.length && !server.resourceTemplates.length) continue;
             const allowed = input.mcpServers.find((s) => s.name === server.name);
-            if (!allowed || server.pluginId || server.httpOrigin !== new URL(allowed.url).origin) throw new Error(`断网电脑任务仍有未授权 MCP 服务：${server.name}`);
+            if (!allowed || server.pluginId || server.httpOrigin !== new URL(allowed.url).origin) throw new Error(`断网${offlineSubject}仍有未授权 MCP 服务：${server.name}`);
           }
           cursor = page.nextCursor;
-          if (cursor !== null && cursors.has(cursor)) throw new Error("MCP 服务清单分页重复，无法确认电脑任务关闭外部联网");
+          if (cursor !== null && cursors.has(cursor)) throw new Error(`MCP 服务清单分页重复，无法确认${offlineSubject}关闭外部联网`);
           if (cursor !== null) cursors.add(cursor);
         } while (cursor !== null);
       }

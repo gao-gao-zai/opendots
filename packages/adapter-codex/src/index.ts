@@ -29,6 +29,7 @@ export {
   type ThreadConfigInput,
 } from "./config.ts";
 export { JsonRpcConnection, RpcClosedError, RpcError, type RpcTransport, type InboundRequest, type InboundNotification } from "./jsonrpc.ts";
+export { LoginGeneration } from "./login-generation.ts";
 export { probeCodex, readCodexQuota, compareVersions, parseVersion, versionMessage, type ProbeOptions, type ProbeSpawn, type ProbeChild } from "./probe.ts";
 export { TESTED_CODEX_VERSION } from "./protocol.ts";
 export {

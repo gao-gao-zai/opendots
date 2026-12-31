@@ -74,7 +74,7 @@ describe("S2 conversation plan cards", () => {
     expect(html).toContain("仅保存，未执行");
   });
   it("retains the original sentence and explicit fallback while a preview has not resolved", () => {
-    const html = ssr()(<ConversationPlans dot={owner} proposal={{ text: "检查 A，先别发布", reference: { reference: { kind: "reply", id: "reply-a" }, title: "第二个方案", updatedAt: now }, complete: neverAct }} disabledReason={null} created={neverAct} legacy={neverAct} />);
+    const html = ssr()(<ConversationPlans dot={owner} proposal={{ draftKey: "draft", requestId: "preview", text: "检查 A，先别发布", reference: { reference: { kind: "reply", id: "reply-a" }, title: "第二个方案", updatedAt: now }, complete: neverAct }} disabledReason={null} created={neverAct} legacy={neverAct} />);
     expect(html).toContain("检查 A，先别发布");
     expect(html).toContain("本次引用 · 第二个方案");
     expect(html).toContain("使用原任务表单");

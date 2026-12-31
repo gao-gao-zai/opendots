@@ -18,6 +18,8 @@ type Dependencies = {
   redact(text: string): string;
   reveal(name: string): string | null;
   runtime(rt: AgentRuntime, signal: AbortSignal): Promise<QuotaWindow[]>;
+  /** Must verify the expected login generation before AND after the read on the same app-server. */
+  verifiedCodex?(rt: AgentRuntime, signal: AbortSignal): Promise<QuotaWindow[]>;
   request?: typeof fetch;
 };
 type Target = {
@@ -25,9 +27,15 @@ type Target = {
   runtime?: ExecutionAccountPin;
   current?: true;
   shared?: string;
+  selectionTrusted?: true;
   read?: (signal: AbortSignal) => Promise<QuotaWindow[]>;
 };
-type Sample = Pick<PlatformQuota, "windows" | "at"> & { failed?: "error" | "unsupported"; attempted: number };
+type Sample = Pick<PlatformQuota, "windows" | "at"> & {
+  failed?: "error" | "unsupported";
+  attempted: number;
+  /** Only identity-bound active reads can authorize selection. Ordinary CLI/report samples cannot. */
+  verifiedRevision?: number;
+};
 const runtimeNames = { codex: "Codex", claude: "Claude", antigravity: "Antigravity", builtin: "内置助手", acp: "ACP" };
 
 function empty(id: string, name: string, platform: string, kind: PlatformQuota["kind"]): PlatformQuota {
@@ -96,7 +104,7 @@ export class QuotaService {
       row.refreshable = true;
       row.detail = probe.platform + " · 账户查询";
       return {
-        row, shared: this.id([probe.platform, secret, this.versions.get(secret)]),
+        row, shared: this.id([probe.platform, secret, this.versions.get(secret)]), selectionTrusted: true,
         read: signal => {
           const key = this.deps.reveal(secret);
           if (!key) throw new Error("密钥不可用");
@@ -109,13 +117,18 @@ export class QuotaService {
     const current = dotId ? dots.find(d => d.id === dotId && !d.archivedAt) : undefined;
     const brain = current?.brain;
     const runtimes = allRuntimes(store, clock.now());
+    const registered = new Set(store.find("agentRuntimes", {}).map(rt => rt.id));
     const targets: Target[] = runtimes.map((rt): Target => {
       const local = rt.source !== "machine" && !rt.machineId;
       const api = rt.builtin?.model ? modelConfig(rt.builtin.model, rt.name) : rt.modelApi
         ? { label: rt.name, provider: "", baseUrl: rt.modelApi.upstreamUrl, apiKeySecret: rt.modelApi.secretName } : null;
       const secret = api?.apiKeySecret;
-      const id = this.id([rt.id, rt.enabled, rt.status.loginGeneration, rt.status.state, rt.claude, rt.antigravity,
-        rt.remote, api, secret && this.versions.get(secret), rt.id === CODEX_RUNTIME_ID && codex]);
+      // Include both identity and current configuration, including updatedAt/probedAt. A late
+      // result must not become a sample for a different probe, account or configuration.
+      // Legacy synthetic builtins receive fresh timestamps on each read; they have no
+      // persisted identity probe. Keep their display cache stable without trusting it.
+      const identity = registered.has(rt.id) ? rt : { ...rt, createdAt: null, updatedAt: null };
+      const id = this.id([identity, api, secret && this.versions.get(secret), rt.id === CODEX_RUNTIME_ID && codex]);
       const row = empty(id, this.label(rt.name), runtimeNames[rt.kind], "runtime");
       if (!rt.enabled) return { row: { ...row, status: "disabled", detail: "执行器已停用" } };
       const { state, probedAt } = rt.status;
@@ -133,9 +146,15 @@ export class QuotaService {
         return { row: { ...row, status: "unavailable", detail: state === "needs_auth" ? "执行器需要登录" : "未安装执行器" } };
       }
       let read: Target["read"];
+      let selectionTrusted: Target["selectionTrusted"];
       if (local && rt.id === CODEX_RUNTIME_ID) {
         row.detail = "Codex 当前登录 · 尚未主动查询";
-        read = signal => this.deps.runtime(rt, signal);
+        const snapshot = structuredClone(rt);
+        const verified = this.deps.verifiedCodex;
+        if (verified && snapshot.status.loginGeneration) {
+          selectionTrusted = true;
+          read = signal => verified(snapshot, signal);
+        } else read = signal => this.deps.runtime(snapshot, signal);
       } else if (local && rt.kind === "antigravity" && rt.antigravity?.auth === "oauth") {
         row.detail = "本机 agy 登录，可能与隔离会话不同";
         read = signal => this.deps.runtime(rt, signal);
@@ -154,7 +173,7 @@ export class QuotaService {
         }
       }
       if (upstream && !row.windows.length) return upstream;
-      return { row, ...(read && { read }) };
+      return { row, ...(read && { read }), ...(selectionTrusted && { selectionTrusted }) };
     }).map((target, index) => ({ ...target, runtime: { runtimeId: runtimes[index]!.id,
       accountId: runtimes[index]!.accountId, loginGeneration: runtimes[index]!.status.loginGeneration ?? null } }));
     if (brain && brain.kind !== "api") {
@@ -210,8 +229,23 @@ export class QuotaService {
     if (this.stopped || !this.deps.open()) return [];
     return this.targets().flatMap(target => target.runtime ? [{ ...target.runtime,
       sharedAccountKey: target.shared ?? this.id(["runtime-account", target.runtime.accountId, target.runtime.loginGeneration]),
-      quota: this.project(target.row),
+      quota: this.selectionQuota(target),
     }] : []);
+  }
+
+  private selectionQuota(target: Target): PlatformQuota {
+    const cached = this.samples.get(target.row.id);
+    // Passive notifications lack an originating account/generation. Their timestamp does
+    // not prove identity, even when it is newer than the current login probe. Display them
+    // normally in overview(), but never relabel them as this runtime's selection evidence.
+    const row: PlatformQuota = { ...target.row, at: null, windows: [], source: "none" };
+    if (target.selectionTrusted && cached && !cached.failed && cached.verifiedRevision === this.revision && cached.at) {
+      Object.assign(row, { at: cached.at, windows: cached.windows, source: "official", status: "ok", detail: "当前账户与配置核验通过的官方主动样本" });
+    } else if (!["disabled", "unavailable", "unsupported"].includes(row.status)) {
+      row.status = "waiting";
+      row.detail = "尚无可证明当前账户与登录代次的官方主动样本；会话上报和未核验 CLI 读数仅供展示";
+    }
+    return structuredClone(observe(row, this.deps.clock.nowMs()));
   }
 
   private project(row: PlatformQuota): PlatformQuota {
@@ -271,34 +305,33 @@ export class QuotaService {
     const targets = this.targets();
     const present = new Set(targets.map(t => t.row.id));
     for (const key of this.samples.keys()) if (!present.has(key)) this.samples.delete(key);
-    let revision = this.revision;
-    let current = new Map(targets.map(t => [t.row.id, t]));
     const queue = targets.filter(t => t.read && (!id || id === t.row.id));
     if (!queue.length) return;
     const controller = new AbortController();
     const ids = new Set(queue.map(t => t.row.id));
-    const reads = new Map<string, Promise<QuotaWindow[]>>();
+    const reads = new Map<string, { promise: Promise<QuotaWindow[]>; revision: number }>();
     const worker = async () => {
       while (queue.length && !controller.signal.aborted) {
         const key = queue.shift()!.row.id;
         const previous = this.samples.get(key);
         if (previous && !previous.failed && this.deps.clock.nowMs() - previous.attempted < 10_000) continue;
         // Re-resolve just before reading: settings, login and secret may change while queued.
-        if (this.revision !== revision) {
-          current = new Map(this.targets().map(t => [t.row.id, t]));
-          revision = this.revision;
-        }
-        const target = current.get(key);
+        const target = this.targets().find(t => t.row.id === key);
         if (!target?.read || !this.deps.open()) continue;
+        const startedRevision = this.revision;
         const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(TIMEOUT_MS)]);
         try {
           const pending = target.shared && reads.get(target.shared);
-          const read = pending || target.read(signal);
+          const read = pending || { promise: target.read(signal), revision: startedRevision };
           if (target.shared) reads.set(target.shared, read);
-          const windows = await read;
+          const windows = await read.promise;
           signal.throwIfAborted();
           if (!windows.some(w => w.remaining !== null || w.unlimited)) throw new Error("无有效数据");
-          this.samples.set(key, { windows, at: this.deps.clock.now(), attempted: this.deps.clock.nowMs() });
+          const current = this.targets().find(t => t.row.id === key);
+          const verified = target.selectionTrusted && current?.selectionTrusted &&
+            read.revision === startedRevision && this.revision === startedRevision && this.deps.open();
+          this.samples.set(key, { windows: structuredClone(windows), at: this.deps.clock.now(), attempted: this.deps.clock.nowMs(),
+            ...(verified && { verifiedRevision: startedRevision }) });
         } catch (error) {
           if (!controller.signal.aborted) this.samples.set(key, {
             at: previous?.at ?? null, windows: previous?.windows ?? [], attempted: this.deps.clock.nowMs(),

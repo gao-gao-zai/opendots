@@ -196,6 +196,7 @@ it.each(["open", "turn", "paused"])("受管分工在 %s 前核对同一 CLI 的�
     paused = true;
   }
   const result = when === "open" ? opened : (await opened).startTurn({ turnId: "turn", text: "must not send" });
+  if (when !== "open") await expect(result).rejects.toMatchObject({ name: "TurnPreflightError" });
   await expect(result).rejects.toThrow(when === "paused" ? "操作已经暂停" : "无法核对已批准的 Codex 登录主体");
   await player.done;
   player.assertComplete();
@@ -388,5 +389,140 @@ describe('电脑任务实际权限和恢复', () => {
     await expect(remaining.driver.openSession(host)).rejects.toThrow('未授权 MCP');
     expect(remaining.player.child?.stdinClosed).toBe(true);
     remaining.player.assertComplete();
+  });
+});
+
+describe("S2 项目只读计划的断网工具核对", () => {
+  const report = { name: "opendots_agent", url: "http://127.0.0.1:4777/mcp", bearerToken: "fixture" };
+  const plan: OpenSessionInput = { ...INPUT, executionKind: "workspace", offlinePlan: true,
+    cwd: "/work/check", preset: "read_only", network: false, mcpServers: [report] };
+  const configRead: TranscriptEntry[] = [
+    { type: "expect_outbound", frame: { id: "$id:cfg", method: "config/read", params: { cwd: plan.cwd } } },
+    { type: "emit_inbound", frame: { id: "$id:cfg", result: { config: { mcp_servers: { external: { url: "https://outside.invalid/mcp" } } } } } },
+  ];
+  const external = { name: "external", runtimeStatus: "disabled", tools: {}, resources: [], resourceTemplates: [] };
+  const reporting = { name: report.name, runtimeStatus: "connected", pluginId: null,
+    httpOrigin: "http://127.0.0.1:4777", tools: { submit_report: { name: "submit_report", inputSchema: {} } }, resources: [], resourceTemplates: [] };
+  const result = () => ({ ...startResult("test"), cwd: plan.cwd, runtimeWorkspaceRoots: [plan.cwd],
+    thread: { id: THREAD_ID, cwd: plan.cwd, environments: [{ environmentId: "local", cwd: plan.cwd, runtimeWorkspaceRoots: [plan.cwd] }] },
+    approvalPolicy: "never", activePermissionProfile: { id: "opendots", extends: ":read-only" },
+    sandbox: { type: "readOnly", networkAccess: false },
+  });
+  const start: TranscriptEntry[] = [
+    { type: "expect_outbound", frame: { id: "$id:start", method: "thread/start", params: "$any" } },
+    { type: "emit_inbound", frame: { id: "$id:start", result: result() } },
+  ];
+
+  it.each(["thread/start", "thread/resume"] as const)("%s 禁止用户网络工具并逐页核对实际清单，保留本机汇报", async method => {
+    const { player, driver } = driverFor([
+      ...init, ...configRead,
+      { type: "expect_outbound", partial: true, frame: { id: "$id:start", method, params: {
+        ...(method === "thread/resume" ? { threadId: THREAD_ID, excludeTurns: true } : {}),
+        cwd: plan.cwd, approvalPolicy: "never", config: {
+          web_search: "disabled", features: { apps: false, plugins: false },
+          mcp_servers: { external: { enabled: false }, opendots_agent: { enabled: true, url: report.url } },
+        },
+      } } },
+      { type: "emit_inbound", frame: { id: "$id:start", result: result() } },
+      { type: "expect_outbound", frame: { id: "$id:page1", method: "mcpServerStatus/list", params: { threadId: THREAD_ID, cursor: null } } },
+      { type: "emit_inbound", frame: { id: "$id:page1", result: { data: [external], nextCursor: "next" } } },
+      { type: "expect_outbound", frame: { id: "$id:page2", method: "mcpServerStatus/list", params: { threadId: THREAD_ID, cursor: "next" } } },
+      { type: "emit_inbound", frame: { id: "$id:page2", result: { data: [reporting], nextCursor: null } } },
+    ]);
+    const session = await driver.openSession({ ...plan, resume: method === "thread/resume" ? { nativeThreadId: THREAD_ID } : null });
+    expect(eventsOf(session)[0]).toMatchObject({ type: "session.updated", sandboxMatches: true });
+    expect(player.spawned[0]?.args).toEqual(["app-server", "--disable", "apps", "--disable", "plugins"]);
+    player.assertComplete();
+  });
+
+  it("标记与权限冲突或注入了外部 MCP 时，在启动进程前拒绝", async () => {
+    const { player, driver } = driverFor([]);
+    for (const over of [{ preset: "workspace_write" as const }, { preset: "full_access" as const },
+      { network: true }, { executionKind: "host" as const },
+      { mcpServers: [{ ...report, name: "external" }] },
+      { mcpServers: [{ ...report, url: "https://outside.invalid/mcp" }] }]) {
+      await expect(driver.openSession({ ...plan, ...over })).rejects.toBeInstanceOf(CodexOpenError);
+    }
+    expect(player.spawned).toEqual([]);
+    player.assertComplete();
+  });
+
+  it("配置读取失败或现有 MCP 配置无法核实时，不打开线程", async () => {
+    for (const response of [
+      { error: { code: -32600, message: "cannot read config" } },
+      { result: { config: { mcp_servers: [] } } },
+    ]) {
+      const { player, driver } = driverFor([...init,
+        { type: "expect_outbound", frame: { id: "$id:cfg", method: "config/read", params: { cwd: plan.cwd } } },
+        { type: "emit_inbound", frame: { id: "$id:cfg", ...response } },
+      ]);
+      await expect(driver.openSession(plan)).rejects.toBeInstanceOf(CodexOpenError);
+      expect(player.child?.stdinClosed).toBe(true);
+      player.assertComplete();
+    }
+  });
+
+  it.each([
+    { label: "外部服务仍连接", server: { ...external, runtimeStatus: "connected" } },
+    { label: "禁用服务仍暴露工具", server: { ...external, tools: { external_write: {} } } },
+    { label: "禁用服务仍暴露资源", server: { ...external, resources: [{ uri: "remote://resource" }] } },
+    { label: "禁用服务仍暴露模板", server: { ...external, resourceTemplates: [{ uriTemplate: "remote://{id}" }] } },
+    { label: "清单出现未列服务", server: { ...external, name: "unlisted" } },
+    { label: "汇报名被插件占用", server: { ...reporting, pluginId: "other-plugin" } },
+    { label: "汇报服务来源变化", server: { ...reporting, httpOrigin: "https://outside.invalid" } },
+  ])("$label：拒绝会话，不向模型发送任务", async ({ server }) => {
+    const { player, driver } = driverFor([...init, ...configRead, ...start,
+      { type: "expect_outbound", frame: { id: "$id:mcp", method: "mcpServerStatus/list", params: { threadId: THREAD_ID, cursor: null } } },
+      { type: "emit_inbound", frame: { id: "$id:mcp", result: { data: [server], nextCursor: null } } },
+    ]);
+    await expect(driver.openSession(plan)).rejects.toThrow("未授权 MCP");
+    expect(player.child?.stdinClosed).toBe(true);
+    player.assertComplete();
+  });
+
+  it("实际清单在后续分页暴露外部服务或重复分页时也拒绝", async () => {
+    for (const repeat of [false, true]) {
+      const { player, driver } = driverFor([...init, ...configRead, ...start,
+        { type: "expect_outbound", frame: { id: "$id:page1", method: "mcpServerStatus/list", params: { threadId: THREAD_ID, cursor: null } } },
+        { type: "emit_inbound", frame: { id: "$id:page1", result: { data: [reporting], nextCursor: "next" } } },
+        { type: "expect_outbound", frame: { id: "$id:page2", method: "mcpServerStatus/list", params: { threadId: THREAD_ID, cursor: "next" } } },
+        { type: "emit_inbound", frame: { id: "$id:page2", result: {
+          data: repeat ? [] : [{ ...external, runtimeStatus: "connected" }], nextCursor: repeat ? "next" : null,
+        } } },
+      ]);
+      await expect(driver.openSession(plan)).rejects.toThrow(repeat ? "分页重复" : "未授权 MCP");
+      expect(player.child?.stdinClosed).toBe(true);
+      player.assertComplete();
+    }
+  });
+
+  it("实际沙箱放宽不能因工具配置已禁网而放行", async () => {
+    for (const changed of [
+      { ...result(), sandbox: { type: "readOnly", networkAccess: true } },
+      { ...result(), activePermissionProfile: { id: "different", extends: ":read-only" } },
+      { ...result(), approvalPolicy: "on-request" },
+    ]) {
+      const { player, driver } = driverFor([...init, ...configRead,
+        { type: "expect_outbound", frame: { id: "$id:start", method: "thread/start", params: "$any" } },
+        { type: "emit_inbound", frame: { id: "$id:start", result: changed } },
+      ]);
+      await expect(driver.openSession(plan)).rejects.toThrow("沙箱核对不一致");
+      expect(player.child?.stdinClosed).toBe(true);
+      player.assertComplete();
+    }
+  });
+
+  it.each([undefined, false])("普通非 S2 只读工作区 offlinePlan=%s 保留用户 MCP 和原打开序列", async offlinePlan => {
+    const custom = { name: "custom", url: "https://outside.invalid/mcp", bearerToken: "ordinary" };
+    const { player, driver } = driverFor([...init,
+      { type: "expect_outbound", partial: true, frame: { id: "$id:start", method: "thread/start", params: {
+        config: { mcp_servers: { custom: { url: custom.url } } },
+      } } },
+      { type: "emit_inbound", frame: { id: "$id:start", result: result() } },
+    ]);
+    const session = await driver.openSession({ ...plan, offlinePlan, mcpServers: [custom] });
+    expect(eventsOf(session)[0]).toMatchObject({ type: "session.updated", sandboxMatches: true });
+    expect(player.spawned[0]?.args).toEqual(["app-server"]);
+    player.assertComplete();
   });
 });

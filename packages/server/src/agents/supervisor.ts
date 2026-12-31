@@ -4,6 +4,7 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import {
   CODEX_RUNTIME_ID,
+  TurnPreflightError,
   AGENT_MCP_SERVER_NAME,
   ids,
   type Agent,
@@ -412,6 +413,7 @@ export class AgentSupervisor {
     let openedSession: AgentSession | null = null;
     try {
       session = await driver.openSession({
+        ...(approvedPlan && { offlinePlan: true }),
         ...(requiredLoginGeneration && { requiredLoginGeneration,
           confirmManagedLaunch: () => approvedPlan ? this.verifyPlanLaunch(a)
             : assertWorkflowAgentCurrent(this.deps.store, a, this.deps.clock.now()) }),
@@ -770,6 +772,8 @@ export class AgentSupervisor {
         start.quarantined = true;
         if (this.live.get(agentId) === start) this.forgetIf(agentId, start.processId);
       }
+      if (error instanceof TurnPreflightError && start)
+        throw new EffectFatalError("config_mismatch", error.message);
       if (error instanceof EffectFatalError && !managed) throw error;
       if (managed || agent?.workflowId) throw new EffectFatalError("workflow_outcome_unknown", "受管请求发送后未得到原生 Agent 确认，原请求可能已经执行；已停止自动重试，请先核对结果");
       throw error;
