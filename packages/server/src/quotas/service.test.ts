@@ -37,6 +37,49 @@ function fixture() {
 afterEach(() => vi.useRealTimers());
 
 describe("QuotaService", () => {
+  it("joins runtime identity to the same passive cached projection without probes or secret reads", async () => {
+    const f = fixture();
+    const current = () => f.service.selectionOverview().find(r => r.runtimeId === f.codex.id)!;
+    expect(current()).toMatchObject({ runtimeId: f.codex.id, accountId: f.codex.accountId,
+      loginGeneration: null, quota: { status: "waiting", source: "none", windows: [] } });
+    expect(f.runtime).not.toHaveBeenCalled();
+    expect(f.request).not.toHaveBeenCalled();
+    expect(f.reveal).not.toHaveBeenCalled();
+    await f.service.refresh(f.row().id);
+    const row = current();
+    expect(row.quota).toEqual(f.row());
+    row.quota.windows[0]!.remaining = 0;
+    expect(current().quota.windows[0]!.remaining).toBe(73);
+    const oldKey = row.sharedAccountKey;
+    f.codex.status.loginGeneration = "00000000-0000-4000-8000-000000000001";
+    expect(current().sharedAccountKey).not.toBe(oldKey);
+    expect(current().quota.windows).toEqual([]);
+    expect(f.runtime).toHaveBeenCalledTimes(1);
+    f.open.mockReturnValue(false);
+    expect(f.service.selectionOverview()).toEqual([]);
+    f.open.mockReturnValue(true);
+    f.service.stop();
+    expect(f.service.selectionOverview()).toEqual([]);
+  });
+
+  it("gives shared API executor views one opaque account key without publishing secret identities", () => {
+    const f = fixture();
+    f.codex.modelApi = { upstreamUrl: "https://api.deepseek.com", secretName: "private-name", useProxy: false };
+    const second = structuredClone(f.codex);
+    second.id = "rt:second";
+    second.accountId = "account:second";
+    f.runtimes.push(second);
+    const rows = f.service.selectionOverview().filter(r => [f.codex.id, second.id].includes(r.runtimeId));
+    expect(rows).toHaveLength(2);
+    expect(rows[0]!.sharedAccountKey).toBe(rows[1]!.sharedAccountKey);
+    expect(rows[0]!.quota.id).not.toBe(rows[1]!.quota.id);
+    expect(JSON.stringify(rows)).not.toMatch(/private-name|synthetic-key|api\.deepseek\.com/);
+    expect(f.request).not.toHaveBeenCalled();
+    expect(f.reveal).not.toHaveBeenCalled();
+    f.service.changed("private-name");
+    expect(f.service.selectionOverview().find(r => r.runtimeId === f.codex.id)!.sharedAccountKey).not.toBe(rows[0]!.sharedAccountKey);
+  });
+
   it("matches a Dot by account identity, even for identical names, overrides and shared models", () => {
     const f = fixture();
     const second = { ...api, apiKeySecret: "different-secret" };

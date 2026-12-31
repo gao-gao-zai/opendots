@@ -30,16 +30,21 @@ export const changed = () => new HttpError("conflict", "对话、问题、模型
 
 /** Isolated from goal drafts. The session FK, expiry sweep and purge all apply to these rows too. */
 export function dialogueLog(db: Db, clock: { nowMs(): number }, token: string, dotId: string, scope: z.infer<typeof dialogueScope>) {
+  return encryptedLog<DialogueItem>(db, clock, token, dotId, scope, "dialogue", 60);
+}
+
+export function encryptedLog<T extends { id: string; createdAt: number }>(db: Db, clock: { nowMs(): number },
+    token: string, dotId: string, scope: z.infer<typeof dialogueScope>, kind: "dialogue" | "plan", limit: number) {
   const owner = sessionHashOf(token);
-  const prefix = "dialogue:" + digest([owner, dotId, scope.sessionId, scope.contextGeneration]) + ":";
+  const prefix = kind + ":" + digest([owner, dotId, scope.sessionId, scope.contextGeneration]) + ":";
   const key = (id: string) => prefix + id;
   const crypt = (op: "encrypt" | "decrypt", row: Omit<Row, "ciphertext">, value: Uint8Array) => {
-    const secret = Buffer.from(hkdfSync("sha256", token, row.nonce, "opendots/dialogue/v1", 32));
+    const secret = Buffer.from(hkdfSync("sha256", token, row.nonce, "opendots/" + kind + "/v1", 32));
     const aad = Buffer.from(JSON.stringify([row.request_hash, owner, row.expires_ms]));
     try { return defaultCipher(secret, row.nonce, aad)[op](value); }
     finally { secret.fill(0); }
   };
-  const read = (row: Row): DialogueItem => {
+  const read = (row: Row): T => {
     try { return JSON.parse(Buffer.from(crypt("decrypt", row, row.ciphertext)).toString("utf8")); }
     catch { throw changed(); }
   };
@@ -53,14 +58,14 @@ export function dialogueLog(db: Db, clock: { nowMs(): number }, token: string, d
     },
     list() {
       return db.all<Row>(`SELECT * FROM goal_receipts WHERE request_hash GLOB ? AND session_hash = ? AND expires_ms > ?
-        ORDER BY rowid DESC LIMIT 60`, prefix + "*", owner, clock.nowMs()).reverse().map(read);
+        ORDER BY rowid DESC LIMIT ?`, prefix + "*", owner, clock.nowMs(), limit).reverse().map(read);
     },
     get(id: string) {
       const row = db.get<Row>("SELECT * FROM goal_receipts WHERE request_hash=? AND session_hash=? AND expires_ms>?",
         key(id), owner, clock.nowMs());
       return row && read(row);
     },
-    put(item: DialogueItem, insert = false) {
+    put(item: T, insert = false) {
       const row = { request_hash: key(item.id), expires_ms: item.createdAt + 86_400_000, nonce: randomBytes(NONCE_BYTES) };
       const data = crypt("encrypt", row, Buffer.from(JSON.stringify(item)));
       if (insert) {

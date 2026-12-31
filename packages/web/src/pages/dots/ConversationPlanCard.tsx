@@ -1,0 +1,185 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+import { useEffect, useRef, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
+import type { ConversationPlan, Dot, PlanEdit, PlanOption } from "@opendots/contracts";
+import { useServices } from "../../api/services.ts";
+import { Button } from "../../components/Button.tsx";
+import { ErrorBox } from "../../components/ui.tsx";
+import { useReadOnly } from "../../lib/readOnly.ts";
+import { links } from "../../lib/router.ts";
+import { dialogueOrigin, readDialogueDraft, saveDialogueDraft, type ReplyReference } from "./dialogue.ts";
+import { changePlanResource, conversationPlansKey, conversationPlansPath, planAttemptLabel, planCanApprove, planEdit, planEditChanged, planEdits, planEditsValid, planOrigin, planPreviewKey, planStateLabel } from "./conversationPlan.ts";
+import "./conversationPlan.css";
+
+export type PlanProposal = { text: string; reference: ReplyReference | null; complete: () => void };
+
+/** This workspace only lists plans. Ordinary answers never depend on its result. */
+export function ConversationPlans({ dot, proposal, disabledReason, created, legacy }: {
+  dot: Dot; proposal: PlanProposal | null; disabledReason: string | null;
+  created: () => void; legacy: (proposal: PlanProposal) => void;
+}) {
+  const { api, queryClient } = useServices();
+  const readOnly = useReadOnly();
+  const path = conversationPlansPath(dot.id);
+  const key = conversationPlansKey(dot);
+  const source = JSON.stringify(key);
+  const live = useRef(source); live.current = source;
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<unknown>(null);
+  const [previewFailed, setPreviewFailed] = useState(false);
+  const [previewVersion, setPreviewVersion] = useState(0);
+  const plans = useQuery({ queryKey: key, queryFn: () => api.post<{ plans: ConversationPlan[] }>(path, { ...planOrigin(dot), action: "list" }),
+    retry: false, refetchInterval: false });
+  useEffect(() => {
+    if (!proposal || readOnly || disabledReason) return;
+    let current = true;
+    const currentSource = source;
+    const storage = planPreviewKey(dot, proposal.text, proposal.reference?.reference);
+    const requestId = readDialogueDraft(storage) || crypto.randomUUID();
+    saveDialogueDraft(storage, requestId);
+    setBusy(true); setError(null); setPreviewFailed(false);
+    void api.post<ConversationPlan>(path, { ...dialogueOrigin(dot), action: "preview", requestId, text: proposal.text,
+      ...(proposal.reference && { reference: proposal.reference.reference }) }).then(async plan => {
+      if (!current || live.current !== currentSource) return;
+      await queryClient.cancelQueries({ queryKey: key });
+      if (!current || live.current !== currentSource) return;
+      queryClient.setQueryData<{ plans: ConversationPlan[] }>(key, old => ({ plans: [plan, ...(old?.plans ?? []).filter(p => p.id !== plan.id)] }));
+      // Keep the original preview ID for same-source retries after a lost response or a refresh.
+      setBusy(false); proposal.complete(); created();
+    }).catch(cause => { if (current && live.current === currentSource) { setError(cause); setPreviewFailed(true); } })
+      .finally(() => { if (current) setBusy(false); });
+    return () => { current = false; };
+  }, [proposal, previewVersion, source, readOnly, disabledReason]);
+  async function reload() {
+    const result = await plans.refetch({ cancelRefetch: false });
+    if (!result.error) { setError(null); return true; }
+    return false;
+  }
+  const items = plans.error ? [] : plans.data?.plans ?? [];
+  if (!proposal && !items.length && !plans.data?.plans.length) return null;
+  return <section className="conversation-plans" aria-label="对话计划">
+    <div className="conversation-plan-heading"><strong>对话计划</strong>
+      <Button viewOnly size="sm" disabled={busy || plans.isFetching} onClick={() => { void reload(); }}>重新核对计划与状态</Button></div>
+    {proposal && <div className="notice">
+      <p className="msg-text">{proposal.text}</p>
+      {proposal.reference && <p>本次引用 · {proposal.reference.title}</p>}
+      {busy && <p role="status">正在整理计划，尚未批准执行。</p>}
+      {previewFailed && <><p role="alert">计划尚未确认。原句保留，核对使用原请求编号，不会批准执行。</p>
+        <Button disabled={busy || readOnly || !!disabledReason} onClick={() => setPreviewVersion(v => v + 1)}>核对原计划请求</Button></>}
+      {!busy && <Button viewOnly onClick={() => legacy(proposal)}>使用原任务表单</Button>}
+    </div>}
+    <ErrorBox error={error ?? plans.error} />
+    {plans.error && <p role="alert">新计划路径可能尚未开启或连接不可用。当前卡片不能批准；需要时可从原任务表单继续核对。</p>}
+    {items.map(plan => <ConversationPlanCard key={plan.id + ":" + plan.version} plan={plan}
+      blocked={disabledReason || (plans.error ? "无法核实当前计划，请重新加载。" : null)}
+      reload={reload} act={async body => {
+        if (readOnly || disabledReason || plans.error) throw Error("当前无法变更计划，请核对授权和连接。");
+        const result = await api.post<ConversationPlan>(path, { ...planOrigin(dot), ...body });
+        if (live.current !== source) return;
+        await queryClient.cancelQueries({ queryKey: key });
+        if (live.current !== source) return;
+        queryClient.setQueryData<{ plans: ConversationPlan[] }>(key, old => ({ plans: (old?.plans ?? []).map(p => p.id === result.id ? result : p) }));
+        void queryClient.invalidateQueries({ queryKey: ["workOrders"] });
+      }} />)}
+  </section>;
+}
+
+function ResourceSelect({ label, value, options, disabled, onChange }: {
+  label: string; value: string | null; options: PlanOption[]; disabled: boolean; onChange: (value: string) => void;
+}) {
+  return <label><span>{label}</span><select aria-label={label} value={value ?? ""} disabled={disabled} onChange={event => onChange(event.target.value)}>
+    <option value="">请选择并核对范围</option>
+    {value && !options.some(option => option.id === value) && <option value={value}>原选择已不可用 · {value}</option>}
+    {options.map(option => <option key={option.id} value={option.id}>{option.label}{option.reason ? " · " + option.reason : ""}</option>)}
+  </select></label>;
+}
+
+export function ConversationPlanCard({ plan, blocked, act, reload }: {
+  plan: ConversationPlan; blocked: string | null;
+  act: (body: Record<string, unknown>) => Promise<void>; reload: () => Promise<boolean>;
+}) {
+  const readOnly = useReadOnly();
+  const [edits, setEdits] = useState<PlanEdit[]>(() => planEdits(plan));
+  const [busy, setBusy] = useState(false);
+  const [uncertain, setUncertain] = useState(false);
+  const [error, setError] = useState<unknown>(null);
+  const [notice, setNotice] = useState("");
+  const lock = useRef(false);
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    const deadline = now < plan.approveUntil ? plan.approveUntil : plan.expires;
+    if (now >= deadline) return;
+    const timer = setTimeout(() => setNow(Date.now()), Math.max(1, deadline - Date.now()));
+    return () => clearTimeout(timer);
+  }, [now, plan.approveUntil, plan.expires]);
+  const changed = planEditChanged(plan, edits);
+  const validEdits = planEditsValid(edits);
+  const terminal = ["approved", "discarded"].includes(plan.state);
+  const expired = plan.expires <= now;
+  const disabled = busy || uncertain || !!blocked || readOnly || terminal || expired;
+  const update = (index: number, edit: PlanEdit) => { setEdits(previous => previous.map((item, i) => i === index ? edit : item)); setNotice(""); };
+  async function submit(action: "edit" | "save" | "discard" | "approve", selected?: number[]) {
+    if (lock.current || disabled || (changed && action !== "edit") || (action === "edit" && !validEdits)) return;
+    lock.current = true; setBusy(true); setError(null); setNotice("");
+    try {
+      await act({ action, id: plan.id, version: plan.version, ...(action === "edit" ? { items: edits.map(planEdit) } : {}), ...(selected && { selected }) });
+      setNotice(action === "edit" ? "已重新核对修改后的计划；尚未批准新增执行。" : action === "save" ? "仅保存计划，没有创建任务或启动检查。" : action === "discard" ? "已放弃未批准的计划。" : "已提交本人对这一项检查的批准，请按下方状态核对结果。");
+    } catch (cause) { setError(cause); setUncertain(true); }
+    finally { lock.current = false; setBusy(false); }
+  }
+  return <article className="conversation-plan" data-plan-id={plan.id} aria-label={"计划 · " + (plan.items[0]?.title || plan.id)}>
+    <div className="conversation-plan-heading"><strong>{plan.items[0]?.title || "计划"}</strong><span role="status">{planStateLabel(plan.state)}</span></div>
+    {plan.sourceLabel && <p className="small muted">本次引用来源 · {plan.sourceLabel}</p>}
+    <details><summary>原句、决定与本次禁令</summary><p className="msg-text">{plan.text}</p>
+      {plan.decisions.map((text, i) => <p key={"decision:" + i}>已提取决定 · {text}</p>)}
+      <p>编辑计划不会移除原句中的禁令；范围与条件变化后须按新卡核对。</p>
+    </details>
+    {!!plan.restrictions.length && <div className="notice">{plan.restrictions.map((text, i) => <p key={i}>本次禁止 · {text}</p>)}</div>}
+    <p>仅批准一项明确的只读检查，禁止外部联网。预算只作预留，不能保证硬性费用上限；要求硬上限时不能通过此路径批准。</p>
+    {!terminal && plan.approveUntil > now && <p className="small muted">最晚启动时间为 {new Date(plan.approveUntil).toLocaleString()}。超过此时间需重新核对，已发出的检查不会重发。</p>}
+    {plan.items.length >= 16 && <p role="status">每次只批准一项，其余事项保留在计划中。</p>}
+    {plan.items.map((item, index) => {
+      const edit = edits[index]!;
+      const itemDisabled = disabled || !!item.attempt;
+      const resource = (field: "projectId" | "workspaceId" | "dotId" | "runtimeId", value: string) => update(index, changePlanResource(edit, field, value));
+      const approved = !!item.attempt;
+      return <fieldset key={index} disabled={itemDisabled} className="conversation-plan-item">
+        <legend>第 {index + 1} 项 · {approved ? "已有批准记录" : "未批准"}</legend>
+        <strong>{item.title}</strong><p className="msg-text">{item.description}</p>
+        <p>验收依据 · {item.criterion}</p>
+        <p>{item.projects.find(option => option.id === item.projectId)?.label || "项目待澄清"} · {item.workspaces.find(option => option.id === item.workspaceId)?.label || "固定工作区待澄清"}</p>
+        <p>{item.owners.find(option => option.id === item.dotId)?.label || "负责人待澄清"} · {item.executors.find(option => option.id === item.runtimeId)?.label || "执行器与账户待澄清"}</p>
+        <p>{item.budgetUsd === null ? "尚未指定预算预留，按当前平台费用策略核对。" : `预算预留 ${item.budgetUsd} 美元，不能保证硬性费用上限。`}</p>
+        <details><summary>调整目标、范围、负责人和预算</summary><div className="conversation-plan-fields">
+        <label><span>目标</span><input aria-label={`第 ${index + 1} 项目标`} value={edit.title} maxLength={160} onChange={event => update(index, { ...edit, title: event.target.value })} /></label>
+        <label><span>检查范围与要求</span><textarea aria-label={`第 ${index + 1} 项检查范围与要求`} value={edit.description} rows={3} maxLength={6000} onChange={event => update(index, { ...edit, description: event.target.value })} /></label>
+        <label><span>验收依据</span><textarea aria-label={`第 ${index + 1} 项验收依据`} value={edit.criterion} rows={2} maxLength={1000} onChange={event => update(index, { ...edit, criterion: event.target.value })} /></label>
+        <ResourceSelect label={`第 ${index + 1} 项项目`} value={edit.projectId} options={item.projects} disabled={itemDisabled} onChange={value => resource("projectId", value)} />
+        <ResourceSelect label={`第 ${index + 1} 项固定工作区`} value={edit.workspaceId} options={item.workspaces} disabled={itemDisabled || edit.projectId !== item.projectId} onChange={value => resource("workspaceId", value)} />
+        <ResourceSelect label={`第 ${index + 1} 项负责人`} value={edit.dotId} options={item.owners} disabled={itemDisabled || edit.projectId !== item.projectId || edit.workspaceId !== item.workspaceId} onChange={value => resource("dotId", value)} />
+        <ResourceSelect label={`第 ${index + 1} 项执行器与账户`} value={edit.runtimeId} options={item.executors} disabled={itemDisabled || edit.projectId !== item.projectId || edit.workspaceId !== item.workspaceId || edit.dotId !== item.dotId} onChange={value => resource("runtimeId", value)} />
+        <label><span>预算预留（美元，可留空）</span><input aria-label={`第 ${index + 1} 项预算预留`} type="number" min="0" max="10000" step="any" value={edit.budgetUsd ?? ""} onChange={event => update(index, { ...edit, budgetUsd: event.target.value === "" ? null : Number(event.target.value) })} /></label>
+        </div></details>
+        {!!item.issues.length && <div role="status">{item.issues.map((issue, i) => <p key={i}>{issue}</p>)}</div>}
+        {!approved && !item.issues.length && <Button variant="primary" disabled={disabled || changed || !planCanApprove(plan, item, now)} onClick={() => { void submit("approve", [index]); }}>{plan.items.length === 1 ? "允许这次只读检查" : `仅批准第 ${index + 1} 项只读检查`}</Button>}
+        {item.attempt && <div className="conversation-plan-attempt"><p role="status">检查状态 · {planAttemptLabel(item.attempt.state)}。已有批准记录不会再次派发。</p>
+          <a className="link" href={links.workOrder(item.attempt.orderId)}>查看原任务与检查记录</a><p className="small muted">执行记录 {item.attempt.agentId} · 任务版本 {item.attempt.revision}</p></div>}
+      </fieldset>;
+    })}
+    {changed && <p role="status">本地修改尚未核对。先更新计划卡，核对新的范围、候选与费用后再批准。</p>}
+    {changed && !validEdits && <p role="alert">请补齐目标、检查要求和验收依据；预算可留空，填写时须大于 0 且不超过 10000 美元。</p>}
+    {blocked && <p role="alert">{blocked}</p>}
+    {expired && <p role="alert">计划已到期，不能续用原批准条件。请回原句重新核对。</p>}
+    {!expired && plan.approveUntil <= now && !terminal && <p role="alert">本卡批准条件已过期；请重新核对计划，不能沿用旧卡批准。</p>}
+    {uncertain && <div role="alert"><p>请求结果尚未确认，所有变更已锁定。先重新读取状态，不会重发批准或检查。</p>
+      <Button viewOnly disabled={busy} onClick={() => { setBusy(true); void reload().then(ok => { if (ok) { setUncertain(false); setError(null); setNotice("已读回当前计划；仅恢复内容，没有新增批准。"); } }).finally(() => setBusy(false)); }}>只读取当前计划状态</Button></div>}
+    {!terminal && <div className="conversation-plan-actions">
+      <Button disabled={disabled || (!changed && plan.approveUntil > now && !plan.items.some(item => item.issues.length > 0)) || !validEdits} onClick={() => { void submit("edit"); }}>更新计划并重新核对</Button>
+      <Button disabled={disabled || changed} onClick={() => { void submit("save"); }}>只保存计划</Button>
+      <Button disabled={disabled || changed} onClick={() => { void submit("discard"); }}>放弃未批准的计划</Button>
+    </div>}
+    <ErrorBox error={error} />
+    {notice && <p role="status">{notice}</p>}
+    <p className="small muted">计划 {plan.id} · 版本 {plan.version} · 保留至 {new Date(plan.expires).toLocaleString()}。刷新只恢复卡片与真实状态，不恢复任何批准。</p>
+  </article>;
+}

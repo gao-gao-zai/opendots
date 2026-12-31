@@ -6,6 +6,7 @@ import { validatePlan } from "./plan.ts";
 import { authorizeRepair } from "../managed-repair.ts";
 import { goalBudgetProblem, unresolvedCost } from "../goal-cost.ts";
 import { legacyWork } from "../legacy-work.ts";
+import { approvedPlanAgentProblem } from "../plan-approval.ts";
 import { acceptance, rememberVersion, revokeInput, shareInput } from "./managed-delivery.ts";
 import { dependenciesReady, executionHead, executionProofCurrent, managedBinding, managedDispatchBrief, remoteTarget, workspaceOrderProblem } from "../managed-context.ts";
 import {
@@ -79,6 +80,8 @@ export function managedAgentProblem(d: StateView, a: Agent, now: string): string
   const m = wo?.managed;
   if (!wo || !m) return null;
   if (m.recovery && !m.recovery.confirmedAt) return "上次执行结果待本人核实";
+  const planProblem = approvedPlanAgentProblem(d, a, now);
+  if (planProblem) return planProblem;
   if (m.changedHead) return "工作区提交已变化，请重新核对任务";
   if (wo.plan.length) {
     const step = wo.plan.find(s => s.agentIds.includes(a.id));
@@ -713,6 +716,7 @@ export const goalHandlers: H = {
       delete next.runtimeHash;
       delete next.executionSessionId;
       delete next.originPermits;
+      delete next.planApproval;
     } else {
       const paused = p.action === "pause";
       if (!paused && m.blockedBy) reject("invalid_state", m.blockedBy);

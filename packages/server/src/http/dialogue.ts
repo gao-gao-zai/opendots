@@ -15,7 +15,7 @@ type Job = { key: string; run: () => Promise<void> };
 const unavailable = "回答中断，可能已经产生费用。请核对用量，系统不会自动重发。";
 
 /** No execution tools or fallback to dot.message.send. A quoted message is data, never a new instruction. */
-function quotation(deps: HttpAppDeps, dot: Dot, log: DialogueLog, ref: DialogueRequest["reference"]) {
+export function quotation(deps: HttpAppDeps, dot: Dot, log: DialogueLog, ref: DialogueRequest["reference"]) {
   if (!ref) return [];
   if (ref.kind === "reply") {
     const previous = log.get(ref.id);

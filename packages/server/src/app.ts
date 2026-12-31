@@ -117,6 +117,7 @@ import { PrivateConsole } from "./console/gateway.ts";
 import { ConfigChanges } from "./config-changes/service.ts";
 import { createMessaging } from "./messaging/service.ts";
 import { planGoal, privateChat, type GoalPlanner } from "./http/goal-preview.ts";
+import { planLaunchProblem } from "./http/plan-candidates.ts";
 import { GoalReceipts } from "./http/goal-receipts.ts";
 import { GateController } from "./runtime/gate.ts";
 import { DataDirService, type DataDirContext } from "./runtime/data-dir/service.ts";
@@ -538,6 +539,7 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
   let unlockedAttempts: number | null = null;
   // quiesce() 做完以后不再提交任何命令（m5-spec 10.3 第 2 步"静默以后库里不再写"）：决策之前就拒绝，不写回执、不写事件。
   let commandsBlocked = false;
+  const disablePlans = hostEnv.OPENDOTS_DISABLE_CONVERSATION_PLANS === "1";
   const disableNewGoals = hostEnv.OPENDOTS_DISABLE_NEW_GOALS === "1";
   // 总线和执行器互相引用：总线提交后通知执行器，执行器把结果提交给总线。
   let executorRef: EffectExecutor | null = null;
@@ -547,7 +549,7 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
     decide: (view, cmd, ctx) => {
       if (commandsBlocked) throw new Error(`OpenDots 已经静默，不再提交命令（${cmd.body.type}）`);
       // The bus returns existing receipts before this point. Never weaken an existing order.
-      if (disableNewGoals && cmd.body.type === "goal.create") {
+      if ((disableNewGoals && cmd.body.type === "goal.create") || ((disablePlans || disableNewGoals) && cmd.body.type === "goal.approve_plan")) {
         throw new CommandRejected("invalid_state", "主控已关闭新目标入口，已有任务可继续处理");
       }
       return decide(view, cmd, ctx);
@@ -939,6 +941,8 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
   const supervisor = new AgentSupervisor(
     {
       drivers,
+      planStartProblem: agent => disablePlans || disableNewGoals || gate.gate() !== "open"
+        ? "对话计划已关闭，未启动。" : planLaunchProblem(db, { store, clock, quotas }, agent),
       configSkill: configSkillPath(L.appDir),
       external: {
         env: ({ network, tmpDir }) => externalAgentEnv({ hostEnv, platform, network, tmpDir }),
@@ -1499,6 +1503,7 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
   let receiptCleanup: ReturnType<typeof setInterval> | undefined;
   const goalPlanner: GoalPlanner = {
     receipts: goalReceipts,
+    disablePlans,
     disableDialogue: hostEnv.OPENDOTS_DISABLE_DIALOGUE === "1",
     disableNewGoals,
     resolveModel: opts.dot?.resolveModel ?? ((ref) => resolveDotModel(ref, { vault, settings })),

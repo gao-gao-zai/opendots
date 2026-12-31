@@ -37,6 +37,22 @@ const dialogueModelRevision = "a".repeat(64);
 let ordinaryScenario="normal";
 let taskListReads=0;
 let dialogueReads=0;
+const planActions = [];
+const planStore = new Map();
+const planPreviews = new Map();
+let planReads = 0;
+let planApprovals = 0;
+let planMode = "normal";
+function syntheticPlanItem(title, ambiguous = false) {
+  return { title, description: "仅在 A 固定工作区检查导出模块", criterion: "给出可核实的错误原因", budgetUsd: null,
+    projectId: ambiguous ? null : "project-a", workspaceId: ambiguous ? null : "workspace-a",
+    dotId: ambiguous ? null : "developer", runtimeId: ambiguous ? null : "runtime-a",
+    issues: ambiguous ? ["请澄清同名项目，核对机器、路径和编号"] : [],
+    projects: [{ id: "project-a", label: "同名 A · 本机 · /a · project-a" }, { id: "project-b", label: "同名 A · 机器 B · /b · project-b" }],
+    workspaces: [{ id: "workspace-a", label: "固定工作区 · /a/worktree · workspace-a" }],
+    owners: [{ id: "developer", label: "开发助手 · developer" }],
+    executors: [{ id: "runtime-a", label: "离线只读 Codex · 合成账户 A · runtime-a" }] };
+}
 const events = new Set();
 const reads = new Map([
   ["/quotas", quota],
@@ -183,6 +199,64 @@ async function smoke() {
     get('dialog[open] .dialog-actions button').click();
     await check("clarification close keeps input",()=>!get('dialog[open]') && defaultComposer().value==='刚才那个做完了吗');
     await fetch("/smoke/ordinary-mode?mode=normal");
+    const planCards = () => [...win.document.querySelectorAll('.conversation-plan')];
+    const planCard = title => planCards().find(card => card.innerText.includes(title));
+    const planButton = (card, name) => [...card.querySelectorAll('button')].find(el => el.textContent.trim() === name);
+    const observations = async () => (await fetch('/smoke/observations')).json();
+    const planBefore = await observations();
+    const makePlan = async (text, title) => {
+      await sendInput(text);
+      await check('S2 prepared ' + title, () => planCard(title) && defaultComposer().value === '');
+      return planCard(title);
+    };
+    const onlySave = await makePlan('检查 A 项目导出错误，仅保存检查计划', '仅保存检查');
+    if (!onlySave.innerText.includes('禁止发布') || !onlySave.innerText.includes('合成账户 A')) throw new Error('S2 scope, account or restrictions missing');
+    planButton(onlySave, '只保存计划').click();
+    await check('S2 only save creates no execution', () => planCard('仅保存检查')?.innerText.includes('仅保存，未执行'));
+    if ((await observations()).planApprovals !== planBefore.planApprovals) throw new Error('S2 save dispatched a check');
+    const discard = await makePlan('检查 A 项目导出错误，放弃检查计划', '放弃检查');
+    planButton(discard, '放弃未批准的计划').click();
+    await check('S2 discard creates no execution', () => planCard('放弃检查')?.innerText.includes('已放弃'));
+    if ((await observations()).planApprovals !== planBefore.planApprovals) throw new Error('S2 discard dispatched a check');
+    const single = await makePlan('检查 A 项目导出错误，单项一次确认，禁止发布', '单项一次确认');
+    const oneApproval = planButton(single, '允许这次只读检查');
+    if (!oneApproval || oneApproval.disabled || get('dialog[open]')) throw new Error('S2 prepared check requires more business confirmation');
+    oneApproval.click(); oneApproval.click();
+    await check('S2 one confirmation and double-click dedupe', () => planCard('单项一次确认')?.innerText.includes('已有批准记录不会再次派发'));
+    if ((await observations()).planApprovals !== planBefore.planApprovals + 1) throw new Error('S2 one check did not dispatch exactly once');
+    const partial = await makePlan('检查 A 项目导出错误，部分批准两项检查', '部分批准第一项');
+    planButton(partial, '仅批准第 1 项只读检查').click();
+    await check('S2 partial approval retains unapproved item', () => planCard('部分批准第一项')?.innerText.includes('部分已批准') && planButton(planCard('部分批准第一项'), '仅批准第 2 项只读检查') && !planButton(planCard('部分批准第一项'), '仅批准第 1 项只读检查'));
+    if ((await observations()).planApprovals !== planBefore.planApprovals + 2) throw new Error('S2 partial approval executed an unselected member');
+    const ambiguousPlan = await makePlan('检查同名 A 项目导出错误', '同名项目澄清');
+    if (planButton(ambiguousPlan, '允许这次只读检查')) throw new Error('S2 ambiguous project can approve');
+    ambiguousPlan.querySelector('fieldset details').open = true;
+    const chooseProject = ambiguousPlan.querySelector('select[aria-label="第 1 项项目"]');
+    if (!chooseProject.innerText.includes('机器 B') || !chooseProject.innerText.includes('/b')) throw new Error('S2 same-name alternatives missing identity');
+    chooseProject.value = 'project-a'; chooseProject.dispatchEvent(new win.Event('change', { bubbles: true })); await settle();
+    planButton(ambiguousPlan, '更新计划并重新核对').click();
+    await check('S2 clarification continues original without resending', () => planCard('同名项目澄清')?.innerText.includes('固定工作区 · /a/worktree') && !planButton(planCard('同名项目澄清'), '允许这次只读检查').disabled && defaultComposer().value === '');
+    if ((await observations()).planApprovals !== planBefore.planApprovals + 2) throw new Error('S2 clarification granted execution');
+    const rejected = await makePlan('检查 A 项目导出错误，资格拒绝检查', '资格拒绝检查');
+    if (planButton(rejected, '允许这次只读检查') || !rejected.innerText.includes('合成隔离条件不满足')) throw new Error('S2 ineligible executor is approvable');
+    await fetch('/smoke/plan-mode?mode=lost-approval');
+    const uncertainPlan = await makePlan('检查 A 项目导出错误，丢失批准回执', '丢失批准回执');
+    planButton(uncertainPlan, '允许这次只读检查').click();
+    await check('S2 lost receipt locks all mutations', () => planCard('丢失批准回执')?.innerText.includes('请求结果尚未确认') && planButton(planCard('丢失批准回执'), '允许这次只读检查')?.disabled);
+    planButton(planCard('丢失批准回执'), '只读取当前计划状态').click();
+    await check('S2 lost receipt reload does not resend', () => planCard('丢失批准回执')?.innerText.includes('已有批准记录不会再次派发'));
+    if ((await observations()).planApprovals !== planBefore.planApprovals + 3) throw new Error('S2 unknown result caused duplicate dispatch');
+    await fetch('/smoke/plan-mode?mode=normal');
+    button('重新核对计划与状态').click();
+    await check('S2 list restores same saved and partial cards', () => planCard('仅保存检查')?.innerText.includes('仅保存，未执行') && planCard('部分批准第一项')?.innerText.includes('部分已批准'));
+    if ((await observations()).planApprovals !== planBefore.planApprovals + 3) throw new Error('S2 list implicitly approved execution');
+    frame.width = '390';
+    await check('S2 narrow editable plan fits', () => win.innerWidth === 390 && planCards().every(card => card.scrollWidth <= card.clientWidth + 1) && get('[aria-label="紧急暂停 Dot"]')?.getClientRects().length);
+    frame.width = '1100';
+    // A real reload must recover structured cards, never the old approval event.
+    frame.src = '/?s2-reload#/dots';
+    await check('S2 reload recovers card content only', () => get('[data-composer]:enabled') && planCard('仅保存检查')?.innerText.includes('仅保存，未执行') && planCard('单项一次确认')?.innerText.includes('已有批准记录不会再次派发'));
+    if ((await observations()).planApprovals !== planBefore.planApprovals + 3) throw new Error('S2 browser reload replayed an approval');
     frame.width="390";
     await check("ordinary narrow stop",()=>win.innerWidth===390 && get('[aria-label="紧急暂停 Dot"]')?.getClientRects().length && get('.composer').scrollWidth<=get('.composer').clientWidth+1);
     frame.width="1100";
@@ -415,6 +489,61 @@ let missing = null;
 let paired = true;
 const server = createServer((req, res) => {
   const path = new URL(req.url, "http://127.0.0.1").pathname;
+  if (req.method === "POST" && path === "/api/v1/dots/dot_1/plans") {
+    json(req).then(body => {
+      assert.equal(body.sessionId, "dss_1");
+      assert.equal(typeof body.contextGeneration, "number");
+      const reply = value => res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify(value));
+      if (body.action === 'list') {
+        assert.deepEqual(Object.keys(body).sort(), ['action', 'contextGeneration', 'sessionId']);
+        planReads++; return reply({ plans: [...planStore.values()] });
+      }
+      if (body.action === 'preview') {
+        assert.equal(typeof body.requestId, 'string'); assert.ok(body.requestId.length > 20);
+        assert.equal(typeof body.text, 'string');
+        if (planPreviews.has(body.requestId)) { const old = planPreviews.get(body.requestId); assert.equal(old.text, body.text); return reply(old); }
+        const title = body.text.includes('仅保存') ? '仅保存检查' : body.text.includes('放弃') ? '放弃检查' : body.text.includes('部分批准') ? '部分批准第一项' : body.text.includes('同名') ? '同名项目澄清' : body.text.includes('资格拒绝') ? '资格拒绝检查' : body.text.includes('丢失批准') ? '丢失批准回执' : '单项一次确认';
+        const first = syntheticPlanItem(title, body.text.includes('同名'));
+        if (title === '资格拒绝检查') first.issues = ['合成隔离条件不满足，不允许自动更换执行器'];
+        const value = { id: 'plan-' + (planStore.size + 1), version: 'v1', state: 'preview', text: body.text,
+          sourceLabel: '合成本会话中的明确输入', decisions: ['仅检查导出原因'], restrictions: ['禁止写入文件', '禁止发布'],
+          items: body.text.includes('部分批准') ? [first, syntheticPlanItem('部分批准剩余项')] : [first], expires: Date.now() + 86400000, approveUntil: Date.now() + 3600000 };
+        planStore.set(value.id, value); planPreviews.set(body.requestId, value); return reply(value);
+      }
+      const current = planStore.get(body.id);
+      assert.ok(current, 'unknown synthetic plan'); assert.equal(body.version, current.version);
+      planActions.push({ id: body.id, action: body.action, selected: body.selected });
+      let next = structuredClone(current);
+      next.version = 'v' + (Number(current.version.slice(1)) + 1);
+      if (body.action === 'edit') {
+        assert.deepEqual(Object.keys(body).sort(), ['action', 'contextGeneration', 'id', 'items', 'sessionId', 'version']);
+        assert.equal(body.items.length, current.items.length);
+        next.items = body.items.map((item, index) => {
+          assert.deepEqual(Object.keys(item).sort(), ['budgetUsd', 'criterion', 'description', 'dotId', 'projectId', 'runtimeId', 'title', 'workspaceId']);
+          assert.equal(current.items[index].attempt, undefined, 'approved item must not be edited');
+          assert.equal(item.projectId, 'project-a');
+          return { ...syntheticPlanItem(item.title), ...item, workspaceId: item.workspaceId ?? 'workspace-a', dotId: item.dotId ?? 'developer', runtimeId: item.runtimeId ?? 'runtime-a' };
+        });
+      } else if (body.action === 'save' || body.action === 'discard') {
+        assert.deepEqual(Object.keys(body).sort(), ['action', 'contextGeneration', 'id', 'sessionId', 'version']);
+        next.state = body.action === 'save' ? 'saved' : 'discarded';
+      } else {
+        assert.equal(body.action, 'approve');
+        assert.deepEqual(Object.keys(body).sort(), ['action', 'contextGeneration', 'id', 'selected', 'sessionId', 'version']);
+        assert.equal(body.selected.length, 1, 'one business decision approves one check');
+        const chosen = next.items[body.selected[0]];
+        assert.ok(chosen && !chosen.attempt && !chosen.issues.length);
+        chosen.attempt = { orderId: 'synthetic-order-' + (++planApprovals), agentId: 'synthetic-agent-' + planApprovals, state: 'running', revision: 1 };
+        next.state = next.items.every(item => item.attempt) ? 'approved' : 'partial';
+      }
+      planStore.set(next.id, next);
+      if (body.action === 'approve' && planMode === 'lost-approval') {
+        planMode = 'normal'; return res.writeHead(503, { 'Content-Type': 'application/json' }).end(JSON.stringify({ error: { code: 'unavailable', message: '合成响应丢失，执行结果请核实' } }));
+      }
+      return reply(next);
+    }).catch(result.reject);
+    return;
+  }
   if ((req.method === "POST" && path === "/api/v1/quotas/refresh") || (req.method === "PATCH" && path === "/api/v1/settings")) {
     json(req).then(body => {
       quotaActions.push({ path, body });
@@ -482,7 +611,8 @@ const server = createServer((req, res) => {
   }
   if (req.method === "GET") {
     if (path === "/smoke/check") { console.log("checked", new URL(req.url,"http://127.0.0.1").searchParams.get("label")); return res.end(); }
-    if (path === "/smoke/observations") return res.writeHead(200,{"Content-Type":"application/json"}).end(JSON.stringify({taskListReads,dialogueReads,pauses,config:configActions.join(",")}));
+    if (path === "/smoke/observations") return res.writeHead(200,{"Content-Type":"application/json"}).end(JSON.stringify({taskListReads,dialogueReads,pauses,config:configActions.join(","),planReads,planApprovals,planActions:planActions.map(action=>action.action)}));
+    if (path === '/smoke/plan-mode') { planMode = new URL(req.url, 'http://127.0.0.1').searchParams.get('mode') ?? 'normal'; return res.end(); }
     if (path === "/smoke/ordinary-mode") { ordinaryScenario=new URL(req.url,"http://127.0.0.1").searchParams.get("mode") ?? "normal";return res.end(); }
     if (path === "/smoke") return res.writeHead(200, { "Content-Type": "text/html" }).end(
       '<!doctype html><iframe width="1100" height="800"></iframe><script src="/smoke.js"></script>');
@@ -580,6 +710,9 @@ try {
   assert.ok(!verdict.error, JSON.stringify(verdict));
   assert.ok(missing);
   assert.equal(quotaActions.length, 4, "only three explicit refreshes and one audited settings change");
+  assert.equal(planApprovals, 3, 'one single check, one selected partial member, one reconciled lost response');
+  assert.ok(planReads > 1, 'plans must reload from structured records');
+  assert.deepEqual(planActions.map(action => action.action), ['save', 'discard', 'approve', 'approve', 'edit', 'approve']);
   const initial = [...new Set(verdict.initial)];
   const bytes = initial.map(path => assets.get(path).data);
   const sum = files => files.reduce((n, file) => n + file.length, 0);

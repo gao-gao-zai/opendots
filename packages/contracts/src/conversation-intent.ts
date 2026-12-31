@@ -37,6 +37,10 @@ export function conversationIntent(raw: string, options: ConversationIntentOptio
   const operation = naturalOperation(text, entry);
   // Explicit safety controls precede questions and configuration hints.
   if (operation && (operation.action === "pause" || operation.reason === "restriction")) return { kind: "control", operation };
+  if (!/[?？]|(?:怎么|如何|为什么|是什么|可以吗|能否|会不会|是否|解释|暂停|停写|停止|取消|不要继续|别继续)/u.test(text) &&
+      (/^(?:请|麻烦)?(?:帮我)?(?:只读|以只读方式)(?:检查|核查|排查|分析|查看)\s*\S/u.test(text) ||
+       /^(?:请)?按(?:照)?(?:刚才|上面|之前|你说的)?第[一二三四五六七八九十\d]+(?:个|种)?方案(?:办|做|执行|进行|处理)/u.test(text)))
+    return { kind: "proposal", text };
   const pointedFact = referencedFact(text);
   if (options.reference === "explicit" && /^(?:现在|目前|刚才)?(?:已经|已)(?:改为|改成|调整为)[^，。！？?!]{1,100}了[。！!]?$/u.test(text))
     return { kind: "fact", operation: { action: "status", address: "", whole: false, text } };

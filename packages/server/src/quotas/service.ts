@@ -6,6 +6,7 @@ import type { Clock, ReadStore } from "../types.ts";
 import { UnsupportedQuota } from "./cli.ts";
 import { providerProbe } from "./providers.ts";
 import { reportedWindows } from "./windows.ts";
+import type { ExecutionAccountPin, ExecutionQuotaBinding } from "../execution-selection/select.ts";
 
 const INTERVAL = 600;
 const MAX_AGE_MS = 2 * INTERVAL * 1000;
@@ -21,6 +22,7 @@ type Dependencies = {
 };
 type Target = {
   row: PlatformQuota;
+  runtime?: ExecutionAccountPin;
   current?: true;
   shared?: string;
   read?: (signal: AbortSignal) => Promise<QuotaWindow[]>;
@@ -107,7 +109,7 @@ export class QuotaService {
     const current = dotId ? dots.find(d => d.id === dotId && !d.archivedAt) : undefined;
     const brain = current?.brain;
     const runtimes = allRuntimes(store, clock.now());
-    const targets = runtimes.map((rt): Target => {
+    const targets: Target[] = runtimes.map((rt): Target => {
       const local = rt.source !== "machine" && !rt.machineId;
       const api = rt.builtin?.model ? modelConfig(rt.builtin.model, rt.name) : rt.modelApi
         ? { label: rt.name, provider: "", baseUrl: rt.modelApi.upstreamUrl, apiKeySecret: rt.modelApi.secretName } : null;
@@ -153,7 +155,8 @@ export class QuotaService {
       }
       if (upstream && !row.windows.length) return upstream;
       return { row, ...(read && { read }) };
-    });
+    }).map((target, index) => ({ ...target, runtime: { runtimeId: runtimes[index]!.id,
+      accountId: runtimes[index]!.accountId, loginGeneration: runtimes[index]!.status.loginGeneration ?? null } }));
     if (brain && brain.kind !== "api") {
       const index = runtimes.findIndex(rt => rt.id === brain.runtimeId && rt.kind === brain.kind && rt.source !== "machine" && !rt.machineId);
       if (targets[index]) targets[index].current = true;
@@ -196,6 +199,22 @@ export class QuotaService {
     let currentId: string | null = null;
     const items = active ? this.targets(dotId).map(({ row, current }) => {
       if (current) currentId = row.id;
+      return this.project(row);
+    }) : [];
+    return { at: clock.now(), automatic: active && store.settings().quotaAutoRefresh, refreshing: !!this.flight, intervalSeconds: INTERVAL, items,
+      ...(dotId !== undefined && { currentId }) };
+  }
+
+  /** Same passive cache as web/MCP. Identity joins stay server-side; no probe or secret read. */
+  selectionOverview(): ExecutionQuotaBinding[] {
+    if (this.stopped || !this.deps.open()) return [];
+    return this.targets().flatMap(target => target.runtime ? [{ ...target.runtime,
+      sharedAccountKey: target.shared ?? this.id(["runtime-account", target.runtime.accountId, target.runtime.loginGeneration]),
+      quota: this.project(target.row),
+    }] : []);
+  }
+
+  private project(row: PlatformQuota): PlatformQuota {
       const cached = this.samples.get(row.id);
       if (row.refreshable && cached) {
         // Passive notifications may be sparse and lack stable bucket identifiers. A newer
@@ -211,10 +230,7 @@ export class QuotaService {
             row.at ? "刷新失败，保留上次结果" : "未能读取额度，请检查登录、网络与接口权限";
         }
       }
-      return observe(row, clock.nowMs());
-    }) : [];
-    return { at: clock.now(), automatic: active && store.settings().quotaAutoRefresh, refreshing: !!this.flight, intervalSeconds: INTERVAL, items,
-      ...(dotId !== undefined && { currentId }) };
+      return structuredClone(observe(row, this.deps.clock.nowMs()));
   }
 
   /** Called only after a committed settings change or when the startup gate opens. */

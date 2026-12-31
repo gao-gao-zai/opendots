@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { createHash, hkdfSync, randomBytes } from "node:crypto";
 import { manageDrafts } from "./goal-drafts.ts";
-import { dialogueLog } from "./dialogue-log.ts";
+import type { PlanRecord } from "./conversation-plans.ts";
+import { dialogueLog, encryptedLog } from "./dialogue-log.ts";
 import type { Db } from "../db/database.ts";
 import { defaultCipher, NONCE_BYTES } from "../secrets/crypto.ts";
 import { sessionHashOf } from "./auth.ts";
@@ -29,6 +30,14 @@ export class GoalReceipts {
 
   dialogue(token: string, dotId: string, scope: Parameters<typeof dialogueLog>[4]) {
     return dialogueLog(this.db, this.clock, token, dotId, scope);
+  }
+
+  plans(token: string, dotId: string, scope: Parameters<typeof dialogueLog>[4]) {
+    return encryptedLog<PlanRecord>(this.db, this.clock, token, dotId, scope, "plan", 12);
+  }
+
+  hasPlanDecision(id: string) {
+    return !!this.db.get("SELECT 1 FROM command_receipts WHERE command_id GLOB ? LIMIT 1", "cmd:plan:" + id + ":*");
   }
 
   prune() {

@@ -1,0 +1,509 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// S2 / W10: real owner HTTP -> plan -> protected bus transaction -> isolated fake
+// native executor -> real MCP report -> owner review/reconciliation. Only the
+// executor boundary and passive quota observations are synthetic. This fixture
+// does not establish OS sandbox safety, real model quality, or real quota health.
+import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { afterEach, expect, test, vi } from "vitest";
+import { CODEX_RUNTIME_ID, supportsGoalExecution, type ConversationPlan, type PlanEdit, type PlanItem } from "@opendots/contracts";
+import { goalCost } from "@opendots/core";
+import { QuotaService } from "../../server/src/quotas/service.ts";
+import { FakeAgentSession, Scenario, type ScenarioOptions } from "../src/index.ts";
+import { API, browser, send, type Res } from "./m5-d-token-helpers.ts";
+
+const REQUEST = "请只读检查项目 A 的导出错误";
+const FILES = {
+  "README.md": "# 项目 A\n检查导出关系，不修改源文件。\n",
+  "src/index.ts": 'export { missingValue } from "./value.ts";\n',
+  "src/value.ts": "export const actualValue = 42;\n",
+};
+const EVIDENCE = "src/index.ts 导出 missingValue，但 src/value.ts 仅声明 actualValue；只读检查未修改文件。";
+const noExternalFetch = (async () => { throw new Error("S2 synthetic journey must not access an external upstream"); }) as typeof fetch;
+
+let current: Scenario | null = null;
+afterEach(async () => {
+  try { await current?.close(); }
+  finally { current = null; vi.restoreAllMocks(); }
+});
+
+interface Journey {
+  sc: Scenario;
+  cookie: string;
+  fakeCodex: NonNullable<ScenarioOptions["fakeCodex"]>;
+  loginGeneration: string;
+  quota: "ok" | "unknown" | "stale" | "exhausted";
+  call(method: string, path: string, body?: Record<string, unknown>): Promise<Res>;
+  command(path: string, body: Record<string, unknown>): Promise<Res>;
+}
+
+function scope(j: Journey) {
+  const dot = j.sc.get("dots", j.sc.dotId);
+  return { sessionId: dot.currentSessionId, contextGeneration: dot.contextGeneration ?? 1 };
+}
+const path = (j: Journey) => "/dots/" + encodeURIComponent(j.sc.dotId) + "/plans";
+const rootWs = (j: Journey) => j.sc.one("workspaces", { kind: "project_root", projectId: j.sc.projectId }).id;
+
+async function setup(options: Pick<ScenarioOptions, "fakeCodex"> = {}, chief = false): Promise<Journey> {
+  const loginGeneration = randomUUID();
+  const fakeCodex: NonNullable<ScenarioOptions["fakeCodex"]> = {
+    ...options.fakeCodex,
+    probe: async () => ({ version: "0.169.0", loggedIn: true, models: ["gpt-fake"],
+      windowsSandbox: null, message: null, loginGeneration }),
+  };
+  current = await Scenario.create({
+    http: true,
+    files: FILES,
+    dots: [{ name: "项目 A 核查员", charter: "只读核对项目 A 的代码与导出关系，报告位置和依据，不修改文件。", permissionCeiling: "read_only" },
+      ...(chief ? [{ name: "总管", role: "chief" as const, charter: "统筹" }] : [])],
+    fakeCodex,
+    app: { fetch: noExternalFetch },
+  });
+  const sc = current;
+  await sc.run("user", { type: "project.update", payload: { projectId: sc.projectId, name: "项目 A" } });
+  await sc.run("user", { type: "settings.update", payload: { patch: { codex: { defaultModel: "gpt-fake" } } } });
+  await sc.run("user", { type: "runtime.probe", payload: { runtimeId: CODEX_RUNTIME_ID } });
+  await sc.settle();
+  const rt = sc.get("agentRuntimes", CODEX_RUNTIME_ID);
+  // This is the production eligibility predicate, with the ordinary FakeCodex
+  // probe committed through the real bus. No selector/grant/dispatch is mocked.
+  expect(supportsGoalExecution(rt, false, "read_only")).toBe(true);
+  expect(sc.get("dots", sc.dotId)).toMatchObject({ role: "specialist", permissionCeiling: "read_only", projectIds: [sc.projectId] });
+  expect(rt.status.loginGeneration).toBe(loginGeneration);
+  expect(sc.one("workspaces", { kind: "project_root", projectId: sc.projectId })).toMatchObject({ machineId: null, status: "ready", workOrderId: null });
+  expect(sc.app.store.settings().quotaAutoRefresh).toBe(false);
+
+  const cookie = (await browser(sc)).cookie;
+  const j: Journey = {
+    sc, cookie, fakeCodex, loginGeneration, quota: "ok",
+    // Unlike webClient, send exact plan bodies without an injected commandId.
+    // Keep the original owner cookie while resolving the current port after a
+    // restart; re-pairing would create another owner-scoped plan namespace.
+    call: (method, route, body) => send(j.sc, method, API + route, {
+      headers: { Cookie: j.cookie, Origin: "http://127.0.0.1:" + j.sc.app.http!.port }, body,
+    }),
+    command: (route, body) => j.call("POST", route, { commandId: "web-s2-" + randomUUID(), ...body }),
+  };
+  vi.spyOn(QuotaService.prototype, "selectionOverview").mockImplementation(() => {
+    if (j.quota === "unknown") return [];
+    const runtime = j.sc.get("agentRuntimes", CODEX_RUNTIME_ID);
+    const now = j.sc.clock!.peekMs();
+    return [{
+      runtimeId: runtime.id, accountId: runtime.accountId,
+      loginGeneration: runtime.status.loginGeneration ?? null,
+      sharedAccountKey: "s2-synthetic-account",
+      quota: {
+        id: "quota-s2-synthetic", name: "合成 Codex 额度", kind: "runtime", platform: "Codex",
+        status: j.quota === "stale" ? "stale" : "ok", source: "reported",
+        at: new Date(j.quota === "stale" ? now - 21 * 60_000 : now).toISOString(),
+        detail: "离线合成样本，不读取真实账户", limitedUntil: null, refreshable: false,
+        windows: [{ label: "synthetic requests", unit: "requests", remaining: j.quota === "exhausted" ? 0 : 20,
+          resetsAt: new Date(now + 60 * 60_000).toISOString() }],
+      },
+    }];
+  });
+  return j;
+}
+
+async function planCall(j: Journey, body: Record<string, unknown>): Promise<Res> {
+  return j.call("POST", path(j), { ...scope(j), ...body });
+}
+
+async function preview(j: Journey, requestId = randomUUID()) {
+  const res = await planCall(j, { action: "preview", requestId, text: REQUEST });
+  expect(res.status, res.text).toBe(200);
+  const plan = res.json as ConversationPlan;
+  expect(plan).toMatchObject({ id: expect.any(String), version: expect.any(String), text: REQUEST, state: "preview" });
+  expect(plan.items).toHaveLength(1);
+  return plan;
+}
+
+async function list(j: Journey): Promise<ConversationPlan[]> {
+  const res = await planCall(j, { action: "list" });
+  expect(res.status, res.text).toBe(200);
+  return (res.json as { plans: ConversationPlan[] }).plans;
+}
+
+function edits(item: PlanItem): PlanEdit {
+  return { title: item.title, description: item.description, criterion: item.criterion,
+    projectId: item.projectId, workspaceId: item.workspaceId, dotId: item.dotId,
+    runtimeId: item.runtimeId, budgetUsd: item.budgetUsd };
+}
+
+async function approve(j: Journey, plan: ConversationPlan): Promise<ConversationPlan> {
+  const res = await planCall(j, { action: "approve", id: plan.id, version: plan.version, selected: [0] });
+  expect(res.status, res.text).toBe(200);
+  const result = res.json as ConversationPlan;
+  expect(result.state).toBe("approved");
+  expect(result.items[0]?.attempt).toMatchObject({ orderId: expect.any(String), agentId: expect.any(String), revision: 1 });
+  return result;
+}
+
+function assertReady(j: Journey, plan: ConversationPlan) {
+  expect(plan.items[0], JSON.stringify(plan.items[0]?.executors)).toMatchObject({ projectId: j.sc.projectId, workspaceId: rootWs(j), dotId: j.sc.dotId,
+    runtimeId: CODEX_RUNTIME_ID, budgetUsd: null, issues: [] });
+  expect(plan.items[0]!.projects.some(option => option.id === j.sc.projectId)).toBe(true);
+  expect(plan.items[0]!.workspaces.some(option => option.id === rootWs(j))).toBe(true);
+  expect(plan.items[0]!.owners.some(option => option.id === j.sc.dotId)).toBe(true);
+  expect(plan.items[0]!.executors.some(option => option.id === CODEX_RUNTIME_ID)).toBe(true);
+}
+
+function assertNoExecution(j: Journey) {
+  expect(j.sc.find("workOrders")).toEqual([]);
+  expect(j.sc.find("agents")).toEqual([]);
+  expect(j.sc.find("agentTurns")).toEqual([]);
+  expect(j.sc.find("requests", { kind: "spawn_approval" })).toEqual([]);
+  expect(j.sc.codex.sessions).toEqual([]);
+  expect(j.sc.model.requests).toEqual([]);
+}
+
+function assertSourceUnchanged(j: Journey) {
+  for (const [file, text] of Object.entries(FILES)) expect(readFileSync(join(j.sc.repo, file), "utf8"), file).toBe(text);
+}
+
+function startsFor(j: Journey, agentId: string) {
+  return j.sc.codex.sessions.filter(session => session.input.agentId === agentId).reduce((sum, session) => sum + session.turns.length, 0);
+}
+
+test("S2 owner previews, edits and approves project A once; real registration, native start, MCP evidence and owner review form one journey", async () => {
+  const j = await setup();
+  const initial = await preview(j);
+  assertReady(j, initial);
+  expect((await list(j)).map(plan => plan.id)).toEqual([initial.id]);
+  assertNoExecution(j);
+
+  const criterion = "列出错误导出的位置、实际存在的符号和文件依据；确认未修改文件";
+  const changed = await planCall(j, { action: "edit", id: initial.id, version: initial.version,
+    items: [{ ...edits(initial.items[0]!), description: "只读检查 src/index.ts 与 src/value.ts 的导出关系，报告错误位置和依据。", criterion }] });
+  expect(changed.status, changed.text).toBe(200);
+  const edited = changed.json as ConversationPlan;
+  expect(edited.version).not.toBe(initial.version);
+  expect(edited.items[0]?.criterion).toBe(criterion);
+  assertReady(j, edited);
+  assertNoExecution(j);
+
+  const approved = await approve(j, edited);
+  await j.sc.settle();
+  const attempt = approved.items[0]!.attempt!;
+  const order = j.sc.get("workOrders", attempt.orderId);
+  expect(j.sc.find("workOrders")).toHaveLength(1);
+  expect(j.sc.find("agents")).toHaveLength(1);
+  expect(order.managed).toMatchObject({ revision: 1, accepted: { revision: 1, via: "dispatch" }, agentId: attempt.agentId,
+    scope: { kind: "project", projectId: j.sc.projectId, workspaceId: rootWs(j) },
+    planApproval: { planId: edited.id, version: edited.version, runtimeId: CODEX_RUNTIME_ID, index: 0 } });
+  expect(order.managed?.originPermits).toBeUndefined();
+  expect(order.acceptanceCriteria).toBe(criterion);
+  expect(j.sc.find("requests", { kind: "spawn_approval" })).toEqual([]);
+  expect(j.sc.get("agents", attempt.agentId)).toMatchObject({ runtimeId: CODEX_RUNTIME_ID, preset: "read_only",
+    network: false, effectiveNetwork: false, executionKind: "workspace", workspaceId: rootWs(j), machineId: null });
+  const native = j.sc.codex.session(attempt.agentId)!;
+  expect(native.input).toMatchObject({ cwd: j.sc.repo, preset: "read_only", network: false, requiredLoginGeneration: j.loginGeneration });
+  expect(native.turns).toHaveLength(1);
+  expect(native.turns[0]?.text).toContain(criterion);
+
+  // Fake output reports only bytes already in the synthetic repository. The
+  // report itself crosses the real authenticated loopback MCP boundary.
+  native.command("cat src/index.ts src/value.ts", "completed", Object.values(FILES).slice(1).join(""));
+  await native.submitReport({ status: "done", summary: EVIDENCE, changes: "未修改文件" });
+  native.endTurn();
+  await j.sc.settle();
+  const turn = j.sc.one("agentTurns", { agentId: attempt.agentId });
+  expect(turn).toMatchObject({ workOrderId: attempt.orderId, status: "completed", report: { status: "done", summary: EVIDENCE } });
+  // A model report is not acceptance. The sole business approval already
+  // started the check; reviewing its result cannot start another native turn.
+  expect(j.sc.get("workOrders", order.id).managed!.criteria).toMatchObject([{ title: criterion, status: "pending" }]);
+  const review = await j.command("/work-orders/" + encodeURIComponent(order.id) + "/review", {
+    revision: 1, criterionId: j.sc.get("workOrders", order.id).managed!.criteria[0]!.id,
+    status: "passed", evidence: EVIDENCE,
+  });
+  expect(review.status, review.text).toBe(200);
+  await j.sc.settle();
+  expect(j.sc.get("workOrders", order.id).status).toBe("completed");
+  expect((await list(j))[0]?.items[0]?.attempt).toMatchObject({ orderId: order.id, agentId: attempt.agentId });
+  expect(startsFor(j, attempt.agentId)).toBe(1);
+  expect(j.sc.codex.errors).toEqual([]);
+  assertSourceUnchanged(j);
+});
+
+test("S2 only saving or explicitly declining a card never registers, accepts, reserves or starts an action", async () => {
+  const j = await setup();
+  const initial = await preview(j);
+  assertReady(j, initial);
+  const saved = await planCall(j, { action: "save", id: initial.id, version: initial.version });
+  expect(saved.status, saved.text).toBe(200);
+  expect(saved.json.state).toBe("saved");
+  expect((await list(j))[0]).toMatchObject({ id: initial.id, state: "saved" });
+  assertNoExecution(j);
+  const discarded = await planCall(j, { action: "discard", id: initial.id, version: saved.json.version });
+  expect(discarded.status, discarded.text).toBe(200);
+  expect(discarded.json.state).toBe("discarded");
+  const late = await planCall(j, { action: "approve", id: initial.id, version: discarded.json.version, selected: [0] });
+  expect(late.status).toBeGreaterThanOrEqual(400);
+  await j.sc.settle();
+  assertNoExecution(j);
+  assertSourceUnchanged(j);
+});
+
+test.each(["unknown", "stale", "exhausted"] as const)("S2 rechecks passive quota evidence at approval; %s quota cannot use an earlier eligible preview", async quota => {
+  const j = await setup();
+  const initial = await preview(j);
+  assertReady(j, initial);
+  j.quota = quota;
+  const rejected = await planCall(j, { action: "approve", id: initial.id, version: initial.version, selected: [0] });
+  expect(rejected.status, rejected.text).toBeGreaterThanOrEqual(400);
+  expect((await list(j))[0]!.items[0]!.issues.length).toBeGreaterThan(0);
+  await j.sc.settle();
+  assertNoExecution(j);
+});
+
+test("S2 simultaneous owner clicks and both old/latest-card retries create at most one action, including after restart", async () => {
+  const j = await setup();
+  const initial = await preview(j);
+  assertReady(j, initial);
+  const body = { action: "approve", id: initial.id, version: initial.version, selected: [0] };
+  const results = await Promise.all([planCall(j, body), planCall(j, body)]);
+  expect(results.some(result => result.status === 200)).toBe(true);
+  for (const result of results) expect([200, 409], result.text).toContain(result.status);
+  await j.sc.settle();
+  const order = j.sc.one("workOrders");
+  const agentId = order.managed!.agentId!;
+  const card = (await list(j))[0]!;
+  for (const version of [initial.version, card.version]) {
+    const retry = await planCall(j, { ...body, version });
+    expect([200, 409], retry.text).toContain(retry.status);
+    if (retry.status === 200) expect(retry.json.items[0]?.attempt).toMatchObject({ orderId: order.id, agentId });
+  }
+  expect(j.sc.find("workOrders")).toHaveLength(1);
+  expect(j.sc.find("agents")).toHaveLength(1);
+  expect(j.sc.find("agentTurns")).toHaveLength(1);
+  expect(startsFor(j, agentId)).toBe(1);
+  const oldStarts = startsFor(j, agentId);
+
+  j.sc = current = await j.sc.restart({ crash: true, fakeCodex: j.fakeCodex, app: { port: 0, fetch: noExternalFetch } });
+  expect((await list(j))[0]).toMatchObject({ id: initial.id, state: "approved", items: [{ attempt: { orderId: order.id, agentId } }] });
+  const replay = await planCall(j, body);
+  expect([200, 409], replay.text).toContain(replay.status);
+  await j.sc.settle();
+  expect(j.sc.find("workOrders").map(row => row.id)).toEqual([order.id]);
+  expect(j.sc.find("agents").map(row => row.id)).toEqual([agentId]);
+  expect(j.sc.find("agentTurns")).toHaveLength(1);
+  expect(oldStarts + startsFor(j, agentId)).toBe(1);
+  assertSourceUnchanged(j);
+});
+
+test("S2 a queued approved action loses project authorization before start and never sends when capacity becomes free", async () => {
+  const j = await setup();
+  await j.sc.run("user", { type: "settings.update", payload: { patch: { maxConcurrentAgents: 1 } } });
+  const blocker = await j.sc.run("user", { type: "agent.create", payload: { workspaceId: rootWs(j),
+    title: "合成并发占位", brief: "只读等待，测试主动停止前不结束", preset: "read_only" } }) as { agentId: string };
+  await j.sc.settle();
+  expect(j.sc.get("agents", blocker.agentId).status).toBe("running");
+  const initial = await preview(j);
+  assertReady(j, initial);
+  const approved = await approve(j, initial);
+  await j.sc.settle();
+  const attempt = approved.items[0]!.attempt!;
+  expect(j.sc.get("agents", attempt.agentId)).toMatchObject({ status: "queued", queuedReason: "concurrency" });
+  expect(startsFor(j, attempt.agentId)).toBe(0);
+  await j.sc.run("user", { type: "dot.update", payload: { dotId: j.sc.dotId, projectIds: [] } });
+  const stopped = await j.command("/agents/" + encodeURIComponent(blocker.agentId) + "/stop", { reason: "释放合成并发占位" });
+  expect(stopped.status, stopped.text).toBe(200);
+  await j.sc.settle();
+  await j.sc.run("user", { type: "settings.update", payload: { patch: { maxConcurrentAgents: 2 } } });
+  await j.sc.settle();
+  expect(startsFor(j, attempt.agentId)).toBe(0);
+  expect(j.sc.codex.session(attempt.agentId)).toBeNull();
+  expect(["starting", "running", "waiting"]).not.toContain(j.sc.get("agents", attempt.agentId).status);
+  expect(j.sc.find("agentTurns", { agentId: attempt.agentId })).toEqual([]);
+  // Losing permission must still leave a direct owner stop available.
+  const pause = await j.command("/work-orders/" + encodeURIComponent(attempt.orderId) + "/control", { revision: 1, action: "pause" });
+  expect(pause.status, pause.text).toBe(200);
+  expect(j.sc.get("workOrders", attempt.orderId).managed?.paused).toBe(true);
+  expect(startsFor(j, attempt.agentId)).toBe(0);
+  assertSourceUnchanged(j);
+});
+
+test.each(["pause", "cancel"] as const)("S2 a running owner-approved read-only check can %s; no old-card approval or permission reply starts more work", async action => {
+  const j = await setup();
+  const initial = await preview(j);
+  const approved = await approve(j, initial);
+  await j.sc.settle();
+  const attempt = approved.items[0]!.attempt!;
+  const native = j.sc.codex.session(attempt.agentId)!;
+  expect(native.turns).toHaveLength(1);
+  const permission = native.request({ kind: "agent_approval", body: "合成：请求修改 src/index.ts（不应获准）" });
+  await j.sc.settle();
+  expect(j.sc.get("requests", permission.id).status).toBe("pending");
+  const stopped = await j.command("/work-orders/" + encodeURIComponent(attempt.orderId) + "/control", {
+    revision: 1, action, ...(action === "cancel" ? { revisions: [{ workOrderId: attempt.orderId, revision: 1 }] } : {}),
+  });
+  expect(stopped.status, stopped.text).toBe(200);
+  await j.sc.settle();
+  if (action === "pause") expect(j.sc.get("workOrders", attempt.orderId).managed?.paused).toBe(true);
+  else expect(j.sc.get("workOrders", attempt.orderId).status).toBe("canceled");
+  expect(j.sc.get("requests", permission.id).status).toBe("expired");
+  expect(j.sc.find("processes", { agentId: attempt.agentId, status: "running" })).toEqual([]);
+  expect(j.sc.find("agentTurns", { agentId: attempt.agentId }).every(turn => turn.status !== "running")).toBe(true);
+  const latePermission = await j.command("/requests/" + encodeURIComponent(permission.id) + "/respond", { optionId: "accept" });
+  expect(latePermission.status).toBeGreaterThanOrEqual(400);
+  const retry = await planCall(j, { action: "approve", id: initial.id, version: initial.version, selected: [0] });
+  expect([200, 409], retry.text).toContain(retry.status);
+  await j.sc.settle();
+  expect(j.sc.find("agents", { workOrderId: attempt.orderId })).toHaveLength(1);
+  expect(startsFor(j, attempt.agentId)).toBe(1);
+  assertSourceUnchanged(j);
+});
+
+test("S2 a native request accepted before connection loss becomes uncertain; late events, restart and explicit reconciliation never resend it", async () => {
+  const j = await setup({ fakeCodex: { costSource: "token_estimate" } });
+  const initial = await preview(j);
+  assertReady(j, initial);
+  const nativeStart = vi.spyOn(FakeAgentSession.prototype, "startTurn").mockImplementationOnce(async function(this: FakeAgentSession, input) {
+    // Record acceptance at the external boundary but withhold the ACK and all
+    // native observations. The real supervisor must quarantine this call and
+    // the real effect/core recovery path must prohibit a retry.
+    this.turns.push(input);
+    this.activeTurnId = input.turnId;
+    throw new Error("合成：原生端已接受，启动回执连接断开");
+  });
+  const approved = await approve(j, initial);
+  await j.sc.settle();
+  const attempt = approved.items[0]!.attempt!;
+  const order = () => j.sc.get("workOrders", attempt.orderId);
+  const recovery = order().managed!.recovery!;
+  expect(recovery).toMatchObject({ effectId: expect.any(String), turnId: expect.any(String) });
+  expect(recovery.confirmedAt).toBeUndefined();
+  expect(j.sc.get("agentTurns", recovery.turnId).status).not.toBe("running");
+  expect(nativeStart).toHaveBeenCalledTimes(1);
+  expect(goalCost(j.sc.app.store, order()).unresolved).toBe(1);
+  const oldSession = j.sc.codex.session(attempt.agentId)!;
+  oldSession.emit({ type: "turn.updated", turnId: recovery.turnId, status: "running", nativeTurnId: "late-native-acceptance" });
+  await j.sc.settle();
+  expect(order().managed!.recovery).toEqual(recovery);
+  expect(j.sc.get("agentTurns", recovery.turnId).status).not.toBe("running");
+
+  j.sc = current = await j.sc.restart({ crash: true, fakeCodex: j.fakeCodex, app: { port: 0, fetch: noExternalFetch } });
+  expect(order().managed!.recovery).toEqual(recovery);
+  expect(nativeStart).toHaveBeenCalledTimes(1);
+  const card = (await list(j))[0]!;
+  expect(card.items[0]?.attempt).toMatchObject({ orderId: attempt.orderId, agentId: attempt.agentId });
+  const replay = await planCall(j, { action: "approve", id: initial.id, version: initial.version, selected: [0] });
+  expect([200, 409], replay.text).toContain(replay.status);
+  const redispatch = await j.command("/work-orders/" + encodeURIComponent(attempt.orderId) + "/dispatch", {
+    revision: order().managed!.revision, runtimeId: CODEX_RUNTIME_ID, preset: "read_only",
+  });
+  expect(redispatch.status).toBeGreaterThanOrEqual(400);
+
+  const control = "/work-orders/" + encodeURIComponent(attempt.orderId) + "/control";
+  const premature = await j.command(control, { revision: order().managed!.revision, action: "confirm_recovery",
+    turnId: recovery.turnId, effectId: recovery.effectId, expectedSeq: 0, checked: true });
+  expect(premature.status).toBeGreaterThanOrEqual(400);
+  const turn = j.sc.get("agentTurns", recovery.turnId);
+  const cost = await j.command("/work-orders/" + encodeURIComponent(attempt.orderId) + "/reconcile-cost", {
+    revision: order().managed!.revision, turnId: turn.id, expectedSeq: turn.spend?.seq ?? null,
+    costUsd: 0.01, evidence: "合成账单核对：原生端接受过这一轮，原结果未知，记账 USD 0.01，不重发",
+  });
+  expect(cost.status, cost.text).toBe(200);
+  await j.sc.settle();
+  const confirmed = await j.command(control, { revision: order().managed!.revision, action: "confirm_recovery",
+    turnId: recovery.turnId, effectId: recovery.effectId,
+    expectedSeq: j.sc.get("agentTurns", recovery.turnId).spend!.seq, checked: true });
+  expect(confirmed.status, confirmed.text).toBe(200);
+  await j.sc.settle();
+  expect(order().managed!.recovery?.confirmedAt).toEqual(expect.any(String));
+  expect(goalCost(j.sc.app.store, order())).toMatchObject({ totalUsd: 0.01, unresolved: 0 });
+  expect(j.sc.find("workOrders")).toHaveLength(1);
+  expect(j.sc.find("agents")).toHaveLength(1);
+  expect(j.sc.find("agentTurns")).toHaveLength(1);
+  expect(j.sc.codex.sessions).toEqual([]);
+  expect(nativeStart).toHaveBeenCalledTimes(1);
+  // Reconciliation records what the owner checked; it grants no new attempt.
+  const afterConfirm = await planCall(j, { action: "approve", id: initial.id, version: card.version, selected: [0] });
+  expect([200, 409], afterConfirm.text).toContain(afterConfirm.status);
+  await j.sc.settle();
+  expect(nativeStart).toHaveBeenCalledTimes(1);
+  expect(j.sc.find("agentTurns")).toHaveLength(1);
+  assertSourceUnchanged(j);
+});
+
+test("S2 chief approves only the chosen member, immutable already-accepted fields survive editing and discard", async () => {
+  const j = await setup({}, true);
+  const chief = j.sc.one("dots", { role: "chief" });
+  const submit = (data: Record<string, unknown>) => j.call("POST", "/dots/" + chief.id + "/plans", {
+    sessionId: chief.currentSessionId, contextGeneration: chief.contextGeneration ?? 1, ...data,
+  });
+  const preview = await submit({ action: "preview", requestId: randomUUID(), text: REQUEST + "；请只读检查项目 A 的文档；先别发布" });
+  expect(preview.status, preview.text).toBe(200);
+  const initial = preview.json as ConversationPlan;
+  expect(initial.items).toHaveLength(2);
+  for (const item of initial.items) expect(item).toMatchObject({ dotId: j.sc.dotId, issues: [] });
+  const result = await submit({ action: "approve", id: initial.id, version: initial.version, selected: [1] });
+  expect(result.status, result.text).toBe(200);
+  await j.sc.settle();
+  const partial = result.json as ConversationPlan;
+  expect(partial.state).toBe("partial");
+  expect(partial.items[0]?.attempt).toBeUndefined();
+  expect(partial.items[1]?.attempt).toBeDefined();
+  const member = j.sc.one("workOrders");
+  expect(member.managed?.coordination?.coordinatorId).toBe(chief.id);
+  expect(member.description).toContain("先别发布");
+  const old = { action: "edit", id: partial.id, version: partial.version };
+  const items = partial.items.map(edits);
+  expect((await submit({ ...old, items: [items[0], { ...items[1], title: "不同的动作" }] })).status).toBe(409);
+  const edited = await submit({ ...old, items: [{ ...items[0], title: "核查导出" }, items[1]] });
+  expect(edited.status, edited.text).toBe(200);
+  const discarded = await submit({ action: "discard", id: partial.id, version: edited.json.version });
+  expect(discarded.status, discarded.text).toBe(200);
+  expect(discarded.json.state).toBe("discarded");
+  expect(discarded.json.items[1].attempt.orderId).toBe(member.id);
+  expect(j.sc.find("agents")).toHaveLength(1);
+  expect(startsFor(j, member.managed!.agentId!)).toBe(1);
+});
+
+test.each(["session", "quota"])("S2 queued plan fails closed when %s disappears before launch", async reason => {
+  const j = await setup();
+  await j.sc.run("user", { type: "settings.update", payload: { patch: { maxConcurrentAgents: 1 } } });
+  const busy = await j.sc.run("user", { type: "agent.create", payload: { workspaceId: rootWs(j),
+    title: "占位", brief: "等待", preset: "read_only" } }) as { agentId: string };
+  await j.sc.settle();
+  const item = (await approve(j, await preview(j))).items[0]!.attempt!;
+  await j.sc.settle();
+  expect(j.sc.get("agents", item.agentId).status).toBe("queued");
+  if (reason === "quota") j.quota = "exhausted";
+  else {
+    const sessions = await j.call("GET", "/web-sessions");
+    const owner = sessions.json.items.find((s: { current: boolean }) => s.current);
+    const other = await browser(j.sc);
+    expect((await other.call("DELETE", "/web-sessions/" + owner.id)).status).toBe(200);
+  }
+  await j.sc.run("user", { type: "agent.stop", payload: { agentId: busy.agentId, by: "user", reason: "释放占位" } });
+  await j.sc.settle();
+  expect(startsFor(j, item.agentId)).toBe(0);
+  expect(j.sc.get("agents", item.agentId).status).toBe("failed");
+  assertSourceUnchanged(j);
+});
+
+test("S2 an explicit hard limit survives rewriting the title, request and soft budget", async () => {
+  const j = await setup();
+  const response = await planCall(j, { action: "preview", requestId: randomUUID(), text: REQUEST + "，最多 1 美元" });
+  const plan = response.json as ConversationPlan;
+  expect(plan.items[0]?.issues.join()).toContain("硬上限");
+  const edited = await planCall(j, { action: "edit", id: plan.id, version: plan.version, items: [{
+    ...edits(plan.items[0]!), title: "普通检查", description: "核查一下", runtimeId: CODEX_RUNTIME_ID, budgetUsd: 1,
+  }] });
+  expect(edited.status).toBe(200);
+  expect(edited.json.items[0].issues.join()).toContain("硬上限");
+  expect((await planCall(j, { action: "approve", id: plan.id, version: edited.json.version, selected: [0] })).status).toBe(409);
+  assertNoExecution(j);
+});
+
+test("S2 new runtime default after preview cannot inherit a single action approval", async () => {
+  const j = await setup();
+  const card = await preview(j);
+  assertReady(j, card);
+  await j.sc.run("user", { type: "settings.update", payload: { patch: { codex: { defaultModel: "another-model" } } } });
+  expect((await planCall(j, { action: "approve", id: card.id, version: card.version, selected: [0] })).status).toBe(409);
+  expect((await list(j))[0]!.items[0]!.issues.length).toBeGreaterThan(0);
+  assertNoExecution(j);
+});

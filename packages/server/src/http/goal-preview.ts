@@ -14,6 +14,7 @@ import { badRequest, HttpError, normalizeCode } from "./errors.ts";
 import { chiefActions, ChiefRequest } from "../managed-context/chief-tools.ts";
 
 export interface GoalPlanner {
+  disablePlans?: boolean;
   disableDialogue?: boolean;
   disableNewGoals?: boolean;
   receipts?: import("./goal-receipts.ts").GoalReceipts;

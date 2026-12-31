@@ -25,6 +25,7 @@ export type HandlerMap = { [T in CommandType]: Handler<T> };
  * 核过没有 actor=dot 或别的调用方之后加进来的。别的身份提交一律 forbidden，免得总 Dot 借它绕过 D-104、D-135。
  */
 export const USER_ONLY_COMMANDS: ReadonlySet<CommandType> = new Set<CommandType>([
+  "goal.approve_plan",
   "goal.create",
   "goal.extend",
   "goal.control",

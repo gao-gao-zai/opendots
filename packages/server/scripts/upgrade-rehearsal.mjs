@@ -103,6 +103,15 @@ try {
     assert.equal(steering.all("SELECT name FROM sqlite_master WHERE name='agents_pending_steer'").length, 0);
     console.log("PASS C64 interrupted 032, retained 031, no partial steering index");
   } finally { steering.close(); }
+  const plans = openDatabase(current, { migrate: false });
+  try {
+    plans.exec("CREATE TEMP TRIGGER interrupt_plans BEFORE INSERT ON schema_migrations " +
+      "WHEN NEW.version = 33 BEGIN SELECT RAISE(ABORT, 'S2 interrupted plans'); END");
+    assert.throws(() => runMigrations(plans), /S2 interrupted plans/);
+    verify(plans, new SqliteStore(plans), 32);
+    assert.equal(plans.all("SELECT name FROM sqlite_master WHERE name GLOB 'conversation_plan_*'").length, 0);
+    console.log("PASS S2 interrupted 033, retained 032, no partial plans index");
+  } finally { plans.close(); }
   const fallback = join(dir, "interrupted-restore.db");
   copyFileSync(backup, fallback);
   const prior = openOld(fallback);
@@ -114,13 +123,14 @@ try {
       assert.equal(rebuildProjections(db), 7);
       assert.equal(ensureProjections(db), false);
       const store = new SqliteStore(db);
-      verify(db, store, 32);
+      verify(db, store, 33);
+      assert.equal(db.all("SELECT name FROM sqlite_master WHERE name GLOB 'conversation_plan_*'").length, 3);
       assert.ok(db.get("SELECT 1 FROM sqlite_master WHERE type='index' AND name='agents_pending_steer'"));
       assert.equal(store.get("workOrders", "wo_1").managed, undefined);
       assert.ok(legacyWork(store, "dot_1").length >= 3);
       const indexes = db.all("PRAGMA index_list(work_orders)").map((row) => row.name);
       for (const index of ["work_orders_by_updated", "work_orders_by_dot_updated", "work_orders_by_goal"]) assert.ok(indexes.includes(index));
-      console.log("PASS schema 32, projection rebuild", round);
+      console.log("PASS schema 33, projection rebuild", round);
     } finally { db.close(); }
   }
   assert.throws(() => openOld(current), /数据库比程序新/);
@@ -130,7 +140,7 @@ try {
   try {
     verify(rollback, new OldStore(rollback), 18);
   } finally { rollback.close(); }
-  const migratedQueue = join(dir, "queue-032.db");
+  const migratedQueue = join(dir, "queue-033.db");
   const restoredQueue = join(dir, "queue-018.db");
   copyFileSync(current, migratedQueue);
   copyFileSync(restored, restoredQueue);
@@ -142,10 +152,10 @@ try {
     EffectExecutor: (await load("executor/executor.ts")).EffectExecutor,
     SqliteEffectStore: (await load("executor/store.ts")).SqliteEffectStore,
   }, true);
-  console.log("PASS C80 reconciled 032 and restored 018, two starts each, one safe wake, no process replay");
+  console.log("PASS C80 reconciled 033 and restored 018, two starts each, one safe wake, no process replay");
   assert.ok(readFileSync(original).equals(readFileSync(restored)));
   assert.ok(readFileSync(original).equals(readFileSync(backup)));
-  console.log("PASS 18 → 32, old app refused migrated database, restored 18, effects unchanged");
+  console.log("PASS 18 → 33, old app refused migrated database, restored 18, effects unchanged");
 } finally {
   rmSync(dir, { recursive: true, force: true });
 }

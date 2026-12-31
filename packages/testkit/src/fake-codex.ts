@@ -58,6 +58,7 @@ export interface FakeCodexOptions {
 export class FakeAgentSession implements AgentSession {
   readonly nativeThreadId: string;
   readonly input: OpenSessionInput;
+  readonly openedModel: string;
   readonly child: ManagedChild;
   readonly turns: { turnId: string; text: string }[] = [];
   readonly steers: { turnId: string; text: string }[] = [];
@@ -77,6 +78,7 @@ export class FakeAgentSession implements AgentSession {
   constructor(driver: FakeCodex, input: OpenSessionInput, child: ManagedChild, threadId: string) {
     this.driver = driver;
     this.input = input;
+    this.openedModel = input.model ?? "gpt-fake";
     this.child = child;
     this.nativeThreadId = threadId;
     void child.exited.then((info) => {

@@ -158,6 +158,16 @@ const SharedInput = Receipt.extend({ summary, scopeId: id, generation: revision,
 export type SharedInput = z.infer<typeof SharedInput>;
 
 export const ManagedOrder = z.object({
+  /** New approvals are never inferred from old acceptance, receipts or remote permits. */
+  planApproval: z.object({
+    planId: z.uuid(), version: z.string().regex(/^[a-f0-9]{64}$/),
+    index: z.int().nonnegative(), expires: z.number().int().positive(),
+    fingerprint: z.string().regex(/^[a-f0-9]{64}$/), revision, runtimeId: id,
+    targetFingerprint: z.string().regex(/^[a-f0-9]{64}$/),
+    runtimeVersion: z.object({
+      accountId: id, updatedAt: id, defaultModel: z.string().nullable(), loginGeneration: z.uuid().nullable(),
+    }),
+  }).optional(),
   recovery: z.object({ turnId: id, effectId: id, detectedAt: z.string(), confirmedAt: z.string().optional() }).optional(),
   repairUsed: z.literal(true).optional(),
   repair: RepairPermit.extend({

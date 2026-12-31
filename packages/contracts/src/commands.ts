@@ -141,7 +141,25 @@ export const MEMORY_BODY_MAX = 20_000;
 /** 一轮最多计多少条记忆的使用（m3-spec 4.6），再多的忽略。 */
 export const MEMORY_USAGE_MAX_PER_TURN = 50;
 
+/** Internal owner decision only. Deliberately absent from generic HTTP/MCP/remote routes. */
+export const GoalApprovePlan = z.strictObject({
+  planId: z.uuid(), version: z.string().regex(/^[a-f0-9]{64}$/),
+  index: z.int().nonnegative().max(Number.MAX_SAFE_INTEGER),
+  expires: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
+  goal: GoalCreate,
+  dispatch: z.strictObject({
+    runtimeId: z.string().trim().min(1).max(256),
+    runtimeVersion: z.strictObject({
+      accountId: z.string().trim().min(1).max(256), updatedAt: z.string().min(1),
+      defaultModel: z.string().trim().min(1).nullable(),
+    }),
+    reserveUsd: z.number().positive().optional(),
+  }),
+  fingerprint: z.string().regex(/^[a-f0-9]{64}$/),
+});
+
 export const CommandBody = z.discriminatedUnion("type", [
+  cmd("goal.approve_plan", GoalApprovePlan),
   cmd("goal.create", GoalCreate),
   cmd("goal.extend", GoalExtend),
   cmd("goal.control", GoalControl),

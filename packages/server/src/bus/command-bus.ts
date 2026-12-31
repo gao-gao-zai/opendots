@@ -319,7 +319,7 @@ export class CommandBus implements CommandSink, EventFeed {
   private decideAndWrite(cmd: Command): TxResult {
     const { db, store, clock, ids } = this.deps;
     const dup = store.receipt(cmd.commandId);
-    const protectedKinds = ["goal.create", "goal.extend", "goal.control", "work_order.review", "work_order.control", "work_order.dispatch", "work_order.reassign", "work_order.merge", "work_order.reconcile_cost"];
+    const protectedKinds = ["goal.approve_plan", "goal.create", "goal.extend", "goal.control", "work_order.review", "work_order.control", "work_order.dispatch", "work_order.reassign", "work_order.merge", "work_order.reconcile_cost"];
     const request = cmd.body.type === "request.respond" ? store.get("requests", cmd.body.payload.requestId) : null;
     const workflowId = cmd.body.type === "workflow.advance" || cmd.body.type === "workflow.cancel"
       ? cmd.body.payload.workflowId : request?.kind === "workflow_approval"

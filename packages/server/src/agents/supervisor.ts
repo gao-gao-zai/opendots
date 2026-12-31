@@ -165,6 +165,7 @@ export interface RemoteAgentAccess {
 }
 
 export interface SupervisorDeps {
+  planStartProblem?: (agent: Agent) => string | null;
   /** Local path to the optional guide. Never forward the controller's path to a remote machine. */
   configSkill?: string | undefined;
   /** 按条目取驱动（m4-spec 2.5）。 */
@@ -369,8 +370,9 @@ export class AgentSupervisor {
     if (environmentGeneration !== undefined) this.verifyHostCurrent(agentId, generation, environmentGeneration);
     const workflowInput = await workflowInputForAgent(this.deps.store, this.deps.paths, a, this.deps.clock.now());
     const workflow = workflowOperationForAgent(this.deps.store, a)?.workflow;
+    const approvedPlan = a.workOrderId ? this.deps.store.get("workOrders", a.workOrderId)?.managed?.planApproval : undefined;
     const requiredLoginGeneration = workflow?.managedRevision
-      ? workflow.runtimeSnapshot.find(s => s.runtimeId === a.runtimeId)?.loginGeneration : undefined;
+      ? workflow.runtimeSnapshot.find(s => s.runtimeId === a.runtimeId)?.loginGeneration : approvedPlan?.runtimeVersion.loginGeneration ?? undefined;
     if (workflow?.managedRevision && !requiredLoginGeneration)
       throw new EffectFatalError("config_mismatch", "受管分工缺少登录代次，请重新审批");
     await this.verifyWorkflowWorkspace(a, cwd);
@@ -411,7 +413,8 @@ export class AgentSupervisor {
     try {
       session = await driver.openSession({
         ...(requiredLoginGeneration && { requiredLoginGeneration,
-          confirmManagedLaunch: () => assertWorkflowAgentCurrent(this.deps.store, a, this.deps.clock.now()) }),
+          confirmManagedLaunch: () => approvedPlan ? this.verifyPlanLaunch(a)
+            : assertWorkflowAgentCurrent(this.deps.store, a, this.deps.clock.now()) }),
         agentId,
         generation,
         cwd,
@@ -687,8 +690,20 @@ export class AgentSupervisor {
       throw new EffectFatalError("config_mismatch", "返工前提交、授权、会话或费用发生变化，未自动重试");
   }
 
+  private verifyPlanLaunch(a: Agent) {
+    const current = this.deps.store.get("agents", a.id);
+    const managed = current?.workOrderId && this.deps.store.get("workOrders", current.workOrderId)?.managed;
+    if (!current || current.generation !== a.generation || !managed || !managed.planApproval ||
+        !this.deps.planStartProblem || !["running", "starting"].includes(current.status))
+      throw new EffectFatalError("config_mismatch", "原批准已不适用，未发出检查。");
+    const problem = managedAgentProblem(this.deps.store, current, this.deps.clock.now()) ??
+      this.deps.planStartProblem(current);
+    if (problem) throw new EffectFatalError("config_mismatch", problem);
+  }
+
   private async verifyManagedStep(a: Agent, initialHead?: string | null): Promise<void> {
     const order = a.workOrderId ? this.deps.store.get("workOrders", a.workOrderId) : null;
+    if (order?.managed?.planApproval) this.verifyPlanLaunch(a);
     if (!order?.managed || !order.plan.length) return;
     const expected = order.managed.verifiedHead;
     const head = expected && initialHead === undefined ? await this.headOf(a.id) : initialHead;
@@ -741,6 +756,7 @@ export class AgentSupervisor {
   private async workflowNativeCall<T>(agentId: string, send: () => Promise<T>, start?: Live): Promise<T> {
     const agent = this.deps.store.get("agents", agentId);
     const managed = start && agent?.workOrderId && this.deps.store.get("workOrders", agent.workOrderId)?.managed;
+    if (managed && managed.planApproval && agent) this.verifyPlanLaunch(agent);
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
       if (!managed) return await send();
