@@ -593,7 +593,11 @@ test("S2 hard limits added in acceptance criteria cannot be treated as an unrest
 });
 
 test("S2 final async login preflight rejects before the native call and does not require outcome recovery", async () => {
-  const j = await setup();
+  const j = await setup({ fakeCodex: { costSource: "token_estimate" } });
+  const plan = await preview(j);
+  const edit = await planCall(j, { action: "edit", id: plan.id, version: plan.version,
+    items: [{ ...edits(plan.items[0]!), budgetUsd: 1 }] });
+  expect(edit.status, edit.text).toBe(200);
   const start = vi.spyOn(FakeAgentSession.prototype, "startTurn").mockImplementationOnce(async function(this: FakeAgentSession) {
     j.quota = "exhausted";
     await Promise.resolve();
@@ -601,12 +605,18 @@ test("S2 final async login preflight rejects before the native call and does not
     catch { throw new TurnPreflightError("额度已用尽，未发送"); }
     throw new Error("expected a revoked check");
   });
-  const item = (await approve(j, await preview(j))).items[0]!.attempt!;
+  const item = (await approve(j, edit.json as ConversationPlan)).items[0]!.attempt!;
   await j.sc.settle();
   expect(start).toHaveBeenCalledTimes(1);
   expect(startsFor(j, item.agentId)).toBe(0);
   expect(j.sc.get("agents", item.agentId)).toMatchObject({ status: "failed", briefSent: false });
-  expect(j.sc.get("workOrders", item.orderId).managed?.recovery).toBeUndefined();
+  const order = j.sc.get("workOrders", item.orderId);
+  expect(order.managed?.recovery).toBeUndefined();
+  expect(j.sc.get("agents", item.agentId).managedReserveUsd).toBe(1);
+  expect(j.sc.one("agentTurns", { agentId: item.agentId }).spend).toMatchObject({
+    seq: 0, requests: 0, costUsd: 0, priceRef: "plan-not-sent", complete: true,
+  });
+  expect(goalCost(j.sc.app.store, order)).toMatchObject({ unresolved: 0, reservedUsd: 0, totalUsd: 0, pending: [] });
   expect((await list(j))[0]!.items[0]!.attempt!.state).toBe("failed");
 });
 

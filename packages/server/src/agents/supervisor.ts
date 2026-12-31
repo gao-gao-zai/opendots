@@ -697,10 +697,10 @@ export class AgentSupervisor {
     const managed = current?.workOrderId && this.deps.store.get("workOrders", current.workOrderId)?.managed;
     if (!current || current.generation !== a.generation || !managed || !managed.planApproval ||
         !this.deps.planStartProblem || !["running", "starting"].includes(current.status))
-      throw new EffectFatalError("config_mismatch", "原批准已不适用，未发出检查。");
+      throw new EffectFatalError("plan_not_sent", "原批准已不适用，未发出检查。");
     const problem = managedAgentProblem(this.deps.store, current, this.deps.clock.now()) ??
       this.deps.planStartProblem(current);
-    if (problem) throw new EffectFatalError("config_mismatch", problem);
+    if (problem) throw new EffectFatalError("plan_not_sent", problem);
   }
 
   private async verifyManagedStep(a: Agent, initialHead?: string | null): Promise<void> {
@@ -773,7 +773,7 @@ export class AgentSupervisor {
         if (this.live.get(agentId) === start) this.forgetIf(agentId, start.processId);
       }
       if (error instanceof TurnPreflightError && start)
-        throw new EffectFatalError("config_mismatch", error.message);
+        throw new EffectFatalError(managed && managed.planApproval ? "plan_not_sent" : "config_mismatch", error.message);
       if (error instanceof EffectFatalError && !managed) throw error;
       if (managed || agent?.workflowId) throw new EffectFatalError("workflow_outcome_unknown", "受管请求发送后未得到原生 Agent 确认，原请求可能已经执行；已停止自动重试，请先核对结果");
       throw error;

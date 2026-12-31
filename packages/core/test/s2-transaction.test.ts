@@ -4,6 +4,7 @@ import {
   CLIENT_COMMAND_SCOPE, COMMAND_ROUTES, CommandBody, GoalCreate,
   type CommandPayload,
 } from "@opendots/contracts";
+import { goalCost } from "../src/goal-cost.ts";
 import { managedAgentProblem } from "../src/handlers/goals.ts";
 import { builtinRuntime } from "../src/handlers/runtime-records.ts";
 import { boot, setup } from "./regress/helpers.ts";
@@ -181,6 +182,28 @@ it("S2 expiry does not erase a confirmed native call or block its explicit cance
   expect(s.get("agents", agentId).currentTurnId).toBe(turnId);
   expect(s.pending("agent.start")).toHaveLength(0);
 });
+
+it.each(["plan_not_sent", "config_mismatch", "workflow_outcome_unknown"] as const)(
+  "S2 only releases a soft reservation for proven zero requests, including after restart (%s)", failureKind => {
+    const { s, approve, payload } = fixture();
+    const { workOrderIds: [id], agentId } = approve({
+      goal: { ...payload.goal, budgetUsd: 1, items: [{ ...payload.goal.items[0]!, budgetUsd: 1 }] },
+      dispatch: { ...payload.dispatch, reserveUsd: 0.25 },
+    });
+    const ledger = () => goalCost(s.state, s.get("workOrders", id));
+    const turnId = s.get("agents", agentId).currentTurnId!;
+    expect(ledger()).toMatchObject({ reservedUsd: 0.25 });
+    s.fail(s.one("agent.start"), "failed", { failureKind, message: "未发送" });
+    const expected = failureKind === "plan_not_sent" ? { reservedUsd: 0, unresolved: 0 } : { reservedUsd: 0.25, unresolved: 1 };
+    expect(ledger()).toMatchObject(expected);
+    s.run("startup", { type: "runtime.reconcile", payload: { startedAt: s.now } });
+    expect(ledger()).toMatchObject(expected);
+    if (failureKind !== "plan_not_sent") return;
+    const spend = { ...s.get("agentTurns", turnId).spend!, seq: 1, requests: 1, priceRef: "late", costUsd: 0.1 };
+    s.run("runtime", { type: "agent.spend.record", payload: { agentId, turnId, spend } });
+    expect(ledger()).toMatchObject({ totalUsd: 0.1, reservedUsd: 0, unresolved: 0 });
+  },
+);
 
 it("S2 a lost start receipt keeps recovery authoritative after expiry and restart, never replays the plan", () => {
   const { s, approve, command, commandId } = fixture();

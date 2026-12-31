@@ -106,6 +106,22 @@ function sessionStarted(d: Draft, x: Ctx<"agent.start"> | Ctx<"agent.ensure_sess
   if (a.executionKind === "host" && a.hostEnvironment && (x.failure?.failureKind === "environment_missing" || x.failure?.failureKind === "config_mismatch")) {
     setAgent(d, a.id, { hostEnvironment: { ...a.hostEnvironment, state: "missing", error: failText(x) }, sessionLoaded: false });
   }
+  // Only an explicit refusal before the approved first turn was sent proves zero calls.
+  // A missing token sample, ordinary launch failure or lost ACK never proves this.
+  if (x.failure?.failureKind === "plan_not_sent" && x.body.type === "agent.start" &&
+      a.workOrderId && !a.briefSent && a.currentTurnId === x.body.payload.turnId) {
+    const managed = d.get("workOrders", a.workOrderId)?.managed;
+    const turn = d.get("agentTurns", a.currentTurnId);
+    if (managed?.planApproval && managed.agentId === a.id && !managed.recovery &&
+        turn?.kind === "brief" && turn.agentId === a.id && turn.workOrderId === a.workOrderId &&
+        turn.status === "running" && !turn.nativeTurnId && !turn.spend && !turn.reportedCost && !turn.costReview) {
+      // Sequence zero still allows a later real usage record to supersede this receipt.
+      d.put("agentTurns", { ...turn, spend: {
+        seq: 0, requests: 0, inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0,
+        cacheWrite1hTokens: 0, model: a.model, costUsd: 0, source: "measured", priceRef: "plan-not-sent", complete: true,
+      } });
+    }
+  }
   // 启动失败（重试用尽）。
   if (a.status === "stopping") {
     setAgent(d, a.id, { sessionLoaded: false });
