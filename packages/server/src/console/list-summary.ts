@@ -50,13 +50,16 @@ export function listSummary(db: Db, authorizedIds: readonly string[]) {
 // unrelated Agent. Resolve ownership before loading processes, and keep orphan
 // turns in accounting. No state here survives a snapshot or authorizes a write.
 export function listExecution(db: Db, store: ReadStore, visible: readonly { w: WorkOrder; t: { machine: string } }[],
-  summary: ReturnType<typeof listSummary>) {
+  summary?: ReturnType<typeof listSummary>) {
   const rows = new Map<string, ReturnType<typeof executionState> & { spent: number }>();
   for (let from = 0; from < visible.length; from += CHUNK) {
     const batch = visible.slice(from, from + CHUNK);
     const ids = batch.map(({ w }) => w.id);
-    const costs = readWatchdogWorkOrderCosts(db, ids.filter(summary.hasCost));
-    const orders = ids.filter(summary.hasTurns);
+    // During a recovery scan only unresolvedCost and execution facts affect
+    // inclusion. Read every authorized turn (including orphans) once. Defer
+    // accounting, audit labels and source hydration to the final fresh page.
+    const costs = summary && readWatchdogWorkOrderCosts(db, ids.filter(summary.hasCost));
+    const orders = summary ? ids.filter(summary.hasTurns) : ids;
     const turns = new Map<string, AgentTurn[]>();
     if (orders.length) for (const turn of store.find("agentTurns", { workOrderId: orders })) {
       if (turn.workOrderId) add(turns, turn.workOrderId, turn);
@@ -75,7 +78,7 @@ export function listExecution(db: Db, store: ReadStore, visible: readonly { w: W
       const id = w.managed?.agentId;
       const state = executionState(store, w, t.machine, turns.get(w.id) ?? [],
         { agent: id ? agents.get(id) ?? null : null, processes: id ? processes.get(id) ?? [] : [] });
-      rows.set(w.id, { ...state, spent: costs.get(w.id)?.total ?? 0 });
+      rows.set(w.id, { ...state, spent: costs?.get(w.id)?.total ?? 0 });
     }
   }
   return rows;

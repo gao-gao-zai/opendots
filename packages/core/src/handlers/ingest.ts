@@ -158,7 +158,8 @@ function onTurnTerminal(d: Draft, a: Agent, ev: Extract<AgentEvent, { type: "tur
   const failure = ev.failure;
   // 进了队列的插话（m4-spec 5.8）：runner 等推进去的都处理完才结束这一轮，被中断停下的它自己说明，这里清空。
   const steers = turn.queuedSteers?.length ? { queuedSteers: [] } : {};
-  d.put("agentTurns", { ...turn, status: ev.status, completedAt: d.now, nativeTurnId: ev.nativeTurnId ?? turn.nativeTurnId, failure, ...steers });
+  d.put("agentTurns", { ...turn, status: ev.status, completedAt: d.now, nativeTurnId: ev.nativeTurnId ?? turn.nativeTurnId, failure,
+    ...(ev.nativeTurnId && { recoveryNative: { nativeTurnId: ev.nativeTurnId, status: ev.status, generation: a.generation, at: d.now } }), ...steers });
   if (a.status === "stopping") return; // 由停止流程处理（4.5）
   if (a.currentTurnId !== turn.id) return;
   releaseLiveRequests(d, a.id, "这一轮已结束", turn.id);
@@ -179,6 +180,27 @@ export const ingestHandlers: H = {
   "agent.event.ingest"(d, cmd) {
     const p = cmd.body.payload;
     const a = must(d, "agents", p.agentId, "Agent");
+    // A delayed terminal may only add evidence to its original recovery record. Never enter finishing or reactivate.
+    if (p.event.type === "turn.terminal") {
+      const ev = p.event;
+      const turn = d.get("agentTurns", ev.turnId);
+      const m = turn?.workOrderId ? d.get("workOrders", turn.workOrderId)?.managed : undefined;
+      const recovery = m?.recovery;
+      if (turn && recovery?.turnId === turn.id && turn.agentId === a.id &&
+          (recovery.generation ?? a.generation) === p.generation && ev.nativeTurnId) {
+        const prior = turn.recoveryNative;
+        const conflict = !!recovery.notSent || !!prior && (prior.nativeTurnId !== ev.nativeTurnId || prior.status !== ev.status) ||
+          !!turn.nativeTurnId && turn.nativeTurnId !== ev.nativeTurnId;
+        d.put("agentTurns", { ...turn, nativeTurnId: turn.nativeTurnId ?? ev.nativeTurnId, recoveryNative: {
+          nativeTurnId: ev.nativeTurnId, status: ev.status, generation: p.generation, at: d.now,
+          ...((conflict || prior?.conflict) && { conflict: true }),
+        } });
+        if (conflict && m) d.update("workOrders", turn.workOrderId!, { managed: { ...m,
+          recovery: { ...recovery, confirmedAt: undefined, notSent: undefined, conclusion: undefined },
+        }, updatedAt: d.now });
+        return;
+      }
+    }
     if (p.generation !== a.generation) return skip(d, a.id, `过期的进程代次 ${p.generation}`);
     const before = d.eventCount;
     applyEvent(d, a, p.event);

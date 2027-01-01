@@ -377,7 +377,7 @@ export type EffectResultOf<T extends EffectType> = z.infer<(typeof EffectResults
 
 /** 动作失败时 result 里可以带的分类（比如沙箱核对不一致）。 */
 export const EffectFailure = z.object({
-  failureKind: z.enum(["config_mismatch", "spawn_failed", "no_session", "environment_missing", "auth", "git", "timeout", "workflow_outcome_unknown", "plan_not_sent", "other"]),
+  failureKind: z.enum(["config_mismatch", "spawn_failed", "no_session", "environment_missing", "auth", "git", "timeout", "workflow_outcome_unknown", "managed_not_sent", "plan_not_sent", "other"]),
   message: S,
 });
 export type EffectFailure = z.infer<typeof EffectFailure>;

@@ -13,7 +13,7 @@ export class LoginGeneration {
     this.#current = undefined;
   }
 
-  async observe(conn: Pick<JsonRpcConnection, "request">, opts: { timers: CostSourceTimers; timeoutMs?: number }): Promise<string | undefined> {
+  async observe(conn: Pick<JsonRpcConnection, "request">, opts: { timers: CostSourceTimers; timeoutMs?: number; beforeTurn?: boolean }): Promise<string | undefined> {
     const response = await readCodexAccount(conn, opts);
     if (response?.account?.type !== "chatgpt" || typeof response.userId !== "string" || !response.userId.trim()) {
       this.clear();

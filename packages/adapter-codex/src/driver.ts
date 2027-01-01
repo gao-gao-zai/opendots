@@ -112,8 +112,8 @@ export function createCodexDriver(deps: CodexDriverDeps): AgentDriver {
     });
     const session = new CodexSession({ agentId: input.agentId, generation: input.generation, child, model: input.model, logger, trackSpend: deps.trackSpend ?? false, executionKind: input.executionKind, preset: input.preset, nativeAutoReview: input.nativeAutoReview });
     const conn = session.connection;
-    const verifyLogin = async () => {
-      const generation = await loginTracker?.observe(conn, { timers, timeoutMs: deps.accountReadTimeoutMs });
+    const verifyLogin = async (beforeTurn = false) => {
+      const generation = await loginTracker?.observe(conn, { timers, timeoutMs: deps.accountReadTimeoutMs, beforeTurn });
       if (!generation || generation !== input.requiredLoginGeneration)
         throw new CodexOpenError("无法核对已批准的 Codex 登录主体，请重新检测并申请分工", "");
       input.confirmManagedLaunch?.();
@@ -134,7 +134,7 @@ export function createCodexDriver(deps: CodexDriverDeps): AgentDriver {
       conn.notify("initialized");
       if (input.requiredLoginGeneration !== undefined) {
         await verifyLogin();
-        session.verifyLogin = verifyLogin;
+        session.verifyLogin = () => verifyLogin(true);
       }
       let threadInput: ThreadConfigInput = input;
       const offlineSubject = input.offlinePlan ? "计划检查" : "电脑任务";

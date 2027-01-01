@@ -202,6 +202,27 @@ it.each(["open", "turn", "paused"])("受管分工在 %s 前核对同一 CLI 的�
   player.assertComplete();
 });
 
+it.each([429, 503, 401])("S7 only a temporary account/read RPC refusal is retryable before turn/start (%i)", async code => {
+  const loginTracker = new LoginGeneration();
+  const account = { userId: "fixture", account: { type: "chatgpt" } };
+  const source = { request: async () => account } as unknown as Pick<JsonRpcConnection, "request">;
+  const requiredLoginGeneration = await loginTracker.observe(source, { timers: manualTimers().timers });
+  const { driver, player } = driverFor([
+    ...init,
+    { type: "expect_outbound", frame: { id: "$id:open", method: "account/read", params: {} } },
+    { type: "emit_inbound", frame: { id: "$id:open", result: account } },
+    ...startEntries("openai").slice(init.length),
+    { type: "expect_outbound", frame: { id: "$id:turn", method: "account/read", params: {} } },
+    { type: "emit_inbound", frame: { id: "$id:turn", error: { code, message: "private upstream detail" } } },
+  ], { probe: { loginTracker } });
+  const session = await driver.openSession({ ...INPUT, model: String(startResult("openai").model), requiredLoginGeneration });
+  const result = session.startTurn({ turnId: "turn", text: "must not send" });
+  await expect(result).rejects.toMatchObject({ name: "TurnPreflightError", retry: code === 401 ? undefined : {} });
+  await expect(result).rejects.not.toThrow("private upstream detail");
+  await player.done;
+  player.assertComplete();
+});
+
 function startEntries(modelProvider: string): TranscriptEntry[] {
   return [
     ...init,

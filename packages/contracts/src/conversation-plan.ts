@@ -20,6 +20,7 @@ export interface PlanItem extends PlanEdit {
   workspaces: PlanOption[];
   owners: PlanOption[];
   executors: PlanOption[];
+  executorNotes?: { id: string; note: string }[];
   attempt?: { orderId: string; agentId: string; state: string; revision: number; goalId?: string; groupSize?: number;
     outcome?: "changed" | "waiting" | "verified" | "review" | "stopped" | "unknown" | "failed" | "active";
     note?: string; canPause?: boolean; };

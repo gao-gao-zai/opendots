@@ -470,10 +470,14 @@ export class Access {
     const matches = new Set<string>();
     let skip = page.offset;
     for (const { visible, settled } of orderBatches(store, targets, { page, labels, redact, groupRecovery: true })) {
-      const summary = page.query || page.filter === "check" ? listSummary(db, visible.map(({ w }) => w.id)) : undefined;
-      const states = page.filter === "check" ? listExecution(db, store, visible, summary!) : undefined;
+      const summary = page.query ? listSummary(db, visible.map(({ w }) => w.id)) : undefined;
+      const states = page.filter === "check" ? listExecution(db, store, visible) : undefined;
       for (const { w, t } of visible) {
         const state = states?.get(w.id);
+        if (!page.query && page.filter === "check") {
+          if (state?.needsCheck || state?.costPending || !t.ready) matches.add(w.id);
+          continue;
+        }
         const source = summary?.source(w.id);
         if (!matchesWindow(page, {
           id: w.id, code: shortCode(w.id), title: redact(w.title),

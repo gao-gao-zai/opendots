@@ -170,6 +170,8 @@ export interface DriverProbe {
 /** Only the driver can assert that it failed before issuing the native turn request. */
 export class TurnPreflightError extends Error {
   override readonly name = "TurnPreflightError";
+  readonly retry?: { retryAfterMs?: number };
+  constructor(message: string, retry?: { retryAfterMs?: number }) { super(message); this.retry = retry; }
 }
 export interface OpenSessionInput {
   /** A single approved workspace check also excludes inherited tools and external services. */
@@ -235,7 +237,7 @@ export interface AgentSession {
   onOutput(listener: (delta: OutputDelta) => void): void;
   /** 进程退出时调用一次。 */
   onExit(listener: (info: { code: number | null; signal: string | null }) => void): void;
-  startTurn(input: { turnId: string; text: string }): Promise<void>;
+  startTurn(input: { turnId: string; text: string; signal?: { readonly aborted: boolean } }): Promise<void>;
   steer(input: { turnId: string; text: string }): Promise<SteerResult>;
   interrupt(input: { turnId: string }): Promise<void>;
   respond(input: { requestId: string; response: RequestResponse }): Promise<void>;

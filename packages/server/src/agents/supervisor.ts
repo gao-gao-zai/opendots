@@ -477,11 +477,11 @@ export class AgentSupervisor {
     const entry: Live = { generation, environmentGeneration, kind: driver.kind, session, processId: this.recorder.take(agentId, generation), sandboxMismatch: null };
     this.live.set(agentId, entry);
     session.onEvent((ev, seq) => {
-      if (entry.quarantined) return;
+      if (entry.quarantined && ev.type !== "turn.terminal") return;
       if (ev.type === "session.updated" && ev.sandboxMatches === false) entry.sandboxMismatch = ev.message ?? "沙箱和预期不一致";
       // 条目结束了：流式输出留着的尾巴放出来（脱敏那一层，secrets/output-redact.ts）
       if (ev.type === "item.updated" && ev.item.status !== "in_progress") this.deps.output.endItem?.(agentId, ev.item.id);
-      if (this.deps.onAgentEvent) {
+      if (!entry.quarantined && this.deps.onAgentEvent) {
         try {
           this.deps.onAgentEvent(agentId, generation, ev);
         } catch (e) {
@@ -755,29 +755,85 @@ export class AgentSupervisor {
   }
 
   /** 原生调用发出后未确认结果，不能让通用 Effect 重试再开一个付费轮次。准备/验证须在调用本方法前完成。 */
-  private async workflowNativeCall<T>(agentId: string, send: () => Promise<T>, start?: Live): Promise<T> {
+  private async workflowNativeCall<T>(agentId: string, send: (signal?: AbortSignal) => Promise<T>, start?: Live, attempt?: { effectId: string; turnId: string; signal?: AbortSignal }): Promise<T> {
     const agent = this.deps.store.get("agents", agentId);
     const managed = start && agent?.workOrderId && this.deps.store.get("workOrders", agent.workOrderId)?.managed;
     if (managed && managed.planApproval && agent) this.verifyPlanLaunch(agent);
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let expired = false;
+    const deadlineAbort = new AbortController();
+    const nativeSignal = attempt?.signal ? AbortSignal.any([attempt.signal, deadlineAbort.signal]) : deadlineAbort.signal;
     try {
       if (!managed) return await send();
       const deadline = new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new Error("受管轮次启动回执超时")), MANAGED_START_ACK_MS);
+        timer = setTimeout(() => { expired = true; deadlineAbort.abort(); reject(new Error("受管轮次启动回执超时")); }, MANAGED_START_ACK_MS);
       });
-      return await Promise.race([send(), deadline]);
+      const expiresAt = new Date(this.deps.clock.nowMs() + MANAGED_START_ACK_MS).toISOString();
+      const started = Date.now();
+      let retries = 0;
+      const waiting = async (wait: { attempt: number; nextAttemptAt: string; expiresAt: string } | null) => {
+        if (!attempt || !agent?.workOrderId) throw new EffectFatalError("managed_not_sent", "缺少原尝试，未发送且不自动继续");
+        const result = await this.deps.sink.submit({
+          commandId: "cmd:managed-wait:" + attempt.effectId + ":" + retries + ":" + (wait ? "waiting" : "clear"),
+          actor: "runtime", issuedAt: this.deps.clock.now(),
+          body: { type: "work_order.control", payload: { workOrderId: agent.workOrderId,
+            revision: managed.revision, action: "record_recovery_wait", turnId: attempt.turnId,
+            effectId: attempt.effectId, wait: wait && { ...wait, turnId: attempt.turnId, effectId: attempt.effectId } } },
+        });
+        if (result.status === "rejected") throw new EffectFatalError("managed_not_sent", "原尝试已停止或授权已变化，未继续发送");
+      };
+      const run = async (): Promise<T> => {
+        while (true) {
+          if (expired) throw new EffectFatalError("workflow_outcome_unknown", "原尝试等待期限已到，不再发送");
+          if (attempt?.signal?.aborted) throw new EffectFatalError("managed_not_sent", "等待已停止，未再次发送");
+          try { return await send(nativeSignal); }
+          catch (error) {
+            // Only an adapter assertion made before native turn/start is eligible. No message matching.
+            if (!(error instanceof TurnPreflightError) || !error.retry || !start) throw error;
+            const remaining = MANAGED_START_ACK_MS - (Date.now() - started);
+            const requested = error.retry.retryAfterMs ?? 1000 * 2 ** retries;
+            const delay = Number.isFinite(requested) ? Math.max(1, requested) : MANAGED_START_ACK_MS;
+            if (retries >= 2 || delay >= remaining) throw new EffectFatalError("managed_not_sent", "明确未发的临时失败已达到等待上限，请核实原尝试");
+            retries++;
+            await waiting({ attempt: retries, nextAttemptAt: new Date(this.deps.clock.nowMs() + delay).toISOString(), expiresAt });
+            await new Promise<void>((resolve, reject) => {
+              const stopped = () => { clearTimeout(timer); attempt?.signal?.removeEventListener("abort", stopped); reject(new EffectFatalError("managed_not_sent", "等待已停止，未再次发送")); };
+              const timer = setTimeout(() => { attempt?.signal?.removeEventListener("abort", stopped); resolve(); }, delay);
+              attempt?.signal?.addEventListener("abort", stopped, { once: true });
+              if (attempt?.signal?.aborted) stopped();
+            });
+            if (expired) throw new EffectFatalError("workflow_outcome_unknown", "原尝试等待期限已到，不再发送");
+            if (attempt?.signal?.aborted) throw new EffectFatalError("managed_not_sent", "等待已停止，未再次发送");
+            const current = this.deps.store.get("agents", agentId);
+            if (!current || current.generation !== agent?.generation || current.currentTurnId !== attempt?.turnId ||
+                this.live.get(agentId) !== start || start.quarantined)
+              throw new EffectFatalError("managed_not_sent", "原会话或尝试已变化，未继续发送");
+            const problem = managedAgentProblem(this.deps.store, current, this.deps.clock.now());
+            if (problem) throw new EffectFatalError("managed_not_sent", problem);
+            await this.verifyManagedStep(current);
+            const order = current.workOrderId && this.deps.store.get("workOrders", current.workOrderId);
+            if (order && order.managed?.repair?.retryTurn === attempt?.turnId)
+              await this.verifyRepair(agentId, attempt!.turnId, start);
+            await waiting(null);
+            if (managed.planApproval) this.verifyPlanLaunch(current);
+          }
+        }
+      };
+      return await Promise.race([run(), deadline]);
     } catch (error) {
       if (managed && start) {
         // 旧连接可能继续回传 ready、审批或终态。只隔离本次发送的会话，进程仍由核心登记终止并等待退出。
         start.quarantined = true;
         if (this.live.get(agentId) === start) this.forgetIf(agentId, start.processId);
       }
+      if (error instanceof EffectFatalError && error.failureKind === "managed_not_sent") throw error;
       if (error instanceof TurnPreflightError && start)
         throw new EffectFatalError(managed && managed.planApproval ? "plan_not_sent" : "config_mismatch", error.message);
       if (error instanceof EffectFatalError && !managed) throw error;
       if (managed || agent?.workflowId) throw new EffectFatalError("workflow_outcome_unknown", "受管请求发送后未得到原生 Agent 确认，原请求可能已经执行；已停止自动重试，请先核对结果");
       throw error;
     } finally {
+      deadlineAbort.abort();
       if (timer !== undefined) clearTimeout(timer);
     }
   }
@@ -788,17 +844,17 @@ export class AgentSupervisor {
     "agent.start" | "agent.ensure_session" | "agent.send" | "agent.steer" | "agent.interrupt" | "agent.respond" | "agent.followup_report" | "agent.close_idle"
   > {
     return {
-      "agent.start": async (e) => {
+      "agent.start": async (e, ctx) => {
         const p = e.body.payload;
         const headCommit = await this.headOf(p.agentId);
         // 新会话的编号由决策函数预先生成、开会话前就落库（Claude，m4-spec 5.4）
         const l = await this.open(p.agentId, p.generation, null, p.sessionId, headCommit);
         this.need(p.agentId);
         const text = await this.workflowText(p.agentId, p.text);
-        await this.workflowNativeCall(p.agentId, () => l.session.startTurn({ turnId: p.turnId, text }), l);
+        await this.workflowNativeCall(p.agentId, signal => l.session.startTurn({ turnId: p.turnId, text, signal }), l, { effectId: e.effectId, turnId: p.turnId, signal: ctx?.signal });
         return { nativeThreadId: l.session.nativeThreadId, processId: l.processId ?? "", headCommit, ...(l.environmentGeneration !== undefined ? { environmentGeneration: l.environmentGeneration } : {}) };
       },
-      "agent.ensure_session": async (e) => {
+      "agent.ensure_session": async (e, ctx) => {
         const p = e.body.payload;
         const a = this.deps.store.get("agents", p.agentId);
         if (!a?.nativeThreadId) throw new EffectFatalError("no_session", "没有可以恢复的原生线程");
@@ -807,22 +863,22 @@ export class AgentSupervisor {
         if (p.turn) {
           const turn = p.turn;
           const text = await this.workflowText(p.agentId, turn.text);
-          await this.workflowNativeCall(p.agentId, () => l.session.startTurn({ turnId: turn.turnId, text }), l);
+          await this.workflowNativeCall(p.agentId, signal => l.session.startTurn({ turnId: turn.turnId, text, signal }), l, { effectId: e.effectId, turnId: turn.turnId, signal: ctx?.signal });
         }
         return { nativeThreadId: l.session.nativeThreadId, processId: l.processId ?? "", ...(l.environmentGeneration !== undefined ? { environmentGeneration: l.environmentGeneration } : {}) };
       },
-      "agent.send": async (e) => {
+      "agent.send": async (e, ctx) => {
         const text = await this.workflowText(e.body.payload.agentId, e.body.payload.text);
         const l = this.need(e.body.payload.agentId);
         const { agentId, turnId } = e.body.payload;
         if (e.body.payload.repair) await this.verifyRepair(agentId, turnId, l);
-        await this.workflowNativeCall(agentId, () => l.session.startTurn({ turnId, text }), l);
+        await this.workflowNativeCall(agentId, signal => l.session.startTurn({ turnId, text, signal }), l, { effectId: e.effectId, turnId, signal: ctx?.signal });
         return {};
       },
-      "agent.followup_report": async (e) => {
+      "agent.followup_report": async (e, ctx) => {
         const text = await this.workflowText(e.body.payload.agentId, e.body.payload.text);
         const l = this.need(e.body.payload.agentId);
-        await this.workflowNativeCall(e.body.payload.agentId, () => l.session.startTurn({ turnId: e.body.payload.turnId, text }), l);
+        await this.workflowNativeCall(e.body.payload.agentId, signal => l.session.startTurn({ turnId: e.body.payload.turnId, text, signal }), l, { effectId: e.effectId, turnId: e.body.payload.turnId, signal: ctx?.signal });
         return {};
       },
       "agent.steer": async (e) => {

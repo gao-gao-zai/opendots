@@ -23,13 +23,14 @@ export function rememberStoppedTurns(d: Draft) {
   }
 }
 
-export function markUnconfirmed(d: Draft, a: Agent, turnId: string, effectId: string) {
+export function markUnconfirmed(d: Draft, a: Agent, turnId: string, effectId: string, notSent = false) {
   const w = a.workOrderId && d.get("workOrders", a.workOrderId);
   const m = w && w.managed;
   if (!w || !m || w.status !== "working" || m.agentId !== a.id || a.currentTurnId !== turnId ||
-      m.recovery?.turnId === turnId) return;
+      m.recovery?.turnId === turnId && (!notSent || m.recovery.notSent)) return;
+  const prior = m.recovery?.turnId === turnId ? m.recovery : undefined;
   d.update("workOrders", w.id, { updatedAt: d.now, managed: { ...m,
-    recovery: { turnId, effectId, detectedAt: d.now },
+    retryWait: undefined, recovery: { ...prior, turnId, effectId, detectedAt: prior?.detectedAt ?? d.now, generation: prior?.generation ?? a.generation, ...(notSent && { notSent: true }) },
     repair: m.repair?.state === "armed" ? undefined : m.repair } });
 }
 

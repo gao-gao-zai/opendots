@@ -52,3 +52,5 @@ export * from "./account-quota.ts";
 export * from "./task-failure-review.ts";
 export * from "./delivery-evidence.ts";
 export * from "./activity.ts";
+
+export * from "./goal-delivery.ts";

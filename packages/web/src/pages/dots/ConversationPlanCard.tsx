@@ -179,6 +179,13 @@ export function ConversationPlanCard({ plan, blocked, act, reload }: {
         <ResourceSelect label={`第 ${index + 1} 项固定工作区`} value={edit.workspaceId} options={item.workspaces} disabled={itemDisabled || edit.projectId !== item.projectId} onChange={value => resource("workspaceId", value)} />
         <ResourceSelect label={`第 ${index + 1} 项负责人`} value={edit.dotId} options={item.owners} disabled={itemDisabled || edit.projectId !== item.projectId || edit.workspaceId !== item.workspaceId} onChange={value => resource("dotId", value)} />
         <ResourceSelect label={`第 ${index + 1} 项执行器与账户`} value={edit.runtimeId} options={item.executors} disabled={itemDisabled || edit.projectId !== item.projectId || edit.workspaceId !== item.workspaceId || edit.dotId !== item.dotId} onChange={value => resource("runtimeId", value)} />
+        {!item.attempt && !!item.executorNotes?.length && <details>
+          <summary>为什么推荐这些执行器？</summary>
+          <p>先核对授权、隔离、预算和可用性，再参考职责默认、模型、额度采样时间、排队和可比单价。排队数不能预测完成时间。换账户需重新确认。</p>
+          <ul>{item.executorNotes.map(option => <li key={option.id}>
+            {item.executors.find(e => e.id === option.id)?.label} · {option.note}
+          </li>)}</ul>
+        </details>}
         {index > 0 && !approved && edits.slice(0, index).map((earlier, i) =>
           <label key={i} className="plan-check">
             <input type="checkbox" checked={!!edit.dependsOn?.includes(i)}

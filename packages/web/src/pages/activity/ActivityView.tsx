@@ -96,7 +96,14 @@ export function ActivityDetail({ identity, scope, onBack, onContinue }: {
   };
 
   return <div className="activity" aria-label="核实活动详情">
-    <Button viewOnly size="sm" onClick={onBack}>返回活动列表</Button>
+    <div className="activity-actions">
+      <Button viewOnly size="sm" onClick={onBack}>返回活动列表</Button>
+      <Button viewOnly size="sm" disabled={disabled} onClick={() => {
+        setActionError(null);
+        void queryClient.invalidateQueries({ queryKey: ["activity", "request"] });
+        void query.refetch();
+      }}>重新核实当前状态</Button>
+    </div>
     {(disconnected || query.isFetching) && <p className="notice" role="status">{disconnected
       ? "连接已中断，当前记录只读。恢复连接后重新核实，再处理或接续。" : "正在重新核实权限与最新版本…"}</p>}
     {query.isPending && !query.error && !disconnected && <Loading />}

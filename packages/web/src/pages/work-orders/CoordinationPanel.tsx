@@ -3,6 +3,7 @@ import { useId, useState } from "react";
 import { diagnosisCauseLabel, taskContinuation, taskCoordination, taskDuties, taskInvestigation, type CoordinationEvidence, type CoordinationRow, type WorkOrder } from "@opendots/contracts";
 import { links } from "../../lib/router.ts";
 import { Button } from "../../components/Button.tsx";
+import { GoalDeliverySummary } from "./GoalDeliverySummary.tsx";
 import { InvestigationContinuation } from "./InvestigationContinuation.tsx";
 
 const labels: Record<CoordinationRow["state"], string> = {
@@ -57,6 +58,7 @@ export function CoordinationPanel({ orders, evidence, disconnected, currentId, o
   return <details className="fold" open={!report.complete || report.rows.some(row => row.state === "blocked" || row.state === "failed") || undefined}>
     <summary>协调与综合交付报告 · {report.delivered}/{report.total} 项可复核</summary>
     <div className="fold-body goal-summary">
+      <GoalDeliverySummary orders={orders} evidence={evidences} disconnected={disconnected} />
       <strong>{report.status}</strong>
       {disconnected && <p role="alert">实时状态中断，以下为最后已知状态，请刷新后再操作。</p>}
       <p>结论来自当前版本、步骤核对和验收记录。依赖就绪仅表示前置条件满足，执行器、权限、账单与平台审批仍由原入口复核。</p>

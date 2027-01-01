@@ -196,7 +196,7 @@ export class CodexSession implements AgentSession {
 
   // ---------- 控制方法 ----------
 
-  async startTurn(input: { turnId: string; text: string }): Promise<void> {
+  async startTurn(input: { turnId: string; text: string; signal?: AbortSignal }): Promise<void> {
     const threadId = this.nativeThreadId;
     if (this.connection.isClosed) throw new RpcClosedError();
     // turn/start 碰上进行中的轮次会变成往里追加输入；新一轮一律由决策函数在轮次结束后发起。
@@ -207,9 +207,11 @@ export class CodexSession implements AgentSession {
       if (this.verifyLogin) {
         try { await this.verifyLogin(); }
         catch (error) {
+          if (error instanceof TurnPreflightError) throw error;
           throw new TurnPreflightError(error instanceof Error ? error.message : "无法核对登录或批准，未发送检查。");
         }
       }
+      if (input.signal?.aborted) throw new TurnPreflightError("原受管尝试已停止，未发送 turn/start");
       await this.connection.request(
         "turn/start",
         { threadId, input: textInput(input.text) },

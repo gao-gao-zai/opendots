@@ -427,6 +427,24 @@ describe("EffectExecutor", () => {
     expect(h.store.get(id)!.status).toBe("cancelled");
   });
 
+  it("S7 取消等待仍保留明确未发凭据，状态为取消且不重试", async () => {
+    let calls = 0;
+    const h = setup({ "agent.send": async (_r, ctx) => {
+      calls++;
+      try { return await untilAborted(ctx.signal); }
+      catch { throw new EffectFatalError("managed_not_sent", "private detail"); }
+    } });
+    const id = h.add(send("ag_a"));
+    h.exec.start();
+    await flush();
+    h.store.requestStop([id], h.time.now());
+    h.exec.notifyCommitted({ stopRequestedEffectIds: [id] });
+    await h.exec.drain({ includeDelayed: true });
+    expect(calls).toBe(1);
+    expect(h.results()).toMatchObject([{ effectId: id, outcome: "cancelled", result: { failureKind: "managed_not_sent" } }]);
+    expect(JSON.stringify(h.results())).not.toContain("private detail");
+  });
+
   it("执行中的动作被 cancelEffectIds 取消：同样中止并以已取消提交", async () => {
     const h = setup({ "agent.send": (_r, ctx) => untilAborted(ctx.signal) });
     const id = h.add(send("ag_a"));

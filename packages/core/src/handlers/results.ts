@@ -763,7 +763,10 @@ export const resultHandlers: H = {
     let result: unknown = null;
     let error = p.error;
     // 被取消的动作也可能带回部分结果（比如被结束的检查记下的检查产物，4.5 第 4 步），一并收下。
-    if (outcome === "succeeded" || (outcome === "cancelled" && p.result != null)) {
+    const cancelledEvidence = outcome === "cancelled" && cmd.actor === "executor" && requestedTurn(body)
+      ? EffectFailure.safeParse(p.result).data : undefined;
+    const unsent = cancelledEvidence?.failureKind === "managed_not_sent" ? cancelledEvidence : null;
+    if (outcome === "succeeded" || (outcome === "cancelled" && p.result != null && !unsent)) {
       // 结果按动作类型校验；格式不对的按失败处理，免得后面读到缺字段的结果（5.5）。
       const parsed = (EffectResults[body.type] as unknown as ResultSchema).safeParse(p.result ?? {});
       if (parsed.success) result = parsed.data;
@@ -776,7 +779,9 @@ export const resultHandlers: H = {
         } else notes.push(`取消时带回的结果格式不对，没有用：${why}`);
       }
     }
-    const failure = outcome === "failed" ? (EffectFailure.safeParse(p.result).data ?? null) : null;
+    const failure = outcome === "failed" ? (EffectFailure.safeParse(p.result).data ?? null) : unsent;
+    if (failure?.failureKind === "managed_not_sent" && (cmd.actor !== "executor" || !requestedTurn(body)))
+      reject("forbidden", "未发凭据只能由原执行动作提交");
     const ctx = {
       effectId: rec.effectId,
       body,
@@ -786,18 +791,25 @@ export const resultHandlers: H = {
       failure,
       note: (s: string) => notes.push(s),
     };
-    const unknownAgent = failure?.failureKind === "workflow_outcome_unknown" && body.type.startsWith("agent.") && "agentId" in body.payload && typeof body.payload.agentId === "string" ? d.get("agents", body.payload.agentId) : null;
+    const unknownAgent = ["workflow_outcome_unknown", "managed_not_sent"].includes(failure?.failureKind ?? "") && body.type.startsWith("agent.") && "agentId" in body.payload && typeof body.payload.agentId === "string" ? d.get("agents", body.payload.agentId) : null;
     const lostTurn = requestedTurn(body);
+    if (unknownAgent && failure?.failureKind === "managed_not_sent" && lostTurn) {
+      const turn = d.get("agentTurns", lostTurn);
+      if (turn && unknownAgent.currentTurnId === lostTurn && turn.agentId === unknownAgent.id && !turn.nativeTurnId && !turn.spend && !turn.reportedCost && !turn.costReview)
+        d.put("agentTurns", { ...turn, spend: { seq: 0, requests: 0, inputTokens: 0, outputTokens: 0,
+          cacheReadTokens: 0, cacheWriteTokens: 0, cacheWrite1hTokens: 0, model: unknownAgent.model,
+          costUsd: 0, source: "measured", priceRef: "managed-not-sent", complete: true } });
+    }
     const managed = !!unknownAgent?.workOrderId && !!d.get("workOrders", unknownAgent.workOrderId)?.managed;
     if (managed && lostTurn && unknownAgent?.currentTurnId !== lostTurn) {
       notes.push("忽略其他轮次的迟到异常");
     } else if (managed && lostTurn && unknownAgent && ["stopping", "stopped", "archived"].includes(unknownAgent.status)) {
-      markUnconfirmed(d, unknownAgent, lostTurn, rec.effectId);
+      markUnconfirmed(d, unknownAgent, lostTurn, rec.effectId, failure?.failureKind === "managed_not_sent");
       notes.push("保留原停止和归档流程，轮次待核实");
     } else if (unknownAgent && ((unknownAgent.workflowId && unknownAgent.workflowOperationId) || (managed && lostTurn))) {
-      if (managed && lostTurn) markUnconfirmed(d, unknownAgent, lostTurn, rec.effectId);
+      if (managed && lostTurn) markUnconfirmed(d, unknownAgent, lostTurn, rec.effectId, failure?.failureKind === "managed_not_sent");
       const turn = unknownAgent.currentTurnId ? d.get("agentTurns", unknownAgent.currentTurnId) : null;
-      if (turn?.status === "running") d.put("agentTurns", { ...turn, status: "failed", completedAt: d.now, failure: { kind: "other", message: "模型可能已接受操作，结果未确认；不自动重试" } });
+      if (turn?.status === "running") d.put("agentTurns", { ...turn, status: "failed", completedAt: d.now, failure: { kind: "other", message: failure?.failureKind === "managed_not_sent" ? "明确未发，等待已结束；不自动重试" : "模型可能已接受操作，结果未确认；不自动重试" } });
       if (turn && managed && unknownAgent.status === "finishing") {
         // A terminal event may precede the RPC reply. Keep the checkpoint, but never accept incomplete checks.
         const checkpoint = unknownAgent.finishing?.step === 2 && unknownAgent.finishing.checkpointEffectId;

@@ -87,6 +87,18 @@ const DeliverySummary = z.object({
   ...summaryGrant, version: z.int().positive(), sourceFingerprint: z.string().regex(/^[a-f0-9]{64}$/),
   summary: DeliverySummaryText, approvedAt: z.string(), clearedAt: z.string().optional(),
 });
+/** Owner prose alone never releases the original attempt. */
+export const RecoveryConclusion = z.strictObject({
+  outcome: z.enum(["not_sent", "completed", "stopped", "unknown"]),
+  note: z.string().trim().min(1).max(500),
+  nativeTurnId: id.optional(), checkpointCommit: id.optional(),
+  residualEffects: z.string().trim().min(1).max(500).optional(), nextCheckAt: z.iso.datetime().optional(),
+});
+export type RecoveryConclusion = z.infer<typeof RecoveryConclusion>;
+export const RecoveryWait = z.strictObject({
+  turnId: id, effectId: id, attempt: z.int().min(1).max(2),
+  nextAttemptAt: z.iso.datetime(), expiresAt: z.iso.datetime(),
+});
 export const OrderControl = z.discriminatedUnion("action", [
   z.strictObject({ ...address, ...summaryGrant, action: z.literal("approve_summary"),
     expectedVersion: z.int().nonnegative(), sourceFingerprint: z.string().regex(/^[a-f0-9]{64}$/),
@@ -97,7 +109,8 @@ export const OrderControl = z.discriminatedUnion("action", [
   z.strictObject({ ...address, action: z.literal("expire_evidence"), criterionId: id,
     expectedFingerprint: z.string().regex(/^[a-f0-9]{64}$/), confirmed: z.literal(true) }),
   z.strictObject({ ...address, action: z.literal("confirm_recovery"), turnId: id, effectId: id,
-    expectedSeq: z.int().nonnegative(), checked: z.literal(true) }),
+    expectedSeq: z.int().nonnegative().nullable(), checked: z.literal(true), conclusion: RecoveryConclusion.optional() }),
+  z.strictObject({ ...address, action: z.literal("record_recovery_wait"), wait: RecoveryWait.nullable(), turnId: id, effectId: id }),
   z.strictObject({ ...address, action: z.literal("workflow"), runtimeId: id, designModel: id, implementationModel: id,
     priorWorkflowTurns: z.int().positive().optional(),
     reserveUsd: z.number().positive().optional() }),
@@ -180,7 +193,10 @@ export const ManagedOrder = z.object({
       accountId: id, updatedAt: id, defaultModel: z.string().nullable(), loginGeneration: z.uuid().nullable(),
     }),
   }).optional(),
-  recovery: z.object({ turnId: id, effectId: id, detectedAt: z.string(), confirmedAt: z.string().optional() }).optional(),
+  retryWait: RecoveryWait.optional(),
+  recovery: z.object({ turnId: id, effectId: id, detectedAt: z.string(), confirmedAt: z.string().optional(),
+    generation: z.int().nonnegative().optional(), notSent: z.literal(true).optional(), conclusion: RecoveryConclusion.optional(), reviewedAt: z.string().optional(),
+  }).optional(),
   repairUsed: z.literal(true).optional(),
   repair: RepairPermit.extend({
     revision, agentId: id, expiresAt: z.string(), state: z.enum(["armed", "held", "used"]),

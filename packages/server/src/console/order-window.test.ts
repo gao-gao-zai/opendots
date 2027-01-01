@@ -44,6 +44,22 @@ it("prunes empty searches and paused lists before parsing bodies, then checks li
   } finally { spy.mockRestore(); f.close(); }
 });
 
+it("S7 recovery scans skip cost totals and private labels until the final fresh page", async () => {
+  const f = listFixture({ orders: 640, bodyBytes: 32 });
+  try {
+    const d = f.pair(["dot_1", "dot_2", "dot_4", "dot_5", "dot_7"]);
+    const spy = vi.spyOn(f.db, "all");
+    const scan = async () => (await (await d.snapshot({ query: "", filter: "check", offset: 0 })).json() as { orders: { id: string }[] }).orders;
+    expect(await scan()).toEqual([]);
+    expect(spy.mock.calls.filter(([sql]) => sql.includes("a.label, a.device"))).toHaveLength(0);
+    const id = "wo_000001", w = f.store.get("workOrders", id)!;
+    f.projector.upsert("workOrders", { ...w, managed: { ...w.managed!, changedHead: "new" } });
+    expect(await scan()).toMatchObject([{ id }]);
+    expect(spy.mock.calls.filter(([sql]) => sql.includes("a.label, a.device"))).toHaveLength(1);
+    spy.mockRestore();
+  } finally { f.close(); }
+});
+
 it("yields during sparse checks and never returns rows or permissions retained across a yield", async () => {
   const f = listFixture({ orders: 600, bodyBytes: 32 });
   try {

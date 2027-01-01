@@ -17,7 +17,7 @@ import type {
   SpawnSpec,
 } from "@opendots/contracts";
 import { CoreSim } from "@opendots/core/testing";
-import { CODEX_CAPABILITIES, effectQueueKey, WorkflowOperation } from "@opendots/contracts";
+import { CODEX_CAPABILITIES, effectQueueKey, WorkflowOperation, TurnPreflightError } from "@opendots/contracts";
 import { AgentSupervisor, SpawnRecorder } from "./supervisor.ts";
 import { MemoryOutputFeed, resolvePaths } from "../runtime/basics.ts";
 import { agentTmpDir } from "../runtime/tmp.ts";
@@ -166,7 +166,8 @@ async function expectMissingAck(t: ReturnType<typeof setup>, agentId: string, se
     t.session.emit({ type: "turn.updated", status: "running", turnId, nativeTurnId: "late" }, 1);
     t.session.emit({ type: "turn.terminal", status: "completed", turnId, nativeTurnId: "late", failure: null }, 2);
     await t.sup.idle();
-    expect(t.submitted).toHaveLength(0);
+    expect(t.submitted).toHaveLength(1);
+    expect(t.submitted[0]?.body).toMatchObject({ type: "agent.event.ingest", payload: { event: { type: "turn.terminal" } } });
     expect(native).toHaveBeenCalledTimes(1);
     expect(t.sup.isLive(agentId)).toBe(false);
   } finally {
@@ -715,4 +716,52 @@ describe("AgentSupervisor", () => {
       t.sup.forget(t.agentId); rmSync(t.dataDir, { recursive: true, force: true });
     }
   });
+});
+
+// S7 uses the production supervisor and a fake native session; no network or model calls.
+it.each(["success", "stop", "exhausted", "authorization", "deadline"] as const)("A43 original managed preflight waits are bounded and cancellable (%s)", async mode => {
+  const t = setup();
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+  try {
+    const { sim, sup, session } = t;
+    const original = sim.get("agents", t.agentId);
+    const workspaceId = original.workspaceId!;
+    const projectId = sim.get("workspaces", workspaceId).projectId;
+    sim.run("user", { type: "settings.update", payload: { patch: { maxConcurrentAgents: 2 } } });
+    const { workOrderIds: [id] } = sim.run("user", { type: "goal.create", payload: { title: "等待", items: [{
+      dotId: original.dotId!, title: "核实", description: "只读核实", criteria: ["核对完成"],
+      scope: { kind: "project", projectId, workspaceId },
+    }] } }).result as { workOrderIds: [string] };
+    sim.run("user", { type: "work_order.dispatch", payload: { workOrderId: id, revision: 1, runtimeId: "rt:codex", preset: "read_only" } });
+    const agentId = sim.get("workOrders", id).managed!.agentId!;
+    const effect = sim.one("agent.start", e => "agentId" in e.body.payload && e.body.payload.agentId === agentId);
+    let calls = 0;
+    session.startTurn = async input => {
+      calls++;
+      if (mode !== "success" || calls === 1) throw new TurnPreflightError("temporarily unavailable before turn/start", { retryAfterMs: mode === "deadline" ? 120_000 : 1000 });
+      session.turns.push(input);
+    };
+    const controller = new AbortController();
+    const result = sup.handlers()["agent.start"](effect as never, { attempt: 1, signal: controller.signal });
+    const settled = result.then(value => ({ value }), error => ({ error }));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(calls).toBe(1);
+    if (mode === "stop") controller.abort();
+    if (mode === "authorization") {
+      const order = sim.get("workOrders", id);
+      sim.state.applyEvent({ type: "work_order.updated", payload: { ...order, managed: { ...order.managed!, paused: true } } });
+    }
+    await vi.advanceTimersByTimeAsync(mode === "deadline" ? 60_000 : 5000);
+    const outcome = await settled;
+    if (mode === "success") {
+      expect(outcome).toHaveProperty("value"); expect(calls).toBe(2); expect(session.turns).toHaveLength(1);
+    } else {
+      expect(outcome).toMatchObject({ error: { failureKind: "managed_not_sent" } });
+      expect(calls).toBe(mode === "exhausted" ? 3 : 1); expect(session.turns).toHaveLength(0);
+    }
+    expect(t.submitted.filter(c => c.body.type === "work_order.control" && c.body.payload.action === "record_recovery_wait").length)
+      .toBeLessThanOrEqual(4);
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(session.turns).toHaveLength(mode === "success" ? 1 : 0);
+  } finally { vi.useRealTimers(); t.sup.forget(t.agentId); rmSync(t.dataDir, { recursive: true, force: true }); }
 });

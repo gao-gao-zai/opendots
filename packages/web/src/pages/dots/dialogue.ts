@@ -5,7 +5,7 @@ import { ApiRequestError } from "../../api/client.ts";
 import { useServices } from "../../api/services.ts";
 export type DialogueReference = { kind: "message"; sessionId: string; ordinal: number } | { kind: "work_order"; id: string; revision: number } | {kind:"reply";id:string};
 export type ReplyReference = { reference: DialogueReference; title: string; updatedAt: string | number };
-export type DialogueItem = { id: string; text: string; reference?: DialogueReference; contextIds?: string[]; suggestion?: ConversationSuggestion; state: "queued" | "answering" | "answered" | "failed" | "cancelled"; answer?: string; error?: string; createdAt: number; updatedAt: number };
+export type DialogueItem = { id: string; text: string; materialDigest?: string; reference?: DialogueReference; contextIds?: string[]; suggestion?: ConversationSuggestion; state: "queued" | "answering" | "answered" | "failed" | "cancelled"; answer?: string; error?: string; createdAt: number; updatedAt: number };
 export type ConversationPlanChoice = { id: string; original: string; draft: string };
 export type DialoguePage = { items: DialogueItem[]; experienceProjects?: import("./experienceSelection.ts").ExperienceProject[]; model: { available: boolean; revision:string; reason?: string; confirmationRequired?: boolean } };
 export const dialoguePath = (id: string) => `/dots/${encodeURIComponent(id)}/dialogue`;
@@ -15,7 +15,7 @@ export const dialogueOrigin = (dot: Pick<Dot, "currentSessionId" | "contextGener
  * A follow-up can be selected again, but only its own displayed question/answer
  * is sent: contextIds are not recursively expanded. */
 export function recentDialogueContext(items: readonly DialogueItem[]): DialogueItem[] {
-  return items.filter(item => item.state === "answered" && !!item.answer?.trim() && !item.reference)
+  return items.filter(item => item.state === "answered" && !!item.answer?.trim() && !item.reference && !item.materialDigest)
     .slice().sort((a, b) => a.createdAt - b.createdAt).slice(-3);
 }
 export function useDialogue(dot: Dot, poll = false) {

@@ -9,6 +9,7 @@ import { useCommandConfigs, useGoalWorkOrders } from "../../api/queries.ts";
 import { useServices } from "../../api/services.ts";
 import { Button } from "../../components/Button.tsx";
 import { ConfirmDialog } from "../../components/Dialog.tsx";
+import { ManagedRecovery } from "./ManagedRecovery.tsx";
 import { ManagedSettlement } from "./ManagedSettlement.tsx";
 import { FormRows, TextRow, SelectRow, TextAreaRow, PickRow } from "../../components/fields.tsx";
 import { ErrorBox } from "../../components/ui.tsx";
@@ -413,19 +414,14 @@ export function ManagedPanel({ wo, m, compact = false }: Props & { compact?: boo
         chief={d.dots.find(dot => dot.id === m.coordination?.coordinatorId && dot.role === "chief")!}
         evidence={attempt.evidence}
         disconnected={disconnected || d.pending || !!d.error} pending={control.isPending} send={control.send} />}
-    {active && m.recovery && !m.recovery.confirmedAt && <section className="notice" role="alert">
-      <h3>上次执行可能已发出，未收到确认</h3>
-      <p>原轮次 <code>{m.recovery.turnId}</code> · <DayTime iso={m.recovery.detectedAt} />。核对原进程、实际产物与完整账单后再确认。此操作不会重发、恢复或判定通过。</p>
-      {!compact && !disconnected && <Button disabled={control.isPending || attempt.turn?.id !== m.recovery.turnId ||
-        !attempt.turn.spend || !!wo.goalCost?.pending.some(p => p.turnId === m.recovery?.turnId)}
-        onClick={() => {
-          const rec = m.recovery;
-          if (rec && attempt.turn?.id === rec.turnId && attempt.turn.spend &&
-              window.confirm("已核实原执行停止、产物、外部操作与账单？仅记录核对，不会重新执行。"))
-            control.send({ action: "confirm_recovery", checked: true, revision: m.revision, turnId: rec.turnId,
-              effectId: rec.effectId, expectedSeq: attempt.turn.spend.seq });
-        }}>我已核实原轮次</Button>}
+    {active && m.retryWait && !m.paused && (!m.recovery || !!m.recovery.confirmedAt) && <section className="notice" role="status">
+      <h3>原尝试尚未发出，正在有界等待</h3>
+      <p>第 {m.retryWait.attempt} / 2 次等待；下次尝试 <DayTime iso={m.retryWait.nextAttemptAt} />，
+        最迟 <DayTime iso={m.retryWait.expiresAt} /> 后转待核实。可以使用暂停或取消停止等待。</p>
     </section>}
+    {active && <ManagedRecovery key={wo.id + ":recovery:" + m.revision + ":" + m.recovery?.turnId + ":" + m.recovery?.reviewedAt} m={m} turn={attempt.turn}
+      compact={compact} disabled={disconnected || control.isPending} pendingBills={!!wo.goalCost?.pending.some(p => p.turnId === m.recovery?.turnId)}
+      send={control.send} />}
     {active && <RecoveryGuide m={m} attempt={attempt} pendingBills={wo.goalCost?.pending.length ?? 0} />}
     <div id={"managed-evidence-" + wo.id}>{m.agentId && <AttemptEvidence agentId={m.agentId} attempt={attempt} />}</div>
     {!compact && workflowId && <WorkOrderWorkflows workOrder={wo} />}

@@ -92,7 +92,8 @@ it("T13 a terminal event ahead of the missing start reply cannot certify unfinis
   s.succeed(checkpoint, { commit: head, head, skipped: null, excludedLarge: [], excludedArtifacts: [] });
   s.run("user", { type: "work_order.reconcile_cost", payload: { ...address, turnId, expectedSeq: null, costUsd: 0.3, evidence: "账单" } });
   s.run("user", { type: "work_order.control", payload: { ...address, action: "confirm_recovery",
-    turnId, effectId: effect.effectId, checked: true, expectedSeq: 0 } });
+    turnId, effectId: effect.effectId, checked: true, expectedSeq: 0,
+    conclusion: { outcome: "completed", nativeTurnId: "t1", checkpointCommit: head, note: "已核实原生终态、检查点与原账单；原验收仍待办理" } } });
   expect(s.try("user", { type: "work_order.review", payload: { ...address, criterionId: "r1-c1", status: "passed", evidence: "报告完成" } }))
     .toMatchObject({ ok: false, message: expect.stringContaining("收尾未完成") });
 });
@@ -132,8 +133,11 @@ it.each(["cancelled", "failed"])("T13 pausing while a native request is awaiting
   expect(s.get("agents", a.id).status).toBe("archived");
   const bound = { ...address, revision: 2 };
   s.run("user", { type: "work_order.reconcile_cost", payload: { ...bound, turnId, expectedSeq: null, costUsd: 0.3, evidence: "已核对" } });
+  s.ingest(a.id, { type: "turn.terminal", turnId, nativeTurnId: "stopped-native", status: "interrupted", failure: null });
   const confirm = { type: "work_order.control", payload: { ...bound, action: "confirm_recovery",
-    turnId, effectId: effect.effectId, checked: true, expectedSeq: 0 } } as const;
+    turnId, effectId: effect.effectId, checked: true, expectedSeq: 0,
+    conclusion: { outcome: "stopped", nativeTurnId: "stopped-native", checkpointCommit: head,
+      residualEffects: "检查点保留已产生内容，未完成项需另批", note: "核对原生终止、进程、检查点与账单" } } } as const;
   if (outcome === "cancelled") {
     expect(s.try("user", confirm).ok).toBe(false);
     s.run("executor", { type: "effect.result", payload: { effectId: effect.effectId, effectType: "agent.start",
@@ -168,8 +172,13 @@ it("T13 lost replies freeze the original turn until the owner reconciles it, wit
   const revise = { type: "work_order.control" as const, payload: { ...address, action: "revise" as const,
     description: "本人重新核对", criteria: ["检测"] } };
   expect(s.try("user", revise).ok).toBe(false);
+  s.ingest(a.id, { type: "turn.terminal", turnId, nativeTurnId: "stopped-native", status: "interrupted", failure: null });
+  const original = s.get("agentTurns", turnId);
+  s.state.applyEvent({ type: "agent_turn.updated", payload: { ...original, checkpointCommit: "a".repeat(40) } });
   const confirm = { type: "work_order.control", payload: { ...address, action: "confirm_recovery",
-    turnId, effectId: effect.effectId, checked: true, expectedSeq: 0 } } as const;
+    turnId, effectId: effect.effectId, checked: true, expectedSeq: 0,
+    conclusion: { outcome: "stopped", nativeTurnId: "stopped-native", checkpointCommit: "a".repeat(40),
+      residualEffects: "保留原检查点，无自动补做", note: "原生终止和平台检查点已回查" } } } as const;
   expect(s.try("user", confirm).ok).toBe(false);
   s.run("user", { type: "work_order.reconcile_cost", payload: { ...address, turnId, expectedSeq: null, costUsd: 0.3, evidence: "已核对" } });
   expect(s.try("user", { ...confirm, payload: { ...confirm.payload, effectId: "wrong" } }).ok).toBe(false);

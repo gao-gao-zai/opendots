@@ -751,6 +751,9 @@ export const AgentTurn = z.object({
   kind: z.enum(["brief", "message", "followup", "limit_resume", "answer"]),
   status: E.AgentTurnStatus,
   nativeTurnId: z.string().nullable(),
+  /** Native terminal evidence is audit-only after stop/restart; never resumes a turn. */
+  recoveryNative: z.object({ nativeTurnId: z.string(), status: z.enum(["completed", "interrupted", "failed"]),
+    generation: z.int().nonnegative(), at: Iso, conflict: z.literal(true).optional() }).optional(),
   /** 这一轮发给 Agent 的消息。 */
   input: z.string(),
   /** 附在这一轮前面的、用新消息回答的提问（D-155），这一轮开始后转为 resolved。 */

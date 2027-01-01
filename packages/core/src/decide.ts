@@ -145,7 +145,8 @@ export function decide(view: StateView, cmd: Command, ctx: DecideContext): Decid
     const token = checkClientCommand(d, cmd);
     d.viaClient = { tokenId: token.id, name: token.name };
     handled = { ...cmd, actor: "user" };
-  } else if (cmd.actor !== "user" && USER_ONLY_COMMANDS.has(cmd.body.type)) reject("forbidden", "这条命令只能由用户发");
+  } else if (cmd.actor !== "user" && USER_ONLY_COMMANDS.has(cmd.body.type) &&
+      !(cmd.actor === "runtime" && cmd.body.type === "work_order.control" && cmd.body.payload.action === "record_recovery_wait")) reject("forbidden", "这条命令只能由用户发");
   if (cmd.actor === "dot" && !DOT_COMMANDS.has(cmd.body.type)) reject("forbidden", "Dot 不能提交这条命令");
   // actor=dot 的命令先认准调用方（m2-spec 3.2）：命令编号里的会话、载荷里的 dotId。处理函数里要用调用方时再调一次，结果一样。
   // 放在这里，还没实现的命令（占位）和以后新加的命令也都先过这一关。

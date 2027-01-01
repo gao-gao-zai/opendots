@@ -2185,3 +2185,91 @@ it.each(["telegram", "qq"] as const)("S4 %s 私聊建单、私网与主控抢答
     expect(env.inputs).toHaveLength(0);
   } finally { env.close(); }
 });
+
+// W29 controlled combinations: production routes/bus, synthetic identities and model.
+for (const platform of ["telegram", "qq"] as const) {
+  it("S7 X05 " + platform + " 改口预览后主控改范围，旧设备版本与重绑旧按钮失效，最新版可继续", async () => {
+    const env = await setup();
+    try {
+      const { dot, w, target } = await localTask(env);
+      const device = await env.pair(["control", "revise"], target);
+      const chat = privateChat(env, platform, dot.id);
+      await chat.send("/revise " + w.id + " 只整理简报 | 简报可查");
+      const old = chat.cards.at(-1)!.buttons.find(button => button.label.includes("保存修订"))!;
+      expect(old).toBeDefined();
+      // The owner changes scope through the same bus used by the main console.
+      expect(env.store.get("workOrders", w.id)!.managed).toMatchObject({ revision: 2, paused: true });
+      await runCommand(env, "user", { type: "work_order.control", payload: { workOrderId: w.id, revision: 2, action: "revise",
+        description: "仅核对打包结果，不发布", criteria: ["离线清单"] } });
+      expect((await env.post("/act", { id: randomUUID(), action: { op: "revise", id: w.id, revision: 1,
+        description: "旧范围", criteria: ["不得覆盖"] } }, device.cookie)).status).toBe(403);
+      await chat.send("/do " + old.ref);
+      expect(env.store.get("workOrders", w.id)).toMatchObject({ description: "仅核对打包结果，不发布", managed: { revision: 3, paused: true } });
+      await chat.send("/revise " + w.id + " 重绑前的未提交草稿 | 不得沿用旧授权");
+      const beforeRebind = chat.cards.at(-1)!.buttons.find(button => button.label.includes("保存修订"))!;
+      expect(beforeRebind).toBeDefined();
+      // Rebinding creates a fresh epoch and fresh callback registry. Deliver the
+      // unused old callback to that new entry, as the platform service does.
+      const rebound = privateChat(env, platform, dot.id);
+      await rebound.send("/do " + beforeRebind.ref);
+      expect(env.store.get("workOrders", w.id)!.managed!.revision).toBe(3);
+      await rebound.send("/status " + w.id);
+      expect(rebound.cards.at(-1)!.lines.join(" ")).toContain("版本 3");
+      await rebound.send("/revise " + w.id + " 仅核对打包结果并附清单，不发布 | 离线清单");
+      await rebound.click("保存修订");
+      expect(env.store.get("workOrders", w.id)).toMatchObject({ description: "仅核对打包结果并附清单，不发布", managed: { revision: 4, paused: true } });
+      expect(env.store.find("workOrders", {})).toHaveLength(1);
+      expect(env.store.effects({ type: ["agent.start"] })).toHaveLength(0);
+      expect(env.inputs).toHaveLength(0);
+    } finally { env.close(); }
+  });
+
+  it("S7 X06 " + platform + " 暂停卡核实、临时副本、双向接续与清除后原工作仍可查", async () => {
+    const env = await setup();
+    try {
+      const { dot, w, target } = await localTask(env);
+      const chat = privateChat(env, platform, dot.id);
+      await runCommand(env, "user", { type: "work_order.control", payload: { workOrderId: w.id, revision: 1, action: "pause" } });
+      await chat.send("/status " + w.id);
+      expect(chat.cards.at(-1)!.lines.join(" ")).toContain("版本 2");
+      const phone = await env.pair(["talk"], target);
+      const snapshot = await (await env.post("/snapshot", {}, phone.cookie)).json() as { chatDots: { ticket: string }[] };
+      const ticket = snapshot.chatDots[0]!.ticket;
+      const window = (action: object) => env.post("/dialogue", { ticket, ...action }, phone.cookie);
+      const ask = async (prompt: string, answer: string, context: string) => {
+        env.faux.setResponses([fauxAssistantMessage(answer)]);
+        expect((await env.post("/act", { id: randomUUID(), action: { op: "chat", ticket, prompt,
+          detailed: false, context, confirmed: true } }, phone.cookie)).status).toBe(200);
+      };
+      await ask("仅解释暂停后的核对方法", "私网临时说明", "new");
+      const initial = await (await window({ action: "read" })).json() as { window: { version: string; latest: { answer: string } } };
+      await chat.send("/chat last");
+      expect(JSON.stringify(chat.cards.at(-1))).not.toContain("私网临时说明");
+      const copy = await (await window({ action: "share", version: initial.window.version, confirmed: true })).json() as { code: string };
+      await chat.send("/chat take " + copy.code); await chat.click("确认接收副本");
+      await chat.send("/chat last"); expect(chat.cards.at(-1)!.lines).toContain("私网临时说明");
+      expect((await window({ action: "clear", version: initial.window.version, confirmed: true })).status).toBe(200);
+      await chat.send("/chat last"); expect(chat.cards.at(-1)!.title).toContain("不可用");
+      await ask("重新核对暂停原因", "双向接续前说明", "new");
+      const current = await (await window({ action: "read" })).json() as typeof initial;
+      const link = await (await window({ action: "link", version: current.window.version, confirmed: true })).json() as { code: string };
+      await chat.send("/chat take " + link.code); await chat.click("确认双向接续");
+      expect(env.inputs).toHaveLength(2);
+      env.faux.setResponses([fauxAssistantMessage("私聊追加核对")]);
+      await chat.send("/chat > 只核对现状"); await chat.click("确认临时问答");
+      await vi.waitFor(() => expect(chat.cards.at(-1)!.lines).toContain("私聊追加核对"));
+      const linked = await (await window({ action: "read" })).json() as typeof initial;
+      expect(linked.window.latest.answer).toBe("私聊追加核对");
+      await ask("再简化说明", "私网追加核对", linked.window.version);
+      await chat.send("/chat last"); expect(chat.cards.at(-1)!.lines).toContain("私网追加核对");
+      await chat.send("/chat clear"); await chat.click("确认删除问答");
+      expect(await (await window({ action: "read" })).json()).toEqual({ window: null });
+      await chat.send("/status " + w.id);
+      expect(chat.cards.at(-1)!.lines.join(" ")).toContain("版本 2");
+      expect(JSON.stringify(chat.cards.at(-1))).not.toMatch(/临时说明|追加核对/);
+      expect(env.store.get("workOrders", w.id)!.managed).toMatchObject({ revision: 2, paused: true });
+      expect(env.store.effects({ type: ["agent.start"] })).toHaveLength(0);
+      expect(env.inputs).toHaveLength(4);
+    } finally { env.close(); }
+  });
+}

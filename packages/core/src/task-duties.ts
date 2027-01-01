@@ -20,8 +20,23 @@ export function coordinationProjection(view: StateView, seed: WorkOrder) {
     return coordinationEvidence(order, turns, runs, agent?.workOrderId === order.id ? agent.queuedReason : undefined, agent ?? undefined);
   });
   const result = taskDuties(group, evidence);
-  // Only responsibilities and affected predecessors form an edge, never token/output updates.
-  return result.complete ? { root: group[0]!, result, key: JSON.stringify(result.duties) } : null;
+  // A failed/paused item's original bill becoming known changes whether the owner
+  // can assess a continuation. Duty prose may be identical across that transition.
+  // Only this readiness bit joins the edge: seq, token/output and amount updates do not.
+  const costReadiness = result.duties.filter(duty => ["diagnose", "reconcile", "resume"].includes(duty.kind)).map(duty => {
+    const source = evidence.find(e => e.workOrderId === duty.workOrderId);
+    const turns = [...new Map([source?.turn, ...(source?.related ?? []).map(r => r.turn)]
+      .filter(turn => !!turn && turn.workOrderId === duty.workOrderId)
+      .map(turn => [turn!.id, turn!] as const)).values()];
+    const order = group.find(order => order.id === duty.workOrderId)!;
+    const participants = coordinationAgentIds(order);
+    const recorded = turns.length > 0 && participants.every(id => turns.some(turn => turn.agentId === id)) &&
+      turns.every(turn => turn.spend?.complete && turn.spend.costUsd !== null &&
+      turn.spend.source !== "unmetered" && turn.spend.source !== "unknown_auth" && !turn.spend.unpricedModels?.length);
+    return { workOrderId: duty.workOrderId, revision: duty.revision, recorded };
+  });
+  return result.complete ? { root: group[0]!, result, costReadiness,
+    key: JSON.stringify([result.duties, costReadiness]) } : null;
 }
 
 /** Same transaction as the source event. No delivery, model request or effect.
@@ -61,11 +76,14 @@ export function reconcileTaskDuties(d: Draft): void {
       if (existing?.status === "unread") d.put("notifications", { ...existing, status: "read", readAt: d.now });
       continue;
     }
+    const costsChanged = before?.costReadiness.some(old => after.costReadiness.some(current =>
+      current.workOrderId === old.workOrderId && current.revision === old.revision && current.recorded !== old.recorded));
     // workOrderId makes existing legacy/API-token visibility guards hide this record.
     // No title, excerpt, source IDs, paths or model content enters the notification.
     d.put("notifications", { id, kind: "goal_follow_up", status: "unread", dotId: null, agentId: null,
-      workOrderId: after.root.id, title: "受管目标的接续条件有变化",
-      body: "请在本机打开对应任务的协调面板，核对本版卡点、下一步及等待条件。未启动模型、派发或分享材料。",
+      workOrderId: after.root.id, title: costsChanged ? "原轮次费用核实条件有变化" : "受管目标的接续条件有变化",
+      body: costsChanged ? "请在本机原任务核对原轮次账单与接续条件。计量更新不构成新增费用或执行授权，仍需本人决定。未启动模型、派发或分享材料。" :
+        "请在本机打开对应任务的协调面板，核对本版卡点、下一步及等待条件。未启动模型、派发或分享材料。",
       createdAt: d.now, readAt: null });
   }
 }

@@ -38,6 +38,38 @@ function fixture(verified = false) {
 afterEach(() => vi.useRealTimers());
 
 describe("QuotaService", () => {
+  it("S7 X08 two Dots share a depleted account until a new sample and neither inherits it after a login switch", async () => {
+    const f = fixture(true);
+    f.codex.status.loginGeneration = "00000000-0000-4000-8000-000000000001";
+    const ids = ["specialist-a", "specialist-b"];
+    for (const id of ids) f.dots.push({ id, name: id, brain: DotBrain.parse({ kind: "codex", runtimeId: f.codex.id }), model: null });
+    const read = (id: string) => {
+      const view = f.service.overview(id);
+      return view.items.find(row => row.id === view.currentId)!;
+    };
+    const selection = () => f.service.selectionOverview().find(row => row.runtimeId === f.codex.id)!;
+    const key = selection().sharedAccountKey;
+    f.verifiedCodex.mockResolvedValueOnce([{ ...window, remaining: 0, resetsAt: new Date(base + 60_000).toISOString() }]);
+    await Promise.all(ids.map(id => f.service.refresh(read(id).id)));
+    expect(f.verifiedCodex).toHaveBeenCalledTimes(1);
+    expect(ids.map(id => read(id).windows[0]!.remaining)).toEqual([0, 0]);
+    expect(selection().quota.windows[0]!.remaining).toBe(0);
+    f.advance(60_000);
+    expect(ids.map(id => read(id).windows[0]?.remaining ?? null)).toEqual([null, null]);
+    expect(selection().quota.windows[0]?.remaining ?? null).toBeNull();
+    expect(f.verifiedCodex).toHaveBeenCalledTimes(1);
+    await f.service.refresh(read(ids[1]!).id);
+    expect(ids.map(id => read(id).windows[0]!.remaining)).toEqual([73, 73]);
+    expect(selection().sharedAccountKey).toBe(key);
+    f.codex.status.loginGeneration = "00000000-0000-4000-8000-000000000002";
+    expect(selection().sharedAccountKey).not.toBe(key);
+    expect(selection().quota.windows).toEqual([]);
+    for (const id of ids) expect(read(id).windows).toEqual([]);
+    expect(f.verifiedCodex).toHaveBeenCalledTimes(2);
+    expect(f.reveal).not.toHaveBeenCalled();
+    expect(f.runtime).not.toHaveBeenCalled();
+  });
+
   it("joins runtime identity to the same passive cached projection without probes or secret reads", async () => {
     const f = fixture(true);
     f.codex.status.loginGeneration = "00000000-0000-4000-8000-000000000002";

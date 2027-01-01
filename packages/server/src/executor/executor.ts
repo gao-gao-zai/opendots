@@ -381,7 +381,11 @@ export class EffectExecutor {
     if (run.abandoned) return;
     // 停止优先：不管处理函数怎么结束，都以"已取消"提交，不重试（4.5）。
     if (this.stopFlagged(run)) {
-      await this.settle(run, "cancelled", settled.ok ? settled.result : null, STOPPED_MESSAGE);
+      // Stop still wins. Preserve only the adapter's explicit no-send fact,
+      // never a generic error, the upstream message, or a retry instruction.
+      const notSent = !settled.ok && isFatal(settled.error) && settled.error.failureKind === "managed_not_sent";
+      await this.settle(run, "cancelled", settled.ok ? settled.result :
+        notSent ? { failureKind: "managed_not_sent", message: "等待已停止，原尝试明确未发" } : null, STOPPED_MESSAGE);
       return;
     }
     if (settled.ok) {

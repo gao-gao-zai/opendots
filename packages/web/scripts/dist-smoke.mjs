@@ -52,6 +52,12 @@ const configActions = [];
 const activityQueries = [];
 const activityResolves = [];
 let activityRequestGone = false;
+const activityResponses = [];
+let smokeSequence = 0;
+let s7ConfigPreviews = 0;
+let s7GoalStops = 0;
+const s7HeldSearches = [];
+const s7SearchRows = Array.from({ length: 10_000 }, (_, index) => "合成历史事项 " + index);
 const activityAt = "2027-01-01T12:00:00.000Z";
 const activityItems = [
   { kind: "order", id: "activity-cross-dot", dotId: "dot_2", title: "跨 Dot 核对事项", bucket: "attention", status: "input_required", orderId: "activity-cross-dot", revision: 3, next: "请回负责人继续核对" },
@@ -97,7 +103,7 @@ const reads = new Map([
     allow: [], defaultDot: null, features: { markdown: false, buttons: false, stream: false, template: "" }, dots: [],
   }],
   ["/settings", DEFAULT_SETTINGS], ["/system", {
-    gate: "open", paused: null, platform: "win32", version: "0.3.0-dev.1", dataDir: "OpenDots/data",
+    gate: "open", paused: null, platform: "win32", version: "0.3.0-dev.2", dataDir: "OpenDots/data",
     tray: { connected: true }, maxConcurrentAgents: 6, runningAgents: 0,
     checks: { node: { ok: true, version: "26" }, sqlite: { version: "3.51", fts5: true, trigram: true }, git: { ok: true, version: "2.47" } },
   }], ["/autostart", { status: "off", otherPath: null, limitNote: null }], ["/vault", passVault({ state: "locked" })],
@@ -175,6 +181,49 @@ async function smoke() {
     button("撤回这条消息").click();
     await check("withdraw preserves newer draft",()=>get(".restricted-dialogue")?.innerText.includes("已撤回，未开始回答") && defaultComposer().value === "新的普通草稿");
     const sendInput = async text => { setComposer(text); await settle(); get("button.send").click(); };
+    await fetch("/smoke/ordinary-mode?mode=none");
+    const x01Before = await (await fetch("/smoke/observations")).json();
+    await sendInput("概括我随后附上的文字");
+    await check("S7 review materials only after ordinary question", () => button("附一段文字或文本附件（替换已选上文）"));
+    button("附一段文字或文本附件（替换已选上文）").click();
+    await check("S7 excerpt needs file or explicit text", () => button("允许附上节选并回答")?.disabled);
+    const excerptPicker = get('.dialogue-billing input[type=file]');
+    const files = new win.DataTransfer();
+    files.items.add(new win.File(["把审批提醒间隔调到半小时"], "personal-note.txt", { type: "text/plain" }));
+    excerptPicker.files = files.files;
+    excerptPicker.dispatchEvent(new win.Event("change", { bubbles: true }));
+    await check("S7 text attachment preview is inert", () => get(".dialogue-billing textarea")?.value === "把审批提醒间隔调到半小时" && !button("允许附上节选并回答")?.disabled && !button("核对方案差异"));
+    button("移除材料").click();
+    await check("S7 removal restores question and ordinary review", () => button("允许本次模型回答") && defaultComposer().value === "概括我随后附上的文字");
+    button("放弃").click();
+    await settle();
+    const removed = await (await fetch("/smoke/observations")).json();
+    if (removed.dialogueBodies.length !== x01Before.dialogueBodies.length || removed.s7ConfigPreviews !== 0) throw Error("S7 removed material leaked into a paid turn or configuration preview");
+    await sendInput("如何配置轻量级agent？");
+    await check("S7 X01 lightweight help without work", () => get(".dialogue-assistance")?.innerText.includes("轻量"));
+    await sendInput("审批提醒间隔怎么配置？");
+    await check("S7 X01 zero-task configuration help", () => get('.dialogue-assistance')?.innerText.includes("询问配置方法不需要任务"));
+    await sendInput("首次提醒和重复提醒有什么区别，半小时会太频繁吗？");
+    await check("S7 X01 follow-up has independent fee confirmation", () => button("允许本次模型回答"));
+    button("允许本次模型回答").click();
+    await check("S7 X01 follow-up answered without creating work", () => get('.restricted-dialogue')?.innerText.includes("合成提醒间隔解释"));
+    await sendInput("把审批提醒间隔调到半小时");
+    await check("S7 X01 spoken request opens one scalar draft", () => get('.dialogue-assistance textarea')?.value.includes('"watchdog.approvalRepeatMin"') && JSON.parse(get('.dialogue-assistance textarea').value).value === 30);
+    button("核对方案差异").click();
+    await check("S7 X01 explicit preview has old/new values and independent approval", () => button("本人批准并应用这一项")?.disabled && button("放弃本次预览") && get('.dialogue-assistance').innerText.includes("审批重复提醒间隔"));
+    button("放弃本次预览").click();
+    await sendInput("先不改");
+    const x01Declined = await (await fetch("/smoke/observations")).json();
+    if (x01Declined.s7ConfigPreviews !== 1 || x01Declined.config !== x01Before.config || x01Declined.planApprovals !== x01Before.planApprovals || x01Declined.taskListReads !== x01Before.taskListReads)
+      throw Error("S7 X01 help/refusal wrote configuration, queried tasks or approved work");
+    await fetch("/smoke/ordinary-mode?mode=single");
+    await sendInput("如何配置轻量级agent？");
+    await check("S7 X01 lightweight help while unrelated work runs", () => get(".dialogue-assistance")?.innerText.includes("轻量"));
+    await sendInput("后台工作时审批提醒还能查看吗？");
+    await check("S7 X01 background working still allows ordinary question", () => button("允许本次模型回答"));
+    button("允许本次模型回答").click();
+    await check("S7 X01 background question answered independently", () => get('.restricted-dialogue')?.innerText.includes("合成后台问答仍可用"));
+    await fetch("/smoke/ordinary-mode?mode=normal");
     await sendInput("解释一下‘暂停’");
     await check("S1 pause explanation", () => button("允许本次模型回答"));
     button("放弃").click(); await settle();
@@ -423,13 +472,34 @@ async function smoke() {
     await check("S4 original fresh approval UI retained", () => get('[aria-label="核实活动详情"]')?.innerText.includes("刚核实的原决定") && button("批准") && button("拒绝"));
     const beforeApproval = await observations();
     if (beforeApproval.activityResolves.filter(item => item.id === "req_activity").length < 1) throw new Error("S4 approval used an unverified list row");
+    // Independent React/query/SSE clients share only the synthetic service.
+    const peer = win.document.createElement("iframe");
+    peer.width = "390"; peer.height = "800"; peer.src = "/?s7-peer#/activity";
+    win.document.body.append(peer);
+    const peerWin = peer.contentWindow;
+    const peerButton = label => [...peerWin.document.querySelectorAll("button")].find(node => node.textContent.trim() === label);
+    await check("S7 A28 second browser loads original activity", () => [...peerWin.document.querySelectorAll('.activity-row')].some(row => row.innerText.includes("合成决定，请重新核实")));
+    [...peerWin.document.querySelectorAll('.activity-row')].find(row => row.innerText.includes("合成决定，请重新核实")).querySelector("button").click();
+    await check("S7 A28 both browsers verify original decision", () => peerButton("批准") && !peerButton("批准").disabled);
+    const staleApproval = peerButton("批准");
+    button("批准").click();
+    await check("S7 A28 submitting browser follows handled decision", () => get('[aria-label="核实活动详情"]')?.innerText.includes("已处理、失效") && !button("批准"));
+    await check("S7 A28 second browser retires stale approval via SSE", () => peerWin.document.querySelector('[aria-label="核实活动详情"]')?.innerText.includes("已处理、失效") && !peerButton("批准"));
+    staleApproval.click();
+    const handled = await observations();
+    if (handled.activityResponses.length !== 1) throw new Error("S7 A28 detached old approval submitted again");
+    const replay = await fetch("/api/v1/requests/req_activity/respond", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(handled.activityResponses[0]) });
+    if (replay.status !== 409) throw new Error("S7 A28 old decision payload was not rejected");
+    peer.remove();
     button("返回活动列表").click();
-    await check("S4 detail returns focus to result", () => activityRow("合成决定，请重新核实") && win.document.activeElement === activityRow("合成决定，请重新核实").querySelector('button'));
-    await fetch("/smoke/activity-request-gone");
+    await check("S7 A28 handled item leaves needs-you", () => !activityRow("合成决定，请重新核实") && get('[aria-label="活动中心"]'));
+    get('[aria-label="按活动状态筛选"] [data-value="done"]').click();
+    await check("S7 A28 handled item appears once in completed", () => activityRow("合成决定，请重新核实") && [...win.document.querySelectorAll('.activity-row')].filter(row => row.innerText.includes("合成决定，请重新核实")).length === 1);
     openActivity("合成决定，请重新核实");
     await check("S4 handled original decision cannot approve", () => get('[aria-label="核实活动详情"]')?.innerText.includes("已处理、失效") && !button("批准") && !button("拒绝"));
     button("返回活动列表").click();
     await check("S4 back to search", () => get('input[aria-label="检索当前可见活动"]'));
+    get('[aria-label="按活动状态筛选"] [data-value="attention"]').click();
     const typeActivitySearch = value => {
       const input = get('input[aria-label="检索当前可见活动"]');
       Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input), "value").set.call(input, value);
@@ -476,6 +546,46 @@ async function smoke() {
     frame.width = "1100";
     win.location.hash = "#/dots/dot_1";
     await check("S4 returning to conversation keeps draft", () => get('[data-composer]:enabled') && defaultComposer().value === "活动前普通草稿");
+    frame.width = "390";
+    setComposer("S7 窄屏草稿"); await settle();
+    const x11Input = defaultComposer();
+    x11Input.dispatchEvent(new win.CompositionEvent("compositionstart", { bubbles: true, data: "草" }));
+    get('button[title="活动：需要你、进行中、持续关注、已完成"]').click();
+    await check("S7 X11 narrow activity opens beside retained draft", () => get('.activity-drawer input[aria-label="检索当前可见活动"]'));
+    typeActivitySearch("S7 万单无结果");
+    await check("S7 X11 ten-thousand-row search is in flight", () => get('.activity-drawer').innerText.includes("加载") || !get('.activity-drawer .activity-row'));
+    await fetch("/smoke/s7-burst");
+    const stopPeer = win.open("/?s7-stop-peer#/dots/dot_1", "opendots-s7-stop");
+    if (!stopPeer) throw Error("S7 X11 independent stop window unavailable");
+    const stopWin = stopPeer;
+    const stopButton = label => [...stopWin.document.querySelectorAll("button")].find(node => node.textContent.trim() === label);
+    await fetch("/smoke/ordinary-mode?mode=single");
+    await check("S7 X11 second browser can stop while filter is pending", () => stopWin.document.querySelector('[data-composer]:enabled'));
+    const stopInput = stopWin.document.querySelector('[data-composer]');
+    Object.getOwnPropertyDescriptor(Object.getPrototypeOf(stopInput), "value").set.call(stopInput, "暂停整个目标");
+    stopInput.dispatchEvent(new stopWin.Event("input", { bubbles: true })); await settle();
+    stopWin.document.querySelector("button.send").click();
+    await check("S7 X11 whole-goal stop requires current scope confirmation", () => stopButton("确认暂停整个目标"));
+    stopButton("确认暂停整个目标").click();
+    await check("S7 X11 stop receipt precedes pending filter completion", () => stopWin.document.querySelector("main")?.innerText.includes("已阻止新执行"));
+    await fetch("/smoke/s7-release-search");
+    await check("S7 X11 held empty search eventually completes", () => get('.activity-drawer')?.innerText.includes("没有匹配活动"));
+    await fetch('/smoke/s5-disconnect');
+    await check("S7 X11 activity becomes read only after disconnect", () => get('.activity-drawer')?.innerText.includes("连接已中断"));
+    await fetch('/smoke/s5-reconnect');
+    await check("S7 X11 reconnect retains search and rereads", () => !get('.activity-drawer')?.innerText.includes("连接已中断") && get('.activity-drawer input').value === "S7 万单无结果");
+    x11Input.dispatchEvent(new win.CompositionEvent("compositionend", { bubbles: true, data: "草稿" }));
+    if (defaultComposer().value !== "S7 窄屏草稿") throw Error("S7 X11 refresh or reconnect lost the isolated draft");
+    typeActivitySearch("S7 已暂停目标");
+    await check("S7 X11 reconnect reads original stop state", () => get('.activity-drawer .activity-row')?.innerText.includes("第 2 版") && get('.activity-drawer .activity-row')?.innerText.includes("停止已受理"));
+    await check("S7 X11 recovered activity has unique identities", () => get('.activity-drawer .activity-row'));
+    const identities = [...win.document.querySelectorAll('.activity-drawer [data-activity-row]')].map(node => node.dataset.activityRow);
+    if (identities.length !== 1 || new Set(identities).size !== identities.length) throw Error("S7 X11 duplicate activity after reconnect");
+    stopPeer.close();
+    await fetch("/smoke/s7-reset-fixture");
+    get('.drawer.is-open [data-drawer-focus]').click();
+    await fetch("/smoke/ordinary-mode?mode=normal");
+    setComposer("活动前普通草稿"); await settle(); frame.width = "1100";
     const s5Before = await observations();
     const s5Field = (label, value) => {
       const el = get('[aria-label="' + label + '"]');
@@ -895,6 +1005,20 @@ const server = createServer((req, res) => {
     }).catch(result.reject);
     return;
   }
+  if (req.method === "POST" && path === "/api/v1/requests/req_activity/respond") {
+    json(req).then(body => {
+      assert.match(body.commandId, /^[a-f\d-]{36}$/i);
+      if (activityRequestGone) return res.writeHead(409, { "Content-Type": "application/json" }).end(JSON.stringify({ error: { code: "conflict", message: "原决定已处理" } }));
+      assert.equal(body.optionId, "accept");
+      activityResponses.push(body); activityRequestGone = true;
+      const item = activityItems.find(item => item.id === "req_activity");
+      Object.assign(item, { status: "answered", bucket: "done", next: "本人已批准原决定" });
+      const update = { sequence: ++smokeSequence, body: { type: "request.updated", payload: { ...activityRequest, status: "answered", answeredAt: activityAt, answeredBy: "user", response: { optionId: "accept" } } } };
+      for (const stream of events) stream.write("event: event\ndata: " + JSON.stringify(update) + "\n\n");
+      res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({ commandId: body.commandId, sequence: smokeSequence }));
+    }).catch(result.reject);
+    return;
+  }
   if (req.method === "POST" && (path === "/api/v1/activity/query" || path === "/api/v1/activity/resolve")) {
     json(req).then(body => {
       assert.ok(!("commandId" in body), "activity projection must never submit a command");
@@ -908,6 +1032,12 @@ const server = createServer((req, res) => {
         return reply({ item });
       }
       activityQueries.push(body);
+      if (body.q === "S7 万单无结果") {
+        assert.equal(s7SearchRows.filter(title => title.includes(body.q)).length, 0);
+        const empty = () => reply({ items: [], counts: { attention: 0, running: 0, watching: 0, done: 0 }, nextCursor: null, checkedAt: activityAt, sequence: smokeSequence });
+        if (!s7GoalStops) { s7HeldSearches.push(empty); return; }
+        return empty();
+      }
       assert.ok(!body.q || body.q.length <= 180, "activity query exceeds the shared search limit");
       const scoped = activityItems.filter(item => (!body.dotId || body.all || item.dotId === body.dotId || item.id === "activity-cross-dot") &&
         (!body.q || [item.title, item.snippet, item.id].some(text => text?.includes(body.q))));
@@ -1017,8 +1147,23 @@ const server = createServer((req, res) => {
     }).catch(result.reject);
     return;
   }
+  if (req.method === "POST" && path === "/api/v1/goals/goal%3Awo_1/control") {
+    json(req).then(body => {
+      assert.equal(body.action, "pause"); assert.deepEqual(body.revisions, [{ workOrderId: "wo_1", revision: 1 }]);
+      assert.ok(s7HeldSearches.length, "X11 stop must be accepted before long search completes");
+      s7GoalStops++;
+      order.managed.paused = true; order.managed.revision = 2;
+      activityItems.push({ kind: "order", id: order.id, dotId: order.dotId, title: "S7 已暂停目标", bucket: "watching", status: order.status, orderId: order.id, revision: 2, next: "停止已受理，请核对在途回执", updatedAt: activityAt });
+      res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({ commandId: body.commandId, sequence: smokeSequence }));
+
+    }).catch(result.reject); return;
+  }
   if (req.method === "POST" && path === "/api/v1/config-changes/import") {
     json(req).then(body => {
+      if (body.edit?.field === "watchdog.approvalRepeatMin") {
+        assert.equal(body.action, "preview"); assert.equal(body.edit.value, 30); s7ConfigPreviews++;
+        return res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({ id: "s7-reminder", digest: "s7-reminder", expires: Date.now() + 180000, label: "审批重复提醒间隔", field: body.edit.field, targetLabel: "全局设置", before: 15, after: 30, impact: "仅调整提醒频率，审批权限不变" }));
+      }
       const step = configActions.length;
       assert.equal(body.action, ["preview", "apply", "restore", "apply"][step]);
       configActions.push(body.action);
@@ -1045,7 +1190,7 @@ const server = createServer((req, res) => {
         return res.writeHead(200,{"Content-Type":"application/json"}).end(JSON.stringify(item));
       }
       assert.equal(body.confirmModel,true);assert.equal(body.modelRevision,dialogueModelRevision);assert.equal(typeof body.requestId,"string");
-      assert.ok(["帮我写一首诗", "那就按你说的改吧", "后者呢", "继续解释这条回复", "我希望全局同时工作的 Agent 上限变成 4 个"].includes(body.text));
+      assert.ok(["首次提醒和重复提醒有什么区别，半小时会太频繁吗？", "后台工作时审批提醒还能查看吗？", "帮我写一首诗", "那就按你说的改吧", "后者呢", "继续解释这条回复", "我希望全局同时工作的 Agent 上限变成 4 个"].includes(body.text));
       assert.ok(!body.reference || !body.contextIds?.length, "a reference excludes ordinary context");
       assert.ok(!body.contextIds || Array.isArray(body.contextIds) && body.contextIds.length <= 3);
       for (const id of body.contextIds ?? []) assert.ok(current.items.some(row => row.id === id && row.state === "answered" && row.answer && !row.reference));
@@ -1055,6 +1200,8 @@ const server = createServer((req, res) => {
       if (body.text === "后者呢") Object.assign(item, { answer:"请说明你要比较的具体方案。", suggestion:{kind:"clarify"} });
       if (body.text === "继续解释这条回复") Object.assign(item, { answer:"引用材料的合成说明，仅使用你明确引用的材料。" });
       if (body.text === "我希望全局同时工作的 Agent 上限变成 4 个") Object.assign(item, { answer:"可以先核对全局智能体并发 4 的差异，尚未修改设置。", suggestion:{kind:"config_edit",edit:{field:"maxConcurrentAgents",value:4}} });
+      if (body.text === "首次提醒和重复提醒有什么区别，半小时会太频繁吗？") Object.assign(item, { answer: "合成提醒间隔解释：半小时是频率建议，不会修改设置。" });
+      if (body.text === "后台工作时审批提醒还能查看吗？") Object.assign(item, { answer: "合成后台问答仍可用，已有工作不因此改变。" });
       current.items.push(item);
       res.writeHead(200,{"Content-Type":"application/json"}).end(JSON.stringify(item));
     }).catch(result.reject);return;
@@ -1067,7 +1214,7 @@ const server = createServer((req, res) => {
   }
   if (req.method === "GET") {
     if (path === "/smoke/check") { console.log("checked", new URL(req.url,"http://127.0.0.1").searchParams.get("label")); return res.end(); }
-    if (path === "/smoke/observations") return res.writeHead(200,{"Content-Type":"application/json"}).end(JSON.stringify({taskListReads,dialogueReads,pauses,config:configActions.join(","),planReads,planApprovals,planPreviews:planPreviews.size,dialogueBodies,planActions:planActions.map(action=>action.action),activityQueries,activityResolves,quotaActions:quotaActions.length,s5WatchActions,s5ExperienceActions,s5PreviewCount}));
+    if (path === "/smoke/observations") return res.writeHead(200,{"Content-Type":"application/json"}).end(JSON.stringify({taskListReads,dialogueReads,pauses,config:configActions.join(","),planReads,planApprovals,planPreviews:planPreviews.size,dialogueBodies,planActions:planActions.map(action=>action.action),activityQueries,activityResolves,activityResponses,s7ConfigPreviews,s7GoalStops,quotaActions:quotaActions.length,s5WatchActions,s5ExperienceActions,s5PreviewCount}));
     if (path === '/smoke/s5-projects') { reads.get('/dots/dot_1/dialogue').experienceProjects = s5Projects; return res.end(); }
     if (path === '/smoke/s5-disconnect') { s5Disconnected = true; for (const stream of events) stream.end(); return res.end(); }
     if (path === '/smoke/s5-reconnect') { s5Disconnected = false; return res.end(); }
@@ -1088,6 +1235,25 @@ const server = createServer((req, res) => {
       ].map((item,index)=>({...item,state:"answered",createdAt:at+index,updatedAt:at+index})));
       return res.end();
     }
+    if (path === "/smoke/s7-release-search") {
+      assert.ok(s7GoalStops && s7HeldSearches.length);
+      for (const done of s7HeldSearches.splice(0)) done();
+      return res.end();
+    }
+    if (path === "/smoke/s7-reset-fixture") {
+      // The legacy task editor exercises the original unpaused fixture.
+      order.managed.paused = false; order.managed.revision = 1;
+      const update = { sequence: ++smokeSequence, body: { type: "work_order.updated", payload: order } };
+      for (const stream of events) stream.write("event: event\ndata: " + JSON.stringify(update) + "\n\n");
+      return res.end();
+    }
+    if (path === "/smoke/s7-burst") {
+      for (let index = 0; index < 25; index++) {
+        const update = { sequence: ++smokeSequence, body: { type: "work_order.updated", payload: order } };
+        for (const stream of events) stream.write("event: event\ndata: " + JSON.stringify(update) + "\n\n");
+      }
+      return res.end();
+    }
     if (path === "/smoke/activity-request-gone") { activityRequestGone = true; return res.end(); }
     if (path === '/smoke/plan-mode') { planMode = new URL(req.url, 'http://127.0.0.1').searchParams.get('mode') ?? 'normal'; return res.end(); }
     if (path === "/smoke/ordinary-mode") { ordinaryScenario=new URL(req.url,"http://127.0.0.1").searchParams.get("mode") ?? "normal";return res.end(); }
@@ -1099,7 +1265,7 @@ const server = createServer((req, res) => {
       assert.ok(events.size);
       quota.items[0].windows[0].remaining = 59;
       quota.items[0].windows[1].remaining = 81;
-      const update = { sequence: 1, body: { type: "account.updated", payload: { id: "acc:codex" } } };
+      const update = { sequence: ++smokeSequence, body: { type: "account.updated", payload: { id: "acc:codex" } } };
       for (const stream of events) stream.write("event: event\ndata: " + JSON.stringify(update) + "\n\n");
       return res.end();
     }
@@ -1204,6 +1370,9 @@ try {
     console.log("PASS S6 browser", JSON.stringify({ samples: verdict.samples, groups: verdict.groups, output: process.env.OPENDOTS_S6_OUTPUT ?? null }));
   } else {
   assert.ok(missing);
+  assert.equal(activityResponses.length, 1, "S7 A28 one original decision across browsers");
+  assert.equal(s7ConfigPreviews, 1, "S7 X01 declined reminder preview never applied");
+  assert.equal(s7GoalStops, 1, "S7 X11 whole-goal stop accepted during pending search");
   assert.equal(quotaActions.length, 4, "only three explicit refreshes and one audited settings change");
   assert.equal(planApprovals, 5, 'three individual checks plus one grouped pair');
   assert.ok(planReads > 1, 'plans must reload from structured records');

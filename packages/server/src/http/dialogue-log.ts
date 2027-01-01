@@ -15,6 +15,10 @@ export const dialogueRequest = dialogueScope.extend({
   requestId: z.uuid(), modelRevision: z.string().regex(/^[0-9a-f]{64}$/),
   text: z.string().trim().min(1).max(1500), confirmModel: z.literal(true),
   experienceProjectId: boundedId.optional(),
+  material: z.strictObject({
+    text: z.string().min(1).max(8000).refine(v => v.trim().length > 0 && !/[\p{Cc}]/u.test(v.replace(/[\t\r\n]/gu, ""))),
+    confirmExcerpt: z.literal(true),
+  }).optional(),
   contextIds: z.array(z.uuid()).min(1).max(3).optional(),
   reference: z.discriminatedUnion("kind", [
     z.strictObject({ kind: z.literal("message"), sessionId: boundedId, ordinal: z.int().nonnegative() }),
@@ -24,6 +28,7 @@ export const dialogueRequest = dialogueScope.extend({
 });
 export type DialogueRequest = z.infer<typeof dialogueRequest>;
 export type DialogueItem = Pick<DialogueRequest, "text" | "reference" | "contextIds" | "experienceProjectId"> & {
+  materialDigest?: string;
   experienceRefs?: string[];
   suggestion?: ConversationSuggestion;
   id: string; state: "queued" | "answering" | "answered" | "failed" | "cancelled";

@@ -154,6 +154,7 @@ function assertReady(j: Journey, plan: ConversationPlan) {
   expect(plan.items[0]!.workspaces.some(option => option.id === rootWs(j))).toBe(true);
   expect(plan.items[0]!.owners.some(option => option.id === j.sc.dotId)).toBe(true);
   expect(plan.items[0]!.executors.some(option => option.id === CODEX_RUNTIME_ID)).toBe(true);
+  expect(plan.items[0]!.executorNotes?.find(option => option.id === CODEX_RUNTIME_ID)?.note).toContain("排队");
 }
 
 function assertNoExecution(j: Journey) {
@@ -413,12 +414,19 @@ test("S2 a native request accepted before connection loss becomes uncertain; lat
   });
   expect(cost.status, cost.text).toBe(200);
   await j.sc.settle();
-  const confirmed = await j.command(control, { revision: order().managed!.revision, action: "confirm_recovery",
+  const address = { revision: order().managed!.revision, action: "confirm_recovery",
     turnId: recovery.turnId, effectId: recovery.effectId,
-    expectedSeq: j.sc.get("agentTurns", recovery.turnId).spend!.seq, checked: true });
-  expect(confirmed.status, confirmed.text).toBe(200);
+    expectedSeq: j.sc.get("agentTurns", recovery.turnId).spend!.seq, checked: true };
+  // The bill establishes cost, not a native terminal result. A legacy
+  // blanket acknowledgment must not unlock a new ambiguous attempt.
+  expect((await j.command(control, address)).status).toBeGreaterThanOrEqual(400);
+  const conclusion = { outcome: "unknown", note: "原账已核实，尚未收到原生终态",
+    nextCheckAt: new Date(j.sc.clock!.nowMs() + 60_000).toISOString() };
+  const reviewed = await j.command(control, { ...address, conclusion });
+  expect(reviewed.status, reviewed.text).toBe(200);
   await j.sc.settle();
-  expect(order().managed!.recovery?.confirmedAt).toEqual(expect.any(String));
+  expect(order().managed!.recovery).toMatchObject({ conclusion });
+  expect(order().managed!.recovery?.confirmedAt).toBeUndefined();
   expect(goalCost(j.sc.app.store, order())).toMatchObject({ totalUsd: 0.01, unresolved: 0 });
   expect(j.sc.find("workOrders")).toHaveLength(1);
   expect(j.sc.find("agents")).toHaveLength(1);
@@ -590,6 +598,28 @@ test("S2 hard limits added in acceptance criteria cannot be treated as an unrest
   expect(edited.json.items[0].issues.join()).toContain("硬上限");
   expect((await planCall(j, { action: "approve", id: initial.id, version: edited.json.version, selected: [0] })).status).toBe(409);
   assertNoExecution(j);
+});
+
+test("S7 A43 pause during a proven preflight wait reaches the real executor, retains no-send evidence and never relaunches", async () => {
+  const j = await setup({ fakeCodex: { costSource: "token_estimate" } });
+  const plan = await preview(j);
+  const start = vi.spyOn(FakeAgentSession.prototype, "startTurn").mockRejectedValueOnce(
+    new TurnPreflightError("临时忙，明确未发", { retryAfterMs: 15000 }));
+  const { orderId, agentId } = (await approve(j, plan)).items[0]!.attempt!;
+  const managed = () => j.sc.get("workOrders", orderId).managed!;
+  await expect.poll(() => managed().retryWait?.attempt, { timeout: 7000 }).toBe(1);
+  const waiting = managed().retryWait!;
+  const path = "/work-orders/" + encodeURIComponent(orderId) + "/control";
+  const stopped = await j.command(path, { revision: managed().revision, action: "pause" });
+  expect(stopped.status, stopped.text).toBe(200);
+  await j.sc.settle();
+  expect(managed().retryWait).toBeUndefined();
+  expect(managed().recovery).toMatchObject({ turnId: waiting.turnId, effectId: waiting.effectId, notSent: true });
+  expect(managed().recovery?.confirmedAt).toBeUndefined();
+  expect(j.sc.get("agentTurns", waiting.turnId).spend).toMatchObject({ requests: 0, costUsd: 0, complete: true });
+  expect(start).toHaveBeenCalledTimes(1);
+  expect(startsFor(j, agentId)).toBe(0);
+  assertSourceUnchanged(j);
 });
 
 test("S2 final async login preflight rejects before the native call and does not require outcome recovery", async () => {

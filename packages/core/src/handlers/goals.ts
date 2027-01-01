@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+import { recoveryEvidenceProblem } from "../recovery-evidence.ts";
 import { investigationRevisionProblem } from "../investigation-review.ts";
 import { controlSourceEvidence } from "./source-evidence.ts";
 import { controlDeliverySummary, stepSourceFingerprint, summarySourceEvidence } from "./delivery-summary.ts";
@@ -662,6 +663,25 @@ export const goalHandlers: H = {
       return;
     }
     if (p.action === "revoke") return revokeInput(d, p);
+    if (p.action === "record_recovery_wait") {
+      const wo = must(d, "workOrders", p.workOrderId, "任务单");
+      const m = wo.managed;
+      const a = m?.agentId && d.get("agents", m.agentId);
+      if (cmd.actor !== "runtime" || d.viaClient || /^cmd:(bot|console):/.test(cmd.commandId) ||
+          !m || m.revision !== p.revision || !a || a.currentTurnId !== p.turnId ||
+          wo.status !== "working" || m.paused || m.recovery && !m.recovery.confirmedAt ||
+          !d.effects({ effectId: p.effectId, status: ["running"] }).some(e =>
+            "agentId" in e.body.payload && e.body.payload.agentId === a.id &&
+            ("turnId" in e.body.payload ? e.body.payload.turnId === p.turnId :
+              e.body.type === "agent.ensure_session" && e.body.payload.turn?.turnId === p.turnId)))
+        reject("conflict", "原受管尝试已停止或改变，不能继续等待");
+      if (p.wait && (p.wait.turnId !== p.turnId || p.wait.effectId !== p.effectId ||
+          p.wait.nextAttemptAt < d.now || p.wait.nextAttemptAt > p.wait.expiresAt ||
+          Date.parse(p.wait.expiresAt) - Date.parse(d.now) > 60_000))
+        reject("bad_request", "等待时间超出本次有界尝试");
+      d.update("workOrders", wo.id, { managed: { ...m, retryWait: p.wait ?? undefined }, updatedAt: d.now });
+      return;
+    }
     const requested = p.action === "pause" ? stopRevision(d, cmd, p.workOrderId, p.revision) : p.revision;
     const { wo, m } = active(d, p.workOrderId, requested, p.action === "pause" || p.action === "confirm_recovery");
     if (p.action === "revise" && p.expectedSourceFingerprint &&
@@ -680,15 +700,32 @@ export const goalHandlers: H = {
       const recovery = m.recovery;
       if (d.viaClient || /^cmd:(bot|console):/.test(cmd.commandId) || !recovery || recovery.confirmedAt ||
           recovery.turnId !== turn.id || recovery.effectId !== p.effectId || turn.agentId !== m.agentId ||
-          turn.workOrderId !== wo.id || turn.status === "running" || unresolvedCost(turn) ||
-          turn.spend?.seq !== p.expectedSeq || !p.checked)
+          turn.workOrderId !== wo.id ||
+          (turn.spend?.seq ?? null) !== p.expectedSeq || !p.checked)
         reject("conflict", "请在主控核对原轮次和最新账单后再确认");
+      const conclusion = p.conclusion;
+      if (!conclusion && (recovery.generation !== undefined || recovery.conclusion || turn.recoveryNative?.conflict))
+        reject("conflict", "请逐类选择核实结论；待核实或冲突不能以旧确认关闭");
+      if (conclusion) {
+        const problem = recoveryEvidenceProblem(turn, recovery, conclusion,
+          d.get("agents", turn.agentId)?.preset !== "read_only");
+        if (problem) reject("conflict", problem);
+        if (conclusion.outcome === "unknown") {
+          if (!conclusion.nextCheckAt || conclusion.nextCheckAt <= d.now)
+            reject("bad_request", "下次核实时间必须在将来");
+          d.update("workOrders", wo.id, { managed: { ...m, recovery: { ...recovery, conclusion, reviewedAt: d.now } }, updatedAt: d.now });
+          d.result = { workOrderId: wo.id, turnId: turn.id, confirmed: false };
+          return;
+        }
+      }
+      // Legacy callers retain all original cost, process and checkpoint gates.
+      if (turn.status === "running" || unresolvedCost(turn)) reject("conflict", "原轮次或费用尚未收尾");
       requireSettled(d, wo);
       if (d.effects({ effectId: recovery.effectId, status: ["pending", "running"] }).length ||
           d.count("processes", { agentId: turn.agentId, status: "running" }) ||
           d.effects({ queueKey: "agent:" + turn.agentId, status: ["pending", "running"], type: ["checkpoint.commit"] }).length)
         reject("conflict", "原执行器或检查点尚未收尾");
-      d.update("workOrders", wo.id, { managed: { ...m, recovery: { ...recovery, confirmedAt: d.now } }, updatedAt: d.now });
+      d.update("workOrders", wo.id, { managed: { ...m, recovery: { ...recovery, ...(conclusion && { conclusion }), reviewedAt: d.now, confirmedAt: d.now } }, updatedAt: d.now });
       d.result = { workOrderId: wo.id, turnId: turn.id, confirmed: true };
       return;
     }

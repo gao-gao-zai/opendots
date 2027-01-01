@@ -37,7 +37,9 @@ export function goalCost(view: StateView, order: WorkOrder): NonNullable<WorkOrd
     }
     for (const a of view.find("agents", { workOrderId: wo.id })) {
       const row = byAgent.get(a.id);
-      if (a.managedReserveUsd && (row?.pending || a.status === "queued" || a.status === "limited" || AGENT_HOLDS_SLOT.includes(a.status))) {
+      if (a.managedReserveUsd && (row?.pending ||
+          wo.managed?.agentId === a.id && !!wo.managed.recovery && !wo.managed.recovery.confirmedAt ||
+          a.status === "queued" || a.status === "limited" || AGENT_HOLDS_SLOT.includes(a.status))) {
         result.reservedUsd += Math.max(0, a.managedReserveUsd - (row?.spent ?? 0));
       }
     }

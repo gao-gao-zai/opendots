@@ -95,6 +95,17 @@ export function planDirectory({ store, clock, quotas }: Env, source: Dot) {
       codexDefaultModel: settings.codex.defaultModel,
     });
     const byId = (id: string | null) => runtimes.find(rt => rt.id === id);
+    // Informational snapshot only. Never make a transient queue length part
+    // of a grant or select a different account when a candidate is waiting.
+    const executorNotes = selection.candidates.map(c => {
+      const check = c.reasons.map(r => r.checkAfter).filter((date): date is string => !!date).sort().at(-1);
+      const rank = selection.eligibleRuntimeIds.indexOf(c.runtimeId);
+      const note = rank < 0 ? c.reasons.map(r => r.message).join("。") +
+        (check ? "。可在 " + check + " 后重新核对，仍需新读数" : "") :
+        [rank === 0 ? "优先核对" : "其他可选", c.runtimeId === settings.agents.defaultRuntime ? "职责默认" : "非默认",
+          c.rankingReasons[2], "排队 " + c.queued + " 项", c.quota?.at ? "额度采样 " + c.quota.at : "暂无可用额度读数"].join(" · ");
+      return { id: c.runtimeId, note };
+    });
     const executors = selection.candidates.map(c => ({
       id: c.runtimeId, label: [byId(c.runtimeId)?.name, c.accountId, c.model ?? "驱动默认模型", c.runtimeId].join(" · "),
       ...(c.status !== "eligible" && { reason: c.reasons.map(r => r.message).join("。") }),
@@ -114,7 +125,7 @@ export function planDirectory({ store, clock, quotas }: Env, source: Dot) {
       workspace && [workspace.id, workspace.path, workspace.projectId, workspace.branch, workspace.kind, workspace.machineId],
       rt && { ...rt, status: [rt.status.version, rt.status.loginGeneration, rt.status.capabilities, rt.status.supportedLevels] },
       candidate?.model, candidate?.sharedAccountKey, settings.providers]);
-    return { item, binding, rt, candidate, view: { ...item, issues, projects, owners, workspaces, executors } };
+    return { item, binding, rt, candidate, view: { ...item, issues, projects, owners, workspaces, executors, executorNotes } };
   };
 }
 

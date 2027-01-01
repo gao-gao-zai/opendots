@@ -2,7 +2,7 @@
 import { currentCoordinationEvidence, currentDeliverySummary } from "./delivery-summary.ts";
 import { describeDiagnosis, modelDiagnosis } from "./diagnosis.ts";
 import { z } from "zod";
-import { goalReport, taskContinuation, taskCoordination, taskDuties, GoalCoordinationRequest, type GoalCoordinationDraft } from "@opendots/contracts";
+import { goalDelivery, goalReport, taskContinuation, taskCoordination, taskDuties, GoalCoordinationRequest, type GoalCoordinationDraft } from "@opendots/contracts";
 import { managedBinding } from "@opendots/core";
 import type { ReadStore } from "../types.ts";
 import { HttpError } from "../http/errors.ts";
@@ -48,8 +48,10 @@ export function chiefActions(store: ReadStore, req: z.infer<typeof ChiefRequest>
       followUp: duties.duties.filter(d => d.workOrderId === row.id).map(d => ({ kind: d.kind, state: d.state,
         nextCheck: d.nextCheck, affectedPredecessors: d.sourceIds.map(id => orders.findIndex(o => o.id === id) + 1) })),
     }));
+    const delivery = goalDelivery(orders, evidence, new Map(items.flatMap((item, i) =>
+      item.deliverySummary ? [[orders[i]!.id, item.deliverySummary] as const] : [])))!;
     const stamp = JSON.stringify([chief.model, chief.contextGeneration, chief.currentSessionId, orders.map(o => [o, store.get("dots", o.dotId)?.contextGeneration]), evidence]);
-    return { chief, items, report, coordination, duties, stamp };
+    return { chief, items, report, coordination, duties, delivery, stamp };
   };
   const initial = snapshot();
   const check = () => { if (snapshot().stamp !== initial.stamp) stale(); };
@@ -96,7 +98,13 @@ export function chiefActions(store: ReadStore, req: z.infer<typeof ChiefRequest>
         return rows.map((r, i) => `${i + 1}. ${r.status} · 通过 ${r.passed}/${r.total} · 平台检查 ${r.checks} · 未通过 ${r.failed.length} · 待核对 ${r.unchecked.length}\n` +
           describeDiagnosis(coordinated.rows[i]!.diagnosis)).join("\n");
       if (name === "goal_summary" && empty.safeParse(args).success)
-        return `${coordinated.status}。共 ${state.total} 项，可复核交付 ${coordinated.delivered}，失败 ${coordinated.rows.filter(r => r.state === "failed" || r.diagnosis.signals.includes("failed")).length}，取消 ${state.canceled}，待核实 ${state.unconfirmed}。\n` +
+        return initial.delivery.financialStatus + "。\n" +
+          initial.delivery.items.map((item, i) => "第 " + (i + 1) + " 项 · " +
+            (item.analysisOnly ? "仅交付分析，修复未完成" : item.state === "delivered" ? "本项已验收" : "本项尚未完成") + "\n" +
+            "可见轮次已知费用 · " + (item.cost.knownUsd ?? "未知") + " 美元 · " + (item.cost.state === "unknown" ? "待对账" : "已有计量") + "\n" +
+            "已清除或过期依据 · " + item.unavailable.length + " 项\n待本人判断 · " + item.humanDecision.length + " 项\n" +
+            (item.analysis ? "本人可查阅分析与接管建议，未授权追加执行。\n" : "") + item.cost.note).join("\n") + "\n" +
+          `${coordinated.status}。共 ${state.total} 项，可复核交付 ${coordinated.delivered}，失败 ${coordinated.rows.filter(r => r.state === "failed" || r.diagnosis.signals.includes("failed")).length}，取消 ${state.canceled}，待核实 ${state.unconfirmed}。\n` +
           ((followUp ? "持续协调待办\n" + followUp + "\n" : "")) + coordinated.rows.map((r, i) => `${i + 1}. 第 ${r.revision} 版 · ${rows[i]!.status}\n` +
             `可用成果 · ${initial.items[i]!.deliverySummary ?? "本人尚未确认可披露摘要；仅可核对状态与原依据"}\n通过记录 · ${r.passed.join("、") || "暂无"}\n未通过 · ${r.failed.join("、") || "暂无"}\n未检查 · ${r.unchecked.join("、") || "暂无"}\n` +
             `证据与接续 · ${describeDiagnosis(r.diagnosis)}\n下一步 · ${initial.items[i]!.continuation.next}\n协调办理 · ${r.next}\n` +

@@ -149,3 +149,28 @@ test("S1 a lost reply is reconciled without a resend, the owner switch leaves st
     expect(sc.model.requests).toHaveLength(1);
   } finally { await sc.close(); }
 });
+
+test("S7 explicit text excerpt stays out of suggestions, previous history, drafts and duplicate paid requests", async () => {
+  const sc = await Scenario.create({ http: true });
+  try {
+    const { input, post, read, wait } = await setup(sc);
+    const material = { text: "节选-only-428：请把审批提醒间隔调到半小时", confirmExcerpt: true };
+    const first = { ...input("请概括一下"), material };
+    for (const invalid of [{ ...material, text: "a".repeat(8001) }, { ...material, text: "a\u0000b" },
+      { ...material, confirmExcerpt: false }, { ...material, path: "memo.txt" }, { ...material, text: "odchat-invalid" }])
+      expect((await post({ ...first, material: invalid })).status).toBe(400);
+    expect((await post({ ...first, contextIds: [crypto.randomUUID()] })).status).toBe(400);
+    expect(sc.model.requests).toHaveLength(0);
+    sc.model.script(fauxAssistantMessage("提醒频率变更说明"));
+    expect((await post(first)).status).toBe(200);
+    await wait(first.requestId, "answered");
+    expect((await post(first)).status).toBe(200);
+    expect((await post({ ...first, material: { ...material, text: "另一份" } })).status).toBe(409);
+    expect((await post({ ...input("接着说"), contextIds: [first.requestId] })).status).toBe(409);
+    expect(sc.model.requests).toHaveLength(1);
+    expect(JSON.stringify(sc.model.requests[0]!.messages)).toContain(material.text);
+    expect(JSON.stringify(await read())).not.toContain("节选-only-428");
+    expect((await read()).items[0]).not.toHaveProperty("suggestion");
+    expect(sc.app.store.find("workOrders", {})).toEqual([]);
+  } finally { await sc.close(); }
+});
