@@ -4,15 +4,17 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { json } from "node:stream/consumers";
 import { gzipSync } from "node:zlib";
+import { createHash } from "node:crypto";
 import { DEFAULT_SETTINGS } from "@opendots/contracts";
-import { dot, dotCosts, passVault, request, agent } from "../src/test/fixtures.ts";
+import { dot, dotCosts, passVault, request, agent, dotMessage } from "../src/test/fixtures.ts";
 import { dotSession, hierarchy, workOrder } from "../src/test/m2-f-fixtures.ts";
+import { createS6Performance } from "./s6-browser-perf.mjs";
 
 const page = (...items) => ({ items, nextCursor: null });
 const order = workOrder({ managed: {
@@ -95,7 +97,7 @@ const reads = new Map([
     allow: [], defaultDot: null, features: { markdown: false, buttons: false, stream: false, template: "" }, dots: [],
   }],
   ["/settings", DEFAULT_SETTINGS], ["/system", {
-    gate: "open", paused: null, platform: "win32", version: "0.2.0-dev.1", dataDir: "OpenDots/data",
+    gate: "open", paused: null, platform: "win32", version: "0.3.0-dev.1", dataDir: "OpenDots/data",
     tray: { connected: true }, maxConcurrentAgents: 6, runningAgents: 0,
     checks: { node: { ok: true, version: "26" }, sqlite: { version: "3.51", fts5: true, trigram: true }, git: { ok: true, version: "2.47" } },
   }], ["/autostart", { status: "off", otherPath: null, limitNote: null }], ["/vault", passVault({ state: "locked" })],
@@ -801,8 +803,10 @@ let failEntry = false;
 let failNext = false;
 let missing = null;
 let paired = true;
+const s6 = process.env.OPENDOTS_S6_PERF === "1" ? createS6Performance({ reads, events, page, dotSession, dotMessage }) : null;
 const server = createServer((req, res) => {
   const path = new URL(req.url, "http://127.0.0.1").pathname;
+  if (s6?.handle(req, res)) return;
   if (path === '/api/v1/watches') {
     const reply = value => res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(value));
     if (req.method === 'GET') {
@@ -1055,7 +1059,7 @@ const server = createServer((req, res) => {
       res.writeHead(200,{"Content-Type":"application/json"}).end(JSON.stringify(item));
     }).catch(result.reject);return;
   }
-  res.setHeader("Cache-Control", "no-store");
+  res.setHeader("Cache-Control", s6?.cacheControl(path) ?? "no-store");
   res.setHeader("Content-Security-Policy", "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:");
   if (path === "/smoke/result" && req.method === "POST") {
     json(req).then(data => { res.end(); result.resolve(data); }, result.reject);
@@ -1089,7 +1093,7 @@ const server = createServer((req, res) => {
     if (path === "/smoke/ordinary-mode") { ordinaryScenario=new URL(req.url,"http://127.0.0.1").searchParams.get("mode") ?? "normal";return res.end(); }
     if (path === "/smoke") return res.writeHead(200, { "Content-Type": "text/html" }).end(
       '<!doctype html><iframe width="1100" height="800"></iframe><script src="/smoke.js"></script>');
-    if (path === "/smoke.js") return res.writeHead(200, { "Content-Type": "text/javascript; charset=utf-8" }).end("(" + smoke + ")()");
+    if (path === "/smoke.js") return res.writeHead(200, { "Content-Type": "text/javascript; charset=utf-8" }).end(s6?.browserScript ?? "(" + smoke + ")()");
     if (path === "/smoke/quota-update") {
       assert.equal(quotaActions.length, 0);
       assert.ok(events.size);
@@ -1115,7 +1119,7 @@ const server = createServer((req, res) => {
         failNext = false;
         return res.writeHead(404).end();
       }
-      return res.writeHead(200, { "Content-Type": file.type + "; charset=utf-8" }).end(file.data);
+      return res.writeHead(200, { "Content-Type": file.type + "; charset=utf-8" }).end(s6 && path === "/" ? s6.inject(file.data) : file.data);
     }
     if (path.startsWith("/api/v1/")) {
       const key = path.slice("/api/v1".length);
@@ -1186,10 +1190,19 @@ const chrome = spawn(process.env.CHROME_BIN || "/usr/bin/google-chrome", [
 ], { stdio: "ignore" });
 chrome.once("error", result.reject);
 chrome.once("exit", code => result.reject(new Error("Chrome exited early: " + code)));
-const timeout = setTimeout(() => result.reject(new Error("Browser timed out")), 60_000);
+const timeout = setTimeout(() => result.reject(new Error("Browser timed out")), s6 ? 1_800_000 : 60_000);
 try {
   const verdict = await result.promise;
+  if (s6) {
+    const digest = createHash("sha256");
+    for (const [path, file] of [...assets].sort(([a], [b]) => a.localeCompare(b))) digest.update(path).update(file.data);
+    Object.assign(verdict, { label: process.env.OPENDOTS_S6_LABEL ?? null, node: process.version, distSha256: digest.digest("hex") });
+  }
+  if (s6 && process.env.OPENDOTS_S6_OUTPUT) writeFileSync(process.env.OPENDOTS_S6_OUTPUT, JSON.stringify(verdict, null, 2) + "\n");
   assert.ok(!verdict.error, JSON.stringify(verdict));
+  if (s6) {
+    console.log("PASS S6 browser", JSON.stringify({ samples: verdict.samples, groups: verdict.groups, output: process.env.OPENDOTS_S6_OUTPUT ?? null }));
+  } else {
   assert.ok(missing);
   assert.equal(quotaActions.length, 4, "only three explicit refreshes and one audited settings change");
   assert.equal(planApprovals, 5, 'three individual checks plus one grouped pair');
@@ -1209,8 +1222,10 @@ try {
   const sum = files => files.reduce((n, file) => n + file.length, 0);
   assert.ok(sum(bytes) > 0 && sum(bytes) < 1_460_550);
   console.log("PASS dist", JSON.stringify({ ...verdict, initial, bytes: sum(bytes), gzip: sum(bytes.map(b => gzipSync(b))), missing }));
+  }
 } finally {
   clearTimeout(timeout);
+  s6?.close();
   server.close();
   server.closeAllConnections();
   if (chrome.pid && chrome.exitCode === null && chrome.signalCode === null) {

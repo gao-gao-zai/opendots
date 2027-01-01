@@ -65,6 +65,17 @@ export class DotOutputStore {
     return this.sessions.get(sessionKey(dotId, sessionId)) ?? EMPTY;
   }
 
+  /** Counts only: lifecycle evidence must not expose conversation bodies/IDs. */
+  diagnostics(): { streams: number; sessions: number; subscribedSessions: number; listeners: number; chars: number } {
+    return {
+      streams: this.items.size,
+      sessions: this.sessions.size,
+      subscribedSessions: this.listeners.size,
+      listeners: [...this.listeners.values()].reduce((sum, listeners) => sum + listeners.size, 0),
+      chars: [...this.items.values()].reduce((sum, item) => sum + item.text.length, 0),
+    };
+  }
+
   subscribe(dotId: string, sessionId: string, listener: () => void): () => void {
     const key = sessionKey(dotId, sessionId);
     let listeners = this.listeners.get(key);

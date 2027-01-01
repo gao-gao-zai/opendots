@@ -61,6 +61,7 @@ export const HTML = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-
 <option value="all">全部任务</option><option value="active">未结束</option>
 <option value="paused">已暂停</option><option value="check">执行或费用待核对</option>
 </select></label><button id="reset" hidden>清除筛选</button>
+<div id="filterBusy" hidden><span role="status">正在筛选，仍可提交停止。下方保留上次结果。</span> <span id="filterTime"></span> <button id="cancelFilter">取消筛选</button></div>
 <nav aria-label="任务翻页" id="pager" hidden>
 <button id="prev">上一页</button> <button id="next">下一页</button></nav>
 <p id="empty" hidden></p><div id="orders"></div></fieldset></main></body></html>`;
@@ -93,7 +94,27 @@ const text=(id,t)=>{el(id).textContent=t};
 const ui=(tag,t,parent)=>{const n=document.createElement(tag);n.textContent=t;parent.append(n);return n};
 const setNotice=t=>text("notice",t);
 let online=false,busy=false,seq=0,last=null,instance=null,deviceId=null,topic=null,threadSeq=0,expiry;
-let windowInfo=null,offset=0,refreshFilter;
+let windowInfo=null,offset=0,refreshFilter,scan=null;
+function cancelScan(){
+  if(scan){scan.abort();scan=null;}
+  el("filterBusy").hidden=true;
+}
+async function fetchPage(){
+  cancelScan();
+  const controller=new AbortController(),start=performance.now();
+  scan=controller;
+  const progress=setInterval(()=>{
+    if(scan!==controller)return;
+    el("filterBusy").hidden=false;
+    text("filterTime",Math.floor((performance.now()-start)/1000)+" 秒");
+  },500);
+  try{
+    return await api("/orders",{offset,query:el("search").value,filter:el("filter").value,thread:topic||undefined},controller.signal);
+  }finally{
+    clearInterval(progress);
+    if(scan===controller){scan=null;el("filterBusy").hidden=true;}
+  }
+}
 let stopRows=[],stopping=false,answerReading=false,answerTimer,answerEpoch=0,answerGrant="";
 function reference(key){try{return JSON.parse(sessionStorage.getItem(key)||"null")}catch{return null}}
 function saveReference(key,id,ticket){sessionStorage.setItem(key,JSON.stringify({instance,device:deviceId,id,ticket}))}
@@ -102,17 +123,19 @@ let targetView="",threadView="",reading=0,currentTarget="",preferred="";
 const pendingViews=new Map(),orderViews=new Map();
 function lock(){el("console").disabled=busy||!online;el("stopNow").disabled=!online||stopping||!stopRows.length;el("stopTarget").disabled=!online||stopping}
 function offline(){
+  cancelScan();
   ++answerEpoch;++chatWindowRequest;
   ++seq;++threadSeq;
   syncCommands(null);
   online=false;lock();
   text("connection","主控离线或连接中断 · 上次同步 "+(last||"未知")+" · 输入草稿仍保留在本页；恢复连接后只同步状态，不会自动补发操作。暂停请求未确认送达前，不能认定执行器已停止。");
 }
-async function api(path,body={}){
+async function api(path,body={},cancel){
   const headers={"Content-Type":"application/json","X-OD-Console":"1"};
   if(deviceId)headers["X-OD-Device"]=deviceId;
   const model=path==="/act"&&(body.action?.op==="chat"||body.action?.op==="plan");
-  const r=await fetch(path,{method:"POST",headers,body:JSON.stringify(body),signal:AbortSignal.timeout(model?70000:15000),cache:"no-store",redirect:"error"});
+  const timeout=AbortSignal.timeout(model?70000:15000);
+  const r=await fetch(path,{method:"POST",headers,body:JSON.stringify(body),signal:cancel?AbortSignal.any([cancel,timeout]):timeout,cache:"no-store",redirect:"error"});
   const data=await r.json().catch(()=>({}));
   if(!r.ok){const e=new Error(data.error||"请求未获确认"); e.status=r.status;throw e}
   return data;
@@ -129,6 +152,7 @@ function clearDraft(){
 }
 function clearPlain(){++plainRequest;plainContext=null;el("plainInput").value="";text("plainNotice","");el("plainPreview").replaceChildren();closeCommands()}
 function pairing(){
+  cancelScan();
   ++answerEpoch;answerGrant="";
   sessionStorage.removeItem("consoleAnswer");clearTimeout(answerTimer);stopRows=[];el("remoteControls").hidden=true;el("activityList").replaceChildren();
   syncCommands(null);
@@ -518,6 +542,7 @@ function filterOrders(){
 }
 function resetFilters(){offset=0;el("search").value="";el("filter").value="all";filterOrders()}
 function applyFilters(){
+  ++seq;cancelScan();
   offset=0;filterOrders();clearTimeout(refreshFilter);
   refreshFilter=setTimeout(()=>{if(deviceId&&!busy)sync()},300);
 }
@@ -756,6 +781,10 @@ el("plainGo").onclick=guard(async()=>{
   if(!create)await el("chatSend").onclick();
 });
 el("search").oninput=el("filter").onchange=applyFilters;
+el("cancelFilter").onclick=()=>{
+  ++seq;cancelScan();clearTimeout(refreshFilter);resetFilters();
+  el("search").focus();return sync();
+};
 el("reset").onclick=()=>{resetFilters();applyFilters();el("search").focus()};
 function turnPage(step){
   if(!windowInfo||busy)return;
@@ -872,7 +901,7 @@ async function sync(){
   clearTimeout(refreshFilter);
   const ticket=++seq;
   try{
-    const d=await api("/orders",{offset,query:el("search").value,filter:el("filter").value,thread:topic||undefined});
+    const d=await fetchPage();
     if(seq!==ticket)return;
     if(instance&&instance!==d.instance){closeThread();clearDraft();if(ids().length)setNotice("主控入口已重启。原操作请在主控核查，不能据此认定已停止。")}
     const first=instance!==d.instance||deviceId!==d.deviceId;
@@ -1166,5 +1195,5 @@ el("sync").onclick=sync;
 window.addEventListener("offline",offline);window.addEventListener("online",sync);
 document.addEventListener("visibilitychange",()=>{if(!document.hidden)sync()});
 setInterval(()=>{if(online&&topic&&!busy&&!reading&&!document.hidden)void readThread()},3000);
-setInterval(()=>{if(deviceId&&!busy&&!document.hidden)sync()},15000);sync();
+setInterval(()=>{if(deviceId&&!busy&&!scan&&!document.hidden)sync()},15000);sync();
 `;

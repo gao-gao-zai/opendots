@@ -9,34 +9,36 @@ export interface AppendEventInput {
   body: EventBody;
   commandId: string | null;
   occurredAt: string;
+  /** Internal caller may reuse the JSON it is also passing to the projector.
+   * Must serialize this exact body.payload after validation and redaction. */
+  payloadJson?: string;
 }
 
 export function appendEvent(db: Db, input: AppendEventInput): StoredEvent {
   const stream = eventStream(input.body);
-  const prev = db.get<{ v: number }>(
-    "SELECT COALESCE(MAX(stream_version), 0) AS v FROM events WHERE stream_kind = ? AND stream_id = ?",
-    stream.kind,
-    stream.id,
-  );
-  const version = Number(prev?.v ?? 0) + 1;
-  const r = db.get<{ sequence: number }>(
+  // Read the current stream version inside the INSERT. The same covering
+  // index and transaction decide it, without a separate JS/SQLite round trip
+  // for every complete Agent snapshot in a large patrol.
+  const r = db.get<{ sequence: number; stream_version: number }>(
     "INSERT INTO events (event_id, stream_kind, stream_id, stream_version, event_type, command_id, occurred_at, payload_json) " +
-      "VALUES (?, ?, ?, ?, ?, ?, ?, ?) RETURNING sequence",
+      "VALUES (?, ?, ?, (SELECT COALESCE(MAX(stream_version), 0) + 1 FROM events WHERE stream_kind=? AND stream_id=?), ?, ?, ?, ?) " +
+      "RETURNING sequence, stream_version",
     input.eventId,
     stream.kind,
     stream.id,
-    version,
+    stream.kind,
+    stream.id,
     input.body.type,
     input.commandId,
     input.occurredAt,
-    JSON.stringify(input.body.payload),
+    input.payloadJson ?? JSON.stringify(input.body.payload),
   );
   return {
     sequence: Number(r!.sequence),
     eventId: input.eventId,
     streamKind: stream.kind,
     streamId: stream.id,
-    streamVersion: version,
+    streamVersion: Number(r!.stream_version),
     commandId: input.commandId,
     occurredAt: input.occurredAt,
     body: input.body,

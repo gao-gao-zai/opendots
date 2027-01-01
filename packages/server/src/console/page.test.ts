@@ -16,11 +16,15 @@ const sample={label:"主控",instance:"one",device:"离线页",deviceId:"dev",ma
   orders:[{title:"测试",id:"wo",code:"ABCDEF01",revision:1,target:"fixed",budget:1,spent:0,ready:true,
     status:"working",canAsk:true,criteria:[{status:"passed",title:"检查",id:"item",evidence:"本版依据"}]}]};
 const sent=[],preferences=[],receipts=[];
-let disconnected=false,receiptState="accepted";
+let disconnected=false,receiptState="accepted",slowScan=null;
 window.fetch=async(path,options)=>{
   if(disconnected&&path==="/orders")throw Error("模拟主控断线");
   if(path==="/orders"){
     const page=JSON.parse(options.body);
+    if(page.query==="slow"){
+      slowScan=options.signal;
+      return new Promise((_,reject)=>slowScan.addEventListener("abort",()=>reject(Error("cancelled")),{once:true}));
+    }
     if(sample.page&&page.offset!==sample.page.offset)throw Error("错误的翻页位置");
     return Response.json(sample);
   }
@@ -45,6 +49,13 @@ const exercise = `
   const assert=(value,why)=>{if(!value)throw Error(why)};
   const find=label=>Array.from(document.querySelectorAll("#orders button")).find(b=>b.textContent===label);
   await sync();
+  el("plainInput").value="保留这条草稿";el("search").value="slow";
+  const scanning=sync();
+  await new Promise(resolve=>setTimeout(resolve,550));
+  assert(!el("filterBusy").hidden&&slowScan&&!slowScan.aborted,"slow filter progress");
+  await el("cancelFilter").onclick();await scanning;
+  assert(slowScan.aborted&&online&&el("filterBusy").hidden&&!el("search").value&&el("plainInput").value==="保留这条草稿","cancelled filter retains draft");
+  el("plainInput").value="";
   sample.page={size:40,offset:0,more:true};await sync();
   assert(!el("pager").hidden&&el("prev").disabled&&!el("next").disabled,"first page buttons");
   sample.page={size:40,offset:40,more:false};await el("next").onclick();

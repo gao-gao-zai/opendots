@@ -2,6 +2,8 @@
 // Run from an integrated checkout: node --expose-gc packages/server/scripts/chain-order-bench.mjs
 // Production-only workload: use the identical script in both source checkouts.
 import assert from "node:assert/strict";
+import { DatabaseSync } from "node:sqlite";
+import { setImmediate as nextTurn } from "node:timers/promises";
 import { hash } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -17,11 +19,13 @@ import * as scopes from "../src/console/resources.ts";
 
 const { values } = parseArgs({ options: {
   scenario: { type: "string", default: "inputs" },
+  "overlap-pauses": { type: "string", default: "0" },
   orders: { type: "string", default: "1024" },
   rounds: { type: "string", default: "3" },
   "body-bytes": { type: "string", default: "4096" },
 } });
 const scenario = values.scenario;
+const overlap = Number(values["overlap-pauses"]);
 const orders = Number(values.orders), rounds = Number(values.rounds), bodyBytes = Number(values["body-bytes"]);
 assert(["dependencies", "inputs", "dense"].includes(scenario), "--scenario must be dependencies, inputs or dense");
 assert(Number.isSafeInteger(orders) && orders >= 16 && orders <= 100000 && orders % 16 === 0,
@@ -330,14 +334,18 @@ try {
       Object.entries(stages).map(([name, row]) => [name, row.ms]))));
     if (!warmup) samples.push(result);
   }
-  await sample(true, 0);
-  for (let round = 1; round <= rounds; round++) await sample(false, round);
+  let interruptions;
+  if (overlap) {
+    assert(Number.isSafeInteger(overlap) && overlap > 0 && overlap + 1 <= orders / 16);
+    interruptions = await duringFilter(pressure, device);
+  } else await sample(true, 0);
+  for (let round = 1; round <= rounds && !overlap; round++) await sample(false, round);
   TABLES.workOrders.fromRow = originalParse;
   console.error("checking deep-source evidence and 16/17-node rejection boundaries");
   const rejection = await rejectionChecks();
   console.error("checking public create/extend limits and cycle rejection");
   const bounds = await publicBounds();
-  const timings = Object.fromEntries(Object.keys(samples[0].stages).map(name => {
+  const timings = Object.fromEntries(Object.keys(samples[0]?.stages ?? {}).map(name => {
     const sorted = samples.map(row => row.stages[name].ms).sort((a, b) => a - b);
     return [name, { medianMs: sorted[Math.floor(sorted.length / 2)], p90Ms: sorted[Math.ceil(sorted.length * .9) - 1],
       maxMs: sorted.at(-1) }];
@@ -346,11 +354,71 @@ try {
     activeTailOrders: orders / 16, dependencyEdges, sharedInputEdges: inputEdges, proofSources,
     bodyBytesPerField: bodyBytes, bodyFields: 2, rounds, setupMs, gc: !!global.gc,
     journalMode: pressure.db.get("PRAGMA journal_mode"), synchronous: pressure.db.get("PRAGMA synchronous"),
-    timings, samples, assertions: { rejection, publicBounds: bounds },
-    coverage: "Same production Access.snapshot route and Conversation /tasks, then two independent visible() passes. Multiple 16-member goals; first 15 orders completed with Agent/turn/check proofs, final order working. Dependencies: chain without shared inputs. Inputs: shared-input chain. Dense: each node depends on and shares every prior node. All eight Dots authorized.",
+    timings, samples, interruptions, assertions: { rejection, publicBounds: bounds },
+    coverage: overlap ? "Interleaved owner pause, durable receipt and independent readback during private recovery search. No running process." : "Same production Access.snapshot route and Conversation /tasks, then two independent visible() passes. Multiple 16-member goals; first 15 orders completed with Agent/turn/check proofs, final order working. Dependencies: chain without shared inputs. Inputs: shared-input chain. Dense: each node depends on and shares every prior node. All eight Dots authorized.",
     limitations: "Synthetic projected final snapshots, not command-by-command creation/share/execution replay; revision counts and current input/proof credentials are valid but old revision histories are omitted. No process histories, goal-budget reservations, live worker, network, transport, browser paint or model. Setup uses bounded per-goal Maps and is excluded from timed reads. Rejection assertions use a separate 16-order fixture after timing. The 17-node graph represents corrupt storage, while public create/extend bounds are tested separately. Heap delta is not peak RSS. SQL/cache and normal startup differences between checkouts remain part of the measured production implementation. Run this same script in each checkout; no emulated baseline or machine-independent latency threshold." }, null, 2));
 } finally {
   TABLES.workOrders.fromRow = originalParse;
   pressure?.close();
   rmSync(root, { recursive: true, force: true });
+}
+
+// Keep every production scope and evidence check enabled. Schedule the first
+// pause before the scan starts, so the initial synchronous work is counted too.
+async function duringFilter(f, device) {
+  let serial = 0, index = 0;
+  const bus = new CommandBus({ db: f.db, store: f.store, decide, clock: { now: () => now, nowMs: () => Date.parse(now) },
+    ids: { newId: kind => "s6_" + kind + "_" + ++serial } });
+  assert.equal(f.db.get("PRAGMA journal_mode").journal_mode, "wal");
+  assert.equal(f.db.get("PRAGMA synchronous").synchronous, 2);
+  const samples = [];
+  async function pause() {
+    const id = "chain_" + String(index++).padStart(6, "0") + "_15";
+    const commandId = "s6-pause-" + id;
+    const scheduled = performance.now();
+    await nextTurn();
+    const received = performance.now();
+    const w = f.store.get("workOrders", id);
+    const receipt = await bus.submit({ commandId, actor: "user", issuedAt: now,
+      body: { type: "work_order.control", payload: { workOrderId: id, revision: w.managed.revision, action: "pause" } } });
+    const accepted = performance.now();
+    assert.equal(receipt.status, "accepted", JSON.stringify(receipt));
+    assert.equal(f.store.receipt(commandId).status, "accepted");
+    return { id, commandId, delayMs: ms(received - scheduled), handlerMs: ms(accepted - received), totalMs: ms(accepted - scheduled) };
+  }
+  await pause(); // warm up the write path, excluding it from measured interactions
+  const check = () => device.snapshot({ offset: 0, query: "", filter: "check" });
+  assert.equal((await check()).status, 200);
+  for (let i = 0; i < rounds; i++) {
+    const count = Math.floor((i + 1) * overlap / rounds) - Math.floor(i * overlap / rounds);
+    const start = performance.now();
+    let finished = false;
+    const controls = [];
+    const submitting = (async () => {
+      for (let n = 0; n < count; n++) {
+        const result = await pause();
+        controls.push({ ...result, beforeFinish: !finished });
+      }
+    })();
+    const response = await check();
+    assert.equal(response.status, 200);
+    const { orders: selected } = await response.json();
+    const queryMs = ms(performance.now() - start);
+    finished = true;
+    await submitting;
+    assert(controls.every(row => row.beforeFinish), "increase rounds to cover all pauses during active scans");
+    samples.push({ queryMs, returned: selected.length, controls });
+    console.error("concurrent filter", i, queryMs, controls.length);
+  }
+  await bus.idle();
+  const reader = new DatabaseSync(join(root, "chain.sqlite"), { readOnly: true });
+  try {
+    const stored = reader.prepare("SELECT status FROM command_receipts WHERE command_id=?");
+    const state = reader.prepare("SELECT payload_json FROM work_orders WHERE work_order_id=?");
+    for (const { controls } of samples) for (const row of controls) {
+      assert.equal(stored.get(row.commandId).status, "accepted");
+      assert.equal(JSON.parse(state.get(row.id).payload_json).managed.paused, true);
+    }
+  } finally { reader.close(); }
+  return { verified: index - 1, samples };
 }

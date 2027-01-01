@@ -459,7 +459,8 @@ export class Access {
   // A sparse recovery filter or deep offset can require visiting the entire
   // list. Give pending control commands a turn between batches. Carry only
   // provisional IDs forward, never a permission, proof or rendered result.
-  async orderPage(d: Device, page: WindowRequest) {
+  async orderPage(d: Device, page: WindowRequest, signal?: AbortSignal) {
+    if (signal?.aborted) return null;
     if (!scanInSlices(page)) return this.snapshot(d, page);
     if (!this.live(d)) deny();
     const { db, store, redact } = this.deps;
@@ -490,6 +491,7 @@ export class Access {
       }
       if (selected.length > PAGE_SIZE) break;
       await yieldToLoop();
+      if (signal?.aborted) return null;
       if (!this.live(d)) deny();
     }
     // Like any moving offset, concurrent edits can shorten a page. Recompute

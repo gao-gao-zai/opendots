@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 标准 Markdown 只转换成 React 元素；原始 HTML 始终显示为文字。
-import { Fragment, createElement, type ReactNode } from "react";
+import { Fragment, createElement, useMemo, type ReactNode } from "react";
 import { decodeHTMLStrict } from "entities/decode";
 import { Marked, type MarkedToken, type Token } from "marked";
 import { EXTERNAL_LINK_REL, safeHref } from "../lib/externalLink.ts";
@@ -8,6 +8,10 @@ import { EXTERNAL_LINK_REL, safeHref } from "../lib/externalLink.ts";
 const markdown = new Marked({ gfm: true, breaks: true });
 
 export function Markdown({ text, renderText }: { text: string; renderText?: (text: string) => ReactNode }) {
+  // Polling and composer updates can render unchanged history again. Keep only
+  // this mounted message's tokens; never retain text in a cross-session cache.
+  // renderText still runs with current references on every render.
+  const tokens = useMemo(() => markdown.lexer(text), [text]);
   function link(href: string, children: ReactNode, title?: string | null) {
     const safe = safeHref(href);
     return safe ? <a href={safe} target="_blank" rel={EXTERNAL_LINK_REL} title={title ? decodeHTMLStrict(title) : undefined}>{children}</a> : children;
@@ -55,5 +59,5 @@ export function Markdown({ text, renderText }: { text: string; renderText?: (tex
       );
     }
   }
-  return <div className="cv-markdown">{render(markdown.lexer(text))}</div>;
+  return <div className="cv-markdown">{render(tokens)}</div>;
 }

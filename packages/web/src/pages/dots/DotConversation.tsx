@@ -26,6 +26,20 @@ import { buildThread } from "./thread.ts";
 import { Prose, Thread } from "./Thread.tsx";
 import { useWorkOrderIndex } from "./drawer/workOrderIndex.ts";
 
+// Stable, newline-aligned blocks keep updates at the end of a long reply
+// from re-laying out every previous paragraph. Each render uses this snapshot
+// alone, including replacements and truncations after reconnect.
+function StreamingText({ text }: { text: string }) {
+  const blocks = [];
+  for (let start = 0; start < text.length;) {
+    const newline = text.indexOf("\n", start + 1024);
+    const end = newline < 0 ? text.length : newline + 1;
+    blocks.push(<span key={start}>{text.slice(start, end)}</span>);
+    start = end;
+  }
+  return <div className="cv-stream-text">{blocks}</div>;
+}
+
 /** 只挂在当前会话：正式消息到达后用它替换临时回答，不重复显示。 */
 function LiveReplies({ dotId, sessionId, messages }: { dotId: string; sessionId: string; messages: readonly DotMessage[] }) {
   const { dotOutput } = useServices();
@@ -39,7 +53,15 @@ function LiveReplies({ dotId, sessionId, messages }: { dotId: string; sessionId:
   return <>{frames.filter((frame) => !persistedStreams.has(frame.streamId) && (frame.status !== "complete" || frame.ordinal === null || !ordinals.has(frame.ordinal))).map((frame) => (
     <div className="cv-dot" key={frame.streamId} aria-busy={frame.status === "streaming"}>
       <div className="cv-dot-body">
-        {frame.text ? <Prose text={frame.text} idx={idx} /> : <span className="muted">正在回复…</span>}
+        {frame.text ? (
+          // Every in-progress frame is a complete snapshot. Parsing its whole
+          // Markdown and rebuilding thousands of nodes blocks other input.
+          // Keep short frames formatted. Beyond 8 Ki UTF-16 units, show all
+          // text and line breaks until the normal final Markdown render.
+          frame.status === "streaming" && frame.text.length > 8192
+            ? <StreamingText text={frame.text} />
+            : <Prose text={frame.text} idx={idx} />
+        ) : <span className="muted">正在回复…</span>}
       </div>
     </div>
   ))}</>;

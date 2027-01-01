@@ -63,48 +63,49 @@ export interface DecideOutput {
   result: unknown;
 }
 
-const SNAPSHOT_EVENT: { [C in Collection]: (isNew: boolean, e: Entities[C]) => EventBody["type"] } = {
+const SNAPSHOT_EVENT: { [C in Collection]: EventBody["type"] | ((isNew: boolean, e: Entities[C]) => EventBody["type"]) } = {
   projects: (n) => (n ? "project.created" : "project.updated"),
-  commandConfigs: () => "command_config.updated",
-  workspaces: () => "workspace.updated",
+  commandConfigs: "command_config.updated",
+  workspaces: "workspace.updated",
   dots: (n) => (n ? "dot.created" : "dot.updated"),
   dotSessions: (n, e) => (n ? "dot_session.started" : e.status === "ended" ? "dot_session.ended" : "dot_session.updated"),
   dotMessages: (n) => (n ? "dot.message.appended" : "dot.message.excluded"),
-  dotTurns: () => "dot.turn.updated",
-  deliveries: () => "delivery.updated",
-  workOrders: () => "work_order.updated",
-  agents: () => "agent.updated",
-  agentTurns: () => "agent_turn.updated",
-  items: () => "item.updated",
-  requests: () => "request.updated",
-  notifications: () => "notification.updated",
-  accounts: () => "account.updated",
-  checkRuns: () => "check_run.updated",
-  merges: () => "merge.updated",
-  processes: () => "process.updated",
-  dotMails: () => "dot_mail.updated",
-  infoTasks: () => "info_task.updated",
-  memories: () => "memory.updated",
-  memoryUsage: () => "memory_usage.updated",
-  memoryWrites: () => "memory_write.recorded",
-  memoryRepos: () => "memory_repo.updated",
-  userProfile: () => "user_profile.updated",
-  dotCompactions: () => "dot_compaction.updated",
+  dotTurns: "dot.turn.updated",
+  deliveries: "delivery.updated",
+  workOrders: "work_order.updated",
+  agents: "agent.updated",
+  agentTurns: "agent_turn.updated",
+  items: "item.updated",
+  requests: "request.updated",
+  notifications: "notification.updated",
+  accounts: "account.updated",
+  checkRuns: "check_run.updated",
+  merges: "merge.updated",
+  processes: "process.updated",
+  dotMails: "dot_mail.updated",
+  infoTasks: "info_task.updated",
+  memories: "memory.updated",
+  memoryUsage: "memory_usage.updated",
+  memoryWrites: "memory_write.recorded",
+  memoryRepos: "memory_repo.updated",
+  userProfile: "user_profile.updated",
+  dotCompactions: "dot_compaction.updated",
   // 删除不是快照：处理函数用 d.emit 发 runtime.deleted（m4-spec 13.1）。
-  agentRuntimes: () => "runtime.updated",
+  agentRuntimes: "runtime.updated",
   // 里程碑 5（m5-spec 13.2）
-  apiTokens: () => "api_token.updated",
-  scheduledTasks: () => "schedule.updated",
-  skillPackages: () => "skill_package.updated",
-  modelProfiles: () => "model_profile.updated",
-  workflows: () => "workflow.updated",
-  workflowArtifacts: () => "workflow_artifact.recorded",
+  apiTokens: "api_token.updated",
+  scheduledTasks: "schedule.updated",
+  skillPackages: "skill_package.updated",
+  modelProfiles: "model_profile.updated",
+  workflows: "workflow.updated",
+  workflowArtifacts: "workflow_artifact.recorded",
   // 里程碑 7（m7-spec 12.2）：删除不是快照，处理函数用 d.emit 发 machine.deleted。
-  machines: () => "machine.updated",
+  machines: "machine.updated",
 };
 
 function snapshotEvent<C extends Collection>(c: C, isNew: boolean, e: Entities[C]): EventBody {
-  const type = SNAPSHOT_EVENT[c](isNew, e);
+  const event = SNAPSHOT_EVENT[c];
+  const type = typeof event === "function" ? event(isNew, e) : event;
   if (type === "dot.message.excluded") {
     const m = e as Entities["dotMessages"];
     return { type, payload: { dotId: m.dotId, sessionId: m.sessionId, ordinal: m.ordinal, messageId: m.messageId } };
@@ -308,7 +309,10 @@ export class Draft implements StateView {
     const idx = this.eventIndex.get(ek);
     w.set(key, e);
     if (idx === undefined) {
-      const isNew = this.base.get(c, key) === null;
+      // Only four event families distinguish creation from update. Fixed
+      // snapshot events (including every patrol Agent mark) need no old body.
+      // Keep the distinction in the mapping itself, without a read cache.
+      const isNew = typeof SNAPSHOT_EVENT[c] === "function" && this.base.get(c, key) === null;
       this.eventIndex.set(ek, this.events.length);
       this.events.push({ body: snapshotEvent(c, isNew, e), key: ek, isNew });
     } else {

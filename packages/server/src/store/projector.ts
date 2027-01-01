@@ -45,11 +45,13 @@ export class Projector {
   }
 
   /** 应用一条已入库的事件。调用方负责事务。 */
-  apply(e: ProjectableEvent): void {
+  apply(e: ProjectableEvent, options: { payloadJson?: string; advanceCursor?: boolean } = {}): void {
     const p = projectionOf(e.body);
     switch (p.kind) {
       case "upsert":
-        this.upsert(p.collection, p.entity);
+        // Old snapshots may be upcast. Only an unchanged entity can reuse the
+        // validated/redacted payload just serialized for the event journal.
+        this.upsert(p.collection, p.entity, p.entity === e.body.payload ? options.payloadJson : undefined);
         break;
       case "exclude_message":
         this.db.run("UPDATE dot_messages SET excluded = 1 WHERE dot_session_id = ? AND ordinal = ?", p.sessionId, p.ordinal);
@@ -119,6 +121,10 @@ export class Projector {
       case "none":
         break;
     }
+    // CommandBus advances once at the last event of its current transaction.
+    // Standalone projection and replay keep the per-event default. All source
+    // events and projections still become durable together before publication.
+    if (options.advanceCursor === false) return;
     this.db.run(
       "INSERT INTO projection_meta (name, schema_version, last_sequence) VALUES (?, ?, ?) " +
         "ON CONFLICT (name) DO UPDATE SET schema_version = excluded.schema_version, last_sequence = excluded.last_sequence",
@@ -129,7 +135,7 @@ export class Projector {
   }
 
   /** 按主键覆盖写入一个实体快照，同时填好索引列。 */
-  upsert<C extends Collection>(c: C, entity: Entities[C]): void {
+  upsert<C extends Collection>(c: C, entity: Entities[C], payloadJson?: string): void {
     const spec = TABLES[c];
     let stmt = this.upsertSql.get(c);
     if (!stmt) {
@@ -141,7 +147,7 @@ export class Projector {
       stmt = { sql, cols };
       this.upsertSql.set(c, stmt);
     }
-    const row = entityRow(spec, entity);
+    const row = entityRow(spec, entity, payloadJson);
     // Patrol snapshots change just the mark on many existing Agents. Only
     // skip secondary-index maintenance if every mapped column (including
     // nullable ones) is already identical. Keep the complete event and JSON.

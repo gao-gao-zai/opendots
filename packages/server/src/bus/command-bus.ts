@@ -393,7 +393,7 @@ export class CommandBus implements CommandSink, EventFeed {
     // rejected command or rollback leaves these addresses for the next successful purge.
     if (ctx.clearedEvidence?.length) db.run("DELETE FROM purge_follow_up");
     const stored: StoredEvent[] = [];
-    for (const raw of out.events) {
+    for (const [eventIndex, raw] of out.events.entries()) {
       let body = raw;
       if (this.deps.validateEvents !== false) {
         const v = EventBody.safeParse(body);
@@ -401,8 +401,9 @@ export class CommandBus implements CommandSink, EventFeed {
         body = v.data;
       }
       if (this.deps.redact) body = this.deps.redact(body);
-      const e = appendEvent(db, { eventId: ids.newId("event"), body, commandId: cmd.commandId, occurredAt: now });
-      this.projector.apply(e);
+      const payloadJson = JSON.stringify(body.payload);
+      const e = appendEvent(db, { eventId: ids.newId("event"), body, commandId: cmd.commandId, occurredAt: now, payloadJson });
+      this.projector.apply(e, { payloadJson, advanceCursor: eventIndex === out.events.length - 1 });
       // Only a fresh local user command can enqueue a paid round. Never enqueue on projection rebuild.
       if (cmd.actor === "user" && cmd.body.type === "dot.message.send" && body.type === "delivery.updated" &&
           body.payload.managed && !body.payload.managed.audience && body.payload.kind === "user_message" &&

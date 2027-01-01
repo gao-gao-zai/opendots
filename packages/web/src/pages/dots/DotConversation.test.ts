@@ -28,6 +28,48 @@ function setup(items: DotOutputFrame[]) {
 }
 
 describe("DotConversation 的临时回答", () => {
+  it("流式阶段保留完整长正文和换行，分块呈现纯文本；完成后恢复 Markdown", () => {
+    const prefix = "## 流式标题\n\n- **强调** 与 `代码`\n\n";
+    const text = prefix + "长正文保持可读\n下一行仍保留\n".repeat(8000) + "结束标记";
+    expect(text.length).toBeLessThanOrEqual(200_000);
+    const t = setup([frame({ text })]);
+    const streaming = t.render();
+    expect(streaming).toContain('aria-busy="true"');
+    expect(streaming).toContain('<div class="cv-stream-text"><span>');
+    expect(streaming).toContain("</span><span>");
+    expect(streaming.replaceAll("</span><span>", "")).toContain("<span>" + text + "</span>");
+    t.dotOutput.apply({ type: "snapshot", items: [frame({ text: "新快照".repeat(4000) })] });
+    expect(t.render()).not.toContain("结束标记");
+    expect(streaming).not.toContain('class="cv-markdown"');
+    expect(streaming).not.toContain("<h2>");
+    expect(streaming).not.toContain("<strong>");
+    t.dotOutput.apply({ type: "update", item: frame({ text, status: "complete", ordinal: 12 }) });
+    const complete = t.render();
+    expect(complete).toContain('aria-busy="false"');
+    expect(complete).not.toContain('class="cv-stream-text"');
+    expect(complete).toContain('<div class="cv-markdown">');
+    expect(complete).toContain("<h2>流式标题</h2>");
+    expect(complete).toContain("<strong>强调</strong>");
+    expect(complete).toContain("<code>代码</code>");
+    expect(complete).toContain("结束标记");
+  });
+
+  it("短回答在流式阶段也保留 Markdown", () => {
+    const t = setup([frame({ text: "**正在解答**" })]);
+    expect(t.render()).toContain("<strong>正在解答</strong>");
+  });
+
+  it("未完成的 HTML 和 URL 仍是安全可选择的原始文字，不隐藏正文或自动加载外部内容", () => {
+    const text = "前文".repeat(4200) + '<script>alert("未执行")</script>\n![图](https://example.invalid/a.png)';
+    const t = setup([frame({ text })]);
+    const streaming = t.render();
+    expect(streaming).toContain('&lt;script&gt;alert(&quot;未执行&quot;)&lt;/script&gt;');
+    expect(streaming).toContain('![图](https://example.invalid/a.png)');
+    expect(streaming).not.toContain("<script>");
+    expect(streaming).not.toContain("<img");
+    expect(streaming).not.toContain("<a ");
+  });
+
   it("当前会话用现有回答气泡逐次替换正文，旧会话和其他 Dot 不显示", () => {
     const t = setup([frame(), frame({ dotId: "dot_2", text: "别的 Dot" }), frame({ sessionId: "dss_2", text: "别的会话" })]);
     const first = t.render();

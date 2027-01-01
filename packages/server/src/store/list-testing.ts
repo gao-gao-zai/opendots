@@ -53,11 +53,12 @@ export function listFixture({ orders = 96, bodyBytes = 4096, file = ":memory:" }
     access.approve({ action: "approve", id: pending.id, check: joined.check, permissions: [],
       targets: targets.map(t => t.id), hours: 1, maxUsd: 1 });
     const token = access.claim(joined.secret)!;
-    const request = (path: string, page?: object) => consoleApp.request(origin + path, {
+    const request = (path: string, page?: object, signal?: AbortSignal) => consoleApp.request(origin + path, {
+      signal,
       method: "POST", headers: { host: new URL(origin).host, origin, "x-od-console": "1",
         "content-type": "application/json", cookie: "__Host-od-console=" + token }, body: JSON.stringify(page ?? {}),
     });
-    return { id: pending.id, token, snapshot: (page?: object) => request(page ? "/orders" : "/snapshot", page),
+    return { id: pending.id, token, snapshot: (page?: object, signal?: AbortSignal) => request(page ? "/orders" : "/snapshot", page, signal),
       intent: (text: string, options?: object) => request("/intent", { ...options, text }) };
   }
   function bot(allow: string[]) {

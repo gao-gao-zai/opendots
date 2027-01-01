@@ -436,10 +436,10 @@ export const READ_MODEL_TABLES: readonly string[] = [
 ];
 
 /** 实体对应的整行（列名 → 值），upsert 用。 */
-export function entityRow<C extends Collection>(spec: TableSpec, e: Entities[C]): Record<string, SqlValue> {
+export function entityRow<C extends Collection>(spec: TableSpec, e: Entities[C], payloadJson?: string): Record<string, SqlValue> {
   const src = e as unknown as Record<string, unknown>;
   const row: Record<string, SqlValue> = {};
   for (const [col, get] of Object.entries(spec.columns)) row[col] = get(src);
-  if (spec.payload) row.payload_json = JSON.stringify(e);
+  if (spec.payload) row.payload_json = payloadJson ?? JSON.stringify(e);
   return row;
 }

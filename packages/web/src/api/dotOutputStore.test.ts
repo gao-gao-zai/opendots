@@ -8,6 +8,27 @@ const frame = (over: Partial<DotOutputFrame> = {}): DotOutputFrame => ({
 });
 
 describe("DotOutputStore", () => {
+  it("100 次会话订阅释放后无监听器，临时快照持有量有界，清空重连快照释放所有会话", () => {
+    const store = new DotOutputStore({ maxChars: 64, maxStreams: 8 });
+    let calls = 0;
+    for (let i = 0; i < 100; i++) {
+      const sessionId = `session_${i}`;
+      const off = store.subscribe("dot_1", sessionId, () => calls++);
+      store.apply({ type: "update", item: frame({ sessionId, text: "长".repeat(100) }) });
+      expect(store.diagnostics().listeners).toBe(1);
+      off();
+      off();
+      const before = calls;
+      store.apply({ type: "update", item: frame({ sessionId, text: "离开后的新帧" }) });
+      expect(calls).toBe(before);
+      expect(store.diagnostics().subscribedSessions).toBe(0);
+      expect(store.diagnostics().streams).toBeLessThanOrEqual(8);
+      expect(store.diagnostics().sessions).toBeLessThanOrEqual(8);
+      expect(store.diagnostics().chars).toBeLessThanOrEqual(8 * 64);
+    }
+    store.apply({ type: "snapshot", items: [] });
+    expect(store.diagnostics()).toEqual({ streams: 0, sessions: 0, subscribedSessions: 0, listeners: 0, chars: 0 });
+  });
   it("完整文字替换而非拼接，重复快照不重复通知，按 Dot 和会话隔离", () => {
     const store = new DotOutputStore();
     let calls = 0;

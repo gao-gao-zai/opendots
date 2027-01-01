@@ -52,6 +52,8 @@
 .cv-ops-btn[aria-expanded="true"] .chev { transform: rotate(90deg); }
 .cv-dot > .cv-ops > ul { margin-top: 0; }
 .cv-dot-body { overflow-wrap: anywhere; }
+.cv-stream-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.cv-stream-text > span { display: block; }
 .cv-dot-body p { white-space: pre-wrap; }
 .cv-dot-body > * + *, .cv-report-body p + p, .cv-report-body p + ol, .cv-report-body p + ul { margin-top: 10px; }
 .cv-dot-body ol, .cv-report-body ol { padding-left: 1.4em; list-style: decimal; }

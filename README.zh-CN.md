@@ -4,7 +4,7 @@
 
 **[下载 v0.1.0-rc.1](https://github.com/gao-gao-zai/opendots/releases/tag/v0.1.0-rc.1)** · 提供 Windows x64 安装版和便携版、Linux x64 运行包、源码及校验清单。本预发布版未签名，尚未完成 Windows 实机验收。
 
-**本分支为 [v0.2.0 开发版](docs/v0.2.0/README.md)。** 上方下载仍指向旧版。开发版增加了按职责分派、逐项验收、[本人私聊与浏览器入口](docs/v0.2.0/08-private-access.md)和[单独授权的配置代改](docs/agent-guide/README.md)。建议使用独立数据目录。升级前请停服并备份完整数据目录，回退时从升级前的备份恢复，旧程序无法打开已经迁移的数据库。
+**本分支为 [v0.3.0 开发版](docs/v0.3.0/README.md)。** 上方下载仍指向旧版。可以直接提问、核对计划再批准，或在活动页查看进度、添加本地关注、保存可复用经验。参见[内部试用手册](docs/v0.3.0/13-evaluation-guide.md)、[本人私聊与浏览器入口](docs/v0.2.0/08-private-access.md)和[单独授权的配置代改](docs/agent-guide/README.md)。建议使用独立数据目录。升级前请停服并备份完整数据目录，回退前另存新库，隔离恢复升级前的备份，核对新增工作和费用后再恢复执行。旧程序无法打开已经迁移的数据库。
 
 OpenDots 是一个开源的、本地优先的多智能体编排工具。长期存在、各自带记忆的 **Dot** 管理实际执行任务的 **Agent**。Agent 使用你自己的账号和 API 密钥，可以跑在 Codex、Claude Code、DeepSeek Harness 和其他 ACP 驱动上，也可以使用内置轻量助手。
 

@@ -94,7 +94,8 @@ export function restrictedApp(origin: string, access: Access) {
   });
   app.post("/orders", async c => {
     const device = auth(c);
-    return c.json(await access.orderPage(device, await parse(c, WindowRequest)));
+    const view = await access.orderPage(device, await parse(c, WindowRequest), c.req.raw.signal);
+    return view === null ? c.json({ error: "已取消筛选" }, 408) : c.json(view);
   });
   app.post("/preference", async c => {
     const device = auth(c);

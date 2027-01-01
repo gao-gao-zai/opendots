@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// node packages/server/scripts/upgrade-rehearsal.mjs <已安装依赖的 v0.1.0-rc.1 源码目录>
+// node packages/server/scripts/upgrade-rehearsal.mjs <018 源码目录> [032 源码目录] [本轮私有证据目录]
 // 仅打开脚本自己创建的临时数据库。在独立副本上实际运行两版的对账与队列，仅使用离线处理器，不启动服务或外部进程。
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { copyFileSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -13,12 +13,20 @@ import { runMigrations } from "../src/db/migrate.ts";
 import { openDatabase } from "../src/db/database.ts";
 import { ensureProjections, rebuildProjections } from "../src/store/projector.ts";
 import { SqliteStore } from "../src/store/sqlite-store.ts";
+import { rehearseUpgradeDelta } from "./upgrade-delta-rehearsal.mjs";
 
-assert.equal(process.argv.length, 3, "需要提供受信任的旧版本源码目录");
-const old = resolve(process.argv[2]);
+assert.ok(process.argv.length >= 3 && process.argv.length <= 5, "需要 018 源码目录，可另附 032 源码目录和本轮私有证据目录");
+const baselines = [{ dir: resolve(process.argv[2]), version: 18, commit: "3b9187a6372c123fd2d409c7511ce6276c39e144" }];
+if (process.argv[3]) baselines.push({ dir: resolve(process.argv[3]), version: 32, commit: "fadea4cd7f0f224f0d4074a4d2ca066a0e1231c7" });
+const evidenceRoot = process.argv[4] ? resolve(process.argv[4]) : null;
+// Exclusive creation prevents accidentally merging this run's evidence with an older run.
+if (evidenceRoot) mkdirSync(evidenceRoot, { recursive: false });
+const reports = [];
+for (const baseline of baselines) {
+const old = baseline.dir;
 const git = (...args) => execFileSync("git", ["-C", old, ...args], { encoding: "utf8" }).trim();
-assert.equal(git("rev-parse", "HEAD"), "3b9187a6372c123fd2d409c7511ce6276c39e144");
-assert.equal(git("status", "--porcelain", "--untracked-files=no"), "");
+assert.equal(git("rev-parse", "HEAD"), baseline.commit);
+assert.equal(git("status", "--porcelain", "--untracked-files=all"), "");
 const load = (file) => import(pathToFileURL(join(old, "packages/server/src", file)).href);
 const { openDatabase: openOld } = await load("db/database.ts");
 const { SqliteStore: OldStore } = await load("store/sqlite-store.ts");
@@ -32,6 +40,7 @@ function seed(db) {
   const events = [
     { type: "dot.created", payload: fx.dot({ permissionCeiling: "read_only" }) },
     { type: "agent.updated", payload: fx.agent({ id: "ag_old", status: "archived" }) },
+    { type: "agent_turn.updated", payload: fx.agentTurn({ id: "agt_late_bill", agentId: "ag_old", dotId: "dot_1", workOrderId: "wo_1", status: "interrupted", startedAt: now, completedAt: now, endKind: "interrupt" }) },
     { type: "work_order.updated", payload: fx.workOrder({ status: "working" }) },
     { type: "agent.updated", payload: fx.agent({ status: "waiting", workOrderId: "wo_1", generation: 1 }) },
     { type: "dot.turn.updated", payload: fx.dotTurn({ startedAt: now, endedAt: now, modelRequests: 1, costUsd: 0.25 }) },
@@ -60,6 +69,9 @@ function verify(db, store, version) {
   assert.equal(store.get("agents", "ag_old").status, "archived");
   assert.equal(store.get("agents", "ag_1").status, "waiting");
   assert.equal(store.find("dotTurns", {})[0].costUsd, 0.25);
+  assert.equal(store.get("agentTurns", "agt_late_bill").status, "interrupted");
+  assert.equal(store.get("agentTurns", "agt_late_bill").spend, null);
+  assert.equal(db.get("SELECT count(*) AS n FROM events").n, 8);
   assert.equal(store.get("requests", "req_1").status, "pending");
   assert.equal(store.find("deliveries", {})[0].text, "synthetic waiting message");
   assert.deepEqual(db.all("SELECT effect_id,status,attempt_count FROM effects ORDER BY effect_id").map(Object.values), [
@@ -76,11 +88,12 @@ try {
   const source = openOld(original);
   try {
     seed(source);
-    verify(source, new OldStore(source), 18);
+    verify(source, new OldStore(source), baseline.version);
   } finally { source.close(); }
   // 仅在旧库已关闭的条件下复制。独立保留升级前副本，绝不在它上面试开新程序。
   copyFileSync(original, backup);
   copyFileSync(backup, current);
+  if (baseline.version < 31) {
   // Abort migration 031 after its DDL, before its receipt. The new process
   // must see 030, with the original effect ledger unclaimed and no partial 031.
   const interrupted = openDatabase(current, { migrate: false });
@@ -103,6 +116,7 @@ try {
     assert.equal(steering.all("SELECT name FROM sqlite_master WHERE name='agents_pending_steer'").length, 0);
     console.log("PASS C64 interrupted 032, retained 031, no partial steering index");
   } finally { steering.close(); }
+  }
   const plans = openDatabase(current, { migrate: false });
   try {
     plans.exec("CREATE TEMP TRIGGER interrupt_plans BEFORE INSERT ON schema_migrations " +
@@ -142,12 +156,12 @@ try {
   const fallback = join(dir, "interrupted-restore.db");
   copyFileSync(backup, fallback);
   const prior = openOld(fallback);
-  try { verify(prior, new OldStore(prior), 18); } finally { prior.close(); }
-  console.log("PASS C53 interrupted 031, retained 030, restored 018, no effect claimed");
+  try { verify(prior, new OldStore(prior), baseline.version); } finally { prior.close(); }
+  console.log("PASS interrupted migrations and independent restore", baseline.version);
   for (let round = 1; round <= 2; round++) {
     const db = openDatabase(current);
     try {
-      assert.equal(rebuildProjections(db), 7);
+      assert.equal(rebuildProjections(db), 8);
       assert.equal(ensureProjections(db), false);
       const store = new SqliteStore(db);
       verify(db, store, 36);
@@ -169,10 +183,10 @@ try {
   assert.ok(readFileSync(original).equals(readFileSync(restored)));
   const rollback = openOld(restored);
   try {
-    verify(rollback, new OldStore(rollback), 18);
+    verify(rollback, new OldStore(rollback), baseline.version);
   } finally { rollback.close(); }
   const migratedQueue = join(dir, "queue-036.db");
-  const restoredQueue = join(dir, "queue-018.db");
+  const restoredQueue = join(dir, "queue-" + baseline.version + ".db");
   copyFileSync(current, migratedQueue);
   copyFileSync(restored, restoredQueue);
   await rehearseRestart(migratedQueue, undefined, true);
@@ -183,10 +197,38 @@ try {
     EffectExecutor: (await load("executor/executor.ts")).EffectExecutor,
     SqliteEffectStore: (await load("executor/store.ts")).SqliteEffectStore,
   }, true);
-  console.log("PASS C80 reconciled 036 and restored 018, two starts each, one safe wake, no process replay");
+  console.log("PASS C80 reconciled 036 and restored", baseline.version, "two starts each, one safe wake, no process replay");
   assert.ok(readFileSync(original).equals(readFileSync(restored)));
   assert.ok(readFileSync(original).equals(readFileSync(backup)));
-  console.log("PASS 18 → 36, old app refused migrated database, restored 18, effects unchanged");
+  const report = await rehearseUpgradeDelta({ current, backup, dir, baseline,
+    evidenceRoot, runtime: { openDatabase: openOld, SqliteStore: OldStore,
+      decide: (await load("../../core/src/decide.ts")).decide,
+      CommandBus: (await load("bus/command-bus.ts")).CommandBus,
+      EffectExecutor: (await load("executor/executor.ts")).EffectExecutor,
+      SqliteEffectStore: (await load("executor/store.ts")).SqliteEffectStore } });
+  reports.push(report);
+  console.log("PASS", baseline.version, "→ 36, interrupted/rebuilt/restarted, delta retained and rollback isolated");
+} catch (error) {
+  // Preserve only databases created by this run, after the nested finally blocks
+  // have closed them. Failed rehearsals must retain their first failure evidence.
+  if (evidenceRoot) {
+    const failed = join(evidenceRoot, "failed-from-" + String(baseline.version).padStart(3, "0"));
+    mkdirSync(failed);
+    for (const [name, file] of [["original.db", original], ["backup.db", backup], ["current.db", current],
+      ["restored.db", restored], ["restored-isolated.db", join(dir, "x12-restored-isolated.db")]]) {
+      if (existsSync(file)) copyFileSync(file, join(failed, name));
+    }
+    writeFileSync(join(failed, "failure.json"), JSON.stringify({ syntheticOnly: true,
+      baselineVersion: baseline.version, baselineCommit: baseline.commit,
+      status: "failed", mayResume: false, error: String(error?.stack ?? error),
+    }, null, 2) + "\n", { flag: "wx" });
+  }
+  throw error;
 } finally {
   rmSync(dir, { recursive: true, force: true });
 }
+}
+if (evidenceRoot) writeFileSync(join(evidenceRoot, "summary.json"), JSON.stringify({
+  syntheticOnly: true, productionRollbackSystem: false, baselines: reports,
+  limitation: "Offline handlers only. No installer, user database, real model, external action or production rollback was exercised.",
+}, null, 2) + "\n", { flag: "wx" });

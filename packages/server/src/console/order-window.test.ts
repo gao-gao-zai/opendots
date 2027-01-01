@@ -64,6 +64,28 @@ it("yields during sparse checks and never returns rows or permissions retained a
   } finally { f.close(); }
 });
 
+it("interrupts a recovery scan between batches without rendering a stale page or closing the device", async () => {
+  const f = listFixture({ orders: 640, bodyBytes: 32 });
+  const spy = vi.spyOn(TABLES.workOrders, "fromRow");
+  try {
+    const d = f.pair(["dot_1", "dot_2", "dot_4", "dot_5", "dot_7"]);
+    const page = { query: "", filter: "check", offset: 0 };
+    const abort = new AbortController();
+    spy.mockClear();
+    setImmediate(() => abort.abort());
+    const stopped = await d.snapshot(page, abort.signal);
+    expect(stopped.status).toBe(408);
+    expect(await stopped.json()).toEqual({ error: "已取消筛选" });
+    const interrupted = spy.mock.calls.length;
+    expect(interrupted).toBeGreaterThan(0);
+    spy.mockClear();
+    expect((await d.snapshot(page, abort.signal)).status).toBe(408);
+    expect(spy).not.toHaveBeenCalled();
+    expect((await d.snapshot(page)).status).toBe(200);
+    expect(spy.mock.calls.length).toBeGreaterThan(interrupted);
+  } finally { spy.mockRestore(); f.close(); }
+});
+
 it("keeps global order and the more flag when recovery groups interleave across pages", async () => {
   const f = listFixture({ orders: 420, bodyBytes: 16 });
   try {
