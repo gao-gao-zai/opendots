@@ -2,7 +2,7 @@
 // 包冒烟（m6-spec 11.2，e2e/package-smoke.ts）用的假东西。打包后的服务是另一个进程，进程内的假驱动、假 SDK 都接不进去，
 // 只能经 PATH、设置（settings.codex.binary）、数据目录（claude-sdk/）、环境变量（HTTP_PROXY）接，所以这里都是独立的
 // 可执行脚本或本机 127.0.0.1 上的小服务：
-// - 假 codex（CodexStub）：第 7 步。现在只有退路 (a) 的 recordingCodex：`--version` 回版本，别的调用（app-server）记下来就退出。
+// - 假 codex（CodexStub）：第 7 步。退路 (a) 的 recordingCodex 只支持只读检测；Agent 开线程时记下来，以 3 退出。
 //   第 14 节第 18 题定成 (b) 以后，在这里加一个 kind 为 "full" 的实现（stdio 上的 JSON-RPC 回放），冒烟脚本按 kind 分支，不用重写；
 // - 假 Claude Agent SDK：第 5 步。照 SDK 的样子放进 `<数据目录>/claude-sdk/<版本>/node_modules/`，query() 记下自己是谁起的；
 // - 假代理：第 4 步。HTTP CONNECT 代理，记下 CONNECT 的目标，一律转到本机的假网页（fake-web），不连别处；
@@ -58,12 +58,15 @@ export interface CodexCall {
   codexHome: string | null;
   /** 记下的时间（毫秒）。 */
   at: number;
+  /** app-server 收到的方法名（不记参数），包括让退路 (a) 退出的开线程请求。 */
+  rpcMethods: string[];
 }
 
 /**
  * 第 7 步的假 codex。kind：
  * - "dispatch"：第 14 节第 18 题的退路 (a)，只跑到"派 Agent"：`--version` 回 `codex-cli 0.169.0`，`login status` 回已登录（退出码 0）；
- *   别的调用（检测读模型列表的、Agent 的 `app-server`）记下来就以 3 退出，Agent 因此 failed。
+ *   `app-server` 只回 initialize、model/list、account/read；开线程等别的请求记下来就以 3 退出，Agent 因此 failed。
+ *   模型列表必须能读到：检测失败现在会把条目标成 error，只有版本和登录成功还不能派活。
  *   `login status` 必须回已登录：检测结果是 needs_auth 的条目不能派活（core 的 unusableReason，m4-spec 8.1），只有 unknown 不挡；
  *   0 核对 F7 的假 codex 只回 --version，能派出去是因为派活时检测还没做完（碰巧）。
  * - "full"：(b)，stdio 上的 JSON-RPC，照 adapter-codex 的 fixtures 回放、改工作区文件、调 submit_report。还没写（等第 18 题）。
@@ -78,7 +81,7 @@ export interface CodexStub {
   waitCall(pred: (c: CodexCall) => boolean, timeoutMs: number): Promise<CodexCall>;
 }
 
-/** 退路 (a) 的假 codex：每次调用在 <dir>/calls/ 里写一个 JSON（先写临时文件再改名，读的一方不会读到半个文件）。 */
+/** 退路 (a) 的假 codex：每次调用及其 RPC 方法在 <dir>/calls/ 里写一个 JSON（先写临时文件再改名）。 */
 export function recordingCodex(dir: string): CodexStub {
   const callsDir = join(dir, "calls");
   mkdirSync(callsDir, { recursive: true });
@@ -90,13 +93,28 @@ export function recordingCodex(dir: string): CodexStub {
     `const dir = ${JSON.stringify(callsDir)};`,
     `const fds = {};`,
     `try { for (const n of fs.readdirSync("/proc/self/fd")) { try { fds[n] = fs.readlinkSync("/proc/self/fd/" + n); } catch {} } } catch {}`,
-    `const rec = { pid: process.pid, ppid: process.ppid, argv: process.argv.slice(2), cwd: process.cwd(), home: process.env.HOME ?? null, tmpdir: process.env.TMPDIR ?? null, fds, envKeys: Object.keys(process.env).sort(), codexHome: process.env.CODEX_HOME ?? null, at: Date.now() };`,
+    `const rec = { pid: process.pid, ppid: process.ppid, argv: process.argv.slice(2), cwd: process.cwd(), home: process.env.HOME ?? null, tmpdir: process.env.TMPDIR ?? null, fds, envKeys: Object.keys(process.env).sort(), codexHome: process.env.CODEX_HOME ?? null, at: Date.now(), rpcMethods: [] };`,
     `const tmp = path.join(dir, "." + process.pid + ".tmp");`,
-    `fs.writeFileSync(tmp, JSON.stringify(rec));`,
-    `fs.renameSync(tmp, path.join(dir, "call-" + process.pid + ".json"));`,
+    `function record() { fs.writeFileSync(tmp, JSON.stringify(rec)); fs.renameSync(tmp, path.join(dir, "call-" + process.pid + ".json")); }`,
+    `record();`,
     `if (process.argv[2] === "--version") { process.stdout.write("codex-cli 0.169.0\\n"); process.exit(0); }`,
     `if (process.argv[2] === "login" && process.argv[3] === "status") { process.stderr.write("Logged in using an API key\\n"); process.exit(0); }`,
-    `process.exit(3);`,
+    `if (process.argv[2] !== "app-server") process.exit(3);`,
+    `const lines = require("node:readline").createInterface({ input: process.stdin });`,
+    `lines.on("line", (line) => {`,
+    `  if (!line.trim()) return;`,
+    `  let req; try { req = JSON.parse(line); } catch { process.exit(3); }`,
+    `  if (!req || typeof req.method !== "string") process.exit(3);`,
+    `  rec.rpcMethods.push(req.method); record();`,
+    `  if (req.id === undefined && req.method === "initialized") return;`,
+    `  const reply = (result) => process.stdout.write(JSON.stringify({ id: req.id, result }) + "\\n");`,
+    `  if (req.id !== undefined && req.method === "initialize") return reply({ userAgent: "codex/0.169.0", codexHome: process.env.CODEX_HOME ?? path.join(process.env.HOME ?? process.cwd(), ".codex"), platformFamily: "unix", platformOs: "linux" });`,
+    `  if (req.id !== undefined && req.method === "model/list") return reply({ data: [{ id: "gpt-fake", hidden: false }], nextCursor: null });`,
+    `  if (req.id !== undefined && req.method === "account/read") return reply({ account: { type: "apiKey" }, requiresOpenaiAuth: true });`,
+    `  process.stderr.write("package-smoke dispatch stub rejects " + req.method + "\\n");`,
+    `  process.exit(3);`,
+    `});`,
+    `lines.on("close", () => process.exit(0));`,
     ``,
   ].join("\n");
   writeFileSync(binary, script, { mode: 0o755 });

@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Windows 包在 Linux 上的静态检查（m6-spec 11.2 最后一段；G 块）。Windows 的 node.exe 在这里跑不起来，只查静态的东西：
-//   1 目录结构（2.1、2.2）：顶层、app/、licenses/、source/ 正好是 2.1 的那些；压缩包版没有 unins000.*，安装版有
+//   1 目录结构（2.1、2.2，加上独立配置技能）：顶层、app/、licenses/、source/ 正好是预期清单；压缩包版没有 unins000.*，安装版有
 //     unins000.exe、unins000.dat；app/web/ 里没有 .vite/
 //   2 node/：和钉住哈希的官方 node-v<版本>-win-x64.zip 逐个文件一样（2.1：原样放，不删里面的文件）
 //   3 exe：PE 子系统（托盘 2、odjob 3）、CLR 头、引用表只有 .NET Framework 的程序集（monodis），托盘的版本是 <版本>+<commit>；
 //     安装版另查 unins000.exe 是 GUI 子系统的 PE、unins000.dat 不是空的
 //   4 build.json 的字段（channel zip 或 installer、platform win32、node 是钉住的版本）
-//   5 app/：迁移文件和源码一字不差，claude-runner.LICENSE 是 packages/claude-runner/LICENSE
+//   5 app/：迁移文件和源码一字不差，claude-runner.LICENSE 是 packages/claude-runner/LICENSE；独立配置技能和生成清单的正文逐字节一致
 //   6 许可证（9.1、9.3）：COPYING、claude-runner.LICENSE、THIRD_PARTY_NOTICES.txt（模块清单里每个包一节、node\LICENSE；
 //     Inno 那一节压缩包版没有、安装版有，给了 --inno-license 时附的是它的原文）、SOURCE.txt、源码包
 //   7 产物扫描（3.2 第 3 步，第 13 节第 3、6 条）：六个 .mjs 照 build.ts 的规则再扫一遍（lib/scan.ts），runner 只含自己的代码；
@@ -35,8 +35,10 @@ import { fileURLToPath } from "node:url";
 import { toolHostForeignFindings } from "../../packages/builtin-toolhost/scripts/build-lib.ts";
 import { helperForeignFindings } from "../../packages/remote-helper/scripts/build-lib.ts";
 import { VERSION } from "../../packages/server/src/version.ts";
+import { configSkillFiles, loadSource, matches } from "../../packages/server/src/agent-guide/source.ts";
 import { extractStripTop, listTree } from "./lib/archive.ts";
 import { assemblyRefs } from "./lib/csharp.ts";
+import { checkConfigSkillContents } from "./lib/config-skill.ts";
 import { run, TOOLCHAIN_ENV_EXAMPLE, TOOLCHAIN_ENV_VAR, toolchainEnvFromEnv, toolchainEnvProblem } from "./lib/exec.ts";
 import { bundledPackages, manifestFromMap, type BundleManifest, type SourceMapJson } from "./lib/manifest.ts";
 import { digestFile, nodeArchiveName, nodeCachePath, NODE_ARCHIVE_KEY, parseNodePin } from "./lib/node-dist.ts";
@@ -215,9 +217,12 @@ async function main(argv: string[]): Promise<number> {
     section("1 目录结构（2.1、2.2）");
     const migSrc = join(REPO, "packages", "server", "src", "db", "migrations");
     const migrations = (await listTree(migSrc)).filter((f) => f.endsWith(".sql"));
+    const guide = loadSource(REPO, "source");
+    if (!matches(guide)) throw new Error("配置技能或手册与本次核验源码的审阅指纹不匹配");
+    const skillFiles = configSkillFiles(guide);
     report(
-      `顶层 OpenDots.exe、odjob.exe、od-sandbox.exe、node\\、app\\、licenses\\、source\\，${args.installed ? "安装版有 unins000.exe、unins000.dat" : "没有 unins000.*"}；app\\ 六个 .mjs 和 .map（含 SSH 服务器上的助手 remote-helper.mjs）、${migrations.length} 个迁移、web\\（没有 .vite\\）`,
-      checkWinLayout(entries, { version: VERSION, channel, migrations }),
+      `顶层 OpenDots.exe、odjob.exe、od-sandbox.exe、node\\、app\\、licenses\\、source\\，${args.installed ? "安装版有 unins000.exe、unins000.dat" : "没有 unins000.*"}；app\\ 六个 .mjs 和 .map（含 SSH 服务器上的助手 remote-helper.mjs）、${migrations.length} 个迁移、web\\（没有 .vite\\）、独立配置技能的精确清单`,
+      checkWinLayout(entries, { version: VERSION, channel, migrations, configSkillFiles: [...skillFiles.keys()] }),
     );
 
     // ---- 2 node ----
@@ -278,6 +283,7 @@ async function main(argv: string[]): Promise<number> {
 
     // ---- 5 app ----
     section("5 app\\");
+    report(`独立配置技能的 ${skillFiles.size} 个文件是 configSkillFiles 生成的正文，目录及文件均不使用链接`, await checkConfigSkillContents(root, skillFiles));
     const migDiff = diffHashes(await hashTree(migSrc), await hashTree(join(root, "app", "migrations")), ["源码", "包"]);
     report(`${migrations.length} 个迁移文件和 packages/server/src/db/migrations/ 一字不差`, migDiff);
     const runnerLicense = await sha256(join(REPO, "packages", "claude-runner", "LICENSE"));

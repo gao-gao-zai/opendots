@@ -615,18 +615,24 @@ export async function runLinuxSmoke(o: LinuxSmokeOptions): Promise<void> {
       writeFileSync(join(proj, "README.md"), "# proj\n");
       git(["-C", proj, "add", "."], gEnv);
       git(["-C", proj, "commit", "-q", "-m", "init"], gEnv);
-      await body(web("PATCH", "/settings", { patch: { codex: { binary: codex.binary } } }), "PATCH /settings（codex.binary）");
       // 换了 codex 以后服务重新检测；启动时 PATH 里没有 codex，检测结果是 not_installed，要等新的结果出来才能派活（core 的 unusableReason）
       const codexRt = `/runtimes/${encodeURIComponent("rt:codex")}`;
+      type CodexRt = { status: { state: string; version: string | null; models: string[]; message: string | null; probedAt: string | null } };
+      const beforeCodexProbe = (await body<CodexRt>(web("GET", codexRt), `GET ${codexRt}`)).status.probedAt;
+      await body(web("PATCH", "/settings", { patch: { codex: { binary: codex.binary } } }), "PATCH /settings（codex.binary）");
+      let lastCodexStatus: CodexRt["status"] | null = null;
       const rtCodex = await until(
         "Codex 条目按假 codex 重新检测完",
         async () => {
-          const r = await body<{ status: { state: string; version: string | null; message: string | null } }>(web("GET", codexRt), `GET ${codexRt}`);
-          return r.status.state === "ready" ? r : null;
+          const r = await body<CodexRt>(web("GET", codexRt), `GET ${codexRt}`);
+          lastCodexStatus = r.status;
+          return r.status.state === "ready" && r.status.probedAt !== null && r.status.probedAt !== beforeCodexProbe ? r : null;
         },
         { run: runA, timeoutMs: 60_000 },
-      );
-      pass(rtCodex.status.version === "0.169.0", `Codex 条目按假 codex 检测为 ready（${rtCodex.status.version}；${rtCodex.status.message ?? "没有提示"}）`);
+      ).catch((e: unknown) => {
+        throw new SmokeError(`${(e as Error).message}\nCodex 最后一次检测结果：${JSON.stringify(lastCodexStatus)}\n假 codex 的调用：${JSON.stringify(codex.calls().map((c) => ({ argv: c.argv, cwd: c.cwd, rpcMethods: c.rpcMethods })))}\nstderr 的最后几行：\n${runA.stderrTail(15)}`);
+      });
+      pass(rtCodex.status.version === "0.169.0" && rtCodex.status.models.includes("gpt-fake"), `Codex 条目按假 codex 检测为 ready（${rtCodex.status.version}；模型 ${rtCodex.status.models.join("、")}；${rtCodex.status.message ?? "没有提示"}）`);
       const p = await body<CommandReply>(web("POST", "/projects", { name: "proj", rootPath: proj }), "POST /projects");
       projectId = String(p.result?.projectId ?? p.result?.id);
       const d = await body<CommandReply>(web("POST", "/dots", { name: "派活", model: modelRef(dotWork), projectIds: [projectId] }), "POST /dots");
@@ -635,7 +641,7 @@ export async function runLinuxSmoke(o: LinuxSmokeOptions): Promise<void> {
         const lines = [`派活的 Dot 收到 ${dotWork.modelRequests.length} 次模型请求：`];
         for (const r of dotWork.modelRequests) lines.push(`  #${r.n} 工具结果 ${outputsOf(r.body).length} 个：${outputsOf(r.body).map((x) => x.slice(0, 300)).join(" | ")}`);
         for (const path of ["/work-orders", "/workspaces", "/agents"]) lines.push(`${path}：${JSON.stringify((await body<ListOf<unknown>>(web("GET", path), path)).items).slice(0, 800)}`);
-        lines.push(`假 codex 的调用：${JSON.stringify(codex.calls().map((c) => ({ argv: c.argv, cwd: c.cwd, ppid: c.ppid, codexHome: c.codexHome, at: c.at - sentAt })))}`);
+        lines.push(`假 codex 的调用：${JSON.stringify(codex.calls().map((c) => ({ argv: c.argv, cwd: c.cwd, ppid: c.ppid, codexHome: c.codexHome, rpcMethods: c.rpcMethods, at: c.at - sentAt })))}`);
         const logs = filesUnder(join(trayA.dataDir!, "logs")).flatMap((f) => readFileSync(f, "utf8").split("\n").filter((l) => /"level":"(warn|error)"/.test(l)));
         lines.push(`日志里的 warn、error（最后 15 条）：\n${logs.slice(-15).map((l) => `  ${l.slice(0, 400)}`).join("\n")}`);
         lines.push(`stderr 的最后几行：\n${runA.stderrTail(15)}`);
@@ -666,10 +672,10 @@ export async function runLinuxSmoke(o: LinuxSmokeOptions): Promise<void> {
       const branch = git(["-C", tree.path, "rev-parse", "--abbrev-ref", "HEAD"], gEnv);
       pass(realpathSync(top) === realpathSync(tree.path) && inside(trayA.root, tree.path) && branch === tree.branch, `worktree 是真的 git worktree（分支 ${branch}），在临时数据目录里（${tree.path}）`);
       pass(agent.workspaceId === tree.id && agent.workOrderId === wos[0]!.id, `Agent ${agent.id}（${agent.title}）挂在这个 worktree 和任务单上`);
-      const appServer = await codex.waitCall((c) => c.argv.includes("app-server") && c.at >= sentAt && inside(tree.path, c.cwd), 60_000).catch(async (e: unknown) => {
+      const appServer = await codex.waitCall((c) => c.argv.includes("app-server") && c.at >= sentAt && inside(tree.path, c.cwd) && c.rpcMethods.includes("thread/start"), 60_000).catch(async (e: unknown) => {
         throw new SmokeError(`${(e as Error).message}\n${await diagnose()}`);
       });
-      pass(true, `假 codex 被以 app-server 起过（${appServer.argv.join(" ")}，cwd 是 worktree，pid ${appServer.pid}，父进程 ${appServer.ppid}）`);
+      pass(true, `假 codex 被以 app-server 起过并收到 thread/start（${appServer.argv.join(" ")}，cwd 是 worktree，pid ${appServer.pid}，父进程 ${appServer.ppid}）`);
       ev.fakeArgv.push(...codex.calls().map((c) => ({ where: `假 codex ${c.pid}`, text: c.argv.join(" ") })));
       ev.childFds.push(...codex.calls().map((c) => ({ where: `假 codex ${c.pid}（${c.argv.join(" ")}）`, fds: c.fds, serverPipes: serverPipes(runA.pid) })));
       ev.childHomes.push(...codex.calls().map((c) => ({ where: `假 codex ${c.pid}`, home: c.home, tmpdir: c.tmpdir, root: trayA.root })));

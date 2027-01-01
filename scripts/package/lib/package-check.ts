@@ -4,6 +4,7 @@
 // 每个检查返回不合格的说明（空数组 = 通过）。路径一律相对包的顶层目录、正斜杠，目录结尾带 /（和 archive.ts 的 listTree 一样）。
 import { MISSING_LICENSE } from "./licenses.ts";
 import type { BundleManifest } from "./manifest.ts";
+import { configSkillEntries, PACKAGED_SKILLS_DIRECTORY } from "./config-skill.ts";
 
 /**
  * app/ 里的五个 .mjs（和 build.ts 的 ENTRIES 一致）：tsdown.config.ts 打的四个入口，加上传到 SSH 服务器上的助手
@@ -19,8 +20,8 @@ export type WinChannel = "zip" | "installer";
 export const WIN_TOP_LEVEL = ["OpenDots.exe", "odjob.exe", "od-sandbox.exe", "node/", "app/", "licenses/", "source/"] as const;
 /** 只在安装版里的（Inno 写的卸载程序）。 */
 export const WIN_INSTALLER_ONLY = ["unins000.exe", "unins000.dat"] as const;
-/** app/ 下面的（2.1）。 */
-export const APP_ENTRIES = [...WINDOWS_ENTRY_NAMES.flatMap((e) => [`app/${e}.mjs`, `app/${e}.mjs.map`]), "app/windows-mxc-sdk/", "app/claude-runner.LICENSE", "app/build.json", "app/migrations/", "app/web/"] as const;
+/** app/ 下面的（2.1，加上独立配置技能）。skills 的完整内容另按生成清单逐项核对。 */
+export const APP_ENTRIES = [...WINDOWS_ENTRY_NAMES.flatMap((e) => [`app/${e}.mjs`, `app/${e}.mjs.map`]), "app/windows-mxc-sdk/", "app/claude-runner.LICENSE", "app/build.json", "app/migrations/", "app/web/", PACKAGED_SKILLS_DIRECTORY] as const;
 /** licenses/ 下面的（9.1、9.3）。 */
 export const LICENSE_ENTRIES = ["licenses/COPYING", "licenses/THIRD_PARTY_NOTICES.txt", "licenses/claude-runner.LICENSE", "licenses/SOURCE.txt"] as const;
 /** node/ 里服务要用的（S/effects/runtimes.ts 按 node.exe 旁边的 node_modules\npm 找 npm，2.1）。 */
@@ -57,6 +58,8 @@ export interface WinLayoutExpect {
   channel: WinChannel;
   /** packages/server/src/db/migrations/ 里的 .sql 文件名。 */
   migrations: readonly string[];
+  /** configSkillFiles 的键，相对 skills/opendots-config/；不能省略技能核验。 */
+  configSkillFiles: readonly string[];
 }
 
 /** 目录结构（2.1、2.2）：顶层、app/、licenses/、source/ 正好是这些；node/ 里服务要用的在；没有 .vite/；压缩包版没有 unins000.*。 */
@@ -65,6 +68,7 @@ export function checkWinLayout(entries: readonly string[], want: WinLayoutExpect
   const top = [...WIN_TOP_LEVEL, ...(want.channel === "installer" ? WIN_INSTALLER_ONLY : [])];
   out.push(...sameSet("顶层", childrenOf(entries, ""), top));
   out.push(...sameSet("app/ ", childrenOf(entries, "app/"), APP_ENTRIES));
+  out.push(...sameSet("配置技能 ", entries.filter(entry => entry.startsWith(PACKAGED_SKILLS_DIRECTORY)), configSkillEntries(want.configSkillFiles)));
   out.push(...sameSet("licenses/ ", childrenOf(entries, "licenses/"), LICENSE_ENTRIES));
   out.push(...sameSet("source/ ", childrenOf(entries, "source/"), [`source/opendots-${want.version}-source.tar.gz`]));
   out.push(...sameSet("app/migrations/ ", childrenOf(entries, "app/migrations/"), want.migrations.map((m) => `app/migrations/${m}`)));

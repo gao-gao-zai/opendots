@@ -20,6 +20,7 @@ import {
 import { renderNotices, renderSourceInfo } from "./licenses.ts";
 
 const MIGS = ["0001_init.sql", "0002_more.sql"];
+const SKILL_FILES = ["SKILL.md", "references/README.md", "references/runtime.md", "references/settings.md", "references/objects.md"];
 
 /** 一份合格的压缩包版目录（listTree 的样子）。 */
 function goodLayout(): string[] {
@@ -36,6 +37,10 @@ function goodLayout(): string[] {
     "app/windows-mxc-sdk/node_modules/node-pty/prebuilds/win32-x64/conpty.node",
     "app/build.json",
     "app/claude-runner.LICENSE",
+    "app/skills/",
+    "app/skills/opendots-config/",
+    "app/skills/opendots-config/references/",
+    ...SKILL_FILES.map(file => `app/skills/opendots-config/${file}`),
     "app/migrations/",
     ...MIGS.map((m) => `app/migrations/${m}`),
     "app/web/",
@@ -60,7 +65,7 @@ function goodLayout(): string[] {
     "source/opendots-0.1.0-source.tar.gz",
   ];
 }
-const layout = (entries: string[], channel: "zip" | "installer" = "zip") => checkWinLayout(entries, { version: "0.1.0", channel, migrations: MIGS });
+const layout = (entries: string[], channel: "zip" | "installer" = "zip") => checkWinLayout(entries, { version: "0.1.0", channel, migrations: MIGS, configSkillFiles: SKILL_FILES });
 
 describe("目录结构（2.1、2.2）", () => {
   it("childrenOf 只取正下方一层", () => {
@@ -83,6 +88,13 @@ describe("目录结构（2.1、2.2）", () => {
     ["没带 MXC broker", (e: string[]) => e.filter(x => x !== "app/windows-mxc-broker.mjs"), /app\/ 缺 app\/windows-mxc-broker\.mjs$/m],
     ["没带 MXC 原生 DLL", (e: string[]) => e.filter(x => !x.endsWith("/mxc_ffi.dll")), /缺.*mxc_ffi\.dll/],
     ["app/ 里多了 node_modules", (e: string[]) => [...e, "app/node_modules/"], /app\/ 多了 app\/node_modules\//],
+    ["缺整棵配置技能", (e: string[]) => e.filter(x => !x.startsWith("app/skills/")), /缺 app\/skills\//],
+    ["缺 SKILL.md", (e: string[]) => e.filter(x => x !== "app/skills/opendots-config/SKILL.md"), /缺 app\/skills\/opendots-config\/SKILL\.md/],
+    ["缺引用手册", (e: string[]) => e.filter(x => x !== "app/skills/opendots-config/references/settings.md"), /缺 app\/skills\/opendots-config\/references\/settings\.md/],
+    ["引用目录被当成文件", (e: string[]) => [...e.filter(x => x !== "app/skills/opendots-config/references/"), "app/skills/opendots-config/references"], /多了 app\/skills\/opendots-config\/references（/],
+    ["skills 下多一个技能", (e: string[]) => [...e, "app/skills/other/", "app/skills/other/SKILL.md"], /多了 app\/skills\/other\//],
+    ["技能内多一个深层文件", (e: string[]) => [...e, "app/skills/opendots-config/references/extra/deep.md"], /多了 app\/skills\/opendots-config\/references\/extra\/deep\.md/],
+    ["技能内多一个空目录", (e: string[]) => [...e, "app/skills/opendots-config/empty/"], /多了 app\/skills\/opendots-config\/empty\//],
     ["少一个迁移", (e: string[]) => e.filter((x) => x !== "app/migrations/0002_more.sql"), /缺 app\/migrations\/0002_more\.sql/],
     ["多一个迁移", (e: string[]) => [...e, "app/migrations/0003_extra.sql"], /多了 app\/migrations\/0003_extra\.sql/],
     ["web 里有 .vite", (e: string[]) => [...e, "app/web/.vite/", "app/web/.vite/license.json"], /\.vite/],
