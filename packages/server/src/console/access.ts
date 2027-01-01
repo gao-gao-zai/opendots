@@ -424,7 +424,7 @@ export class Access {
     const route = conversationIntent(text, { source: "owner", reference: current ? "explicit" : "none" });
     // A semantic hint only opens the existing confirmed question. Explicit
     // references and deterministic controls retain their original local path.
-    if (!current && preferIntentModel(text, route, false))
+    if (!current && preferIntentModel(text, route, "independent"))
       return { kind: "answer" as const, contextNeeded: needsConversationContext(text) };
     if (route.kind !== "control" && route.kind !== "fact") return route;
     const operation = route.operation;

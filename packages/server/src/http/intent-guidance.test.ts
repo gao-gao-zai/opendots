@@ -6,11 +6,11 @@ import { guidancePrompt, interpretAnswer } from "./intent-guidance.ts";
 const decode = (input: string, data: object) => interpretAnswer(JSON.stringify({ reply: "请核对", ...data }), input, s => s);
 const draft = { intent: "proposal", draft: "按建议调整" };
 const route = (text: string, cited = false) => preferIntentModel(text,
-  conversationIntent(text, { source: "owner", reference: cited ? "explicit" : "none" }), cited);
+  conversationIntent(text, { source: "owner", reference: cited ? "explicit" : "none" }), cited ? "reference" : "independent");
 
 describe("model suggestions do not establish authority", () => {
   it("interprets open requests in the paid answer, while a real status or stop never waits on the model", () => {
-    for (const text of ["就按这个办法开始，先给我一个草稿。", "我希望全局同时工作的 Agent 上限变成 6 个", "那就按你说的改吧", "换一个更轻的办法", "后者呢", "帮我写一首诗", "解释一下这个报错"])
+    for (const text of ["我希望全局同时工作的 Agent 上限变成 6 个", "那就按你说的改吧", "换一个更轻的办法", "后者呢", "帮我写一首诗", "解释一下这个报错"])
       expect(route(text), text).toBe(true);
     for (const text of ["如何配置轻量级agent？", "停止当前检查", "暂停整个目标", "刚才那个做完了吗", "先不改", "不要把并发改为 8",
       "全局并发改为 4", "新建目标：核对格式", "/tasks"]) expect(route(text), text).toBe(false);
@@ -19,6 +19,15 @@ describe("model suggestions do not establish authority", () => {
     expect(needsConversationContext("后者呢")).toBe(true);
     expect(needsConversationContext("介绍一下数据库")).toBe(false);
     expect(needsConversationContext("他说按你刚才说的改一下")).toBe(false);
+  });
+
+  it("asks locally for missing targets and can interpret a follow-up when context is available", () => {
+    for (const text of ["换成前面那个负责人", "改成刚才那个吧", "就按上次的办", "就按这个办法开始，先给我一个草稿。"]) {
+      const local = conversationIntent(text, { source: "owner" });
+      expect(preferIntentModel(text, local, "independent"), text).toBe(false);
+      expect(decode(text, draft).suggestion, text).toBeUndefined();
+      expect(preferIntentModel(text, local, "selectable"), text).toBe(true);
+    }
   });
 
   it("keeps an explanation, reported material, refusal or a stop from becoming the model's proposal", () => {

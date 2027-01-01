@@ -196,7 +196,8 @@ export function GoalComposer({ dot, disabledReason, reference, onReferenceChange
       const semantic = conversationIntent(text, { source: "owner", reference: reference ? "explicit" : "none", entry: reference?.reference.kind === "work_order" ? "existing" : "new" });
       // The shared rule preserves explicit local commands; ambiguous wording and
       // conversational follow-ups get a model explanation before any action UI.
-      if (preferIntentModel(text, semantic, !!reference)) return await answer(text, complete);
+      const context = reference ? "reference" : recentDialogueContext(dialogue.data?.items ?? []).length ? "selectable" : "independent";
+      if (preferIntentModel(text, semantic, context)) return await answer(text, complete);
       if (semantic.kind === "clarify" && semantic.reason === "target" && referencedFact(text)) {
         const resolved = conversationIntent(text, { source: "owner", reference: "explicit" });
         if (resolved.kind === "fact") return await route(text, complete, resolved);

@@ -1790,7 +1790,7 @@ export class Conversation {
       return this.say(ctx, "未执行，请选择完整命令", options.length ? options.map(k => "/" + k) : ["/help"]);
     }
     const route = !cmd ? conversationIntent(text, { source: "owner", reference: quoted ? "explicit" : "none" }) : null;
-    if (route && !quoted && preferIntentModel(text, route, false)) return this.chat(ctx, text, true);
+    if (route && !quoted && preferIntentModel(text, route, "independent")) return this.chat(ctx, text, true);
     if (route?.kind === "clarify" && route.explanation) return this.say(ctx, "未执行暂停，请核对影响范围", [route.explanation]);
     if (route?.kind === "clarify" && route.reason === "target") return this.say(ctx, "未执行，请明确本次查询或操作对象", [
       "回复当前有效任务卡，或用 /tasks 选择对应事项。不会因为只有一张历史任务就自动关联，也没有执行或调用模型。",

@@ -287,7 +287,7 @@ export function privateChat(deps: Pick<HttpAppDeps, "clock" | "ids" | "sink" | "
     const reply: InterpretedAnswer = await chiefTurn(deps, planner, dot, "chat:" + command, signal, context, check, response => {
       if (response.stopReason !== "stop" || response.content.some(x => x.type === "toolCall")) throw Error();
       const raw = response.content.filter(x => x.type === "text").map(x => x.text).join("").trim();
-      if (onSuggestion) return interpretAnswer(raw, input, value => planner.redact(value));
+      if (onSuggestion) return interpretAnswer(raw, input, value => planner.redact(value), history.length > 0);
       const text = planner.redact(raw);
       if (!text || text.length > 8000 || noSecrets.test(text)) throw Error();
       return { answer: text };

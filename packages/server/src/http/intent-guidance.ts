@@ -33,7 +33,7 @@ export type InterpretedAnswer = { answer: string; suggestion?: ConversationSugge
 
 /** The only returned capability is an optional hint for a person. No submitted
  * object is ever passed to the command bus, config parser or an executor. */
-export function interpretAnswer(raw: string, input: string, redact: (value: string) => string): InterpretedAnswer {
+export function interpretAnswer(raw: string, input: string, redact: (value: string) => string, hasHistory = false): InterpretedAnswer {
   const content = raw.trim();
   const fenced = /^\x60{3}(?:json)?\s*([\s\S]*?)\s*\x60{3}$/iu.exec(content)?.[1];
   const json = fenced ?? content;
@@ -58,7 +58,7 @@ export function interpretAnswer(raw: string, input: string, redact: (value: stri
   // Even a confident provider cannot convert a local refusal, explicit stop
   // or inquiry about settings into a new draft or a configuration change.
   const local = conversationIntent(input, { source: "owner" });
-  if (!preferIntentModel(input, local, false) || textOutputIntent(input) === "answer" ||
+  if (!preferIntentModel(input, local, hasHistory ? "selectable" : "independent") || textOutputIntent(input) === "answer" ||
       /^(?:请|帮我)?(?:举例|假设|请问|如何|怎么|为什么|说明|总结|分析一下这句话)|(?:吗|是否可以)[?？。!！]*$/u.test(input.trim()))
     return { answer };
   if (local.kind === "config" && decision.intent !== "config_edit") return { answer };
