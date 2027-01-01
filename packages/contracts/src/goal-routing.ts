@@ -46,8 +46,8 @@ export function goalCandidateProblem(dot: Dot, scope: GoalScope | undefined, run
 export function dotBrainProblem(dot: Dot, rt: AgentRuntime | null | undefined) {
   const brain = dot.brain;
   if (brain.kind === "api") return dot.model?.modelId.trim() ? null : "未设置模型";
-  if (!rt || rt.kind !== brain.kind || rt.id !== brain.runtimeId) return "所选大脑条目不可用";
-  if (!rt?.enabled || rt.status.state !== "ready") return "大脑条目未就绪，请核对安装、登录与启用状态";
+  if (!rt?.enabled || rt.kind !== brain.kind || rt.id !== brain.runtimeId || rt.status.state !== "ready")
+    return "大脑条目未就绪，请核对安装、登录与启用状态";
   if (brain.model && rt.status.models.length && !rt.status.models.includes(brain.model)) return "指定模型不可用";
   const check = rt.status.dotToolCheck;
   if (rt.kind === "codex" && (!check?.ok || check.version !== rt.status.version)) return "请先重新核对当前版本的 Codex 工具";
