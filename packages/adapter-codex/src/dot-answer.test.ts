@@ -158,7 +158,8 @@ describe("Codex detached text answers", () => {
   it("runs authorization exactly once after validation; a thrown authorization sends nothing", async () => {
     const t = setup();
     let count = 0;
-    await expect(t.driver.answer!(INPUT, { ...t.ask, beforeSend: () => { count++; throw new Error("permission changed"); } })).rejects.toThrow("permission changed");
+    const refusal = new Error("permission changed");
+    await expect(t.driver.answer!(INPUT, { ...t.ask, beforeSend: () => { count++; throw refusal; } })).rejects.toBe(refusal);
     expect(count).toBe(1);
     expect(t.sent.some((f) => f.method === "account/read")).toBe(true);
     expect(t.sent.some((f) => f.method === "turn/start")).toBe(false);
@@ -187,6 +188,31 @@ describe("Codex detached text answers", () => {
     pushBeforeResponse = t.push;
     await expect(t.driver.answer!(INPUT, t.ask)).rejects.toThrow("轮次编号不一致");
     expect(t.terminated).toEqual(["answer_process"]);
+  });
+
+  it("accepts verified fast mode with its exact fingerprint and empty tool policy", async () => {
+    const config = { ...CONFIG, features: { fast_mode: true, memories: true, wake_on_agent_messages: true } };
+    const fingerprint = dotConfigFingerprint(config);
+    const t = setup({ ensureToolCheck: async (req) => {
+      expect(req.fingerprint).toBe(fingerprint);
+      return { ok: true, version: req.version, model: req.model, configFingerprint: fingerprint, checkedAt: "now", visibleTools: [], message: null };
+    } }, {
+      "config/read": () => ({ config, origins: { "features.fast_mode": {}, "features.memories": {}, "features.wake_on_agent_messages": {} } }),
+      "mcpServerStatus/list": () => ({ data: [], nextCursor: null }),
+    });
+    await expect(t.driver.answer!(INPUT, t.ask)).resolves.toBe("答案");
+    expect(t.request("thread/start").params).toMatchObject({ isolatedDynamicTools: true, dynamicTools: [], ephemeral: true });
+    expect(t.authorizations()).toBe(1);
+  });
+
+  it.each(["features", "thread", "sandbox", "cleanup"])("preserves the %s failure even if cleanup also fails", async stage => {
+    const t = setup({}, {
+      "config/read": () => stage === "features" ? { config: { ...CONFIG, features: { unknown_tool: true } }, origins: { "features.unknown_tool": {} } } : { config: CONFIG, origins: {} },
+      "thread/start": () => stage === "sandbox" ? { ...THREAD(), sandbox: { type: "dangerFullAccess" } } : THREAD(stage !== "thread"),
+    });
+    t.pm.terminate = async () => { throw new Error("synthetic cleanup failure"); };
+    await expect(t.driver.answer!(INPUT, t.ask)).rejects.toMatchObject({ answerStage: stage });
+    expect(t.authorizations()).toBe(stage === "cleanup" ? 1 : 0);
   });
 
   it("reports cumulative reliable usage snapshots and known auth source", async () => {

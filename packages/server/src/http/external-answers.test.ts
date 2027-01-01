@@ -5,7 +5,7 @@ import { mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { DotBrainDriver } from "@opendots/contracts";
-import { decide } from "@opendots/core";
+import { capStatus, decide } from "@opendots/core";
 import { Hono } from "hono";
 import { expect, it, vi } from "vitest";
 import { CommandBus } from "../bus/command-bus.ts";
@@ -110,6 +110,7 @@ it("rechecks the credential at send time and does not count an unsubmitted quest
     const body = await f.message();
     expect((await f.request(f.base, body)).status).toBe(200);
     await expect.poll(async () => (await f.read()).items[0]?.error).toContain("未发送");
+    expect((await f.read()).items[0]?.error).toContain("状态已变化");
     expect(sent).toBe(false);
     expect(f.store.find("dotTurns", {})[0]).toMatchObject({ modelRequests: 0, errorKind: "other" });
     expect((await f.request(f.base, { ...body, requestId: randomUUID() })).status).toBe(409);
@@ -125,6 +126,103 @@ it("a failed Codex tool check cannot use a stored read-only exception", async ()
     expect((await f.read()).model).toMatchObject({ available: false });
     expect((await f.request(f.base, message)).status).toBe(409);
     expect(answer).not.toHaveBeenCalled();
+  } finally { await f.close(); }
+});
+
+it.each(["startup", "config", "features", "check", "catalog", "thread", "sandbox", "mcp", "account", "send", "response", "cleanup"])(
+  "retains the external %s failure through metering and the dialogue receipt", async stage => {
+    const answer = vi.fn<NonNullable<DotBrainDriver["answer"]>>(async () => {
+      throw Object.assign(new Error("PRIVATE_KEY=secret account@example.invalid"), { answerStage: stage, metadata: { private: true } });
+    });
+    const f = await fixture("codex", answer);
+    try {
+      const body = await f.message();
+      expect((await f.request(f.base, body)).status).toBe(200);
+      await expect.poll(async () => (await f.read()).items[0]?.state).toBe("failed");
+      const item = (await f.read()).items[0]!;
+      expect(item.error).not.toMatch(/PRIVATE_KEY|secret|account@|metadata/);
+      if (stage === "features") expect(item.error).toContain("尚未核对的选项");
+      else if (stage === "config") expect(item.error).toContain("配置核对失败");
+      expect(f.store.find("dotTurns", {})).toMatchObject([{ modelRequests: 0, errorKind: "other" }]);
+      // Reusing a failed receipt never retries the question.
+      await f.request(f.base, body);
+      expect(answer).toHaveBeenCalledOnce();
+    } finally { await f.close(); }
+  });
+
+it("preserves possible billing and no automatic retry once beforeSend completed", async () => {
+  const answer = vi.fn<NonNullable<DotBrainDriver["answer"]>>(async (_, s) => {
+    s.beforeSend();
+    throw Object.assign(new Error("PRIVATE_KEY=secret"), { answerStage: "response" });
+  });
+  const f = await fixture("codex", answer);
+  try {
+    const body = await f.message();
+    await f.request(f.base, body);
+    await expect.poll(async () => (await f.read()).items[0]?.state).toBe("failed");
+    expect((await f.read()).items[0]?.error).toBe("回答中断，可能已经产生费用。请核对用量，系统不会自动重发。");
+    expect(f.store.find("dotTurns", {})).toMatchObject([{ modelRequests: 1, errorKind: "other" }]);
+    await f.request(f.base, body);
+    expect(answer).toHaveBeenCalledOnce();
+  } finally { await f.close(); }
+});
+
+it("distinguishes revoked owner authorization without exposing the underlying error", async () => {
+  const f = await fixture("codex", async () => { throw new HttpError("forbidden", "private session detail"); });
+  try {
+    await f.request(f.base, await f.message());
+    await expect.poll(async () => (await f.read()).items[0]?.state).toBe("failed");
+    expect((await f.read()).items[0]?.error).toContain("主控会话或授权已变化");
+    expect((await f.read()).items[0]?.error).not.toContain("private");
+    expect(f.store.find("dotTurns", {})).toMatchObject([{ modelRequests: 0 }]);
+  } finally { await f.close(); }
+});
+
+it("checks a newly reached budget immediately before sending", async () => {
+  let sent = false;
+  const f = await fixture("codex", async (_, s) => {
+    f.projector.upsert("dotTurns", fx.dotTurn({ id: "earlier-cost", dotId: f.dot.id,
+      startedAt: "2026-11-15T00:00:00.000Z", endedAt: "2026-11-15T00:00:00.000Z",
+      costSource: "token_estimate", costUsd: 0.02, purpose: "private_chat" }));
+    s.beforeSend(); sent = true;
+    return "ignored";
+  });
+  try {
+    f.projector.upsert("dots", { ...f.dot, budget: { daily: { kind: "usd", usd: 0.01 }, monthly: { kind: "none" } } });
+    await f.request(f.base, await f.message());
+    await expect.poll(async () => (await f.read()).items[0]?.state).toBe("failed");
+    expect((await f.read()).items[0]?.error).toContain("预算已到上限");
+    expect(sent).toBe(false);
+    expect(f.store.find("dotTurns", {}).find(t => t.id !== "earlier-cost")).toMatchObject({ modelRequests: 0 });
+  } finally { await f.close(); }
+});
+
+it("returns a valid answer when this turn's settlement reaches the budget", async () => {
+  const f = await fixture("claude", async (_, s) => {
+    s.beforeSend();
+    s.onUsage({ inputTokens: 9, outputTokens: 3 });
+    return JSON.stringify({ intent: "answer", reply: "有效回答" });
+  });
+  try {
+    f.projector.upsert("dots", { ...f.dot, budget: { daily: { kind: "usd", usd: 0.01 }, monthly: { kind: "none" } } });
+    await f.request(f.base, await f.message());
+    await expect.poll(async () => (await f.read()).items[0]).toMatchObject({ state: "answered", answer: "有效回答" });
+    expect(capStatus(f.store, f.dot.id, Date.parse("2026-11-15T00:00:00.000Z"))).not.toBeNull();
+    expect(f.store.find("dotTurns", {})).toMatchObject([{ modelRequests: 1, costUsd: 0.03, errorKind: null }]);
+  } finally { await f.close(); }
+});
+
+it("does not report an already submitted preview as unsent", async () => {
+  const f = await fixture("codex", async (_, s) => {
+    s.beforeSend();
+    throw Object.assign(new Error("private detail"), { answerStage: "send" });
+  });
+  try {
+    const res = await f.request("/goals/preview", { commandId: randomUUID(), prompt: "给项目加一个登录页" });
+    const detail = await res.text();
+    expect(detail).toContain("可能已经产生费用");
+    expect(detail).not.toMatch(/未发送|private detail/);
+    expect(f.store.find("dotTurns", {})).toMatchObject([{ modelRequests: 1, errorKind: "other" }]);
   } finally { await f.close(); }
 });
 

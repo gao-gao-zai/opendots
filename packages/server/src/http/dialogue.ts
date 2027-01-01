@@ -10,6 +10,7 @@ import type { HttpAppDeps } from "./deps.ts";
 import { changed, dialogueScope, dialogueRequest, digest, type DialogueItem, type DialogueLog, type DialogueRequest } from "./dialogue-log.ts";
 import { badRequest, HttpError } from "./errors.ts";
 import { privateChat } from "./goal-preview.ts";
+import { ExternalAnswerError, externalAnswerError } from "./external-answer-errors.ts";
 
 type Scope = z.infer<typeof dialogueScope>;
 const unavailable = "回答中断，可能已经产生费用。请核对用量，系统不会自动重发。";
@@ -173,18 +174,28 @@ export function registerDialogue(app: Hono, deps: HttpAppDeps) {
       run: async () => {
         try { if (log.get(requestId)?.state !== "queued") return; } catch { return; }
         let started = false;
+        let invalidation: unknown;
+        let timedOut: AbortSignal | undefined;
         const unchanged = () => digest(valid()) === digest(quoted);
         try {
           if (!unchanged()) throw changed();
           update(item, "answering");
           const controller = new AbortController();
-          const signal = AbortSignal.any([controller.signal, requests.signal, AbortSignal.timeout(60_000)]);
+          timedOut = AbortSignal.timeout(60_000);
+          const signal = AbortSignal.any([controller.signal, requests.signal, timedOut]);
           const permitted = () => !signal.aborted && log.get(requestId)?.state === "answering" && unchanged();
           // Stops and changed grants bypass the model queue. Only this active turn
           // holds a listener, and usage is still settled by privateChat's finally.
           const verify = () => {
-            try { if (!permitted()) controller.abort(); }
-            catch { controller.abort(); }
+            // Process cleanup also emits feed events. An existing timeout or
+            // shutdown must keep its original reason rather than become state.
+            if (signal.aborted) return;
+            try {
+              if (!permitted()) {
+                invalidation ??= new ExternalAnswerError("state");
+                controller.abort();
+              }
+            } catch (e) { invalidation ??= e; controller.abort(); }
           };
           const off = deps.feed.subscribe(verify);
           const forget = deps.experiences?.subscribe(verify);
@@ -194,9 +205,11 @@ export function registerDialogue(app: Hono, deps: HttpAppDeps) {
             if (!permitted() || sensitiveAnswer(answer)) throw changed();
             update(item, "answered", { answer, suggestion });
           } finally { forget?.(); off(); }
-        } catch {
+        } catch (e) {
+          const failure = invalidation ?? (timedOut?.aborted ? new ExternalAnswerError("timeout")
+            : requests.signal.aborted ? new ExternalAnswerError("cancelled") : e);
           update(item, "failed", { error: started ? unavailable : dot.brain.kind === "api"
-            ? "会话、引用或模型已变化，未发送。" : "未能启动独立聊天，问题未发送。请核对大脑、工具检查和预算。" });
+            ? "会话、引用或模型已变化，未发送。" : externalAnswerError(failure).message });
         }
       },
     });

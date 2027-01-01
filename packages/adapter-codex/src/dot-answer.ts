@@ -46,6 +46,10 @@ export async function answerCodexDot(
   const ms = value(deps.summaryTimeoutMs ?? 300_000);
   let failure: Error | null = null;
   let finished = false;
+  let stage = "startup";
+  let authorizing = false;
+  let reply: string;
+  let cleanupFailed = false;
   let child: ManagedChild | null = null;
   let conn: JsonRpcConnection | null = null;
   let threadId: string | null = null;
@@ -212,9 +216,14 @@ export async function answerCodexDot(
     void conn.closed.then(() => { if (!completed) reject(new RpcClosedError()); });
     await step(conn.request("initialize", { clientInfo: { ...CLIENT_INFO }, capabilities: { experimentalApi: isolated, requestAttestation: false } }));
     conn.notify("initialized");
+    stage = "config";
     const facts = readDotConfigFacts(await step(conn.request("config/read", {})));
     const problem = dotConfigProblem(facts, version);
-    if (problem) throw new Error(problem);
+    if (problem) {
+      if (!facts.reservedMcpServers.length) stage = "features";
+      throw new Error(problem);
+    }
+    stage = "check";
     const model = s.model ?? input.model ?? value(deps.defaultModel) ?? facts.model;
     let check = await step(deps.ensureToolCheck({ version, model, fingerprint: facts.fingerprint, force: false }));
     if (check.configFingerprint !== facts.fingerprint || check.version !== version || check.model !== model) {
@@ -225,6 +234,7 @@ export async function answerCodexDot(
     if (!check.ok || check.configFingerprint !== facts.fingerprint || check.version !== version || check.model !== model) {
       throw new Error(`Codex ${version} 的纯文字问答工具核对未通过${check.message ? `：${check.message}` : ""}`);
     }
+    stage = "catalog";
     const catalog = await step(deps.modelCatalog(version));
     const params = buildSummaryThreadParams({
       cwd: input.dirs.cwd, developerInstructions: s.systemPrompt, model, effort: s.effort ?? input.effort,
@@ -239,13 +249,18 @@ export async function answerCodexDot(
     // fields on older Codex are ignored, so sending it everywhere is not a lock.
     const start: ParamsOf<"thread/start"> & { isolatedDynamicTools?: true; dynamicTools?: []; environments?: [] } = params;
     if (isolated) Object.assign(start, { isolatedDynamicTools: true, dynamicTools: [], environments: [], baseInstructions: BASE_INSTRUCTIONS, developerInstructions: s.systemPrompt });
+    stage = "thread";
     const response = await step(conn.request("thread/start", start, { onResult: (r) => { threadId = r.thread.id; } })) as ThreadOpenResponse & { isolatedDynamicTools?: boolean };
     if (isolated && response.isolatedDynamicTools !== true) throw new Error("Codex 没有确认纯文字问答的工具隔离已生效");
     const sb = checkSandbox(response, DOT_SANDBOX_EXPECTATION);
-    if (!sb.matches) throw new Error(`纯文字问答的沙箱核对未通过：${sb.message}`);
+    if (!sb.matches) {
+      stage = "sandbox";
+      throw new Error(`纯文字问答的沙箱核对未通过：${sb.message}`);
+    }
     if (response.thread.ephemeral !== true || response.thread.path || response.thread.parentThreadId || response.thread.forkedFromId) {
       throw new Error("Codex 没有建立独立且不持久化的临时问答线程");
     }
+    stage = "mcp";
     let cursor: string | null = null;
     const cursors = new Set<string>();
     for (let page = 0; ; page++) {
@@ -260,12 +275,16 @@ export async function answerCodexDot(
       cursors.add(statuses.nextCursor);
       cursor = statuses.nextCursor;
     }
+    stage = "account";
     costSource = await step(detectCodexCostSource(conn, response.modelProvider ?? facts.modelProvider, {
       timers, timeoutMs: deps.accountReadTimeoutMs ?? 10_000,
     }));
     const turn = { threadId: threadId!, input: textInput(s.prompt) };
     active();
+    stage = "send";
+    authorizing = true;
     s.beforeSend();
+    authorizing = false;
     active();
     sent = true;
     // No await between the final authorization callback and the actual question.
@@ -273,13 +292,16 @@ export async function answerCodexDot(
       if (turnId && turnId !== r.turn.id) throw new Error("纯文字问答的轮次编号不一致");
       turnId = r.turn.id;
     } }));
+    stage = "response";
     const outcome = await step(done);
     if (outcome.status !== "completed") throw new Error(`纯文字问答没有完成（${String(outcome.status)}）`);
     const text = [...texts.values()].reverse().find((t) => t.trim() !== "");
     if (!text) throw new Error("Codex 没有返回问答文字");
-    return text;
+    reply = text;
   } catch (e) {
-    throw new Error(`Codex 的纯文字问答失败：${errorMessage(e)}`);
+    // Preserve the caller's typed budget or permission refusal.
+    if (authorizing) throw e;
+    throw Object.assign(new Error(`Codex 的纯文字问答失败：${errorMessage(e)}`), { answerStage: stage });
   } finally {
     finished = true;
     timers.clearTimeout(timeout);
@@ -287,7 +309,13 @@ export async function answerCodexDot(
     if (conn && threadId && !conn.isClosed) void conn.request("thread/unsubscribe", { threadId }).catch(() => {});
     if (child) {
       try { await terminate(child); }
-      catch { throw new Error("Codex 的纯文字问答进程未能结束"); }
+      catch {
+        cleanupFailed = true;
+        deps.logger?.warn("Codex 的纯文字问答进程未能结束", { processId: child.processId });
+      }
     }
   }
+  // A cleanup problem cannot replace a more specific startup failure.
+  if (cleanupFailed) throw Object.assign(new Error("Codex 的纯文字问答进程未能结束"), { answerStage: "cleanup" });
+  return reply;
 }

@@ -161,6 +161,8 @@ describe("config/read 的指纹和配置检查（m5-spec 3.3、3.5）", () => {
     expect(dotConfigProblem(facts({ enabledFeatures: [] }), "0.170.0")).toBeNull();
     expect(dotConfigProblem(facts({ enabledFeatures: ["wake_on_agent_messages"] }), "0.171.0-alpha.13")).toBeNull();
     expect(unlistedEnabledFeatures(["wake_on_agent_messages", "brand_new_feature"], "0.171.0-alpha.13")).toEqual(["brand_new_feature"]);
+    expect(unlistedEnabledFeatures(["fast_mode", "unknown_feature"], "0.180.0-alpha.5.1")).toEqual(["unknown_feature"]);
+    expect(unlistedEnabledFeatures(["fast_mode"], "0.180.0-alpha.5.2")).toEqual(["fast_mode"]);
     expect(unlistedEnabledFeatures(["mentions_v2", "shell_tool", "rollout_budget"], "0.169.0")).toEqual(["rollout_budget"]);
     // 老版本开联网搜索的写法（[features] web_search_request = true）：不再强制关，但在已知不加工具的名单里，照样能开（3.3 实现注）。
     expect(unlistedEnabledFeatures(["web_search_request", "web_search_cached"], "0.169.0")).toEqual([]);

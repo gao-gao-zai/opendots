@@ -121,6 +121,9 @@ windows_sandbox_service workspace_dependencies workspace_owner_usage_nudge workt
 /** 按 Codex 版本存的"已知不加工具"的特性名单。版本变了要重核（`run.ts --only V1 --full`）再加一项。 */
 export const KNOWN_TOOLLESS_FEATURES: Readonly<Record<string, readonly string[]>> = Object.freeze({
   "0.169.0": Object.freeze(KNOWN_TOOLLESS_0_169_0.split(/\s+/).filter((s) => s !== "")),
+  // Windows mxc + loopback Responses: fast_mode on/off, same 42 Dot tools,
+  // no tools in the isolated answer. Keep the exact version and full fingerprint.
+  "0.180.0-alpha.5.1": Object.freeze(["fast_mode"]),
 });
 
 /** 这个版本"已知不加工具"的特性；没核对过的版本是空名单。 */
