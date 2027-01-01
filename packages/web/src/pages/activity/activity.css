@@ -1,3 +1,4 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
 .activity { display: grid; gap: 16px; min-width: 0; }
 .activity-toolbar, .activity-pagination, .activity-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .activity-toolbar .search { flex: 1 1 210px; width: auto; }
