@@ -103,7 +103,7 @@ const reads = new Map([
     allow: [], defaultDot: null, features: { markdown: false, buttons: false, stream: false, template: "" }, dots: [],
   }],
   ["/settings", DEFAULT_SETTINGS], ["/system", {
-    gate: "open", paused: null, platform: "win32", version: "0.3.0-dev.2", dataDir: "OpenDots/data",
+    gate: "open", paused: null, platform: "win32", version: "0.3.0-dev.3", dataDir: "OpenDots/data",
     tray: { connected: true }, maxConcurrentAgents: 6, runningAgents: 0,
     checks: { node: { ok: true, version: "26" }, sqlite: { version: "3.51", fts5: true, trigram: true }, git: { ok: true, version: "2.47" } },
   }], ["/autostart", { status: "off", otherPath: null, limitNote: null }], ["/vault", passVault({ state: "locked" })],

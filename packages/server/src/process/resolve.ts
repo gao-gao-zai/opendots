@@ -59,7 +59,8 @@ export function resolveCommand(
   const check = (base: string): string | null => {
     if (win) {
       const ext = path.extname(base).toLowerCase();
-      const candidates = ext && exts.includes(ext) ? [base] : exts.map((e) => base + e);
+      // 已确定的 .exe 不需要 PATHEXT 补全，即使启动环境漏掉了 .EXE。
+      const candidates = ext === ".exe" || (ext && exts.includes(ext)) ? [base] : exts.map((e) => base + e);
       for (const c of candidates) {
         if (!fs.isExecutable(c)) continue;
         const ce = path.extname(c).toLowerCase();

@@ -795,7 +795,8 @@ export const rtText = {
   proxyOffMoves: (secret: string, env: string) => `密钥 ${secret} 会放进环境变量 ${env}。`,
   // 更多设置
   codexBinary: "codex 程序",
-  codexBinaryHint: "为空在 PATH 里找",
+  codexBinaryHint: "留空时在 PATH 中查找",
+  codexBinaryWindowsHint: "留空自动查找 PATH、独立版、npm 和桌面版",
   codexHomeHint: "为空用 ~/.codex",
   windowsSandbox: "Windows 沙箱",
   sandboxState: "沙箱状态",

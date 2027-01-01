@@ -119,7 +119,7 @@ The Windows and Linux packages bundle Node.js 26.13.1. The release also includes
 
 The zip needs no installation: extract it anywhere and double-click `OpenDots.exe`. Start at login is off by default for the zip; turn it on from the tray menu or the web settings. The zip and the installed version share one data directory, and only one of them can run at a time.
 
-If you installed Codex through npm, what `PATH` has is `codex.cmd`, which OpenDots cannot start directly, so the Codex check fails and asks for an `.exe`. Set the Codex path in the settings page to the **full path to the native `codex.exe`** inside the npm package's `node_modules` tree. This executable is separate from the `codex.cmd` launcher. A bare `codex.exe` is found only when its directory is on `PATH`.
+Leave **Codex program** blank to use automatic discovery on Windows. OpenDots checks native executables on `PATH`, the standalone installation, common global npm locations and the Codex desktop package registered for your account. It never runs `codex.cmd`. Select **Recheck** after updating the CLI. Restart the OpenDots tray if the desktop package changed. For a custom installation, enter the full path to `codex.exe`. An explicit path takes priority and will not fall back to another installation.
 
 ### Linux
 

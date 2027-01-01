@@ -756,7 +756,7 @@ function CodexConfig({ env }: { env: RuntimeCardEnv }) {
   const windows = env.system?.platform === "win32" || !!sb;
   return (
     <>
-      <CodexTextRow env={env} label={rtText.codexBinary} hint={rtText.codexBinaryHint} mono value={cur?.binary ?? ""} toPatch={(v) => ({ binary: v || null })} />
+      <CodexTextRow env={env} label={rtText.codexBinary} hint={windows ? rtText.codexBinaryWindowsHint : rtText.codexBinaryHint} mono value={cur?.binary ?? ""} toPatch={(v) => ({ binary: v || null })} />
       <CodexTextRow env={env} label="CODEX_HOME" hint={rtText.codexHomeHint} mono value={cur?.codexHome ?? ""} toPatch={(v) => ({ codexHome: v || null })} />
       {windows && (
         <>

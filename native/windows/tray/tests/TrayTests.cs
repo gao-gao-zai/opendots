@@ -9,6 +9,7 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
 
@@ -86,6 +87,9 @@ static class TrayTests {
     Run("不变量 8：只有 autostart.apply 会写注册表，--autostart 启动时托盘自己不写", AutostartOnlyOnApply);
     Run("审查 R1：targetExists 查不了的（UNC、\\\\?\\UNC、\\\\.\\、网络盘）报在，只有本地确定不在才报 false", ReviewTargetUnknown);
     Run("审查 5.7：起服务前补上注册表里新加的 PATH（追加、去重、读失败、超长）", ReviewPathRefresh);
+    Run("Codex Desktop：仅当前用户官方包，优先有效新版", CodexDesktopSelection);
+    Run("Codex Desktop：缓冲区有界、升级竞争和缺 API 不挡启动", CodexDesktopBounds);
+    Run("Codex Desktop：只在起服务时查询，覆盖继承提示", CodexDesktopWiring);
     if (fakeExe != null && File.Exists(fakeExe)) {
       Run("管道：中文往返不乱码、没有 BOM", PipeEcho);
       Run("管道：fatal 的中文、退出前的消息先到", PipeFatal);
@@ -94,6 +98,7 @@ static class TrayTests {
       Run("管道：强制结束卡住的服务", PipeKill);
       Run("管道：超长行丢掉、后面的照收", PipeBigLine);
       Run("管道：起服务前设的 PATH 交到服务进程手里（5.7）", PipeEnvironment);
+      Run("管道：Codex Desktop 提示覆盖继承值，无包时为空", PipeCodexDesktopHint);
     } else {
       Console.WriteLine("（没给 FakeService.exe，跳过管道测试）");
     }
@@ -125,6 +130,135 @@ static class TrayTests {
   static void Throws(Action a, string what) {
     try { a(); } catch (Exception) { return; }
     throw new Exception(what + "：应当报错");
+  }
+
+  // 内存里的包 API：不给真实包管理器、注册表或磁盘任何调用。
+  sealed class FakeCodexPackages : ICodexDesktopPackages {
+    public string[] Names = new string[0];
+    public readonly Dictionary<string, string> Roots = new Dictionary<string, string>();
+    public uint CountOverride, CharsOverride;
+    public int FillResult, ListCalls, PathCalls;
+    public bool BadPointer, HugePath;
+    public Exception Failure;
+
+    public int GetPackages(ref uint count, IntPtr[] names, ref uint chars, IntPtr buffer) {
+      ListCalls++;
+      if (Failure != null) throw Failure;
+      string joined = string.Join("\0", Names) + "\0";
+      count = CountOverride != 0 ? CountOverride : (uint)Names.Length;
+      chars = CharsOverride != 0 ? CharsOverride : (uint)joined.Length;
+      if (names == null) return Names.Length == 0 && CountOverride == 0 ? 0 : 122;
+      if (FillResult != 0) return FillResult;
+      Marshal.Copy(joined.ToCharArray(), 0, buffer, joined.Length);
+      int offset = 0;
+      for (int i = 0; i < Names.Length; i++) {
+        names[i] = BadPointer ? IntPtr.Add(buffer, (int)chars * 2) : IntPtr.Add(buffer, offset * 2);
+        offset += Names[i].Length + 1;
+      }
+      return 0;
+    }
+
+    public int GetPath(string name, ref uint chars, StringBuilder buffer) {
+      PathCalls++;
+      string root;
+      if (!Roots.TryGetValue(name, out root)) return 2;
+      chars = HugePath ? (uint)CodexDesktop.MaxPathChars + 1 : (uint)root.Length + 1;
+      if (buffer == null) return 122;
+      buffer.Append(root);
+      return 0;
+    }
+  }
+
+  static string DesktopName(string version) { return "OpenAI.Codex_" + version + "_x64__2p2nqsd0c76g0"; }
+  static string DesktopExe(string root) { return root + @"\app\resources\codex.exe"; }
+  static FakeCodexPackages DesktopFixture() {
+    FakeCodexPackages api = new FakeCodexPackages();
+    api.Names = new string[] { DesktopName("2.9.0.0"), DesktopName("2.10.0.0") };
+    api.Roots[api.Names[0]] = @"C:\Apps\Codex 旧版";
+    api.Roots[api.Names[1]] = @"D:\Apps\Codex 新版";
+    return api;
+  }
+
+  static void CodexDesktopSelection() {
+    FakeCodexPackages api = new FakeCodexPackages();
+    Eq<string>(null, CodexDesktop.Find(api, delegate { throw new Exception("无包不查文件"); }, null), "没有包");
+    Eq(1, api.ListCalls, "没有包只查一次");
+    api = DesktopFixture();
+    Eq(DesktopExe(api.Roots[api.Names[1]]), CodexDesktop.Find(api, delegate { return true; }, null), "按数字版本选新，不能按字典序");
+    Eq(2, api.ListCalls, "两阶段取包名");
+    Eq(4, api.PathCalls, "每个包最多两阶段取路径");
+    string oldExe = DesktopExe(api.Roots[api.Names[0]]);
+    Eq(oldExe, CodexDesktop.Find(api, delegate(string p) { return p == oldExe; }, null), "新版 CLI 不在时用仍有效的旧版");
+    api.Names = new string[] { "Other.Codex_9.0.0.0_x64__2p2nqsd0c76g0", "OpenAI.Codex_9.0.0.0_x64__fake", DesktopName("bad") };
+    api.PathCalls = 0;
+    Eq<string>(null, CodexDesktop.Find(api, delegate { return true; }, null), "错误身份、版本不查");
+    Eq(0, api.PathCalls, "不查其他包路径");
+    api = DesktopFixture();
+    api.Roots[api.Names[0]] = "relative"; api.Roots[api.Names[1]] = @"\\server\share";
+    Eq<string>(null, CodexDesktop.Find(api, delegate { throw new Exception("不接受非本地绝对路径"); }, null), "不接受相对路径或 UNC");
+  }
+
+  static void CodexDesktopBounds() {
+    FakeCodexPackages api = DesktopFixture();
+    api.CountOverride = (uint)CodexDesktop.MaxPackages + 1;
+    Eq<string>(null, CodexDesktop.Find(api, delegate { return true; }, null), "包数超过上限");
+    Eq(1, api.ListCalls, "超限不分配或再次查询");
+    api = DesktopFixture(); api.CharsOverride = (uint)CodexDesktop.MaxNameChars + 1;
+    Eq<string>(null, CodexDesktop.Find(api, delegate { return true; }, null), "包名缓冲区超限");
+    Eq(1, api.ListCalls, "超限不再次查询");
+    api = DesktopFixture(); api.FillResult = 122;
+    Eq<string>(null, CodexDesktop.Find(api, delegate { return true; }, null), "升级中第二次缓冲区不足");
+    Eq(2, api.ListCalls, "不无限重试");
+    api = DesktopFixture(); api.BadPointer = true;
+    Eq<string>(null, CodexDesktop.Find(api, delegate { return true; }, null), "不读缓冲区外指针");
+    Eq(0, api.PathCalls, "坏指针没有路径查询");
+    api = DesktopFixture(); api.HugePath = true;
+    Eq<string>(null, CodexDesktop.Find(api, delegate { return true; }, null), "路径缓冲区超限");
+    Eq(2, api.PathCalls, "每包只查大小，不分配超长路径");
+    foreach (Exception e in new Exception[] { new DllNotFoundException(), new EntryPointNotFoundException(), new IOException() }) {
+      api = DesktopFixture(); api.Failure = e;
+      List<string> logs = new List<string>();
+      Eq<string>(null, CodexDesktop.Find(api, delegate { return true; }, logs.Add), "API 缺失、查询出错不抛出");
+      Eq(1, logs.Count, "失败最多记一行");
+    }
+  }
+
+  static void CodexDesktopWiring() {
+    string app = Src("TrayApp.cs"), program = Src("Program.cs"), source = Src("CodexDesktop.cs");
+    True(After(app, "void StartChild(int gen) {",
+      "h.SetEnvironment(CodexDesktop.ExecutableHint, CodexDesktop.Find(log.Write) ?? \"\");", "h.Start();"), "每次起服务前查询并覆盖提示");
+    Eq(1, Matches(app, @"CodexDesktop\.Find\(").Count, "只在 StartChild 查询");
+    True(After(program, "static int Main(string[] argv) {",
+      "Environment.SetEnvironmentVariable(CodexDesktop.ExecutableHint, null);", "TrayArgs args = TrayArgs.Parse(argv);"), "最先清当前进程提示，原样继承退路也安全");
+    True(source.Contains("GetPackagesByPackageFamily(PackageFamily,") && source.Contains("OpenAI.Codex_2p2nqsd0c76g0"), "固定当前用户包族 API");
+    foreach (string forbidden in new string[] { "Directory.", "Process.", "Registry.", "EnvironmentVariableTarget." })
+      True(!source.Contains(forbidden), "不遍历目录、不起外部程序、不写系统环境：" + forbidden);
+    True(source.Contains("GetPackagePathByFullName") && source.Contains("ExactSpelling = true"), "使用官方包路径 API");
+  }
+
+  static void PipeCodexDesktopHint() {
+    string original = Environment.GetEnvironmentVariable(CodexDesktop.ExecutableHint);
+    string originalPath = Environment.GetEnvironmentVariable("PATH");
+    try {
+      foreach (string hint in new string[] { @"C:\Apps\Codex\app\resources\codex.exe", "" }) {
+        Environment.SetEnvironmentVariable(CodexDesktop.ExecutableHint, "forged");
+        // 有值覆盖伪造继承值；无值时另核对 Program.Main 的清理和原样继承退路。
+        if (hint.Length == 0) Environment.SetEnvironmentVariable(CodexDesktop.ExecutableHint, null);
+        PipeRun r = new PipeRun("env OPENDOTS_CODEX_DESKTOP_EXE; exit 0", delegate(ServiceHost h) {
+          h.SetEnvironment(CodexDesktop.ExecutableHint, hint);
+        });
+        try {
+          r.WaitExit(10000);
+          Eq(0, r.ExitCode, "没有提示也正常启动");
+          string log = r.FakeLog();
+          True(!log.Contains("forged"), "伪造继承值不传给服务");
+          bool received = log.Contains("env OPENDOTS_CODEX_DESKTOP_EXE=" + hint + "\n");
+          if (hint.Length == 0) received = received || log.Contains("env OPENDOTS_CODEX_DESKTOP_EXE=(没有)\n");
+          True(received, "实际提示传入，无提示时为空或不存在");
+          Eq(originalPath, Environment.GetEnvironmentVariable("PATH"), "PATH 没改");
+        } finally { r.Cleanup(); }
+      }
+    } finally { Environment.SetEnvironmentVariable(CodexDesktop.ExecutableHint, original); }
   }
 
   // ---------- JSON ----------

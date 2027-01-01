@@ -131,6 +131,8 @@ export interface DotToolCheckRequest {
 export interface CodexDotDriverDeps {
   processManager: ProcessManager;
   codexBinary: DriverDep<string>;
+  /** Windows 上程序、版本与沙箱由同一轮探测选定。 */
+  waitForProbe?: () => Promise<void>;
   /** 为空用 Codex 默认的 ~/.codex。 */
   codexHome: DriverDep<string | null>;
   platform: string;
@@ -1209,6 +1211,7 @@ export function createCodexDotDriver(deps: CodexDotDriverDeps): CodexDotDriver {
 
   /** 起这个 Dot 的 app-server（带 --disable plugins，第 3.1 节）。版本还不知道、Windows 上没有可用的沙箱实现时不起。 */
   async function startSession(dotId: string, dirs: DotBrainOpenInput["dirs"]): Promise<{ session: CodexDotSession; version: string }> {
+    if (deps.waitForProbe) await deps.waitForProbe();
     const version = resolveDep(deps.version);
     if (!version) throw new CodexDotOpenError("还不知道 Codex 的版本（条目 rt:codex 还没探测出来），稍后再试");
     const windowsSandbox = resolveDep(deps.windowsSandbox);

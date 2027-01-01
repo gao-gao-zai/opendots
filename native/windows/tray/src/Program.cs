@@ -10,6 +10,8 @@ using System.Windows.Forms;
 static class Program {
   [STAThread]
   static int Main(string[] argv) {
+    // 私有提示只信本次包查询；只清当前进程，原样继承环境的退路也不会带入伪造值。
+    Environment.SetEnvironmentVariable(CodexDesktop.ExecutableHint, null);
     TrayArgs args = TrayArgs.Parse(argv);
     TrayLog log = new TrayLog(TrayLog.DefaultPath(), TrayLog.DefaultMaxBytes);
 

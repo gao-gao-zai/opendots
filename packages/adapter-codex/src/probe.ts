@@ -28,6 +28,8 @@ export type ProbeSpawn = (command: string, args: string[], opts: { env: Record<s
 export interface ProbeOptions {
   loginTracker?: LoginGeneration;
   codexBinary: string;
+  /** 自动发现也会给出绝对路径，不能由斜杠推断用户配置失效。 */
+  binaryConfigured?: boolean;
   env: Record<string, string>;
   platform: string;
   windowsSandbox: "mxc" | "elevated" | null;
@@ -225,8 +227,11 @@ export async function probeCodex(o: ProbeOptions | (Partial<ProbeOptions> & Pick
     const code = error && typeof error === "object" && "code" in error ? String(error.code) : "";
     if (code === "EACCES" || code === "EPERM") fail("permission_denied", "请核对程序与 Codex 家目录的访问权限，再重新检测。");
     else if (code === "ENOENT" || code === "ENOTDIR") {
-      const explicit = /[\\/]/u.test(opts.codexBinary);
-      fail(explicit ? "configured_path_invalid" : "not_found", explicit ? "请在更多设置核对已配置的 Codex 程序路径，再重新检测。" : "请确认 Codex 已安装且在主控进程的 PATH 中，再重新检测。");
+      const explicit = opts.binaryConfigured ?? /[\\/]/u.test(opts.codexBinary);
+      const next = opts.platform === "win32"
+        ? "请确认已安装 Codex，或在更多设置填写 codex.exe 完整路径，再重新检测。"
+        : "请确认 Codex 已安装且在主控进程的 PATH 中，再重新检测。";
+      fail(explicit ? "configured_path_invalid" : "not_found", explicit ? "请在更多设置核对已配置的 Codex 程序路径，再重新检测。" : next);
     } else fail(fallback, "请在终端核对 Codex 运行结果，再重新检测。");
   };
   let version: string | null = null;

@@ -31,4 +31,7 @@ describe("resolveCommand（Windows）", () => {
   it("不支持批处理文件", () => {
     expect(() => resolveCommand("npm", { env, cwd: "D:\\w", platform: "win32", fs })).toThrow(/批处理/);
   });
+  it("PATHEXT 缺少 .EXE 时，已发现的绝对路径仍能启动", () => {
+    expect(resolveCommand("C:\\Tools\\codex.exe", { env: { PATHEXT: ".CMD" }, cwd: "D:\\w", platform: "win32", fs })).toBe("C:\\Tools\\codex.exe");
+  });
 });

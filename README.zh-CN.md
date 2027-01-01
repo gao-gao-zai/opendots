@@ -119,7 +119,7 @@ Windows 和 Linux 包都附带 Node.js 26.13.1。发布页还提供[对应源码
 
 压缩包版不用安装：解压到任意位置，双击 `OpenDots.exe`。压缩包版默认不开登录时自启，可以在托盘菜单或网页设置里打开。压缩包版和安装版共用一个数据目录，同一时刻只能跑一份。
 
-如果你的 Codex 是用 npm 装的，`PATH` 里找到的是 `codex.cmd`，OpenDots 不能直接起它，Codex 的检测会失败并提示要指向 `.exe`。在设置页填 **npm 包的 `node_modules` 目录树内原生 `codex.exe` 的完整路径**。这个程序和 `codex.cmd` 启动脚本分开放置。只填 `codex.exe`，只有它所在的目录在 `PATH` 上时才找得到。
+Windows 的「codex 程序」留空即可自动查找。OpenDots 依次检查 `PATH` 中的原生程序、独立安装版、常见的 npm 全局安装目录，以及托盘为当前用户找到的 Codex 桌面版。不会运行 `codex.cmd`。更新 CLI 后点「重新检测」，如果刚安装或更新了桌面版，请退出并重新启动 OpenDots 托盘。自定义安装可填写 `codex.exe` 的完整路径，手填路径失效时不会自动切换到其他安装。
 
 ### Linux
 

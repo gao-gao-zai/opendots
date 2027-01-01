@@ -376,6 +376,11 @@ describe("运行时诊断分类", () => {
     expect(result.diagnostic?.nextAction).toBeTruthy();
     expect(f.children).toHaveLength(1);
   });
+  it("自动发现的程序在检测时消失，不误报为用户手填了无效路径", async () => {
+    const f = fakeSpawn({ version: c => c.fail(Object.assign(new Error("gone"), { code: "ENOENT" })) });
+    const result = await probeCodex(opts(f.spawn, { platform: "win32", codexBinary: "D:\\old\\codex.exe", binaryConfigured: false }));
+    expect(result.diagnostic).toMatchObject({ reason: "not_found", nextAction: expect.stringContaining("codex.exe") });
+  });
   it("可执行程序存在但输出无版本", async () => {
     const f = fakeSpawn({ version: c => { c.stdoutWrite("invalid"); c.exit(0); } });
     expect((await probeCodex(opts(f.spawn))).diagnostic?.reason).toBe("version_unreadable");

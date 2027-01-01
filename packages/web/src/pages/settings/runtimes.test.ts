@@ -596,7 +596,10 @@ describe("页面", () => {
     const linux = card(codex, { config: true });
     for (const s of ["codex 程序", "CODEX_HOME"]) expect(linux, s).toContain(s);
     expect(linux).not.toContain("Windows");
-    expect(card(codex, { config: true }, { platform: "win32" })).toContain("Windows 沙箱");
+    expect(linux).toContain("留空时在 PATH 中查找");
+    const windows = card(codex, { config: true }, { platform: "win32" });
+    expect(windows).toContain("Windows 沙箱");
+    expect(windows).toContain("留空自动查找 PATH、独立版、npm 和桌面版");
   });
 
   it("档位展开：Claude 前三档共用的那句话只写一次，没有底色的框", () => {

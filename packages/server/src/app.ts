@@ -109,6 +109,7 @@ import { agentEnvFrom, codexBaseEnv, denyReadFilesToCreate, ensureFilesExist, ex
 import { pickEnv } from "./git/git.ts";
 import { agentTmpDir, cleanupTmpOnStart, tmpName } from "./runtime/tmp.ts";
 import { assertMasterKeyPresent, existingMasterKeyFiles, masterKeyConfigDir, prepareMasterKeyFile } from "./runtime/master-key.ts";
+import { createLocalCodexBinary } from "./runtime/codex-binary.ts";
 import { createWindowsSandboxRuntime } from "./runtime/windows-sandbox.ts";
 import { cleanTree } from "./workspace/checks.ts";
 import { probeSandbox } from "./workspace/sandbox-probe.ts";
@@ -215,7 +216,7 @@ export interface OpenDotsOptions {
   /** 看门狗和定时器用的定时器（测试注入假的）；false 表示不开看门狗。 */
   watchdog?: { scheduler?: Scheduler } | false;
   randomBytes?: (n: number) => Uint8Array;
-  /** 检查命令用的 codex（`codex sandbox`）；默认 settings.codex.binary 或 PATH 里的 codex。 */
+  /** 本机 Codex 程序覆盖值；默认使用 settings.codex.binary 或自动发现。 */
   codexBinary?: string;
   /** 启动自检用的事实（测试里假装别的 Node 版本）；默认取本进程的。 */
   selfCheck?: { nodeVersion?: string };
@@ -635,7 +636,9 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
   const git = new Git({ host: localHost });
 
   const settings = () => store.settings();
-  const codexBinary = () => opts.codexBinary ?? settings().codex.binary ?? "codex";
+  const configuredCodex = () => opts.codexBinary ?? settings().codex.binary;
+  const localCodex = createLocalCodexBinary(platform, hostEnv, configuredCodex);
+  const codexBinary = localCodex.binary;
   const codexHome = () => settings().codex.codexHome;
   const baseEnv = codexBaseEnv(hostEnv, platform);
   // Windows 沙箱（D-164、D-165）：实现由就绪检查选出来，Agent 和项目检查都按当时的结果用，不用重启。
@@ -713,7 +716,11 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
       trackSpend: true,
       // 检测（codex --version、login status、短命的 app-server）经进程管理器起，和 Claude、ACP 的检测一样（m6-checks F11）：
       // 登记成 owner_kind=runtime、放进容器，平台崩溃后重启时按记录清理，Windows 上进 odjob 的 Job。
-      probe: { loginTracker: codexIdentity, spawn: managedProbeSpawn(codexProbes.processes, CODEX_RUNTIME_ID, paths.tmpDir) },
+      probe: {
+        loginTracker: codexIdentity,
+        spawn: managedProbeSpawn(codexProbes.processes, CODEX_RUNTIME_ID, paths.tmpDir),
+        get binaryConfigured() { return configuredCodex() !== null; },
+      },
       trackLoginGeneration: true,
     });
 
@@ -1094,8 +1101,17 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
     randomBytes,
   };
   // 外部大脑：Codex 的驱动归 A 块，Claude 的归 B 块；还没有时为 null（这种大脑的 Dot 建不出来）。
+  let probing: Promise<void> = Promise.resolve();
+  const waitForProbe = async () => {
+    // 重新检测排队时，等到最后一轮把版本和沙箱都写入后再唤醒 Dot。
+    let pending;
+    do {
+      pending = probing;
+      await pending;
+    } while (pending !== probing);
+  };
   const brains = {
-    codex: createCodexDotBrain(blockDeps, opts.dotBrains?.codex),
+    codex: createCodexDotBrain(blockDeps, { binary: codexBinary, ...(platform === "win32" && { waitForProbe }) }, opts.dotBrains?.codex),
     // Claude 大脑的 runner 也按 layout 起（m6-checks F2 第 4 条：claude-dot.ts 原来的默认值打包后指到 app/main.ts）
     claude: createClaudeDotBrain(blockDeps, { nodePath: L.nodeExe, runnerEntry: L.claudeRunnerEntry, ...opts.dotBrains?.claude }),
   };
@@ -1104,6 +1120,8 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
   const apiTokens = createApiTokenService(blockDeps);
 
   const probeOnce = async () => {
+    // 启动、重新检测、配置变化时重选；决不在沙箱自检与实际调用之间切换程序。
+    if (platform === "win32") logger.info("[codex] 本机程序来源", { source: localCodex.refresh() });
     // 先选沙箱实现，app-server 的 readiness 按选出来的实现读（4.4）。
     const sel = await winSandbox.select();
     let p: DriverProbe | null = null;
@@ -1142,7 +1160,6 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
     return false;
   };
   // 启动、设置改了、初始化完成都会探测，一次跑完再跑下一次。
-  let probing: Promise<void> = Promise.resolve();
   const probeForApproval = (): Promise<boolean> => {
     // 马上回到"待定"：在这次选完之前，Agent 打开和项目检查都等着，不用旧的结果（D-165）。
     winSandbox.invalidate();
@@ -1152,15 +1169,11 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
   };
   const probe = async (): Promise<void> => { await probeForApproval(); };
 
-  const sandboxOptions = async (): Promise<SandboxOptions> => ({
-    denyRead: denyRead(),
-    codexBinary: codexBinary(),
-    codexHome: codexHome(),
-    hostEnv,
-    redactText: redactText,
-    // 等这次的沙箱选择跑完再定用哪个实现。
-    ...(await winSandbox.checkSandbox()),
-  });
+  const sandboxOptions = async (): Promise<SandboxOptions> => {
+    // 等这次探测选好程序和沙箱，再取对应的路径。
+    const sandbox = await winSandbox.checkSandbox();
+    return { denyRead: denyRead(), codexBinary: codexBinary(), codexHome: codexHome(), hostEnv, redactText, ...sandbox };
+  };
   // 信息搜集（m2-spec 第 4 节）：抓取挡住 OpenDots 自己的接口（HTTP 和汇报服务的端口），测试放行回环时也一样。
   const ownPorts = (): number[] => {
     const ports: number[] = [];

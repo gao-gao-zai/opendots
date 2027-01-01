@@ -187,7 +187,7 @@
 
 | 字段 | 默认值与影响 |
 | --- | --- |
-| `codex` | `binary=null` 从 PATH 找程序，`codexHome=null` 使用默认 Codex 家目录，`defaultModel=null` 交给运行时选默认模型。前两个非空时填绝对路径。`windowsSandbox="auto"`，也接受 `"mxc"` 或 `"elevated"`。保存后在内置 Codex 卡片查看检测结果。 |
+| `codex` | `binary=null` 自动查找程序，`codexHome=null` 使用默认 Codex 家目录，`defaultModel=null` 交给运行时选默认模型。前两个非空时填绝对路径。`windowsSandbox="auto"`，也接受 `"mxc"` 或 `"elevated"`。保存后在内置 Codex 卡片查看检测结果。 |
 | `agents` | `defaultRuntime="rt:codex"`。用于未指定运行时的 `agent.create` 和支持默认运行时的新版 `agent_spawn`。第 3 版工具的 `agent_spawn` 固定用 `rt:codex`。填已有可用条目的 ID，具体任务仍要满足目标、可用能力和权限要求。 |
 | `dotBrain` | 外部大脑设置。`idleStopMin=30`（非负分钟，0 表示常驻），`codexAutoCompactFraction=0.9`（Codex 自动压缩占窗口比例，0.05–1）。`toolTimeoutSec=120`、`compactTimeoutSec=600`、`summaryTimeoutSec=300` 分别为 MCP 调用、压缩、摘要的秒数。`claudeCacheTtl="1h"`，也可设 `"5m"`。`reseedMaxChars=10000` 限制 Claude 钩子能直接补回的字符数。 |
 | `remote` | `sshProgram=null`。Linux 等使用 PATH 查找，Windows 使用 `%SystemRoot%\System32\OpenSSH\ssh.exe`。自定义值填本机存在且可执行的绝对路径，下次拨号生效。 |
@@ -287,5 +287,7 @@
 主控普通对话可起草公开字段目录支持的单项 ConfigEdit JSON，也可识别已有完整单字段修改语句。草案不等于授权。“先不改”、解释、举例和否定不生成写入。实际预览才读取该字段，按原导入入口展示目标、旧值、新值和影响；本人用密钥库口令单独批准。旧差异、错误对象、过期版本或无效会话不能保存。机器人、受管提议和其他专用表单继续使用各自原入口。
 
 保存后平台回读该字段，读回一致与后续运行采用分别说明。新主控草案卡可在三分钟内要求重新核对恢复差异；平台先核验原操作、本会话、当前值与版本，再生成新的预览，仍需本人重新批准。恢复原值与口令不发送给模型。原有外部导入手册流程仍可由本人核对原值后提交反向单项方案。
+
+Windows 上留空时先在 PATH 查找原生 codex.exe，再检查独立版、常见的 npm 全局安装目录和托盘从当前用户注册的桌面版取得的程序。重新检测会重新检查这些位置。刚安装或更新桌面版后，若仍找不到程序，请退出托盘再启动 OpenDots。手填的绝对路径始终优先，失效时不会擅自切换版本。不要把临时缓存目录或带版本号的应用包路径写入永久设置。
 
 Codex 检测区分程序缺失、已配置路径失效、版本不可读、明确未登录、权限不足与未知原因，并给出对应操作。非零退出码本身不足以证明未登录。不会自动改路径、安装软件或接管桌面。

@@ -261,6 +261,8 @@ sealed class TrayApp : ApplicationContext {
       // 服务继承托盘启动时的环境：你在托盘跑着时装了 Git 再点"重试"，要把注册表里新加的 PATH 补上（第 5.7 节、7.3 第 4 步）。
       // 只读注册表；读不了、超长都照原样起（PathRefresh 记日志）
       h.SetEnvironment("PATH", PathRefresh.Compute(Environment.GetEnvironmentVariable("PATH"), envRegistry, Environment.ExpandEnvironmentVariables, log.Write));
+      // 官方包内 CLI 只作备用提示，不改 PATH 或用户配置；没有结果也覆盖继承值。
+      h.SetEnvironment(CodexDesktop.ExecutableHint, CodexDesktop.Find(log.Write) ?? "");
       h.Start();
       host = h;
       log.Write("服务进程已起：pid " + h.Pid);

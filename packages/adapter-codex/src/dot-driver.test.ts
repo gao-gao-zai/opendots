@@ -138,6 +138,25 @@ function setup(h: Handlers, over: Partial<CodexDotDriverDeps> & { check?: (req: 
 }
 
 describe("Codex 的 Dot 驱动：打开（m5-spec 3.2–3.5、3.10、3.11）", () => {
+  it("重新检测期间等待同一轮程序、版本和沙箱，不能提前启动旧程序", async () => {
+    let release!: () => void;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    let ready = false;
+    const t = setup(handlers(), {
+      platform: "win32",
+      waitForProbe: () => pending,
+      version: () => ready ? "0.169.0" : null,
+      windowsSandbox: () => ready ? "mxc" : null,
+      codexBinary: () => ready ? "D:\\new\\codex.exe" : "D:\\old\\codex.exe",
+    });
+    const opened = t.driver.open(INPUT);
+    expect(t.codex.spawned).toHaveLength(0);
+    ready = true;
+    release();
+    const { session } = await opened;
+    expect(t.codex.spawned[0]?.command).toBe("D:\\new\\codex.exe");
+    await session.close();
+  });
   it.each([null, "thr_old"])("关闭登录态内置 Apps，新建或恢复 %s 后仍核对 codex_apps 已禁用", async (nativeThreadId) => {
     const version = "0.171.0-alpha.13";
     const config = { ...CONFIG, features: { apps: true } };

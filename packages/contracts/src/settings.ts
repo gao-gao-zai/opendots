@@ -105,7 +105,7 @@ export const Settings = z.object({
     .prefault({}),
   codex: z
     .object({
-      /** codex 可执行文件；为空在 PATH 里找。 */
+      /** codex 可执行文件；留空自动查找，Windows 也检查本机安装位置。 */
       binary: absPath().nullable().default(null),
       /** 为空用 ~/.codex（D-166）。 */
       codexHome: absPath().nullable().default(null),

@@ -195,10 +195,14 @@ async function bundledModelsVia(processes: ProcessManager, command: string, env:
   }
 }
 
-export function createCodexDotBrain(deps: BlockDeps, overrides: CodexDotBrainOverrides = {}): HookedDotBrainDriver | null {
+export function createCodexDotBrain(
+  deps: BlockDeps,
+  local: { binary: () => string; waitForProbe?: () => Promise<void> },
+  overrides: CodexDotBrainOverrides = {},
+): HookedDotBrainDriver | null {
+  const codexBinary = local.binary;
   const settings = deps.settings;
   const processes = overrides.processManager ? overrides.processManager(deps.processes) : deps.processes;
-  const codexBinary = () => settings().codex.binary ?? "codex";
   const baseEnv = codexBaseEnv(deps.hostEnv, deps.platform);
   const codexHomeSetting = () => settings().codex.codexHome;
   // dotToolCheck 从这里复制 config.toml（只复制这一个文件）。没设置时和 Codex 一样：CODEX_HOME，再不然 ~/.codex。
@@ -235,6 +239,7 @@ export function createCodexDotBrain(deps: BlockDeps, overrides: CodexDotBrainOve
   const driver = createCodexDotDriver({
     processManager: processes,
     codexBinary,
+    ...(local.waitForProbe && { waitForProbe: local.waitForProbe }),
     codexHome: codexHomeSetting,
     platform: deps.platform,
     windowsSandbox,
@@ -253,6 +258,9 @@ export function createCodexDotBrain(deps: BlockDeps, overrides: CodexDotBrainOve
     stop: async () => checker.stop(),
     // Dot 的 app-server 用的就是这个 CODEX_HOME（3.1）；Codex 每一轮重新读，这里每次现查（D-314）。
     userInstructions: () => findCodexUserInstructions(codexHome()),
-    recheckTools: () => checker.recheck(),
+    recheckTools: async () => {
+      if (local.waitForProbe) await local.waitForProbe();
+      return checker.recheck();
+    },
   });
 }

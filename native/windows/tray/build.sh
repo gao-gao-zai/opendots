@@ -92,7 +92,7 @@ EOF
 # SRC 必须正好是 src/*.cs 的全部（ps1 编托盘时取 src\*.cs）
 SRC=(
   "$HERE/src/Json.cs" "$HERE/src/Protocol.cs" "$HERE/src/TrayCore.cs" "$HERE/src/TrayView.cs" "$HERE/src/Autostart.cs" "$HERE/src/Balloons.cs"
-  "$HERE/src/LineSplitter.cs" "$HERE/src/FirstRun.cs" "$HERE/src/PathRefresh.cs"
+  "$HERE/src/LineSplitter.cs" "$HERE/src/FirstRun.cs" "$HERE/src/PathRefresh.cs" "$HERE/src/CodexDesktop.cs"
   "$HERE/src/TrayLog.cs" "$HERE/src/InstallLayout.cs" "$HERE/src/TrayArgs.cs" "$HERE/src/IconArt.cs"
   "$HERE/src/ServiceHost.cs" "$HERE/src/SingleInstance.cs" "$HERE/src/Native.cs"
   "$HERE/src/AutostartRegistry.cs" "$HERE/src/EnvironmentRegistry.cs" "$HERE/src/Dialogs.cs" "$HERE/src/TrayApp.cs" "$HERE/src/Program.cs"
@@ -101,7 +101,7 @@ SRC=(
 # AutostartRegistry.cs、EnvironmentRegistry.cs（真的注册表）故意不在这里：mono 在 Linux 上会把注册表模拟写到 ~/.mono，单测只用内存里的假实现
 PURE=(
   "$HERE/src/Json.cs" "$HERE/src/Protocol.cs" "$HERE/src/TrayCore.cs" "$HERE/src/TrayView.cs" "$HERE/src/Autostart.cs" "$HERE/src/Balloons.cs"
-  "$HERE/src/LineSplitter.cs" "$HERE/src/FirstRun.cs" "$HERE/src/PathRefresh.cs"
+  "$HERE/src/LineSplitter.cs" "$HERE/src/FirstRun.cs" "$HERE/src/PathRefresh.cs" "$HERE/src/CodexDesktop.cs"
   "$HERE/src/TrayLog.cs" "$HERE/src/InstallLayout.cs" "$HERE/src/TrayArgs.cs" "$HERE/src/IconArt.cs"
   "$HERE/src/ServiceHost.cs" "$HERE/src/SingleInstance.cs"
 )

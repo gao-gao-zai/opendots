@@ -21,6 +21,7 @@ afterEach(async () => {
 });
 
 interface SetupOptions {
+  codexBinary?: () => string;
   /** 换掉进程管理器（默认的一启动就失败）。 */
   processes?: ProcessManager;
   /** 不替换 `codex debug models --bundled`：经进程管理器跑。 */
@@ -62,7 +63,7 @@ async function setup(opts: SetupOptions = {}) {
     processes: opts.processes ?? { spawn: async () => Promise.reject(new Error("测试里不起进程")), terminate: async () => {} },
     hostEnv: {},
   } as unknown as BlockDeps;
-  const brain = createCodexDotBrain(deps, {
+  const brain = createCodexDotBrain(deps, { binary: opts.codexBinary ?? (() => deps.settings().codex.binary ?? "codex") }, {
     runToolCheck: async (o) => {
       runs.push(o);
       if (hold) await new Promise<void>((r) => (release = r));
@@ -311,6 +312,16 @@ describe("createCodexDotBrain", () => {
     const catalog = join(t.dataDir, "dots", "codex-catalog", "0.171.0.json");
     expect(t.runs[0]).toMatchObject({ version: "0.171.0", modelCatalogJson: catalog, codexBinary: "/opt/codex/bin/codex", codexHome: join(t.dataDir, "my-codex-home") });
     expect(JSON.parse(await readFile(catalog, "utf8")).models[0]).toMatchObject({ slug: "gpt-5.5", shell_type: "disabled" });
+  });
+
+  it("设置未填路径时，模型目录和 Dot 核对沿用主控发现的同一个程序", async () => {
+    const fake = fakeCodexProcesses(BUNDLED, 0);
+    const exe = "D:\\Codex CLI\\codex.exe";
+    const t = await setup({ processes: fake.processes, realBundled: true, codexBinary: () => exe });
+    t.brain.runtimeChanged!({ ...t.rt(), status: { ...t.rt().status, version: "0.171.0", dotToolCheck: null } });
+    await until(() => expect(t.runs).toHaveLength(1));
+    expect(fake.spawned[0]?.command).toBe(exe);
+    expect(t.runs[0]?.codexBinary).toBe(exe);
   });
 
   it("`codex debug models` 退出码不是 0：不跑核对，不写目录", async () => {
