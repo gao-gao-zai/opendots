@@ -13,7 +13,7 @@ describe("S1 ordinary dialogue",()=>{
     const render=ssr(qc=>qc.setQueryData(dialogueKey(owner),page));
     const html=render(<GoalComposer dot={owner} disabledReason={null} reference={null} onReferenceChange={noop}/>);
     expect(html).toContain("想聊什么，或者需要我做什么？");
-    expect(html).toContain("发送会消耗当前 API 大脑用量");
+    expect(html).toContain("发送消耗 API 用量");
     expect(html).toContain("附加资料或上下文");
     expect(html).not.toContain("可能产生模型费用");
     expect(html).not.toContain("继续原任务");

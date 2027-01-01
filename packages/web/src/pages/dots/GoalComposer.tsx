@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { useEffect, useRef, useState } from "react";
+import { ChatDotCreationContext } from "./ChatDotCreation.ts";
+import { chatDotDraft } from "./chatDotDraft.ts";
+import { useContext, useEffect, useRef, useState } from "react";
 import { useMutation } from "@tanstack/react-query";
 import { configDraftFromText, declinedConfigEdit, requestedConfigChange, settingsHelpTopic, conversationIntent, ongoingIntent, needsConversationContext, preferIntentModel, referencedFact, naturalCandidates, naturalExact, sha256Hex, WORK_ORDER_TERMINAL, type Dot, type WorkOrder } from "@opendots/contracts";
 import { useGoalWorkOrders } from "../../api/queries.ts";
@@ -37,6 +39,7 @@ export function GoalComposer({ dot, disabledReason, reference, onReferenceChange
   const readOnly = useReadOnly();
   const disconnected = useActivityDisconnected();
   const dialogue = useDialogue(dot);
+  const createDot = useContext(ChatDotCreationContext);
   const origin = dialogueOrigin(dot);
   const originKey = JSON.stringify([dot.id, origin]);
   const live = useRef(originKey); live.current = originKey;
@@ -74,10 +77,16 @@ export function GoalComposer({ dot, disabledReason, reference, onReferenceChange
       return;
     }
     ++revision.current; setBilling(null); setChoose(null);
+    // An old model suggestion can only redirect using the owner's original words.
+    const draft = chatDotDraft(item.text);
+    if (draft && createDot) {
+      createDot({ draft, returnTo: links.dot(dot.id) });
+      return;
+    }
     const { draft: text, id: suggestionId } = suggestedPlan;
     const storage = planPreviewKey(dot, text, undefined, suggestionId);
     setProposal({ draftKey, suggestionId, requestId: readDialogueDraft(storage) || crypto.randomUUID(), text, complete: () => {}, reference: null });
-  }, [suggestedPlan, onSuggestionHandled, dialogue.data, disabledReason, readOnly, disconnected, reference, dot, draftKey]);
+  }, [suggestedPlan, onSuggestionHandled, dialogue.data, disabledReason, readOnly, disconnected, reference, dot, draftKey, createDot]);
   const send = useMutation({ mutationFn: async (body: { material?: string; text: string; reference: ReplyReference | null; confirmed: boolean;modelRevision:string;contextIds:string[];experienceProjectId?:string;plain?:true }) => {
     if (readOnly) throw new ReadOnlyError();
     const payload={ ...origin, ...(body.plain && { plain: true }), ...(body.material ? { material: { text: body.material, confirmExcerpt: true } } : {}), text: body.text, ...(body.reference ? { reference: body.reference.reference } : body.contextIds.length ? { contextIds: body.contextIds } : {}), ...(body.experienceProjectId && body.reference?.reference.kind !== "work_order" ? { experienceProjectId: body.experienceProjectId } : {}), confirmModel: body.confirmed,modelRevision:body.modelRevision };
@@ -231,6 +240,15 @@ export function GoalComposer({ dot, disabledReason, reference, onReferenceChange
     try {
       setResponsibility(null);
       if (configDraftFromText(text) || /^\s*\{[\s\S]*"(?:field|configEdits|patch|settings|changes)"\s*:/u.test(text)) { setConfig({kind:"edit",text}); return PREVIEW_ONLY; }
+      const draft = !reference && !reviewContext && chatDotDraft(text);
+      if (draft && createDot) {
+        if (readOnly || disconnected || disabledReason) {
+          setNotice("请恢复连接和操作权限后再新建 Dot。");
+          return PREVIEW_ONLY;
+        }
+        createDot({ draft, returnTo: links.dot(dot.id), complete });
+        return PREVIEW_ONLY;
+      }
       const hint = ongoingIntent(text);
       const ongoing = !reference || (reference.reference.kind === "work_order" && hint === "experience") ? hint : null;
       if (ongoing) {
@@ -281,17 +299,12 @@ export function GoalComposer({ dot, disabledReason, reference, onReferenceChange
     } catch (cause) { setError(cause); return PREVIEW_ONLY; }
   };
   return <>
-    <Composer key={draftKey} placeholder="想聊什么，或者需要我做什么？" initialText={readDialogueDraft(draftKey)}
-      onDraftChange={(value, submitted) => { if (submitted !== undefined && readDialogueDraft(draftKey) !== submitted) return; saveDialogueDraft(draftKey, value); if (submitted === undefined) { ++revision.current; setChoose(null); setBilling(null); } }}
-      disabledReason={disabledReason} onSend={submit} pending={send.isPending || checkingBill} error={error}
-      controls={<>{!reference && <Button viewOnly size="sm" aria-pressed={reviewContext} disabled={send.isPending || checkingBill || !!disabledReason || disconnected} onClick={() => { ++revision.current; setBilling(null); setReviewContext(value => !value); }}>{reviewContext ? "已选：核对附加内容" : "附加资料或上下文"}</Button>}{reference ? <span className="dialogue-reference"><span title={reference.title}>回复 · {reference.title}</span><button type="button" aria-label="移除引用，恢复普通草稿" onClick={() => { ++revision.current; setChoose(null); setBilling(null); onReferenceChange(null); }}>×</button><small>更新于 {new Date(reference.updatedAt).toLocaleString()}</small></span> : null}</>}
-      hint={<>{notice && <span role="status">{notice}<br /></span>}{dialogueUsageHint(dialogue.data?.model, dot.brain.kind)}</>} />
+    <ConversationPlans key={"plans:" + draftKey} dot={dot} proposal={proposal?.draftKey === draftKey ? proposal : null} disabledReason={disabledReason || (disconnected ? "连接已中断，请恢复后重新核对计划。" : null)} created={() => setProposal(null)}
+        legacy={value => { setLegacyProposal(value); setProposal(null); }} />
     <div className="dialogue-assistance">
       {responsibility?.draftKey === draftKey && <LazyResponsibilityCard key={JSON.stringify([draftKey, responsibility.kind, responsibility.text])} dot={dot} kind={responsibility.kind} text={responsibility.text}
         task={reference?.reference.kind === "work_order" ? { kind: "task", workOrderId: reference.reference.id, revision: reference.reference.revision } : undefined}
         onClose={() => setResponsibility(null)} onDone={message => { responsibility.complete(); setNotice(message); }} />}
-      <ConversationPlans key={draftKey} dot={dot} proposal={proposal?.draftKey === draftKey ? proposal : null} disabledReason={disabledReason || (disconnected ? "连接已中断，请恢复后重新核对计划。" : null)} created={() => setProposal(null)}
-        legacy={value => { setLegacyProposal(value); setProposal(null); }} />
       {choose && <fieldset><legend>选择本次原句要核对的事项</legend><p>{choose.text}</p>{choose.items.map(item => <Button key={item.id} viewOnly size="sm" onClick={() => { void route(choose.text, choose.complete, choose.semantic, item).catch(setError); }}>{item.managed.goalTitle} · {item.title} · {item.id} · {new Date(item.updatedAt).toLocaleString()}</Button>)}{!choose.items.length && <p>未找到有权查看的候选。可到高级任务详情核对。</p>}</fieldset>}
       {billing && <div className="notice dialogue-billing"><p>核对本轮要发送的内容：只附明确选择的引用、问答、资料和项目经验。回答在本机保留 24 小时。</p><p>{billing.text}</p>
         <p>会用当前范围内本人确认的偏好和限制辅助回答，不能授予执行权限。</p>
@@ -313,6 +326,11 @@ export function GoalComposer({ dot, disabledReason, reference, onReferenceChange
       {config?.kind === "edit" && <MainConsoleConfigDraft key={config.text} text={config.text} />}
       {dialogue.data && !dialogue.data.model.available && <p className="small muted">{dialogue.data.model.reason ?? "当前模型不能进行受限回答。"}仍可查看已有事实和本地设置帮助。</p>}
     </div>
+    <Composer key={draftKey} placeholder="想聊什么，或者需要我做什么？" initialText={readDialogueDraft(draftKey)}
+      onDraftChange={(value, submitted) => { if (submitted !== undefined && readDialogueDraft(draftKey) !== submitted) return; saveDialogueDraft(draftKey, value); if (submitted === undefined) { ++revision.current; setChoose(null); setBilling(null); } }}
+      disabledReason={disabledReason} onSend={submit} pending={send.isPending || checkingBill} error={error}
+      controls={<>{!reference && <Button viewOnly size="sm" variant="ghost" icon={reviewContext ? "check" : "plus"} className="chat-attach" aria-pressed={reviewContext} disabled={send.isPending || checkingBill || !!disabledReason || disconnected} onClick={() => { ++revision.current; setBilling(null); setReviewContext(value => !value); }}>{reviewContext ? "已选：核对附加内容" : "附加资料或上下文"}</Button>}{reference ? <span className="dialogue-reference"><span title={reference.title}>回复 · {reference.title}</span><button type="button" aria-label="移除引用，恢复普通草稿" onClick={() => { ++revision.current; setChoose(null); setBilling(null); onReferenceChange(null); }}>×</button><small>更新于 {new Date(reference.updatedAt).toLocaleString()}</small></span> : null}</>}
+      hint={<>{notice && <span role="status">{notice}<br /></span>}{dialogueUsageHint(dialogue.data?.model, dot.brain.kind)}</>} />
     {legacyProposal?.draftKey === draftKey && <GoalEditor owner={dot.role === "chief" ? "" : dot.id} scope={null} origin={{ dotId: dot.id, sessionId: dot.currentSessionId }} request={legacyProposal.text} close={() => setLegacyProposal(null)} onSaved={() => { legacyProposal.complete(); setLegacyProposal(null); }} />}
     {request && <LazyGoalAction {...request} orders={currentGroup.data?.items ?? request.orders} current={currentGroup.data?.items.find(item=>item.id===request.current.id) ?? request.current} origin={{ dotId: dot.id, sessionId: dot.currentSessionId }} close={() => setRequest(null)} done={(message) => { request.request.complete?.(); setRequest(null); setNotice(message); }} />}
   </>;

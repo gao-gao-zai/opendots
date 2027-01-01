@@ -122,7 +122,7 @@ async function run() {
     assert(body.confirmModel === true && body.modelRevision === "revision-1" && body.plain === true && body.requestId, "clicked text has latest revision and explicit plain marker");
     assert(Object.keys(body).sort().join() === ["sessionId", "contextGeneration", "text", "confirmModel", "modelRevision", "requestId", "plain"].sort().join(), "plain click attaches no hidden context or project");
     assert(!reviewed() && !textOfPage().includes("可能产生模型费用"), "no second model-cost confirmation");
-    assert(textOfPage().includes({ api: "API", codex: "Codex", claude: "Claude" }[brain] + " 大脑用量"), "correct current brain usage label");
+    assert(textOfPage().includes({ api: "API", codex: "Codex", claude: "Claude" }[brain] + " 用量"), "correct current brain usage label");
     assert(!state.writes.some(write => /deliveries|\/send$|\/control$/.test(write.path)), "no legacy execution delivery");
     pass.push(brain + "-plain-click");
   }

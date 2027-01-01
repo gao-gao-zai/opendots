@@ -9,6 +9,7 @@
 // 样子和设置页一样：分几块，每块是成组的行（名字和说明在左，框在右；长文字上下排）。
 // 新建时表单最后是主按钮和取消（和新建 Agent 一样，pages/settings/SettingFields.tsx 的 CreateFooter），点了提交才把没填好的标在字段下面；
 // 修改时（设置 → Dot）有改动才在底部出现保存条（改了几项、还原、保存）。
+import type { ChatDotCreation } from "./ChatDotCreation.ts";
 import { useEffect, useState } from "react";
 import type { AgentPreset, AgentRuntime, Dot, DotBrain } from "@opendots/contracts";
 import { commands, useCommand } from "../../api/commands.ts";
@@ -304,7 +305,9 @@ export function DotForm({
   dot,
   onDone,
   create: params,
+  chat,
 }: {
+  chat?: ChatDotCreation | null;
   dot?: Dot;
   onDone?: (dotId: string | null) => void;
   create?: DotCreateParams;
@@ -313,7 +316,7 @@ export function DotForm({
   const settings = useSettings();
   const runtimes = useRuntimes();
   const computerTemplate = !dot && !chiefMode && params?.template === "computer-assistant";
-  const [form, setForm] = useState<DotFormState>(() => (dot ? formFromDot(dot) : chiefMode ? EMPTY_CHIEF_FORM : computerTemplate ? computerAssistantForm(runtimes.data?.items, settings.data?.agents.defaultRuntime) : EMPTY_DOT_FORM));
+  const [form, setForm] = useState<DotFormState>(() => (dot ? formFromDot(dot) : chiefMode ? EMPTY_CHIEF_FORM : computerTemplate ? computerAssistantForm(runtimes.data?.items, settings.data?.agents.defaultRuntime) : chat ? { ...EMPTY_DOT_FORM, name: chat.draft.name, charter: chat.draft.charter } : EMPTY_DOT_FORM));
   const [templateBrainInitialized, setTemplateBrainInitialized] = useState(!computerTemplate || (!runtimes.isPending && !settings.isPending));
   useEffect(() => {
     if (templateBrainInitialized || runtimes.isPending || settings.isPending) return;
@@ -348,7 +351,7 @@ export function DotForm({
   const create = useCommand(() => commands.dotCreate(dotCreateBody(form)), {
     invalidate: () => [qk.dots(), qk.requests({ status: "pending" })],
     onSuccess: (res) => {
-      if (!chief && !params?.proposal) clearProfileDraft();
+      if (!chief && !params?.proposal && !chat) clearProfileDraft();
       onDone?.(createdDotId(res.result));
     },
   });
@@ -410,7 +413,8 @@ export function DotForm({
       }}
     >
       {chief && !dot && <ChiefNotes dailyCostUsd={settings.data?.runaway.dailyCostUsd} />}
-      {!dot && !chief && !params?.proposal && <TemplatePicker form={form} change={updateForm} />}
+      {chat && <p className="set-note">请核对名字和职责，选择大脑、项目与权限。提交后才会创建 Dot。</p>}
+      {!dot && !chief && !params?.proposal && !chat && <TemplatePicker form={form} change={updateForm} />}
       {!dot && form.responsibility.template === "computer" && !chief && (
         <div className="notice info">电脑任务须另行开启，建议选择只读上限。{form.brainKind === "codex" ? "已选用 Codex 大脑，模型留空沿用现有默认设置；你仍可改选，提交后才会创建 Dot。" : "配置大脑后提交，才会创建 Dot。"}</div>
       )}
@@ -642,7 +646,7 @@ export function DotForm({
         <CreateFooter
           submitLabel={chief ? "新建总 Dot" : "新建 Dot"}
           pending={create.isPending}
-          cancelHref={links.dots()}
+          cancelHref={chat?.returnTo ?? links.dots()}
           note={attempt.note}
           error={create.error}
         />

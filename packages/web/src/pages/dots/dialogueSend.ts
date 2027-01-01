@@ -16,5 +16,5 @@ export function dialogueSendMode(shown: Model | undefined, current: DialoguePage
 
 export function dialogueUsageHint(model: Model | undefined, fallbackBrain: "api" | "codex" | "claude") {
   const name = { api: "API", codex: "Codex", claude: "Claude" }[model?.brain ?? fallbackBrain];
-  return `发送会消耗当前 ${name} 大脑用量。回答在本机保留 24 小时；行动前会申请授权。`;
+  return `发送消耗 ${name} 用量 · 回答在本机保留 24 小时 · 操作前需授权`;
 }

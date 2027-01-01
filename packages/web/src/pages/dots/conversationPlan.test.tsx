@@ -69,9 +69,24 @@ describe("S2 conversation plan cards", () => {
     const value = plan({ state: "saved" });
     const html = ssr(qc => qc.setQueryData(conversationPlansKey(owner), { plans: [value] }))(
       <ConversationPlans dot={owner} proposal={null} disabledReason={null} created={neverAct} legacy={neverAct} />);
-    expect(html).toContain("重新核对计划与状态");
-    expect(html).toContain("刷新只恢复卡片与真实状态，不恢复任何批准");
+    expect(html).toContain("刷新状态");
+    expect(html).toContain("查看计划");
+    expect(html).not.toContain("<fieldset");
+    expect(html).not.toContain("允许这次只读检查");
+    expect(html).not.toContain("账户 A");
+    expect(html).not.toMatch(/<dialog[^>]* open/);
     expect(html).toContain("仅保存，未执行");
+  });
+  it("redirects an old creation plan to the real form and keeps the discard path", () => {
+    const text = "新建一个 Dot，命名为 OpenDots 开发，专门用于 OpenDots 项目的开发、调试、测试和维护。";
+    const value = plan({ text, state: "saved", sourceLabel: "帮我建一个dot用于开发opendots", items: [item({ title: text, description: text })] });
+    const html = ssr()(<ConversationPlanCard plan={value} blocked={null} act={neverAct} reload={reload} create={neverAct} />);
+    expect(html).toContain("填写新建 Dot 表单");
+    expect(html).toContain("放弃未批准的计划");
+    expect(html).not.toContain("允许这次只读检查");
+    expect(html).not.toContain("<fieldset");
+    expect(render({ ...value, text: "检查现有项目" })).toContain("允许这次只读检查");
+    expect(render({ ...value, items: [item({ attempt: { orderId: "old", agentId: "worker", state: "running", revision: 1 } })] })).toContain("查看原任务与检查记录");
   });
   it("retains the original sentence and explicit fallback while a preview has not resolved", () => {
     const html = ssr()(<ConversationPlans dot={owner} proposal={{ draftKey: "draft", requestId: "preview", text: "检查 A，先别发布", reference: { reference: { kind: "reply", id: "reply-a" }, title: "第二个方案", updatedAt: now }, complete: neverAct }} disabledReason={null} created={neverAct} legacy={neverAct} />);

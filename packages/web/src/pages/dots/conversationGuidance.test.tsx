@@ -52,6 +52,13 @@ describe("model suggestions require a separate user choice", () => {
     expect(html).toContain("核对建议计划，尚不执行");
     expect(html).not.toContain("允许这次只读检查");
   });
+  it("offers the Dot form for an old explicit creation request, ignoring names supplied by the model", () => {
+    const html = ssr()(<ConversationGuidance dotId="dot_1" itemId="reply-1" original="帮我建一个dot用于开发opendots"
+      suggestion={{ kind: "proposal", draft: "新建一个 Dot，命名为另一个名字" }} />);
+    expect(html).toContain("填写新建 Dot 表单");
+    expect(html).not.toContain("核对建议计划");
+    expect(html).not.toContain("另一个名字");
+  });
   it("never derives a control target or URL from the model draft", () => {
     const draft = "取消 order-from-model；https://example.invalid/approve";
     const html = ssr()(<ConversationGuidance dotId="dot_1" itemId="reply-1" original="可以怎么做？"

@@ -2,6 +2,8 @@
 // Dot 对话页（m1-spec 8）：选哪个 Dot 在左边的侧栏里（components/Sidebar.tsx），这里只放选中的那个 Dot 的对话；
 // 新建 Dot、创建总 Dot 的表单；还没有 Dot 时的空状态。
 // 里程碑 2（m2-spec 8.2）：总 Dot 排最前，还没有时给"创建总 Dot"；按总 Dot 的建议新建 Dot。
+import { useEffect, useState } from "react";
+import { ChatDotCreationContext, type ChatDotCreation } from "./ChatDotCreation.ts";
 import type { DotListItem } from "@opendots/contracts";
 import { useDots } from "../../api/queries.ts";
 import { ButtonLink } from "../../components/Button.tsx";
@@ -19,6 +21,10 @@ export function sortDots(list: readonly DotListItem[]): DotListItem[] {
 
 export function DotsPage({ route }: { route: Extract<Route, { page: "dots" }> }) {
   const dots = useDots();
+  const [intent, setIntent] = useState<ChatDotCreation | null>(null);
+  const plainCreate = route.creating && !route.create;
+  useEffect(() => { if (!plainCreate) setIntent(null); }, [plainCreate]);
+  const chat = plainCreate ? intent : null;
   const items = sortDots(dots.data?.items ?? []);
   const first = items[0];
   const selectedId = route.creating ? null : (route.dotId ?? first?.id ?? null);
@@ -29,12 +35,21 @@ export function DotsPage({ route }: { route: Extract<Route, { page: "dots" }> })
         <DotForm
           key={`${route.create?.role ?? ""}:${route.create?.proposal ?? ""}:${route.create?.template ?? ""}`}
           create={route.create}
-          onDone={(id) => navigate(id ? links.dot(id) : links.dots())}
+          chat={chat}
+          onDone={(id) => {
+            chat?.complete?.();
+            navigate(id ? links.dot(id) : links.dots());
+          }}
         />
       </ListLayout>
     );
   }
-  if (selectedId) return <DotView key={selectedId} dotId={selectedId} sessionId={route.sessionId} activityReply={route.activityReply} />;
+  if (selectedId) return <ChatDotCreationContext.Provider value={request => {
+    setIntent(request);
+    navigate(links.newDot());
+  }}>
+    <DotView key={selectedId} dotId={selectedId} sessionId={route.sessionId} activityReply={route.activityReply} />
+  </ChatDotCreationContext.Provider>;
   const hasChief = items.some((d) => d.role === "chief");
   return (
     <ListLayout>

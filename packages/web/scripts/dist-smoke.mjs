@@ -103,7 +103,7 @@ const reads = new Map([
     allow: [], defaultDot: null, features: { markdown: false, buttons: false, stream: false, template: "" }, dots: [],
   }],
   ["/settings", DEFAULT_SETTINGS], ["/system", {
-    gate: "open", paused: null, platform: "win32", version: "0.3.0-dev.5", dataDir: "OpenDots/data",
+    gate: "open", paused: null, platform: "win32", version: "0.3.0-dev.6", dataDir: "OpenDots/data",
     tray: { connected: true }, maxConcurrentAgents: 6, runningAgents: 0,
     checks: { node: { ok: true, version: "26" }, sqlite: { version: "3.51", fts5: true, trigram: true }, git: { ok: true, version: "2.47" } },
   }], ["/autostart", { status: "off", otherPath: null, limitNote: null }], ["/vault", passVault({ state: "locked" })],
@@ -116,7 +116,7 @@ const reads = new Map([
   ["/work-orders", page(order)], ["/work-orders/wo_1", order],
 ]);
 for (const path of [
-  "/agents", "/requests", "/notifications", "/projects", "/workspaces", "/runtimes", "/machines",
+  "/agents", "/requests", "/notifications", "/skills", "/projects", "/workspaces", "/runtimes", "/machines",
   "/memory-repos", "/info-tasks", "/schedules", "/dots/dot_1/memories", "/dots/dot_1/compactions",
   "/dots/dot_1/deliveries", "/dots/dot_1/sessions/dss_1/messages",
   "/dots/dot_2/memories", "/dots/dot_2/compactions", "/dots/dot_2/deliveries", "/dots/dot_2/sessions/dss_2/messages",
@@ -329,11 +329,22 @@ async function smoke() {
     if (intentObserved.dialogueBodies.length !== intentBefore.dialogueBodies.length + 1 || JSON.stringify(firstFollowUp.contextIds) !== JSON.stringify(["44444444-4444-4444-8444-444444444444"]) || firstFollowUp.reference || intentObserved.planPreviews !== intentBefore.planPreviews || intentObserved.planApprovals !== intentBefore.planApprovals)
       throw Error("Follow-up context or unapproved suggestion crossed its boundary");
     setComposer("建议之外的新草稿"); await settle();
+    const closePlan = async () => {
+      get('.plan-dialog[open] [aria-label="关闭计划"]')?.click();
+      await settle();
+    };
+    const openPlan = async title => {
+      await check('summary ' + title, () => get('.plan-open')?.innerText.includes(title) && win.document.querySelectorAll('.plan-open').length === 1 && !get('.plan-dialog[open]'));
+      get('.plan-open').click();
+      await check('review ' + title, () => get('.plan-dialog[open] .plan-dialog-body')?.innerText.includes(title));
+    };
     button("核对建议计划，尚不执行").click();
+    await openPlan("模型建议检查");
     await check("intent explicit suggestion click opens original preview and preserves draft", () => [...win.document.querySelectorAll('.conversation-plan')].some(card => card.textContent.includes("模型建议检查") && card.textContent.includes("那就按你说的改吧") && card.textContent.includes("只读检查建议采纳，禁止写入或发布")) && defaultComposer().value === "建议之外的新草稿");
     intentObserved = await (await fetch("/smoke/observations")).json();
     if (intentObserved.planApprovals !== intentBefore.planApprovals || intentObserved.planPreviews !== intentBefore.planPreviews + 1)
       throw Error("Reviewing a suggestion approved execution or missed its explicit preview");
+    await closePlan();
     await sendInput("后者呢");
     await check("intent next follow-up can select a context-bearing answer", () => get('.dialogue-context-review')?.innerText.includes("那就按你说的改吧") && get('.dialogue-context-review legend')?.innerText.includes("已选 1/3"));
     setComposer("修改后的新问题"); await settle();
@@ -372,7 +383,9 @@ async function smoke() {
     const observations = async () => (await fetch('/smoke/observations')).json();
     const planBefore = await observations();
     const makePlan = async (text, title) => {
+      await closePlan();
       await sendInput(text);
+      await openPlan(title);
       await check('S2 prepared ' + title, () => planCard(title) && defaultComposer().value === '');
       return planCard(title);
     };
@@ -386,14 +399,17 @@ async function smoke() {
     await check('S2 discard creates no execution', () => planCard('放弃检查')?.innerText.includes('已放弃'));
     if ((await observations()).planApprovals !== planBefore.planApprovals) throw new Error('S2 discard dispatched a check');
     const discardedId = planCard('放弃检查').dataset.planId;
+    await closePlan();
     await sendInput('检查 A 项目导出错误，放弃检查计划');
+    await check('new draft ready', () => defaultComposer().value === '' && get('.plan-open')?.innerText.includes('待核对'));
+    await openPlan('放弃检查');
     await check('S2 a fresh identical request after discard does not reuse its closed card', () =>
       defaultComposer().value === '' && planCards().some(card => card.dataset.planId !== discardedId &&
         card.innerText.includes('放弃检查') && card.innerText.includes('待核对') && planButton(card, '允许这次只读检查')?.disabled === false));
     if ((await observations()).planApprovals !== planBefore.planApprovals) throw new Error('S2 repeating text approved a plan');
     const single = await makePlan('检查 A 项目导出错误，单项一次确认，禁止发布', '单项一次确认');
     const oneApproval = planButton(single, '允许这次只读检查');
-    if (!oneApproval || oneApproval.disabled || get('dialog[open]')) throw new Error('S2 prepared check requires more business confirmation');
+    if (!oneApproval || oneApproval.disabled || get('dialog[open]:not(.plan-dialog)')) throw new Error('S2 prepared check requires more business confirmation');
     oneApproval.click(); oneApproval.click();
     await check('S2 one confirmation and double-click dedupe', () => planCard('单项一次确认')?.innerText.includes('已有批准记录不会再次派发'));
     if ((await observations()).planApprovals !== planBefore.planApprovals + 1) throw new Error('S2 one check did not dispatch exactly once');
@@ -420,7 +436,7 @@ async function smoke() {
     await check('S2 lost receipt reload does not resend', () => planCard('丢失批准回执')?.innerText.includes('已有批准记录不会再次派发'));
     if ((await observations()).planApprovals !== planBefore.planApprovals + 3) throw new Error('S2 unknown result caused duplicate dispatch');
     await fetch('/smoke/plan-mode?mode=normal');
-    button('重新核对计划与状态').click();
+    get('.plan-dialog-head .btn').click();
     await check('S2 list restores same saved and partial cards', () => planCard('仅保存检查')?.innerText.includes('仅保存，未执行') && planCard('部分批准第一项')?.innerText.includes('部分已批准'));
     if ((await observations()).planApprovals !== planBefore.planApprovals + 3) throw new Error('S2 list implicitly approved execution');
     const batchCard = await makePlan('检查 A 项目导出错误，然后核对文档', '分组核准第一项');
@@ -437,14 +453,40 @@ async function smoke() {
     if ((await observations()).planApprovals !== planBefore.planApprovals + 5) throw Error('S3 batch was not one atomic decision');
     frame.width = '390';
     await check('S2 narrow editable plan fits', () => win.innerWidth === 390 && planCards().every(card => card.scrollWidth <= card.clientWidth + 1) && get('[aria-label="紧急暂停 Dot"]')?.getClientRects().length);
+    await closePlan();
+    await check('S2 narrow plan summary leaves the composer on screen', () => get('.plan-strip').offsetHeight <= 88 &&
+      get('.plan-strip').scrollWidth <= get('.plan-strip').clientWidth + 1 &&
+      get('.plan-strip').getBoundingClientRect().bottom <= defaultComposer().getBoundingClientRect().top &&
+      defaultComposer().getBoundingClientRect().bottom < win.innerHeight);
     frame.width = '1100';
     // A real reload must recover structured cards, never the old approval event.
     frame.src = '/?s2-reload#/dots';
-    await check('S2 reload recovers card content only', () => get('[data-composer]:enabled') && planCard('仅保存检查')?.innerText.includes('仅保存，未执行') && planCard('单项一次确认')?.innerText.includes('已有批准记录不会再次派发'));
+    await check('S2 reload collapses saved cards', () => get('[data-composer]:enabled') && get('.plan-open') && !get('.conversation-plan-item') && !get('dialog[open]'));
+    get('.plan-open').click();
+    const switchPlan = async (title, status) => {
+      const picker = get('.plan-switch');
+      picker.value = [...picker.options].find(option => option.textContent.includes(title)).value;
+      picker.dispatchEvent(new win.Event("change", { bubbles: true }));
+      await check('S2 reload ' + title, () => get('.plan-dialog-body')?.innerText.includes(title) && get('.plan-dialog-body').innerText.includes(status));
+    };
+    await switchPlan('仅保存检查', '仅保存，未执行');
+    await switchPlan('单项一次确认', '已有批准记录不会再次派发');
+    await closePlan();
     if ((await observations()).planApprovals !== planBefore.planApprovals + 5) throw new Error('Browser reload replayed an approval');
     frame.width="390";
     await check("ordinary narrow stop",()=>win.innerWidth===390 && get('[aria-label="紧急暂停 Dot"]')?.getClientRects().length && get('.composer').scrollWidth<=get('.composer').clientWidth+1);
     frame.width="1100";
+    const beforeCreation = await observations();
+    const createSentence = "帮我建一个dot用于开发opendots";
+    await sendInput(createSentence);
+    await check("chat creation opens the real form with only editable text", () => win.location.hash === "#/dots/new" &&
+      [...win.document.querySelectorAll(".dot-form input")].some(field => field.value === "opendots 开发") &&
+      [...win.document.querySelectorAll(".dot-form textarea")].some(field => field.value === "开发opendots"));
+    const afterCreation = await observations();
+    if (afterCreation.planPreviews !== beforeCreation.planPreviews || afterCreation.planApprovals !== beforeCreation.planApprovals ||
+        afterCreation.dialogueBodies.length !== beforeCreation.dialogueBodies.length) throw Error("Dot creation triggered a model or plan");
+    get('.dot-form .set-form-foot a').click();
+    await check("cancel creation restores chat draft", () => defaultComposer()?.value === createSentence);
     setComposer("活动前普通草稿"); await settle();
     get('button[title="活动：需要你、进行中、持续关注、已完成"]').click();
     await check("S4 activity drawer", () => get('.activity-drawer .activity-row') && get('.activity-drawer input[aria-label="检索当前可见活动"]'));

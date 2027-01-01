@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { useState } from "react";
 import type { ConversationSuggestion } from "@opendots/contracts";
+import { chatDotDraft } from "./chatDotDraft.ts";
 import { Button } from "../../components/Button.tsx";
 import { links } from "../../lib/router.ts";
 import { MainConsoleConfigDraft } from "../settings/MainConsoleConfigDraft.tsx";
@@ -19,6 +20,12 @@ export function ConversationGuidance({ dotId, itemId, original, suggestion, bloc
   blocked?: string | null; onProposal?: (choice: ConversationPlanChoice) => void;
 }) {
   const [config, setConfig] = useState(false);
+  if (suggestion.kind === "proposal" && chatDotDraft(original)) {
+    return <section className="conversation-guidance guidance-create" aria-label="新建 Dot 建议" data-suggestion-kind="proposal">
+      {blocked ? <span role="status">{blocked}</span> :
+        <Button size="sm" icon="plus" disabled={!onProposal} onClick={() => onProposal?.({ id: itemId, original, draft: suggestion.draft })}>填写新建 Dot 表单</Button>}
+    </section>;
+  }
   return <section className="notice conversation-guidance" aria-label="回答后的下一步建议" data-suggestion-kind={suggestion.kind}>
     <p>下一步由你选择。建议尚未执行，原有授权和审批仍需核对。</p>
     <details><summary>核对本人原话与建议草案</summary>
