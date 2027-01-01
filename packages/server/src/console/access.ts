@@ -3,7 +3,7 @@ import { dependenciesReady, managedBinding, remoteTarget, workOrderCost } from "
 import { randomBytes, randomUUID } from "node:crypto";
 import { setImmediate as yieldToLoop } from "node:timers/promises";
 import { z } from "zod";
-import { activityBucket, activityReason, naturalExact, naturalCandidates, conversationIntent, GoalControl, OrderControl, OrderDispatch, OrderReview, runtimeDefaultModel, WORK_ORDER_TERMINAL, type CommandBody, type ConsoleAdmin, type ConsoleAudit, type ConsoleInfo,
+import { activityBucket, activityReason, naturalExact, naturalCandidates, conversationIntent, needsConversationContext, preferIntentModel, type ConversationSuggestion, GoalControl, OrderControl, OrderDispatch, OrderReview, runtimeDefaultModel, WORK_ORDER_TERMINAL, type CommandBody, type ConsoleAdmin, type ConsoleAudit, type ConsoleInfo,
   type ConsolePermission, type Delivery, type GoalScope, type Request, type WorkOrder } from "@opendots/contracts";
 import type { Messaging } from "../messaging/service.ts";
 import { candidateKey, challenge, verifyAssertion, type RegisteredKey, type Confirmation, type Enrollment } from "./passkey.ts";
@@ -52,7 +52,7 @@ export const ChatWindow = z.discriminatedUnion("action", [
 export const Thread = z.strictObject({ ...address, target: uid });
 export const Intent = z.discriminatedUnion("op", [
   Thread.extend({ op: z.literal("ask"), text: body.max(1500) }),
-  z.strictObject({ op: z.literal("chat"), ticket: uid, recover: z.literal(true).optional(), context: z.union([z.literal("new"), z.uuid()]).optional(), prompt: body.max(1500), detailed: z.boolean(), confirmed: z.literal(true) }),
+  z.strictObject({ op: z.literal("chat"), ticket: uid, understand: z.literal(true).optional(), recover: z.literal(true).optional(), context: z.union([z.literal("new"), z.uuid()]).optional(), prompt: body.max(1500), detailed: z.boolean(), confirmed: z.literal(true) }),
   z.strictObject({ op: z.literal("plan"), target: uid, prompt: body }),
   z.strictObject({ op: z.literal("register"), proposal: z.uuid(), target: uid,
     answers: z.array(body.max(1000)).max(8).optional(),
@@ -101,7 +101,7 @@ type Approval = {
   body: CommandBody; valid(): boolean; target: Target; action: Decision; context: string;
 };
 type Draft = RemotePlan & { target: string };
-type Result = { reply?: string; chatTicket?: string; answerExpires?: number; chatVersion?: string; chatExpires?: number; state: "accepted" | "pending" | "planning" | "rejected" | "unknown"; order?: string; draft?: Draft;
+type Result = { reply?: string; suggestion?: ConversationSuggestion; chatTicket?: string; answerExpires?: number; chatVersion?: string; chatExpires?: number; state: "accepted" | "pending" | "planning" | "rejected" | "unknown"; order?: string; draft?: Draft;
   registered?: { index: number; order: string }[];
   remaining?: NonNullable<ReturnType<typeof selectRemotePlan>>["remaining"] };
 const anonymous = { id: "-", label: "未配对" };
@@ -422,6 +422,10 @@ export class Access {
   naturalPreview(d: Device, text: string, current?: z.infer<typeof Thread>, chosen = false) {
     if (!this.live(d)) deny();
     const route = conversationIntent(text, { source: "owner", reference: current ? "explicit" : "none" });
+    // A semantic hint only opens the existing confirmed question. Explicit
+    // references and deterministic controls retain their original local path.
+    if (!current && preferIntentModel(text, route, false))
+      return { kind: "answer" as const, contextNeeded: needsConversationContext(text) };
     if (route.kind !== "control" && route.kind !== "fact") return route;
     const operation = route.operation;
     if (this.deps.redact(text) !== text || noSecrets.test(text)) deny("请勿在任务要求中填写密钥或口令");
@@ -861,14 +865,17 @@ export class Access {
     const valid = () => !signal.aborted && access.live() && (!current || current.valid());
     this.finish(command, { state: "planning" });
     try {
-      const reply = await this.deps.chat(access.dotId, action.prompt, action.detailed, command, signal, valid, current?.history);
+      const understood: { suggestion?: ConversationSuggestion } = {};
+      const reply = await this.deps.chat(access.dotId, action.prompt, action.detailed, command, signal, valid, current?.history,
+        action.understand ? next => { understood.suggestion = next; } : undefined);
       if (!valid()) deny();
+      const suggestion = understood.suggestion;
       const chatVersion = current?.finish(reply);
       const chatExpires = current ? dialogues(this.deps.db).read(access)?.expires : undefined;
       if (!action.recover) {
         this.audit(d, "chat", "accepted", command);
         this.finish(command, { state: "accepted" });
-        return { state: "accepted", reply, chatVersion, chatExpires };
+        return { state: "accepted", reply, chatVersion, chatExpires, ...(suggestion ? { suggestion } : {}) };
       }
       const expires = Math.min(Date.now() + 15 * 60_000, d.expires, chatExpires ?? Infinity);
       const result: Result = { state: "accepted", reply, chatTicket: action.ticket, answerExpires: expires, chatVersion, chatExpires };
@@ -882,7 +889,10 @@ export class Access {
       receipt.answer.timer.unref();
       this.audit(d, "chat", "accepted", command);
       this.finish(command, { state: "accepted" });
-      return this.receipt(d, command.split(":").at(-1)!, true);
+      // Suggestions are fresh, advisory UI data. Neither retrying the command
+      // nor recovering its answer replays a suggested next step.
+      const recovered = this.receipt(d, command.split(":").at(-1)!, true);
+      return { ...recovered, ...("reply" in recovered && recovered.reply && suggestion ? { suggestion } : {}) };
     } catch { return deny("未得到可用回答，请核对权限和用量。"); }
     finally { current?.cancel(); }
   }

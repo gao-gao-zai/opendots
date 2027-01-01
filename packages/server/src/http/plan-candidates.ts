@@ -5,7 +5,7 @@ import type { Db } from "../db/database.ts";
 import { selectReadOnlyExecutors } from "../execution-selection/select.ts";
 import type { HttpAppDeps } from "./deps.ts";
 import { digest } from "./dialogue-log.ts";
-import { hardLimit, readLimit } from "./plan-content.ts";
+import { hardLimit, onlyCurrent, readLimit } from "./plan-content.ts";
 
 type Env = Pick<HttpAppDeps, "store" | "clock" | "quotas">;
 const named = (text: string, name: string) => {
@@ -18,7 +18,6 @@ function unique(options: PlanOption[]) {
 }
 const identity = (dot?: Dot) => dot && [dot.id, dot.role, dot.name, dot.charter, dot.contextGeneration ?? 1,
   dot.permissionCeiling, dot.projectIds, dot.responsibility, dot.brain, dot.model];
-const onlyCurrent = /不(?:要|许|能|得)?(?:切|更|改)?换(?:账户|账号|帐号)|仅(?:限|用)当前(?:账户|账号)/u;
 
 /** A preview evaluates the consequences of selecting each account independently.
  * The approval path re-reads the directory and pins exactly one identity. */

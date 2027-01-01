@@ -42,6 +42,14 @@ export function quotation(deps: HttpAppDeps, dot: Dot, log: DialogueLog, ref: Di
   return [{ question: "引用本会话中的一条消息", answer: text }];
 }
 
+export function selectedContext(log: DialogueLog, ids: string[]) {
+  return log.selected(ids).map(row => {
+    if (row.state !== "answered" || row.reference || !row.answer) throw changed();
+    // Never recursively include the history selected by an earlier turn.
+    return { question: row.text, answer: row.answer };
+  });
+}
+
 function modelInfo(deps: HttpAppDeps, dot: Dot, log: DialogueLog) {
   // A Dot with no managed orders can keep its generation across provider
   // changes. Bind the effective billing and routing settings independently.
@@ -116,19 +124,21 @@ export function registerDialogue(app: Hono, deps: HttpAppDeps) {
   app.post(endpoint, async c => {
     const parsed = dialogueRequest.safeParse(await readJsonObject(c));
     if (!parsed.success) throw badRequest("请核对消息、引用和本次模型费用确认。");
-    const { text, reference, modelRevision, requestId } = parsed.data;
+    const { text, reference, contextIds, modelRevision, requestId } = parsed.data;
+    if (reference && contextIds) throw badRequest("单条引用与近期问答只能选择一种。");
     const { dot, planner, log, update, recover, current } = open(c, parsed.data);
     const key = log.key(requestId);
     const old = log.get(requestId);
     if (old) {
-      if (old.text !== text || digest(old.reference ?? null) !== digest(reference ?? null)) throw changed();
+      if (old.text !== text || digest(old.reference ?? null) !== digest(reference ?? null) ||
+          digest(old.contextIds ?? null) !== digest(contextIds ?? null)) throw changed();
       return c.json(recover(old));
     }
     const valid = () => {
       const now = current();
       const model = modelInfo(deps, now, log);
       if (!model.available || model.revision !== modelRevision) throw changed();
-      return quotation(deps, now, log, reference);
+      return contextIds ? selectedContext(log, contextIds) : quotation(deps, now, log, reference);
     };
     const quoted = valid();
     if ([text, ...quoted.flatMap(q => [q.question, q.answer])].some(value =>
@@ -136,7 +146,7 @@ export function registerDialogue(app: Hono, deps: HttpAppDeps) {
       throw badRequest("请移除消息或引用中的敏感内容。");
     if (requests.size(dot.id) >= 8 || requests.size() >= 32) throw new HttpError("busy", "等待回答的问题较多，请稍后再试。");
     const at = deps.clock.nowMs();
-    const item = log.put({ id: requestId, text, reference, state: "queued", createdAt: at, updatedAt: at }, true);
+    const item = log.put({ id: requestId, text, reference, contextIds, state: "queued", createdAt: at, updatedAt: at }, true);
     requests.add({ key, flow: dot.id,
       discard: () => update(item, "failed", { error: "等待期间服务已中断，未发送。" }),
       run: async () => {
@@ -157,9 +167,10 @@ export function registerDialogue(app: Hono, deps: HttpAppDeps) {
             catch { controller.abort(); }
           });
           try {
-            const answer = await privateChat(deps, planner, requests.deadline)(dot.id, text, false, key, signal, permitted, quoted);
+            let suggestion: DialogueItem["suggestion"];
+            const answer = await privateChat(deps, planner, requests.deadline)(dot.id, text, false, key, signal, permitted, quoted, value => { suggestion = value; });
             if (!permitted() || sensitiveAnswer(answer)) throw changed();
-            update(item, "answered", { answer });
+            update(item, "answered", { answer, suggestion });
           } finally { off(); }
         } catch {
           update(item, "failed", { error: started ? unavailable : "会话、引用或模型已变化，未发送。" });

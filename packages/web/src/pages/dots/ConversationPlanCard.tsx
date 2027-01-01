@@ -12,7 +12,7 @@ import { dialogueOrigin, readDialogueDraft, saveDialogueDraft, type ReplyReferen
 import { changePlanResource, conversationPlansKey, conversationPlansPath, planAttemptLabel, planCanApprove, planEdit, planEditChanged, planEdits, planEditsValid, planOrigin, planPreviewKey, planStateLabel } from "./conversationPlan.ts";
 import "./conversationPlan.css";
 
-export type PlanProposal = { draftKey: string; requestId: string; text: string; reference: ReplyReference | null; complete: () => void };
+export type PlanProposal = { draftKey: string; requestId: string; text: string; suggestionId?: string; reference: ReplyReference | null; complete: () => void };
 
 /** This workspace only lists plans. Ordinary answers never depend on its result. */
 export function ConversationPlans({ dot, proposal, disabledReason, created, legacy }: {
@@ -36,11 +36,11 @@ export function ConversationPlans({ dot, proposal, disabledReason, created, lega
     if (!proposal || readOnly || disabledReason) return;
     let current = true;
     const currentSource = source;
-    const storage = planPreviewKey(dot, proposal.text, proposal.reference?.reference);
+    const storage = planPreviewKey(dot, proposal.text, proposal.reference?.reference, proposal.suggestionId);
     const { requestId } = proposal;
     saveDialogueDraft(storage, requestId);
     setBusy(true); setError(null); setPreviewFailed(false);
-    void api.post<ConversationPlan>(path, { ...dialogueOrigin(dot), action: "preview", requestId, text: proposal.text,
+    void api.post<ConversationPlan>(path, { ...dialogueOrigin(dot), action: "preview", requestId, text: proposal.text, suggestionId: proposal.suggestionId,
       ...(proposal.reference && { reference: proposal.reference.reference }) }).then(async plan => {
       if (!current || live.current !== currentSource) return;
       await queryClient.cancelQueries({ queryKey: key });
@@ -70,7 +70,7 @@ export function ConversationPlans({ dot, proposal, disabledReason, created, lega
       {busy && <p role="status">正在整理计划，尚未批准执行。</p>}
       {previewFailed && <><p role="alert">计划尚未确认。原句保留，核对使用原请求编号，不会批准执行。</p>
         <Button disabled={busy || readOnly || !!disabledReason} onClick={() => setPreviewVersion(v => v + 1)}>核对原计划请求</Button></>}
-      {!busy && <Button viewOnly onClick={() => legacy(proposal)}>使用原任务表单</Button>}
+      {!busy && !proposal.suggestionId && <Button viewOnly onClick={() => legacy(proposal)}>使用原任务表单</Button>}
     </div>}
     <ErrorBox error={error ?? plans.error} />
     {plans.error && <p role="alert">新计划路径可能尚未开启或连接不可用。当前卡片不能批准；需要时可从原任务表单继续核对。</p>}

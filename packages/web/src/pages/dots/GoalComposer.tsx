@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { useEffect, useRef, useState } from "react";
 import { useMutation } from "@tanstack/react-query";
-import { configDraftFromText, declinedConfigEdit, requestedConfigChange, settingsHelpTopic, conversationIntent, referencedFact, naturalCandidates, naturalExact, sha256Hex, WORK_ORDER_TERMINAL, type Dot, type WorkOrder } from "@opendots/contracts";
+import { configDraftFromText, declinedConfigEdit, requestedConfigChange, settingsHelpTopic, conversationIntent, needsConversationContext, preferIntentModel, referencedFact, naturalCandidates, naturalExact, sha256Hex, WORK_ORDER_TERMINAL, type Dot, type WorkOrder } from "@opendots/contracts";
 import { useGoalWorkOrders } from "../../api/queries.ts";
 import { useServices } from "../../api/services.ts";
+import { useActivityDisconnected } from "../../api/activity.ts";
 import type { ListPage } from "../../api/keys.ts";
 import type { WorkOrderSummary, WorkOrderSummaryPage } from "../../api/workOrderSummary.ts";
 import { Composer, PREVIEW_ONLY } from "../../components/Composer.tsx";
@@ -18,17 +19,20 @@ import { goalIntent, goalVersion, statusAnswer, type GoalIntent } from "./goalIn
 import { LazyGoalAction } from "./LazyGoalAction.tsx";
 import type { GoalRequest } from "./GoalAction.tsx";
 import { useGoalStop } from "./useGoalStop.ts";
-import { dialogueDraftKey, dialogueKey, dialogueOrigin, dialoguePath, readDialogueDraft, saveDialogueDraft, useDialogue, type DialogueItem, type ReplyReference } from "./dialogue.ts";
+import { dialogueDraftKey, dialogueKey, dialogueOrigin, dialoguePath, readDialogueDraft, recentDialogueContext, saveDialogueDraft, useDialogue, type ConversationPlanChoice, type DialogueItem, type ReplyReference } from "./dialogue.ts";
+import { DialogueContextReview } from "./DialogueContextReview.tsx";
 import { planPreviewKey } from "./conversationPlan.ts";
 import { ConversationPlans, type PlanProposal } from "./ConversationPlanCard.tsx";
 import "./goalPicker.css";
 type Semantic = ReturnType<typeof conversationIntent>;
-type Bill = {text:string;complete:()=>void;reference:ReplyReference|null;modelRevision:string};
-export function GoalComposer({ dot, disabledReason, reference, onReferenceChange }: {
+type Bill = {text:string;complete:()=>void;reference:ReplyReference|null;modelRevision:string;context:DialogueItem[];contextIds:string[]};
+export function GoalComposer({ dot, disabledReason, reference, onReferenceChange, suggestedPlan, onSuggestionHandled }: {
   dot: Dot; disabledReason: string | null; reference: ReplyReference | null; onReferenceChange: (reference: ReplyReference | null) => void;
+  suggestedPlan?: ConversationPlanChoice | null; onSuggestionHandled?: () => void;
 }) {
   const { api, queryClient } = useServices();
   const readOnly = useReadOnly();
+  const disconnected = useActivityDisconnected();
   const dialogue = useDialogue(dot);
   const origin = dialogueOrigin(dot);
   const originKey = JSON.stringify([dot.id, origin]);
@@ -48,9 +52,26 @@ export function GoalComposer({ dot, disabledReason, reference, onReferenceChange
   const draftKey = dialogueDraftKey(dot, reference?.reference);
   const previousDraftKey=useRef(draftKey);
   useEffect(()=> {++revision.current;setBilling(null);setChoose(null);setConfig(null);if(previousDraftKey.current!==draftKey){setProposal(null);setLegacyProposal(null);previousDraftKey.current=draftKey;document.querySelector<HTMLTextAreaElement>("[data-composer]")?.focus();}},[draftKey]);
-  const send = useMutation({ mutationFn: async (body: { text: string; reference: ReplyReference | null; confirmed: boolean;modelRevision:string }) => {
+  useEffect(() => {
+    if (!disconnected) return;
+    ++revision.current; setBilling(null); setChoose(null); setProposal(null);
+  }, [disconnected]);
+  useEffect(() => {
+    if (!suggestedPlan) return;
+    onSuggestionHandled?.();
+    const item = dialogue.data?.items.find(row => row.id === suggestedPlan.id && row.state === "answered" && row.text === suggestedPlan.original && row.suggestion?.kind === "proposal" && row.suggestion.draft === suggestedPlan.draft);
+    if (!item || disabledReason || readOnly || disconnected || reference) {
+      setNotice("这份建议尚未核实，或当前另有引用。请返回原回答重新核对；输入草稿已保留。");
+      return;
+    }
+    ++revision.current; setBilling(null); setChoose(null);
+    const { draft: text, id: suggestionId } = suggestedPlan;
+    const storage = planPreviewKey(dot, text, undefined, suggestionId);
+    setProposal({ draftKey, suggestionId, requestId: readDialogueDraft(storage) || crypto.randomUUID(), text, complete: () => {}, reference: null });
+  }, [suggestedPlan, onSuggestionHandled, dialogue.data, disabledReason, readOnly, disconnected, reference, dot, draftKey]);
+  const send = useMutation({ mutationFn: async (body: { text: string; reference: ReplyReference | null; confirmed: boolean;modelRevision:string;contextIds:string[] }) => {
     if (readOnly) throw new ReadOnlyError();
-    const payload={ ...origin, text: body.text, ...(body.reference ? { reference: body.reference.reference } : {}), confirmModel: body.confirmed,modelRevision:body.modelRevision };
+    const payload={ ...origin, text: body.text, ...(body.reference ? { reference: body.reference.reference } : body.contextIds.length ? { contextIds: body.contextIds } : {}), confirmModel: body.confirmed,modelRevision:body.modelRevision };
     const encoded=JSON.stringify(payload);
     const attemptKey="opendots:dialogue-attempt:"+sha256Hex(JSON.stringify([dot.id,payload]));
     const attempt=unknown.current?.body===encoded?unknown.current:{body:encoded,id:readDialogueDraft(attemptKey)||crypto.randomUUID()};unknown.current=attempt;saveDialogueDraft(attemptKey,attempt.id);
@@ -58,20 +79,22 @@ export function GoalComposer({ dot, disabledReason, reference, onReferenceChange
     if(unknown.current===attempt)unknown.current=null;saveDialogueDraft(attemptKey,"");
     return result;
   }, onSuccess: () => { void queryClient.invalidateQueries({ queryKey: dialogueKey(dot) }); } });
-  const answer = async (text: string, complete: () => void, confirmed = false, ref = reference, modelRevision?: string) => {
+  const answer = async (text: string, complete: () => void, confirmed = false, ref = reference, modelRevision?: string, contextIds: string[] = [], expectedContext: DialogueItem[] = []) => {
     if (text.length > 1500) {
       setNotice("每条问题最多 1500 字，请分段后发送。原文已保留。");
       return PREVIEW_ONLY;
     }
     const ticket = revision.current;
-    const info = dialogue.data ?? (await dialogue.refetch({ cancelRefetch: false })).data;
+    if (disconnected || readOnly) { setNotice("当前无法核实回答，请恢复连接或本人权限后重试。原句已保留。"); return PREVIEW_ONLY; }
+    const info = confirmed ? (await dialogue.refetch({ cancelRefetch: false })).data : dialogue.data ?? (await dialogue.refetch({ cancelRefetch: false })).data;
     if (ticket !== revision.current || live.current !== originKey) return PREVIEW_ONLY;
     if (!info?.model.available || !info.model.revision) {
       setNotice(info?.model.reason ?? "尚未核实可用回答模型，请重试或查看设置帮助。");
       return PREVIEW_ONLY;
     }
     if (!confirmed) {
-      setBilling({ text, complete, reference: ref, modelRevision: info.model.revision });
+      const context = ref ? [] : recentDialogueContext(info.items);
+      setBilling({ text, complete, reference: ref, modelRevision: info.model.revision, context, contextIds: needsConversationContext(text) ? context.slice(-1).map(item => item.id) : [] });
       return PREVIEW_ONLY;
     }
     if (modelRevision !== info.model.revision) {
@@ -79,7 +102,16 @@ export function GoalComposer({ dot, disabledReason, reference, onReferenceChange
       setNotice("模型配置已变化，请重新核对本次回答的费用。");
       return PREVIEW_ONLY;
     }
-    await send.mutateAsync({ text, reference: ref, confirmed, modelRevision });
+    const context = recentDialogueContext(info.items);
+    if (ref && contextIds.length || contextIds.length > 3 || contextIds.some(id => {
+      const current = context.find(item => item.id === id);
+      const shown = expectedContext.find(item => item.id === id);
+      return !current || !shown || current.text !== shown.text || current.answer !== shown.answer;
+    })) {
+      setBilling(null); setNotice("拟附带的问答已变化，请重新发送并核对本轮上下文。原句已保留。"); return PREVIEW_ONLY;
+    }
+    const orderedContext = context.filter(item => contextIds.includes(item.id)).map(item => item.id);
+    await send.mutateAsync({ text, reference: ref, confirmed, modelRevision, contextIds: orderedContext });
     complete();
     if (ticket === revision.current) setBilling(null);
     return PREVIEW_ONLY;
@@ -162,6 +194,9 @@ export function GoalComposer({ dot, disabledReason, reference, onReferenceChange
     try {
       if (configDraftFromText(text) || /^\s*\{[\s\S]*"(?:field|configEdits|patch|settings|changes)"\s*:/u.test(text)) { setConfig({kind:"edit",text}); return PREVIEW_ONLY; }
       const semantic = conversationIntent(text, { source: "owner", reference: reference ? "explicit" : "none", entry: reference?.reference.kind === "work_order" ? "existing" : "new" });
+      // The shared rule preserves explicit local commands; ambiguous wording and
+      // conversational follow-ups get a model explanation before any action UI.
+      if (preferIntentModel(text, semantic, !!reference)) return await answer(text, complete);
       if (semantic.kind === "clarify" && semantic.reason === "target" && referencedFact(text)) {
         const resolved = conversationIntent(text, { source: "owner", reference: "explicit" });
         if (resolved.kind === "fact") return await route(text, complete, resolved);
@@ -204,12 +239,14 @@ export function GoalComposer({ dot, disabledReason, reference, onReferenceChange
       onDraftChange={(value, submitted) => { if (submitted !== undefined && readDialogueDraft(draftKey) !== submitted) return; saveDialogueDraft(draftKey, value); if (submitted === undefined) { ++revision.current; setChoose(null); setBilling(null); } }}
       disabledReason={disabledReason} onSend={submit} pending={send.isPending} error={error ?? send.error ?? stop.error}
       controls={reference ? <span className="dialogue-reference"><span title={reference.title}>回复 · {reference.title}</span><button type="button" aria-label="移除引用，恢复普通草稿" onClick={() => { ++revision.current; setChoose(null); setBilling(null); onReferenceChange(null); }}>×</button><small>更新于 {new Date(reference.updatedAt).toLocaleString()}</small></span> : undefined}
-      hint={<>{notice && <span role="status">{notice}</span>}{!notice && "普通问答只发送本条问题，明确引用时附上该条材料。本机回答保留 24 小时；草稿在本标签页保留。"}</>} />
+      hint={<>{notice && <span role="status">{notice}</span>}{!notice && "默认只发送本条。追问时可核对或取消附带的上文。回答在本机保留 24 小时。"}</>} />
     <div className="dialogue-assistance">
-      <ConversationPlans key={draftKey} dot={dot} proposal={proposal?.draftKey === draftKey ? proposal : null} disabledReason={disabledReason} created={() => setProposal(null)}
+      <ConversationPlans key={draftKey} dot={dot} proposal={proposal?.draftKey === draftKey ? proposal : null} disabledReason={disabledReason || (disconnected ? "连接已中断，请恢复后重新核对计划。" : null)} created={() => setProposal(null)}
         legacy={value => { setLegacyProposal(value); setProposal(null); }} />
       {choose && <fieldset><legend>选择本次原句要核对的事项</legend><p>{choose.text}</p>{choose.items.map(item => <Button key={item.id} viewOnly size="sm" onClick={() => { void route(choose.text, choose.complete, choose.semantic, item).catch(setError); }}>{item.managed.goalTitle} · {item.title} · {item.id} · {new Date(item.updatedAt).toLocaleString()}</Button>)}{!choose.items.length && <p>未找到有权查看的候选。可到高级任务详情核对。</p>}</fieldset>}
-      {billing && <div className="notice"><p>将用当前 Dot 的模型回答这条消息，可能产生模型费用。只允许本次问题及明确引用。</p><p>{billing.text}</p><Button disabled={send.isPending || !!disabledReason} onClick={() => { void answer(billing.text, billing.complete, true, billing.reference,billing.modelRevision).catch(setError); }}>允许本次模型回答</Button><Button viewOnly onClick={() => setBilling(null)}>放弃</Button></div>}
+      {billing && <div className="notice dialogue-billing"><p>将用当前 Dot 的模型回答这条消息，可能产生模型费用。仅发送本条、明确引用或下方勾选的问答；回答和建议不会直接执行操作。</p><p>{billing.text}</p>
+        {billing.reference ? <p>本轮仅附明确引用 · {billing.reference.title}；不附带其他问答。</p> : <DialogueContextReview items={billing.context} selected={billing.contextIds} disabled={send.isPending} onChange={contextIds => setBilling(current => current ? { ...current, contextIds } : null)} />}
+        <Button disabled={send.isPending || !!disabledReason || disconnected} onClick={() => { void answer(billing.text, billing.complete, true, billing.reference,billing.modelRevision,billing.contextIds,billing.context).catch(setError); }}>允许本次模型回答</Button><Button viewOnly onClick={() => setBilling(null)}>放弃</Button></div>}
       {config?.kind === "help" && (settingsHelpTopic(config.text) === "builtin-agent" ? <MainConsoleSettingsHelp topic="builtin-agent" /> : <div className="notice"><p>可以直接查看对应设置；询问配置方法不需要任务。具体字段可在设置搜索中继续定位。</p><a className="link" href={/QQ/iu.test(config.text)?links.settings("private-bots","qq"):/Telegram/iu.test(config.text)?links.settings("private-bots","telegram"):/Codex|Claude|外部智能体/iu.test(config.text)?links.settings("runtimes"):links.settings("general")}>打开对应设置</a></div>)}
       {config?.kind === "edit" && <MainConsoleConfigDraft key={config.text} text={config.text} />}
       {dialogue.data && !dialogue.data.model.available && <p className="small muted">{dialogue.data.model.reason ?? "当前模型不能进行受限回答。"}仍可查看已有事实和本地设置帮助。</p>}

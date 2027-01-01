@@ -54,6 +54,7 @@ const dialogueModelRevision = "a".repeat(64);
 let ordinaryScenario="normal";
 let taskListReads=0;
 let dialogueReads=0;
+const dialogueBodies = [];
 const planActions = [];
 const planStore = new Map();
 const planPreviews = new Map();
@@ -221,6 +222,66 @@ async function smoke() {
     get('dialog[open] .dialog-actions button').click();
     await check("clarification close keeps input",()=>!get('dialog[open]') && defaultComposer().value==='刚才那个做完了吗');
     await fetch("/smoke/ordinary-mode?mode=normal");
+    // The backend below is deliberately synthetic. These checks observe the
+    // actual browser payload and review UI, not natural-language model quality.
+    await fetch("/smoke/intent-context");
+    frame.src = "/?intent-context#/dots";
+    await check("intent recent visible answers loaded", () => get('.restricted-dialogue')?.innerText.includes("第三个合成方案") && defaultComposer()?.disabled === false);
+    const intentBefore = await (await fetch("/smoke/observations")).json();
+    await sendInput("我想比较两种普通说法");
+    await check("intent ordinary question defaults to no history", () => button("允许本次模型回答") && get('.dialogue-context-review legend')?.innerText.includes("已选 0/3"));
+    button("放弃").click(); await settle();
+    await sendInput("那就按你说的改吧");
+    await check("intent follow-up lists three visible answers and selects only the latest", () => get('.dialogue-context-review legend')?.innerText.includes("已选 1/3") && get('.dialogue-context-review')?.textContent.includes("第三个合成方案") && !get('.dialogue-context-review')?.textContent.includes("不得夹带的引用回答"));
+    const contextChecks = () => [...win.document.querySelectorAll('.dialogue-context-review input[type=checkbox]')];
+    contextChecks()[0].click(); await settle();
+    await check("intent can add context", () => contextChecks().filter(input => input.checked).length === 2);
+    contextChecks()[0].click(); await settle();
+    await check("intent user narrows context", () => contextChecks().filter(input => input.checked).length === 1);
+    button("允许本次模型回答").click();
+    await check("intent answer suggests without opening a plan", () => get('[data-suggestion-kind=proposal]') && button("核对建议计划，尚不执行"));
+    let intentObserved = await (await fetch("/smoke/observations")).json();
+    const firstFollowUp = intentObserved.dialogueBodies.at(-1);
+    if (JSON.stringify(firstFollowUp.contextIds) !== JSON.stringify(["44444444-4444-4444-8444-444444444444"]) || firstFollowUp.reference || intentObserved.planPreviews !== intentBefore.planPreviews || intentObserved.planApprovals !== intentBefore.planApprovals)
+      throw Error("Follow-up context or unapproved suggestion crossed its boundary");
+    setComposer("建议之外的新草稿"); await settle();
+    button("核对建议计划，尚不执行").click();
+    await check("intent explicit suggestion click opens original preview and preserves draft", () => [...win.document.querySelectorAll('.conversation-plan')].some(card => card.textContent.includes("模型建议检查") && card.textContent.includes("那就按你说的改吧") && card.textContent.includes("只读检查建议采纳，禁止写入或发布")) && defaultComposer().value === "建议之外的新草稿");
+    intentObserved = await (await fetch("/smoke/observations")).json();
+    if (intentObserved.planApprovals !== intentBefore.planApprovals || intentObserved.planPreviews !== intentBefore.planPreviews + 1)
+      throw Error("Reviewing a suggestion approved execution or missed its explicit preview");
+    await sendInput("后者呢");
+    await check("intent next follow-up can select a context-bearing answer", () => get('.dialogue-context-review')?.innerText.includes("那就按你说的改吧") && get('.dialogue-context-review legend')?.innerText.includes("已选 1/3"));
+    setComposer("修改后的新问题"); await settle();
+    await check("intent editing invalidates prior billing", () => !button("允许本次模型回答") && defaultComposer().value === "修改后的新问题");
+    if ((await (await fetch("/smoke/observations")).json()).dialogueBodies.length !== intentObserved.dialogueBodies.length)
+      throw Error("Editing an unconfirmed follow-up sent a model request");
+    await sendInput("后者呢");
+    await check("intent follow-up can cancel every attached answer", () => contextChecks().length === 3);
+    for (const input of contextChecks()) { if (input.checked) { input.click(); await settle(); } }
+    button("允许本次模型回答").click();
+    await check("intent clarified answer uses no hidden context", () => get('[data-suggestion-kind=clarify]'));
+    intentObserved = await (await fetch("/smoke/observations")).json();
+    if (intentObserved.dialogueBodies.at(-1).contextIds?.length) throw Error("Cancelled context was still sent");
+    button("引用回复").click();
+    await check("intent explicit reference opens isolated draft", () => get('.dialogue-reference'));
+    await sendInput("继续解释这条回复");
+    await check("intent explicit reference excludes automatic history", () => button("允许本次模型回答") && !get('.dialogue-context-review') && get('.dialogue-billing')?.innerText.includes("不附带其他问答"));
+    button("允许本次模型回答").click();
+    await check("intent referenced reply recorded", () => get('.restricted-dialogue')?.innerText.includes("引用材料的合成说明"));
+    intentObserved = await (await fetch("/smoke/observations")).json();
+    if (!intentObserved.dialogueBodies.at(-1).reference || intentObserved.dialogueBodies.at(-1).contextIds?.length)
+      throw Error("Explicit reference and automatic context were combined");
+    get('[aria-label="移除引用，恢复普通草稿"]').click();
+    await check("intent reference removal preserves ordinary draft", () => !get('.dialogue-reference') && defaultComposer().value === "");
+    await sendInput("我希望全局同时工作的 Agent 上限变成 4 个");
+    await check("intent ambiguous configuration goes through model review", () => button("允许本次模型回答"));
+    button("允许本次模型回答").click();
+    await check("intent configuration suggestion names an unapplied field", () => get('[data-suggestion-kind=config_edit]')?.innerText.includes("全局智能体并发") && get('[data-suggestion-kind=config_edit]')?.innerText.includes("尚未应用") && button("核对建议配置"));
+    if (get('[data-suggestion-kind=config_edit] textarea')) throw Error("A model configuration suggestion opened a form automatically");
+    button("核对建议配置").click();
+    await check("intent configuration choice only opens existing preview form", () => get('[data-suggestion-kind=config_edit] textarea')?.value.includes('"maxConcurrentAgents"') && !get('[data-suggestion-kind=config_edit] input[type=password]'));
+    if ((await (await fetch("/smoke/observations")).json()).config !== intentBefore.config) throw Error("Reviewing model configuration values sent a configuration command");
     const planCards = () => [...win.document.querySelectorAll('.conversation-plan')];
     const planCard = title => planCards().find(card => card.innerText.includes(title));
     const planButton = (card, name) => [...card.querySelectorAll('button')].find(el => el.textContent.trim() === name);
@@ -657,11 +718,16 @@ const server = createServer((req, res) => {
         assert.equal(typeof body.requestId, 'string'); assert.ok(body.requestId.length > 20);
         assert.equal(typeof body.text, 'string');
         if (planPreviews.has(body.requestId)) { const old = planPreviews.get(body.requestId); assert.equal(old.text, body.text); return reply(old); }
-        const title = body.text.includes('然后核对文档') ? '分组核准第一项' : body.text.includes('仅保存') ? '仅保存检查' : body.text.includes('放弃') ? '放弃检查' : body.text.includes('部分批准') ? '部分批准第一项' : body.text.includes('同名') ? '同名项目澄清' : body.text.includes('资格拒绝') ? '资格拒绝检查' : body.text.includes('丢失批准') ? '丢失批准回执' : '单项一次确认';
+        const title = body.text.includes('建议采纳') ? '模型建议检查' : body.text.includes('然后核对文档') ? '分组核准第一项' : body.text.includes('仅保存') ? '仅保存检查' : body.text.includes('放弃') ? '放弃检查' : body.text.includes('部分批准') ? '部分批准第一项' : body.text.includes('同名') ? '同名项目澄清' : body.text.includes('资格拒绝') ? '资格拒绝检查' : body.text.includes('丢失批准') ? '丢失批准回执' : '单项一次确认';
+        if (title === '模型建议检查') {
+          assert.equal(body.suggestionId, dialogueBodies.find(x => x.text === "那就按你说的改吧")?.requestId);
+          assert.equal(body.text, "只读检查建议采纳，禁止写入或发布");
+          assert.equal(body.reference, undefined);
+        }
         const first = syntheticPlanItem(title, body.text.includes('同名'));
         if (title === '资格拒绝检查') first.issues = ['合成隔离条件不满足，不允许自动更换执行器'];
         const value = { id: 'plan-' + (planStore.size + 1), version: 'v1', state: 'preview', text: body.text,
-          sourceLabel: '合成本会话中的明确输入', decisions: ['仅检查导出原因'], restrictions: ['禁止写入文件', '禁止发布'],
+          sourceLabel: body.suggestionId ? '那就按你说的改吧' : '合成本会话中的明确输入', decisions: ['仅检查导出原因'], restrictions: ['禁止写入文件', '禁止发布'],
           items: body.text.includes('然后核对文档') ? [first, { ...syntheticPlanItem('等待验收的第二项'), dependsOn: [0] }] : body.text.includes('部分批准') ? [first, syntheticPlanItem('部分批准剩余项')] : [first], expires: Date.now() + 86400000, approveUntil: Date.now() + 3600000 };
         planStore.set(value.id, value); planPreviews.set(body.requestId, value); return reply(value);
       }
@@ -763,8 +829,17 @@ const server = createServer((req, res) => {
         return res.writeHead(200,{"Content-Type":"application/json"}).end(JSON.stringify(item));
       }
       assert.equal(body.confirmModel,true);assert.equal(body.modelRevision,dialogueModelRevision);assert.equal(typeof body.requestId,"string");
-      assert.equal(body.text,"帮我写一首诗");
-      const item={id:body.requestId,text:body.text,state:"queued",createdAt:Date.now(),updatedAt:Date.now()};current.items.push(item);
+      assert.ok(["帮我写一首诗", "那就按你说的改吧", "后者呢", "继续解释这条回复", "我希望全局同时工作的 Agent 上限变成 4 个"].includes(body.text));
+      assert.ok(!body.reference || !body.contextIds?.length, "a reference excludes ordinary context");
+      assert.ok(!body.contextIds || Array.isArray(body.contextIds) && body.contextIds.length <= 3);
+      for (const id of body.contextIds ?? []) assert.ok(current.items.some(row => row.id === id && row.state === "answered" && row.answer && !row.reference));
+      dialogueBodies.push(structuredClone(body));
+      const item={id:body.requestId,text:body.text,...(body.reference ? { reference:body.reference } : {}),...(body.contextIds?.length ? {contextIds:body.contextIds} : {}),state:body.text === "帮我写一首诗" ? "queued" : "answered",createdAt:Date.now(),updatedAt:Date.now()};
+      if (body.text === "那就按你说的改吧") Object.assign(item, { answer:"可以先核对建议采纳方案，执行前仍需单独批准。", suggestion:{kind:"proposal",draft:"只读检查建议采纳，禁止写入或发布"} });
+      if (body.text === "后者呢") Object.assign(item, { answer:"请说明你要比较的具体方案。", suggestion:{kind:"clarify"} });
+      if (body.text === "继续解释这条回复") Object.assign(item, { answer:"引用材料的合成说明，仅使用你明确引用的材料。" });
+      if (body.text === "我希望全局同时工作的 Agent 上限变成 4 个") Object.assign(item, { answer:"可以先核对全局智能体并发 4 的差异，尚未修改设置。", suggestion:{kind:"config_edit",edit:{field:"maxConcurrentAgents",value:4}} });
+      current.items.push(item);
       res.writeHead(200,{"Content-Type":"application/json"}).end(JSON.stringify(item));
     }).catch(result.reject);return;
   }
@@ -776,7 +851,17 @@ const server = createServer((req, res) => {
   }
   if (req.method === "GET") {
     if (path === "/smoke/check") { console.log("checked", new URL(req.url,"http://127.0.0.1").searchParams.get("label")); return res.end(); }
-    if (path === "/smoke/observations") return res.writeHead(200,{"Content-Type":"application/json"}).end(JSON.stringify({taskListReads,dialogueReads,pauses,config:configActions.join(","),planReads,planApprovals,planActions:planActions.map(action=>action.action),activityQueries,activityResolves}));
+    if (path === "/smoke/observations") return res.writeHead(200,{"Content-Type":"application/json"}).end(JSON.stringify({taskListReads,dialogueReads,pauses,config:configActions.join(","),planReads,planApprovals,planPreviews:planPreviews.size,dialogueBodies,planActions:planActions.map(action=>action.action),activityQueries,activityResolves}));
+    if (path === "/smoke/intent-context") {
+      const current = reads.get("/dots/dot_1/dialogue"), at = Date.now();
+      current.items.push(...[
+        {id:"22222222-2222-4222-8222-222222222222",text:"第一个普通方案",answer:"第一个合成方案"},
+        {id:"33333333-3333-4333-8333-333333333333",text:"第二个普通方案",answer:"第二个合成方案"},
+        {id:"44444444-4444-4444-8444-444444444444",text:"第三个普通方案",answer:"第三个合成方案"},
+        {id:"55555555-5555-4555-8555-555555555555",text:"明确引用的历史问题",answer:"不得夹带的引用回答",reference:{kind:"reply",id:"11111111-1111-4111-8111-111111111111"}},
+      ].map((item,index)=>({...item,state:"answered",createdAt:at+index,updatedAt:at+index})));
+      return res.end();
+    }
     if (path === "/smoke/activity-request-gone") { activityRequestGone = true; return res.end(); }
     if (path === '/smoke/plan-mode') { planMode = new URL(req.url, 'http://127.0.0.1').searchParams.get('mode') ?? 'normal'; return res.end(); }
     if (path === "/smoke/ordinary-mode") { ordinaryScenario=new URL(req.url,"http://127.0.0.1").searchParams.get("mode") ?? "normal";return res.end(); }

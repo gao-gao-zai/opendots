@@ -8,7 +8,7 @@ import { sensitiveAnswer } from "../messaging/render.ts";
 import { clientOf, readSessionToken, verifyWebSession } from "./auth.ts";
 import { API_PREFIX, readJsonObject } from "./commands.ts";
 import type { HttpAppDeps } from "./deps.ts";
-import { quotation } from "./dialogue.ts";
+import { quotation, selectedContext } from "./dialogue.ts";
 import { changed, dialogueRequest, dialogueScope, digest, type DialogueRequest } from "./dialogue-log.ts";
 import { badRequest, HttpError, normalizeCode } from "./errors.ts";
 import { planDirectory } from "./plan-candidates.ts";
@@ -18,7 +18,7 @@ const address = dialogueScope.extend({ id: z.uuid(), version: z.string().regex(/
 const input = z.discriminatedUnion("action", [
   dialogueScope.extend({ action: z.literal("list") }),
   dialogueScope.extend({ action: z.literal("preview"), requestId: z.uuid(), text: z.string().trim().min(1).max(6000),
-    reference: dialogueRequest.shape.reference }),
+    reference: dialogueRequest.shape.reference, suggestionId: z.uuid().optional() }),
   address.extend({ action: z.literal("edit"), items: z.array(PlanEdit).min(1).max(64) }),
   address.extend({ action: z.literal("save") }),
   address.extend({ action: z.literal("discard") }),
@@ -26,7 +26,7 @@ const input = z.discriminatedUnion("action", [
   address.extend({ action: z.literal("approve"), selected: z.tuple([z.int().min(0).max(63)]) }),
 ]);
 export type PlanRecord = ReturnType<typeof planContent> & {
-  id: string; text: string; seed: string; bindings: string[]; reference?: DialogueRequest["reference"];
+  id: string; text: string; seed: string; bindings: string[]; suggestionId?: string; reference?: DialogueRequest["reference"];
   labels: ReturnType<typeof selectedLabels>[];
   referenceHash: string; createdAt: number; approveUntil: number; saved?: boolean; discarded?: boolean;
 };
@@ -145,7 +145,17 @@ export function registerConversationPlans(app: Hono, deps: HttpAppDeps) {
     current();
     const log = planner.receipts.plans(token, dotId, body);
     const dialogue = planner.receipts.dialogue(token, dotId, body);
-    const quoted = (ref: DialogueRequest["reference"]) => quotation(deps, current(), dialogue, ref);
+    // Only the verified draft supplies work items. Original questions can
+    // restrict scope, but never become tasks, grants or numbered choices.
+    const quoted = (source: Pick<PlanRecord, "suggestionId" | "text" | "reference">) => {
+      const quote = (ref: DialogueRequest["reference"]) => quotation(deps, current(), dialogue, ref);
+      if (!source.suggestionId) return quote(source.reference);
+      const item = dialogue.get(source.suggestionId);
+      if (source.reference || item?.state !== "answered" || !item.answer ||
+          item.suggestion?.kind !== "proposal" || item.suggestion.draft !== source.text) throw stale();
+      const previous = item.contextIds ? selectedContext(dialogue, item.contextIds) : quote(item.reference);
+      return [{ question: item.text, answer: item.answer }, ...previous];
+    };
     const checkText = (text: string) => {
       if (sensitiveAnswer(text) || planner.redact(text) !== text || /\bodchat-/i.test(text))
         throw badRequest("请移除计划或引用中的敏感内容。");
@@ -157,7 +167,7 @@ export function registerConversationPlans(app: Hono, deps: HttpAppDeps) {
     };
     let directory: ReturnType<typeof planDirectory> | undefined;
     const catalog = () => directory ??= planDirectory(deps, current());
-    const original = (row: PlanRecord) => [row.text, ...row.decisions, ...row.restrictions].join("\n");
+    const original = (row: PlanRecord) => [row.text, ...(row.suggestionId ? [row.sourceLabel] : []), ...row.decisions, ...row.restrictions].join("\n");
     const view = (row: PlanRecord): ConversationPlan => {
       const { receipts, version } = decisions(deps, row);
       const items = row.items.map((edit, i): PlanItem => {
@@ -182,14 +192,17 @@ export function registerConversationPlans(app: Hono, deps: HttpAppDeps) {
       planner.receipts.prune();
       const prior = log.get(id);
       if (prior) {
-        if (prior.text !== body.text || digest(prior.reference ?? null) !== digest(body.reference ?? null)) throw stale();
+        if (prior.text !== body.text || prior.suggestionId !== body.suggestionId ||
+            digest(prior.reference ?? null) !== digest(body.reference ?? null) ||
+            (body.suggestionId && digest(quoted(body)) !== prior.referenceHash)) throw stale();
         return c.json(view(prior));
       }
       if (planner.receipts.hasPlanDecision(id)) throw stale();
-      const quotes = quoted(body.reference);
+      const quotes = quoted(body);
       [body.text, ...quotes.flatMap(q => [q.question, q.answer])].forEach(checkText);
-      const content = planContent(body.text, quotes[0]);
-      const row: PlanRecord = { ...content, text: body.text, reference: body.reference, referenceHash: digest(quotes),
+      const content = body.suggestionId ? planContent(body.text, undefined, quotes.map(q => q.question))
+        : planContent(body.text, quotes[0]);
+      const row: PlanRecord = { ...content, text: body.text, suggestionId: body.suggestionId, reference: body.reference, referenceHash: digest(quotes),
         createdAt: now, id, seed: randomUUID(), bindings: [], labels: [], approveUntil: now + launchWindow };
       row.items = content.items.map(edit => {
         const result = catalog()(edit, original(row), "preview");
@@ -216,7 +229,7 @@ export function registerConversationPlans(app: Hono, deps: HttpAppDeps) {
     if (body.action === "save" || body.action === "discard")
       return c.json(view(log.put({ ...row, seed: randomUUID(), saved: true, discarded: body.action === "discard" })));
     const verifyReference = () => {
-      if (digest(quoted(row.reference)) !== row.referenceHash) throw stale();
+      if (digest(quoted(row)) !== row.referenceHash) throw stale();
     };
     verifyReference();
     if (body.action === "edit") {

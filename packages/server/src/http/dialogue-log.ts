@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { createHash, hkdfSync, randomBytes } from "node:crypto";
+import type { ConversationSuggestion } from "@opendots/contracts";
 import { z } from "zod";
 import type { Db } from "../db/database.ts";
 import { defaultCipher, NONCE_BYTES } from "../secrets/crypto.ts";
@@ -13,6 +14,7 @@ export const dialogueScope = z.strictObject({
 export const dialogueRequest = dialogueScope.extend({
   requestId: z.uuid(), modelRevision: z.string().regex(/^[0-9a-f]{64}$/),
   text: z.string().trim().min(1).max(1500), confirmModel: z.literal(true),
+  contextIds: z.array(z.uuid()).min(1).max(3).optional(),
   reference: z.discriminatedUnion("kind", [
     z.strictObject({ kind: z.literal("message"), sessionId: boundedId, ordinal: z.int().nonnegative() }),
     z.strictObject({ kind: z.literal("reply"), id: z.uuid() }),
@@ -20,7 +22,8 @@ export const dialogueRequest = dialogueScope.extend({
   ]).optional(),
 });
 export type DialogueRequest = z.infer<typeof dialogueRequest>;
-export type DialogueItem = Pick<DialogueRequest, "text" | "reference"> & {
+export type DialogueItem = Pick<DialogueRequest, "text" | "reference" | "contextIds"> & {
+  suggestion?: ConversationSuggestion;
   id: string; state: "queued" | "answering" | "answered" | "failed" | "cancelled";
   createdAt: number; updatedAt: number; answer?: string; error?: string;
 };
@@ -59,6 +62,17 @@ export function encryptedLog<T extends { id: string; createdAt: number }>(db: Db
     list() {
       return db.all<Row>(`SELECT * FROM goal_receipts WHERE request_hash GLOB ? AND session_hash = ? AND expires_ms > ?
         ORDER BY rowid DESC LIMIT ?`, prefix + "*", owner, clock.nowMs(), limit).reverse().map(read);
+    },
+    // Exact, ordered selection from this encrypted log only. Request bodies
+    // cannot inject historical text or change the owner, Dot or generation.
+    selected(ids: readonly string[]) {
+      const keys = ids.map(key);
+      if (keys.length < 1 || keys.length > 3 || new Set(keys).size !== keys.length) throw changed();
+      const place = keys.map(() => "?").join(",");
+      const rows = db.all<Row>(`SELECT * FROM goal_receipts WHERE session_hash=? AND expires_ms>?
+        AND request_hash IN (${place}) ORDER BY rowid`, owner, clock.nowMs(), ...keys);
+      if (rows.length !== ids.length || rows.some((row, i) => row.request_hash !== keys[i])) throw changed();
+      return rows.map(read);
     },
     get(id: string) {
       const row = db.get<Row>("SELECT * FROM goal_receipts WHERE request_hash=? AND session_hash=? AND expires_ms>?",

@@ -2,7 +2,7 @@
 import { dependenciesReady, managedBinding, readBotReply, remoteTarget, workOrderCost } from "@opendots/core";
 import { listRuntimes, remoteRuntimeVersion } from "../http/runtimes.ts";
 export { naturalLookup } from "@opendots/contracts";
-import { activityBucket, activityReason, conversationIntent, naturalExact, naturalCandidates, type NaturalOperation, BOT_MENU, quotedQuery, explanationQuestion, naturalLookup, configBatch, configFollowUp, configTargetClarification, declinedConfigEdit, requestedConfigChange, managedStopIntent, naturalIntent, type CommandBody, goalReport, runtimeDefaultModel, WORK_ORDER_TERMINAL, type BotCard, type BotEvent, type BotView,
+import { activityBucket, activityReason, conversationIntent, needsConversationContext, preferIntentModel, type ConversationSuggestion, naturalExact, naturalCandidates, type NaturalOperation, BOT_MENU, quotedQuery, explanationQuestion, naturalLookup, configBatch, configFollowUp, configTargetClarification, declinedConfigEdit, requestedConfigChange, managedStopIntent, naturalIntent, type CommandBody, goalReport, runtimeDefaultModel, WORK_ORDER_TERMINAL, type BotCard, type BotEvent, type BotView,
   type Dot, type GoalScope, type Request, type WorkOrder } from "@opendots/contracts";
 import { hash as cryptoHash, randomBytes } from "node:crypto";
 import { noSecrets, remoteQuestion, sensitiveAnswer, pages as splitPages } from "./render.ts";
@@ -473,18 +473,43 @@ export class Conversation {
       op ? (expected === "new" ? "新建临时问答，最近三轮在主控内存保留最多 15 分钟。" : window?.linked ?
         "将连同两端最新三轮发送，回答会出现在另一端。" : "将连同最近三轮临时问答发送。") + "不执行任务。调用一次模型，可能计费。" :
         "只发送本次问题，不读取历史或执行任务。调用一次模型，可能计费。",
+      ...(literal && needsConversationContext(question) ? ["本次没有附带历史。若需要上轮内容，请明确用 /chat > 追问，或先核对临时问答。"] : []),
       this.binding.detailed ? "详细回答" : "简洁回答"], [{ label: op ? "确认临时问答" : "确认独立问答", run: c => local(c, () => {
       const slot = expected ? slots.begin(access, expected, question) : undefined;
       const signal = AbortSignal.any([this.signal, AbortSignal.timeout(60_000)]);
       const permitted = () => !signal.aborted && valid() && (!slot || slot.valid());
-      void request(d.id, question, !!this.binding.detailed, c.key, signal, permitted, slot?.history).then(text => {
+      const understood: { suggestion?: ConversationSuggestion } = {};
+      void request(d.id, question, !!this.binding.detailed, c.key, signal, permitted, slot?.history,
+        literal || op ? next => { understood.suggestion = next; } : undefined).then(text => {
         if (!permitted()) return;
         const version = slot?.finish(text);
-        this.say(c, op ? "临时回答 · /chat > 问题 可追问" : "独立回答 · 仅供参考", [text], [],
-          () => access.live() && (!version || slots.read(access)?.version === version));
+        const fresh = () => access.live() && (!version || slots.read(access)?.version === version);
+        const advisory = understood.suggestion && this.conversationSuggestion(understood.suggestion, fresh);
+        this.say(c, op ? "临时回答 · /chat > 问题 可追问" : "独立回答 · 仅供参考",
+          [text, ...(advisory?.lines ?? [])], advisory?.actions ?? [], fresh);
       }).catch(() => { if (valid()) this.say(c, "没有可用的回答，请先核对状态与用量", [], [], valid); })
         .finally(() => slot?.cancel());
     }) }], valid);
+  }
+  /** Model text is displayed before navigation. It never becomes a command,
+   * task parameter, target address or a second automatic model request. */
+  private conversationSuggestion(suggestion: ConversationSuggestion, valid: () => boolean) {
+    const next = { proposal: "请核对草案，再自行填写本次需求、验收条件与预算。", status: "请从获准任务中选择本次查询对象。",
+      evidence: "请选择获准任务，再查看已登记的验收依据。", control: "请选择本次任务，核对原版本后使用原操作逐次确认。",
+      config_help: "配置说明请在主控设置搜索核对。", config_edit: "请回主控设置核对对象、字段和差异，逐次独立批准。",
+      clarify: "请补充对象、范围或缺少的上下文。临时追问需明确选择，不会自动读取其他会话。" }[suggestion.kind];
+    if (!next) return;
+    const lines = ["AI 理解建议 · 尚未执行", ...(suggestion.draft ? [suggestion.draft] : []), next];
+    const actions: Action[] = [];
+    if (["status", "evidence", "control"].includes(suggestion.kind)) actions.push({ label: "选择获准任务", run: c => {
+      if (!valid()) return this.say(c, expired);
+      const snapshot = this.listSnapshot();
+      if (!snapshot || !this.windowTasks(c, "", snapshot)) this.say(c, "请用 /tasks 选择获准任务", [], [], valid);
+    } });
+    if (suggestion.kind === "proposal") actions.push({ label: "核对新任务入口", run: c => {
+      if (valid()) this.begin(c, "");
+    } });
+    return { lines, actions };
   }
   private plan(ctx: Context, prompt: string) {
     const chief = this.dot(this.chosen.get(ctx.e.thread) ?? this.binding.defaultDot);
@@ -1765,6 +1790,7 @@ export class Conversation {
       return this.say(ctx, "未执行，请选择完整命令", options.length ? options.map(k => "/" + k) : ["/help"]);
     }
     const route = !cmd ? conversationIntent(text, { source: "owner", reference: quoted ? "explicit" : "none" }) : null;
+    if (route && !quoted && preferIntentModel(text, route, false)) return this.chat(ctx, text, true);
     if (route?.kind === "clarify" && route.explanation) return this.say(ctx, "未执行暂停，请核对影响范围", [route.explanation]);
     if (route?.kind === "clarify" && route.reason === "target") return this.say(ctx, "未执行，请明确本次查询或操作对象", [
       "回复当前有效任务卡，或用 /tasks 选择对应事项。不会因为只有一张历史任务就自动关联，也没有执行或调用模型。",

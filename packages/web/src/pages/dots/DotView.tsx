@@ -13,7 +13,7 @@ import { GoalComposer } from "./GoalComposer.tsx";
 import { LegacyGoalComposer } from "./LegacyGoalComposer.tsx";
 import { DialogueHistory } from "./DialogueHistory.tsx";
 import { RestrictedDialogue } from "./RestrictedDialogue.tsx";
-import type { ReplyReference } from "./dialogue.ts";
+import type { ConversationPlanChoice, ReplyReference } from "./dialogue.ts";
 import { DotStateBadge } from "../../components/DotState.tsx";
 import { Drawer, DrawerPanel, DrawerSection, useDrawerStack } from "../../components/Drawer.tsx";
 import { ConversationLayout, TopbarTitle } from "../../components/Layout.tsx";
@@ -98,6 +98,7 @@ function DotScreen({ dot: d, sessions, sessionId, activityReply }: { dot: Dot; s
   const [attached, setAttached] = useState(false);
   const pendingReply = !attached && activityReply;
   const [reference, setReference] = useState<ReplyReference | null>(null);
+  const [suggestedPlan, setSuggestedPlan] = useState<ConversationPlanChoice | null>(null);
   const send = useCommand((text: string) => commands.dotSend(d.id, text), {
     invalidate: () => [qk.deliveries(d.id, "pending")],
   });
@@ -289,7 +290,7 @@ function DotScreen({ dot: d, sessions, sessionId, activityReply }: { dot: Dot; s
           send={(text) => send.mutateAsync(text)}
           pending={send.isPending}
           error={send.error}
-        /> : <GoalComposer key={JSON.stringify([d.id, viewingId, isCurrent, d.contextGeneration])} dot={d} disabledReason={pendingReply ? "核实活动引用后才能发送，可取消接续。" : composerBlock(d, viewingId)} reference={reference} onReferenceChange={setReference} />
+        /> : <GoalComposer key={JSON.stringify([d.id, viewingId, isCurrent, d.contextGeneration])} dot={d} disabledReason={pendingReply ? "核实活动引用后才能发送，可取消接续。" : composerBlock(d, viewingId)} reference={reference} onReferenceChange={setReference} suggestedPlan={suggestedPlan} onSuggestionHandled={() => setSuggestedPlan(null)} />
       }
       drawer={
         <Drawer open={drawer.isOpen} onClose={drawer.close} onBack={drawer.canBack ? drawer.back : undefined} label="详情">
@@ -311,7 +312,7 @@ function DotScreen({ dot: d, sessions, sessionId, activityReply }: { dot: Dot; s
         ) : (
           viewingId ? <DialogueHistory key={JSON.stringify([d.id,viewingId,d.contextGeneration])} dotId={d.id} sessionId={viewingId} nonce={viewing?.nonce ?? null} onReference={setReference} /> : null
         )}
-        {!legacy && (!viewingId || isCurrent) && <RestrictedDialogue dot={d} onReference={setReference} />}
+        {!legacy && (!viewingId || isCurrent) && <RestrictedDialogue dot={d} onReference={setReference} disabledReason={pendingReply ? "请先核实活动引用。" : composerBlock(d, viewingId)} onProposal={setSuggestedPlan} />}
       </div>
     </ConversationLayout>
   );

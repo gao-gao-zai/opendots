@@ -232,9 +232,28 @@ function presentAnswer(r,context){
 }
 function displayAnswer(r){
   text("chatReply",r.reply);text("chatNotice","完整回答已收到。回答仅供参考，不代表执行结果。");
+  if(r.suggestion)showConversationSuggestion(r);
   clearTimeout(answerTimer);
   if(r.answerExpires)answerTimer=setTimeout(()=>{text("chatReply","");sessionStorage.removeItem("consoleAnswer");text("chatNotice","本次回答保留已到期。");},Math.max(0,r.answerExpires-Date.now()));
   if(r.chatVersion)rememberChatWindow({version:r.chatVersion,expires:r.chatExpires});
+}
+function showConversationSuggestion(r){
+  const suggestion=r.suggestion,source=deviceId,grant=answerGrant,ticket=el("chatDot").value;
+  const valid=()=>online&&source===deviceId&&grant===answerGrant&&ticket===el("chatDot").value&&r.answerExpires>Date.now();
+  const next={proposal:"可核对下面的新任务草案，再到规划与登记选择负责人、范围和预算。",status:"请从本设备获准任务中选择本次查询对象。",evidence:"请从获准任务中选择本项，再展开已登记的验收依据。",control:"请先选择本次任务并核对原版本，再使用原任务上的操作逐次确认。",config_help:"设置说明请到主控设置搜索核对。",config_edit:"请回主控设置，核对对象、字段和差异后独立批准。",clarify:"请补充本次对象、范围或缺少的上下文。临时追问须明确选择，不会自动读取其他会话。"}[suggestion.kind];
+  if(!next)return;
+  const panel=ui("section","",el("chatReply"));
+  ui("p","AI 理解建议 · 尚未执行",panel);
+  if(suggestion.draft)ui("pre",suggestion.draft,panel);
+  ui("p",next,panel);
+  if(["status","evidence","control"].includes(suggestion.kind))button(panel,"选择获准任务",()=>{
+    if(!valid())return;
+    el("search").value="";el("filter").value="all";offset=0;applyFilters();el("search").focus();
+  });
+  if(suggestion.kind==="proposal"&&!el("new").hidden)button(panel,"打开规划与登记",()=>{
+    if(!valid())return;
+    el("new").querySelector("details").open=true;el("target").focus();
+  });
 }
 let comparison="",verificationView="";
 const bytes=s=>Uint8Array.from(atob(s.replaceAll("-","+").replaceAll("_","/")),c=>c.charCodeAt(0));
@@ -733,7 +752,7 @@ el("plainGo").onclick=guard(async()=>{
   if(create&&(el("proposal").childElementCount||["name","description","criteria","budget","prompt"].some(id=>el(id).value&&id!==draft.id)))
     return note("已有规划或登记内容，未混入新需求。");
   draft.value=value;el("plainInput").value="";draft.focus();
-  note(create?"已填入草稿。请核对目标、禁止事项与费用，再确认。":"已填入独立问答。请核对所选 Dot，再确认费用。");
+  note(create?"已填入草稿。请核对目标、禁止事项与费用，再确认。":result.contextNeeded?"已填入独立问答，本次只发送当前输入。若需上轮内容，请在临时追问中明确选择上下文，再确认费用。":"已填入独立问答。请核对所选 Dot，再确认费用。");
   if(!create)await el("chatSend").onclick();
 });
 el("search").oninput=el("filter").onchange=applyFilters;
@@ -1115,7 +1134,7 @@ el("chatSend").onclick=guard(async()=>{
   if(mode==="resume"&&!context)return setNotice("请先重查上次临时回答。");
   const info=!context?"仅本次问题。":context==="new"?"新建临时问答，默认保留 15 分钟。":chatLinked?"连同两端最新三轮发送，回答会出现在另一端。":"连同最近三轮临时问答发送。";
   if(confirm(el("chatDot").selectedOptions[0].textContent+" · "+info+"发给 API 模型，可能计费。不读取任务，不执行操作。主控在内存中暂存本次回答最多 15 分钟，仅供这台设备断线后取回。")){
-    ++chatWindowRequest;text("chatReply","");await send({op:"chat",ticket,prompt,detailed,confirmed:true,context,recover:true});
+    ++chatWindowRequest;text("chatReply","");await send({op:"chat",ticket,prompt,detailed,confirmed:true,context,recover:true,understand:true});
   }
 });
 el("plan").onclick=guard(async()=>{

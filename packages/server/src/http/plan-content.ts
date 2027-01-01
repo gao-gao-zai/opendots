@@ -2,6 +2,8 @@
 import { PlanEdit } from "@opendots/contracts";
 import { badRequest } from "./errors.ts";
 
+export const onlyCurrent = /不(?:要|许|能|得)?(?:切|更|改)?换(?:账户|账号|帐号)|仅(?:限|用)当前(?:账户|账号)/u;
+
 const numeral = (n: string) => /^\d+$/.test(n) ? Number(n) : "零一二三四五六七八九十".indexOf(n);
 const prohibition = /^(?:(?:本轮|这次|这轮|请|先|暂时|务必|也|并且|还|同时|千万|绝对|再|但|并)\s*)*(?:别|不要|不可|不能|不允许|不许|不用|不必|禁止|不得|严禁|不改|不写|不发布|暂不|勿|仅限|只允许)/u;
 // Keep the full clause, including qualified prohibitions such as
@@ -22,14 +24,14 @@ function chosen(answer: string, n: number) {
 }
 
 /** Deterministic preparation. No tools, model call, history scan or consent from quoted text. */
-export function planContent(text: string, quote?: { question: string; answer: string }) {
+export function planContent(text: string, quote?: { question: string; answer: string }, sourceQuestions: string[] = []) {
   const pick = ordinal.exec(text);
   if (pick && !quote) throw badRequest("请先引用含有该方案的回答，再生成计划。");
   const selected = pick && quote ? chosen(quote.answer, numeral(pick[1]!)) : null;
   const clauses = (s: string) => s.split(/[，,。；;\n]/u).map(t => t.trim()).filter(Boolean);
-  const restrictions = [...new Set([...clauses(text), ...clauses(quote?.question ?? ""), ...clauses(selected ?? "")]
-    .filter(x => prohibition.test(x) || restrictedClause.test(x) || hardLimit(x) || readLimit(x)))];
-  const sourceLabel = quote ? quote.question.slice(0, 96) : undefined;
+  const restrictions = [...new Set([...clauses(text), ...clauses(quote?.question ?? ""), ...clauses(selected ?? ""), ...sourceQuestions.flatMap(clauses)]
+    .filter(x => prohibition.test(x) || restrictedClause.test(x) || hardLimit(x) || readLimit(x) || onlyCurrent.test(x)))];
+  const sourceLabel = quote ? quote.question.slice(0, 96) : sourceQuestions[0];
   const decisions = selected ? [pick![0] + " · " + selected] : [];
   const work = text.replace(/^(?:请)?新建目标[：:]\s*/u, "").split(/[\n；;]|[，,]\s*(?=然后|接着)|(?:，|,)\s*(?:另外|另请|还要)|(?:以及|并分别)/u)
     .map(t => t.replace(/^\s*(?:[-*]|\d+[.、)）])\s*/u, "").trim()).filter(t => t && !prohibition.test(t));

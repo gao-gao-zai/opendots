@@ -7,8 +7,8 @@ export const conversationPlansKey = (dot: Pick<Dot, "id" | "currentSessionId" | 
   ["conversationPlans", dot.id, dot.currentSessionId, dot.contextGeneration ?? 1] as const;
 export const planOrigin = (dot: Pick<Dot, "currentSessionId" | "contextGeneration">) =>
   ({ sessionId: dot.currentSessionId, contextGeneration: dot.contextGeneration ?? 1 });
-export function planPreviewKey(dot: Dot, text: string, reference?: DialogueReference) {
-  return "opendots:plan-preview:" + sha256Hex(JSON.stringify([conversationPlansKey(dot), text, reference ?? null]));
+export function planPreviewKey(dot: Dot, text: string, reference?: DialogueReference, suggestionId?: string) {
+  return "opendots:plan-preview:" + sha256Hex(JSON.stringify([conversationPlansKey(dot), text, suggestionId ? { suggestionId } : reference ?? null]));
 }
 /** Project, owner and account options carry IDs; labels never resolve a resource. */
 export function planEdit(item: PlanEdit): PlanEdit {
