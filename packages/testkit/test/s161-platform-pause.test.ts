@@ -306,12 +306,22 @@ describe("场景 161：全局暂停", () => {
     const realGet = db.get.bind(db);
     let flagWritten = false;
     let dotWrites = 0;
+    let pauseCommand: string | undefined;
+    // Read the actual journal row inside the uncommitted transaction. SQL
+    // binding positions change when allocation of the stream version changes.
     db.get = ((sql: string, ...params: Parameters<typeof db.get>[1][]) => {
-      if (sql.startsWith("INSERT INTO events")) {
-        if (params[4] === "platform.paused") flagWritten = true;
-        if (params[4] === "dot.updated" && flagWritten && ++dotWrites === 2) throw new Error("模拟崩溃：暂停写到一半");
+      const row = realGet(sql, ...params);
+      if (sql.startsWith("INSERT INTO events") && typeof row?.sequence === "number") {
+        const event = realGet<{ event_type: string; command_id: string }>(
+          "SELECT event_type, command_id FROM events WHERE sequence = ?", row.sequence)!;
+        if (event.event_type === "platform.paused") {
+          flagWritten = true;
+          pauseCommand = event.command_id;
+        }
+        if (event.event_type === "dot.updated" && flagWritten && event.command_id === pauseCommand && ++dotWrites === 2)
+          throw new Error("模拟崩溃：暂停写到一半");
       }
-      return realGet(sql, ...params);
+      return row;
     }) as typeof db.get;
     const f = await pairedFetch(sc0);
     const r = await f("POST", "/platform/pause", {});
