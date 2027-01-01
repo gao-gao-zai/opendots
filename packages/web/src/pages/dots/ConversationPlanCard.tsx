@@ -70,7 +70,7 @@ export function ConversationPlans({ dot, proposal, disabledReason, created, lega
       {busy && <p role="status">正在整理计划，尚未批准执行。</p>}
       {previewFailed && <><p role="alert">计划尚未确认。原句保留，核对使用原请求编号，不会批准执行。</p>
         <Button disabled={busy || readOnly || !!disabledReason} onClick={() => setPreviewVersion(v => v + 1)}>核对原计划请求</Button></>}
-      {!busy && !proposal.suggestionId && <Button viewOnly onClick={() => legacy(proposal)}>使用原任务表单</Button>}
+      {!busy && !proposal.suggestionId && <Button viewOnly onClick={() => legacy(proposal)}>使用原任务表单（完整任务）</Button>}
     </div>}
     <ErrorBox error={error ?? plans.error} />
     {plans.error && <p role="alert">新计划路径可能尚未开启或连接不可用。当前卡片不能批准；需要时可从原任务表单继续核对。</p>}

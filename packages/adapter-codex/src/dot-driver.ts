@@ -73,6 +73,7 @@ import {
   type DotBrainOpenResult,
   type DotBrainSelfCheck,
   type DotBrainDetachedSummaryInput,
+  type DotBrainAnswerInput,
   type DotBrainSession,
   type DotBrainSummarizeInput,
   type DotBrainAbortSignal,
@@ -83,6 +84,7 @@ import {
   type TurnFailureKind,
 } from "@opendots/contracts";
 import { checkSandbox } from "./config.ts";
+import { answerCodexDot } from "./dot-answer.ts";
 import { detectCodexCostSource, type CodexCostSource } from "./cost-source.ts";
 import {
   DOT_SANDBOX_EXPECTATION,
@@ -1296,5 +1298,6 @@ export function createCodexDotDriver(deps: CodexDotDriverDeps): CodexDotDriver {
     }
   }
 
-  return { kind: "codex", capabilities: CODEX_DOT_CAPABILITIES, open, summarize };
+  const answer = (input: DotBrainDetachedSummaryInput, s: DotBrainAnswerInput) => answerCodexDot(deps, input, s, new UnseenToolDetector());
+  return { kind: "codex", capabilities: CODEX_DOT_CAPABILITIES, open, summarize, answer };
 }

@@ -38,11 +38,11 @@ export function textOutputIntent(raw: string): "answer" | "proposal" | null {
   const text = raw.trim().replace(/^(?:(?:现在|顺便|先|请|麻烦|帮我|给我|替我|帮忙)\s*)+/u, "");
   const explanatory = /^(?:列出|列举|翻译|解释|介绍|讲讲|讨论)/u.test(text);
   const drafting = /^(?:写|撰写|编写|起草|拟|生成|创作|润色|改写)/u.test(text) &&
-    /诗|文案|故事|邮件|(?:道歉|邀请|感谢)信|草稿|回复|总结|提纲|大纲|标题|段落|口号|说明|祝福|通知|备忘录|歌词|剧本|报告|文章|清单|摘要|计划|方案|步骤|代码片段|示例代码|函数示例|正则表达式|伪代码|SQL示例|命令示例/iu.test(text);
+    /诗|文案|故事|邮件|(?:道歉|邀请|感谢)信|草稿|回复|总结|提纲|大纲|标题|段落|口号|说明|祝福|通知|备忘录|歌词|剧本|报告|文章|清单|摘要|计划|方案|步骤|代码片段|示例代码|函数示例|(?:一段|一个).{0,32}(?:代码|函数)|正则表达式|伪代码|SQL示例|命令示例/iu.test(text);
   if (!explanatory && !drafting) return null;
   const external = clauses.some(clause => {
     if (/^(?:先|暂时)?(?:不要|别|不用|不必|禁止|不得|不改|不修改|暂不)/u.test(clause)) return false;
-    return /写入|保存(?:到|为|成|在)|发送给|发给|发到|投递到|上传到|导出到/u.test(clause) ||
+    return /写入|保存(?:到|为|成|在)|发送给|发给|发到|投递到|上传到|导出到|提交到|推送到|集成到|添加到/u.test(clause) ||
       /(?:^|并且|并|然后|再|顺便|同时|以及)(?:请|帮我|先)?\s*(?:修改文件|改文件|修改代码|改代码|删除文件|运行|执行|发布|部署|安装|每天|定时|后台)/u.test(clause);
   });
   return external ? "proposal" : "answer";

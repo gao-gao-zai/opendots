@@ -247,7 +247,7 @@ export class ExperienceService {
     });
   }
   /** Cheap, read-only snapshot. Explicit resource selection is required when several projects are possible. */
-  context(dotId: string, address: ExperienceAddress, selected?: ExperienceScope): ExperienceSnapshot {
+  context(dotId: string, address: ExperienceAddress, selected?: ExperienceScope | null): ExperienceSnapshot {
     const empty = (): ExperienceSnapshot => ({ items: [], restrictions: [], refs: [], fingerprint: hash([]), valid: () => !this.enabled() });
     if (!this.enabled()) return empty();
     const dot = this.owner(dotId, address), scopes: ExperienceScope[] = [{ kind: "conversation" }, { kind: "personal" }];
@@ -261,7 +261,7 @@ export class ExperienceService {
         if (order.managed.scope.kind === "project") scopes.push({ kind: "project", projectId: order.managed.scope.projectId });
       } else if (order.managed.coordination?.coordinatorId !== dot.id) throw changed();
     } else if (selected) scopes.push(selected);
-    else {
+    else if (selected === undefined) {
       const projects = this.projects(dot);
       if (projects.length === 1) scopes.push({ kind: "project", projectId: projects[0]!.id });
     }

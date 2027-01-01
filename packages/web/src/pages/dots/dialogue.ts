@@ -7,7 +7,7 @@ export type DialogueReference = { kind: "message"; sessionId: string; ordinal: n
 export type ReplyReference = { reference: DialogueReference; title: string; updatedAt: string | number };
 export type DialogueItem = { id: string; text: string; materialDigest?: string; reference?: DialogueReference; contextIds?: string[]; suggestion?: ConversationSuggestion; state: "queued" | "answering" | "answered" | "failed" | "cancelled"; answer?: string; error?: string; createdAt: number; updatedAt: number };
 export type ConversationPlanChoice = { id: string; original: string; draft: string };
-export type DialoguePage = { items: DialogueItem[]; experienceProjects?: import("./experienceSelection.ts").ExperienceProject[]; model: { available: boolean; revision:string; reason?: string; confirmationRequired?: boolean } };
+export type DialoguePage = { items: DialogueItem[]; experienceProjects?: import("./experienceSelection.ts").ExperienceProject[]; model: { available: boolean; revision:string; reason?: string; brain?: "api" | "codex" | "claude"; confirmationRequired?: boolean } };
 export const dialoguePath = (id: string) => `/dots/${encodeURIComponent(id)}/dialogue`;
 export const dialogueKey = (dot: Pick<Dot, "id" | "currentSessionId" | "contextGeneration">) => ["restrictedDialogue", dot.id, dot.currentSessionId, dot.contextGeneration ?? 1] as const;
 export const dialogueOrigin = (dot: Pick<Dot, "currentSessionId" | "contextGeneration">) => ({ sessionId: dot.currentSessionId, contextGeneration: dot.contextGeneration ?? 1 });

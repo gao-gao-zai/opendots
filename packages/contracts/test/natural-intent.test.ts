@@ -35,3 +35,10 @@ it("W02 text-only deliverables and polite questions remain conversation input", 
     expect(naturalIntent(text, "new"), text).toEqual({ kind: "chat" });
   expect(naturalIntent("能不能解释上下文窗口", "new")).toEqual({ kind: "query" });
 });
+
+it("给项目加功能只生成提案，引用、说明和疑问不当成交办", () => {
+  for (const text of ["帮我给项目加一个登录页", "请为网站新增导出功能", "给网页添加按钮"])
+    expect(naturalIntent(text, "new").kind, text).toBe("create");
+  for (const text of ["如何给项目加一个登录页？", "例如给网页添加按钮", "给项目加一个登录页是什么意思？", "给项目加一个登录页，然后发布", "给我加油"])
+    expect(naturalIntent(text, "new").kind, text).not.toBe("create");
+});

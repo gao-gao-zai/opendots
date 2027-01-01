@@ -13,7 +13,7 @@ export const dialogueScope = z.strictObject({
 });
 export const dialogueRequest = dialogueScope.extend({
   requestId: z.uuid(), modelRevision: z.string().regex(/^[0-9a-f]{64}$/),
-  text: z.string().trim().min(1).max(1500), confirmModel: z.literal(true),
+  text: z.string().trim().min(1).max(1500), confirmModel: z.literal(true), plain: z.literal(true).optional(),
   experienceProjectId: boundedId.optional(),
   material: z.strictObject({
     text: z.string().min(1).max(8000).refine(v => v.trim().length > 0 && !/[\p{Cc}]/u.test(v.replace(/[\t\r\n]/gu, ""))),
@@ -27,7 +27,7 @@ export const dialogueRequest = dialogueScope.extend({
   ]).optional(),
 });
 export type DialogueRequest = z.infer<typeof dialogueRequest>;
-export type DialogueItem = Pick<DialogueRequest, "text" | "reference" | "contextIds" | "experienceProjectId"> & {
+export type DialogueItem = Pick<DialogueRequest, "plain" | "text" | "reference" | "contextIds" | "experienceProjectId"> & {
   materialDigest?: string;
   experienceRefs?: string[];
   suggestion?: ConversationSuggestion;

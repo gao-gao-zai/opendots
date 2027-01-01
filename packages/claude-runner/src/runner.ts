@@ -11,6 +11,8 @@ import { DotRunnerSession } from "./dot-session.ts";
 import { nativeAutoVersionProblem } from "./native-auto-compat.ts";
 import { claudeShimMessage, cliVersion as defaultCliVersion, envValue, findWindowsShim, readSdkVersion, resolveClaudeExecutable } from "./install-info.ts";
 import { runOneshot } from "./oneshot.ts";
+import { PreparedAnswer } from "./answer.ts";
+import { ONESHOT_CHECK_TIMEOUT_MS } from "./oneshot.ts";
 import { ALWAYS_DISALLOWED_TOOLS, inheritedEnv, isCacheTtl, isDotToolName, NO_BACKGROUND_ENV, systemPromptAppend, TRAFFIC_ENV } from "./options.ts";
 import {
   classifyClaudeAccount,
@@ -245,6 +247,9 @@ export class Runner {
   private session: RunnerSession | null = null;
   private dot: DotRunnerSession | null = null;
   private oneshotRunning = false;
+  private answerClaimed = false;
+  private answer: PreparedAnswer | null = null;
+  private answerIdleTimer: unknown = null;
   private exiting = false;
 
   constructor(deps: RunnerDeps) {
@@ -285,6 +290,7 @@ export class Runner {
 
   /** 标准输入关了：关掉 query，退出（m4-spec 5.3）。 */
   async stdinClosed(): Promise<void> {
+    this.closeAnswer();
     try {
       await this.session?.close();
       await this.dot?.close();
@@ -326,7 +332,7 @@ export class Runner {
         return this.probe(p as unknown as ProbeParams);
       case RUNNER_METHODS.sessionOpen: {
         this.requireReady();
-        if (this.session || this.dot || this.oneshotRunning) throw new RunnerError(RUNNER_ERRORS.invalidRequest, "这个 runner 已经打开过会话");
+        if (this.session || this.dot || this.oneshotRunning || this.answerClaimed) throw new RunnerError(RUNNER_ERRORS.invalidRequest, "这个 runner 已经打开过会话");
         if (p.role === "dot") return this.openDot(validateDotOpen(p));
         if (p.role !== undefined && p.role !== "agent") throw new RunnerError(RUNNER_ERRORS.invalidParams, `role 只能是 agent 或 dot：${String(p.role)}`);
         if (p.nativeAutoReview !== undefined && typeof p.nativeAutoReview !== "boolean") throw bad("nativeAutoReview 必须是布尔值");
@@ -388,7 +394,12 @@ export class Runner {
         return this.withDot((d) => d.contextUsage());
       case RUNNER_METHODS.oneshotRun:
         return this.oneshot(p);
+      case RUNNER_METHODS.answerPrepare:
+        return this.prepareAnswer(p);
+      case RUNNER_METHODS.answerRun:
+        return this.runAnswer(p);
       case RUNNER_METHODS.sessionClose:
+        this.closeAnswer();
         // 只关 query，不退出：进程由进程管理器带着原因结束，自己退出会被当成意外退出（m4-spec 5.3）。
         if (this.session) await this.session.close();
         if (this.dot) await this.dot.close();
@@ -442,6 +453,7 @@ export class Runner {
   /** oneshot.run（m5-spec 4.2）：只在没开会话的 runner 里跑，一次一个。 */
   private async oneshot(raw: Record<string, unknown>): Promise<unknown> {
     this.requireReady();
+    if (this.answerClaimed) throw new RunnerError(RUNNER_ERRORS.invalidRequest, "这个 runner 已用于独立回答");
     if (this.session || this.dot) throw new RunnerError(RUNNER_ERRORS.invalidRequest, "oneshot.run 要在单独的 runner 里跑");
     if (this.oneshotRunning) throw new RunnerError(RUNNER_ERRORS.invalidRequest, "已经有一个 oneshot.run 在跑");
     const p = validateOneshot(raw);
@@ -458,6 +470,56 @@ export class Runner {
     } finally {
       this.oneshotRunning = false;
     }
+  }
+
+  private clearAnswerTimer(): void {
+    if (this.answerIdleTimer === null) return;
+    if (this.deps.timers) this.deps.timers.clearTimeout(this.answerIdleTimer);
+    else clearTimeout(this.answerIdleTimer as ReturnType<typeof setTimeout>);
+    this.answerIdleTimer = null;
+  }
+
+  private closeAnswer(): void {
+    this.clearAnswerTimer();
+    this.answer?.close();
+    this.answer = null;
+  }
+
+  private async prepareAnswer(raw: Record<string, unknown>): Promise<{ ready: true }> {
+    this.requireReady();
+    if (this.session || this.dot || this.oneshotRunning || this.answerClaimed) throw new RunnerError(RUNNER_ERRORS.invalidRequest, "独立回答必须使用空的短命 runner");
+    // prepare 不接收问题；授权前连 runner 都拿不到问题正文。
+    if ("prompt" in raw) throw bad("answer.prepare 不接受 prompt");
+    const { prompt: _unused, ...p } = validateOneshot({ ...raw, prompt: "prepare" });
+    this.answerClaimed = true;
+    try {
+      const answer = new PreparedAnswer(p, {
+        sdk: this.sdk!, executablePath: this.executable,
+        log: (l) => this.notify("log", l), stderr: (s) => this.deps.stderr(s),
+        ...(this.deps.timers ? { timers: this.deps.timers } : {}),
+        ...(this.deps.uuid ? { uuid: this.deps.uuid } : {}),
+      }, (u) => this.notify("answer.usage", u));
+      this.answer = answer;
+      await answer.prepare();
+      if (this.exiting || this.answer !== answer) throw new RunnerError(RUNNER_ERRORS.notReady, "独立回答已关闭");
+      const expire = (): void => { this.closeAnswer(); this.finish(1); };
+      this.answerIdleTimer = this.deps.timers ? this.deps.timers.setTimeout(expire, ONESHOT_CHECK_TIMEOUT_MS) : setTimeout(expire, ONESHOT_CHECK_TIMEOUT_MS);
+      return { ready: true };
+    } catch (e) {
+      this.closeAnswer();
+      if (e instanceof RunnerError) throw new RunnerError(e.code, e.message, { data: e.data, exitAfter: true });
+      throw new RunnerError(RUNNER_ERRORS.oneshotFailed, `准备独立回答失败：${errorText(e)}`, { data: { kind: "other" }, exitAfter: true });
+    }
+  }
+
+  private async runAnswer(p: Record<string, unknown>): Promise<unknown> {
+    this.requireReady();
+    if (!this.answer || this.oneshotRunning) throw new RunnerError(RUNNER_ERRORS.invalidRequest, "没有已核对的独立回答，或者已经发送");
+    if (!isStr(p.prompt) || !p.prompt.trim()) throw bad("prompt 不对");
+    this.clearAnswerTimer();
+    this.oneshotRunning = true;
+    try { return await this.answer.run(p.prompt); }
+    finally { this.oneshotRunning = false; this.closeAnswer(); }
   }
 
   private requireReady(): void {

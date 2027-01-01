@@ -55,14 +55,15 @@ function modelInfo(deps: HttpAppDeps, dot: Dot, log: DialogueLog) {
   // changes. Bind the effective billing and routing settings independently.
   const provider = dot.model && deps.store.settings().providers.find(p => p.provider === dot.model!.provider);
   const credential = dot.model?.apiKeySecret ?? provider?.apiKeySecret;
+  const external = dot.brain.kind !== "api" ? deps.goalPlanner?.external?.(dot) : undefined;
   const revision = digest([dot.id, dot.role, dot.currentSessionId, dot.contextGeneration ?? 1, dot.brain.kind, dot.model,
-    dot.model?.baseUrl ?? provider?.baseUrl, provider?.price, credential, log.credentialRevision(credential)]);
+    dot.model?.baseUrl ?? provider?.baseUrl, provider?.price, credential, log.credentialRevision(credential), external?.revision]);
   let reason: string | undefined;
-  if (dot.brain.kind !== "api") reason = "外部大脑尚未验证无工具回答，请选用 API 模型。";
-  else if (!dot.model) reason = "还没有配置回答模型，请在 Dot 的大脑中选择 API 模型。";
+  if (dot.brain.kind !== "api" && !external?.answer) reason = external?.reason ?? "当前大脑不支持独立聊天，请核对设置。";
+  else if (dot.brain.kind === "api" && !dot.model) reason = "请先在「Dot 的大脑」中选择回答模型。";
   else if (deps.store.platformState("paused") || dot.status === "paused") reason = "已暂停，仍可查阅本地状态与设置帮助。";
   else if (!["idle", "running"].includes(dot.status) || dot.rotating || dot.compacting) reason = "当前 Dot 暂时无法回答，可稍后再试或查看本地状态。";
-  return { available: !reason, reason, revision, confirmationRequired: !reason };
+  return { available: !reason, reason, revision, brain: dot.brain.kind, confirmationRequired: false };
 }
 
 export function registerDialogue(app: Hono, deps: HttpAppDeps) {
@@ -126,7 +127,8 @@ export function registerDialogue(app: Hono, deps: HttpAppDeps) {
     const parsed = dialogueRequest.safeParse(await readJsonObject(c));
     if (!parsed.success) throw badRequest("请核对消息、引用和本次模型费用确认。");
     const { text, reference, contextIds, modelRevision, requestId, experienceProjectId } = parsed.data;
-    const { material } = parsed.data;
+    const { material, plain } = parsed.data;
+    if (plain && (material || reference || contextIds || experienceProjectId)) throw badRequest("直接发送只包含当前问题。");
     if (material && (reference || contextIds)) throw badRequest("单次文字材料不能与其他引用合并。");
     const materialDigest = material && digest([requestId, material.text]);
     if (reference && contextIds) throw badRequest("单条引用与近期问答只能选择一种。");
@@ -134,7 +136,7 @@ export function registerDialogue(app: Hono, deps: HttpAppDeps) {
     const key = log.key(requestId);
     const old = log.get(requestId);
     if (old) {
-      if (old.materialDigest !== materialDigest || old.text !== text || old.experienceProjectId !== experienceProjectId || digest(old.reference ?? null) !== digest(reference ?? null) ||
+      if (old.plain !== plain || old.materialDigest !== materialDigest || old.text !== text || old.experienceProjectId !== experienceProjectId || digest(old.reference ?? null) !== digest(reference ?? null) ||
           digest(old.contextIds ?? null) !== digest(contextIds ?? null)) throw changed();
       return c.json(recover(old));
     }
@@ -142,7 +144,9 @@ export function registerDialogue(app: Hono, deps: HttpAppDeps) {
     const address = { sessionId: parsed.data.sessionId, contextGeneration: parsed.data.contextGeneration };
     const selection = reference?.kind === "work_order" ? { kind: "task" as const, workOrderId: reference.id, revision: reference.revision }
       : experienceProjectId ? { kind: "project" as const, projectId: experienceProjectId } : undefined;
-    const snapshot = deps.experiences?.context(dot.id, address, selection);
+    // Sending plain chat consents to this question alone. Do not infer a
+    // project or attach saved advice without the context review flow.
+    const snapshot = plain ? undefined : deps.experiences?.context(dot.id, address, selection ?? null);
     const experienceRefs = snapshot?.refs;
     const experience = snapshot && experienceRefs?.length ? { items: snapshot.items, restrictions: snapshot.restrictions } : undefined;
     const inherited = contextIds ? log.selected(contextIds) : reference?.kind === "reply" ? [log.get(reference.id)] : [];
@@ -163,7 +167,7 @@ export function registerDialogue(app: Hono, deps: HttpAppDeps) {
       throw badRequest("请移除消息或引用中的敏感内容。");
     if (requests.size(dot.id) >= 8 || requests.size() >= 32) throw new HttpError("busy", "等待回答的问题较多，请稍后再试。");
     const at = deps.clock.nowMs();
-    const item = log.put({ id: requestId, text, materialDigest, reference, contextIds, experienceProjectId, experienceRefs, state: "queued", createdAt: at, updatedAt: at }, true);
+    const item = log.put({ id: requestId, text, plain, materialDigest, reference, contextIds, experienceProjectId, experienceRefs, state: "queued", createdAt: at, updatedAt: at }, true);
     requests.add({ key, flow: dot.id,
       discard: () => update(item, "failed", { error: "等待期间服务已中断，未发送。" }),
       run: async () => {
@@ -173,7 +177,6 @@ export function registerDialogue(app: Hono, deps: HttpAppDeps) {
         try {
           if (!unchanged()) throw changed();
           update(item, "answering");
-          started = true;
           const controller = new AbortController();
           const signal = AbortSignal.any([controller.signal, requests.signal, AbortSignal.timeout(60_000)]);
           const permitted = () => !signal.aborted && log.get(requestId)?.state === "answering" && unchanged();
@@ -187,12 +190,13 @@ export function registerDialogue(app: Hono, deps: HttpAppDeps) {
           const forget = deps.experiences?.subscribe(verify);
           try {
             let suggestion: DialogueItem["suggestion"];
-            const answer = await privateChat(deps, planner, requests.deadline)(dot.id, text, false, key, signal, permitted, quoted, material ? undefined : value => { suggestion = value; }, experience);
+            const answer = await privateChat(deps, planner, requests.deadline, { onSend: () => { started = true; } })(dot.id, text, false, key, signal, permitted, quoted, material ? undefined : value => { suggestion = value; }, experience);
             if (!permitted() || sensitiveAnswer(answer)) throw changed();
             update(item, "answered", { answer, suggestion });
           } finally { forget?.(); off(); }
         } catch {
-          update(item, "failed", { error: started ? unavailable : "会话、引用或模型已变化，未发送。" });
+          update(item, "failed", { error: started ? unavailable : dot.brain.kind === "api"
+            ? "会话、引用或模型已变化，未发送。" : "未能启动独立聊天，问题未发送。请核对大脑、工具检查和预算。" });
         }
       },
     });

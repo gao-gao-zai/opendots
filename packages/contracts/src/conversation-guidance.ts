@@ -23,7 +23,7 @@ export type ConversationSuggestion =
 export function needsConversationContext(raw: string): boolean {
   const text = raw.trim();
   if (materialInstruction(text) || !text) return false;
-  return /(?:你(?:刚才|刚刚|上面|之前)?(?:说|提|建议|推荐|给出)|刚才|刚刚|上面|上文|上次|先前|此前|上一(?:条|轮|个)|前面|前文|前者|后者|原方案|第[一二三四五六七八九十\d]+(?:个|种|套|条|项)?方案)/u.test(text)
+  return /(?:你(?:刚才|刚刚|上面|之前)?(?:说|提|建议|推荐|给出)|刚才|刚刚|上面|上文|上次|先前|此前|上一(?:条|轮|个)|上个(?:回答|问题|回复)|前面|前文|前者|后者|原方案|第[一二三四五六七八九十\d]+(?:个|种|套|条|项)?方案)/u.test(text)
     || /^(?:那就|就按|照你|按你|还是用|按原来|第二个|换一个|接着|继续|展开讲|然后呢|那[么这它个]|这(?:个|种|样|里|段|句|两|几)|它(?:的|们|呢|能|会|有|是)|为什么呢)/u.test(text);
 }
 

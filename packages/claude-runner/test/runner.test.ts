@@ -120,7 +120,7 @@ describe("initialize", () => {
   it("读 SDK 版本，找 SDK 自带的 claude，问它的版本", async () => {
     const h = harness();
     const r = await h.init();
-    expect(r.result).toEqual({ protocolVersion: RUNNER_PROTOCOL_VERSION, features: ["dot", "remote"], runnerVersion: "0.1.0", sdkVersion: "0.3.326", cliVersion: "2.1.326" });
+    expect(r.result).toEqual({ protocolVersion: RUNNER_PROTOCOL_VERSION, features: ["dot", "remote", "detached_answer"], runnerVersion: "0.1.0", sdkVersion: "0.3.326", cliVersion: "2.1.326" });
     expect(h.loaded).toEqual([sdkPath]);
     expect(h.cliCalls).toEqual([fs.realpathSync(bundled)]);
   });

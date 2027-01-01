@@ -91,6 +91,14 @@ export const OneshotRunResultSchema = z.object({
   costUsd: Num.nullable(),
 });
 
+export const AnswerUsageSchema = z.object({
+  inputTokens: NonNeg.nullable().optional(),
+  outputTokens: NonNeg.nullable().optional(),
+  cacheReadTokens: NonNeg.nullable().optional(),
+  cacheWriteTokens: NonNeg.nullable().optional(),
+  costUsd: NonNeg.nullable().optional(),
+});
+
 const TurnFailureKindSchema = z.enum(["usage_limit", "context", "other", "budget"]);
 
 /** Dot 模式 `event` 通知的参数（RunnerDotEvent）。 */
@@ -163,6 +171,8 @@ export const RESULT_SCHEMAS = {
   "hook.respond": z.null(),
   "session.contextUsage": ContextUsageSchema,
   "oneshot.run": OneshotRunResultSchema,
+  "answer.prepare": z.object({ ready: z.literal(true) }),
+  "answer.run": OneshotRunResultSchema,
 } satisfies { [M in RunnerMethod]: z.ZodType<RunnerMethodMap[M]["result"]> };
 
 /** 服务器上的会话的 session.updated 另带账号信息（m7-spec 8.2）；ClaudeSession 拿它定花费来源后去掉。 */
@@ -178,6 +188,7 @@ export const NOTIFICATION_SCHEMAS = {
   event: RunnerAgentEventSchema,
   output: OutputDeltaSchema,
   log: RunnerLogSchema,
+  "answer.usage": AnswerUsageSchema,
 } as const;
 
 // ---------- 类型核对：schema 和 MIT 那边的协议类型互相赋得上 ----------

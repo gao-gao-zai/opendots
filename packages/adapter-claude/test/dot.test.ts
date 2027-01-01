@@ -6,9 +6,10 @@ import os from "node:os";
 import path from "node:path";
 import type { DotBrainEvent, DotBrainOpenInput } from "@opendots/contracts";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { CLAUDE_BUILTIN_TOOLS_2_1_326, RESEED_FALLBACK_TEXT } from "../../claude-runner/src/protocol.ts";
+import { CLAUDE_BUILTIN_TOOLS_2_1_326, RESEED_FALLBACK_TEXT, type RunnerAnswerUsage } from "../../claude-runner/src/protocol.ts";
 import type { SdkHookCallback, SdkResultMessage } from "../../claude-runner/src/sdk-types.ts";
 import { CliSim, DOT_TOOLS, lifecycle } from "../../claude-runner/test/dot-sim.ts";
+import { ManualTimers } from "../../claude-runner/test/helpers.ts";
 import {
   CLAUDE_DOT_CAPABILITIES,
   CLAUDE_DOT_CHECK_TEXT,
@@ -115,6 +116,7 @@ function rig(o: RigOptions = {}) {
     driver,
     launches,
     stats,
+    launch,
   };
 }
 
@@ -137,6 +139,170 @@ function hook(sim: CliSim, name: "PreCompact" | "SessionStart"): SdkHookCallback
   return m.hooks[0]!;
 }
 const signal = (): AbortSignal => new AbortController().signal;
+
+describe("独立纯文本回答", () => {
+  function setup(opts: { tools?: string[]; mcp?: unknown[]; skills?: string[]; permissionMode?: string; lateTools?: string[]; result?: Partial<SdkResultMessage>; noReply?: boolean; launch?: Partial<ClaudeDotLaunch>; runner?: RigOptions["runner"]; deps?: Partial<ClaudeDotDriverDeps> } = {}) {
+    return rig({
+      launch: opts.launch, runner: opts.runner, deps: opts.deps,
+      prepare: (r, sim) => {
+        sim.silentInit = { tools: opts.tools ?? [], mcp: null, permissionMode: opts.permissionMode ?? "dontAsk" };
+        const original = r.sdk.onQuery;
+        r.sdk.onQuery = (q) => {
+          original?.(q);
+          const emit = q.emit.bind(q);
+          q.emit = (m) => emit(m.type === "system" && m.subtype === "init" ? { ...m, skills: opts.skills ?? [], mcp_servers: opts.mcp ?? [] } : m);
+          const prev = q.onPush;
+          q.onPush = (m) => {
+            prev?.(m);
+            if (m.shouldQuery === false || opts.noReply) return;
+            q.emit({ type: "system", subtype: "init", tools: opts.lateTools ?? [], permissionMode: "dontAsk", mcp_servers: [], skills: [] });
+            q.emit({ type: "result", subtype: "success", is_error: false, num_turns: 1, result: "独立回答正文", total_cost_usd: 0.52,
+              usage: { input_tokens: 10, output_tokens: 4, cache_read_input_tokens: 2, cache_creation_input_tokens: 0 }, ...opts.result });
+          };
+        };
+      },
+    });
+  }
+  const question = (beforeSend: () => void, onUsage: (u: RunnerAnswerUsage) => void = () => {}) => ({ systemPrompt: "你是只回答文字的助手。", prompt: "/不要展开命令 @私有文件", model: null, effort: null, beforeSend, onUsage });
+
+  it("同一短命 query 先锁定、同步授权、再发送；无工具、MCP、技能、记忆或记录", async () => {
+    const x = setup({ launch: { costSource: "agent_reported" } });
+    let checks = 0;
+    const usage: RunnerAnswerUsage[] = [];
+    const text = await x.driver.answer!(input(), question(() => {
+      checks++;
+      expect(x.sims[0]!.q.pushed).toHaveLength(1);
+      expect(x.sims[0]!.q.pushed[0]!.shouldQuery).toBe(false);
+      expect(x.p.runners[0]!.requests("answer.run")).toHaveLength(0);
+    }, (u) => usage.push(u)));
+    expect(text).toBe("独立回答正文");
+    expect(checks).toBe(1);
+    const r = x.p.runners[0]!;
+    expect(r.requests("answer.prepare")[0]!.params).not.toHaveProperty("prompt");
+    expect(r.requests("answer.run")).toHaveLength(1);
+    expect(r.requests("session.open")).toHaveLength(0);
+    expect(r.requests("oneshot.run")).toHaveLength(0);
+    const q = x.sims[0]!.q;
+    expect(q.options).toMatchObject({ tools: [], allowedTools: [], permissionMode: "dontAsk", mcpServers: {}, strictMcpConfig: true,
+      skills: [], settingSources: [], settings: { autoMemoryEnabled: false }, persistSession: false, maxTurns: 1 });
+    expect(q.options.resume).toBeUndefined();
+    expect(q.options.additionalDirectories).toBeUndefined();
+    expect(q.pushed.at(-1)).toMatchObject({ client_composed: true, message: { content: question(() => {}).prompt } });
+    expect(usage).toEqual([{ inputTokens: 10, outputTokens: 4, cacheReadTokens: 2, cacheWriteTokens: 0, costUsd: 0.02 }]);
+    expect(x.stats.released).toBe(1);
+    expect(q.closed).toBe(true);
+    expect(x.p.terminated).toContainEqual({ processId: "proc_1", reason: "stop" });
+  });
+
+  it.each([{ tools: ["Bash"] }, { mcp: [{ name: "unexpected", status: "connected" }] }, { skills: ["unexpected"] }, { permissionMode: "default" }])("锁定失败不授权、不发送、不降级：%j", async (opts) => {
+    const x = setup(opts);
+    let checks = 0;
+    await expect(x.driver.answer!(input(), question(() => { checks++; }))).rejects.toThrow("dot_tools_not_locked");
+    expect(checks).toBe(0);
+    expect(x.sims[0]!.q.pushed).toHaveLength(1);
+    expect(x.p.runners[0]!.requests("answer.run")).toHaveLength(0);
+    expect(x.stats.released).toBe(1);
+    expect(x.sims[0]!.q.closed).toBe(true);
+  });
+
+  it("授权复核抛错保留原异常，问题不发送并收回令牌", async () => {
+    const x = setup();
+    const error = new Error("authorization revoked");
+    await expect(x.driver.answer!(input(), question(() => { throw error; }))).rejects.toBe(error);
+    expect(x.p.runners[0]!.requests("answer.run")).toHaveLength(0);
+    expect(x.sims[0]!.q.pushed).toHaveLength(1);
+    expect(x.stats.released).toBe(1);
+  });
+
+  it("授权复核同步取消时不发问题", async () => {
+    const x = setup();
+    const ac = new AbortController();
+    await expect(x.driver.answer!(input(), { ...question(() => ac.abort()), signal: ac.signal })).rejects.toThrow("取消");
+    expect(x.p.runners[0]!.requests("answer.run")).toHaveLength(0);
+    expect(x.stats.released).toBe(1);
+    expect(x.sims[0]!.q.closed).toBe(true);
+  });
+
+  it("已经取消不读取 launch、不起进程", async () => {
+    const x = setup();
+    const ac = new AbortController(); ac.abort();
+    await expect(x.driver.answer!(input(), { ...question(() => { throw new Error("不应授权"); }), signal: ac.signal })).rejects.toThrow("取消");
+    expect(x.launches).toEqual([]);
+    expect(x.p.specs).toEqual([]);
+  });
+
+  it("launch 迟于取消完成时收回新凭据且不起进程", async () => {
+    let resolveLaunch!: (l: ClaudeDotLaunch) => void;
+    const pending = new Promise<ClaudeDotLaunch>((resolve) => { resolveLaunch = resolve; });
+    const x = setup({ deps: { launch: () => pending } });
+    const ac = new AbortController();
+    const done = x.driver.answer!(input(), { ...question(() => { throw new Error("不应授权"); }), signal: ac.signal });
+    ac.abort();
+    await expect(done).rejects.toThrow("取消");
+    resolveLaunch(x.launch);
+    await tick();
+    expect(x.stats.released).toBe(1);
+    expect(x.p.specs).toEqual([]);
+  });
+
+  it("总超时作废令牌并结束等待模型的进程", async () => {
+    const timers = new ManualTimers();
+    const x = setup({ noReply: true, deps: { timers, summaryTimeoutMs: () => 300_000 } });
+    const done = x.driver.answer!(input(), question(() => {}));
+    await tick(20);
+    expect(x.p.runners[0]!.requests("answer.run")).toHaveLength(1);
+    timers.fireAll();
+    await expect(done).rejects.toThrow("超时");
+    expect(x.stats.released).toBe(1);
+    expect(x.sims[0]!.q.closed).toBe(true);
+  });
+
+  it("用量回调抛错会拒绝回答并清理，不从通知处理器逸出", async () => {
+    const x = setup();
+    const error = new Error("usage store unavailable");
+    await expect(x.driver.answer!(input(), question(() => {}, () => { throw error; }))).rejects.toBe(error);
+    expect(x.stats.released).toBe(1);
+    expect(x.sims[0]!.q.closed).toBe(true);
+  });
+
+  it("发送后取消立即作废令牌并结束 runner", async () => {
+    const x = setup({ noReply: true });
+    const ac = new AbortController();
+    const done = x.driver.answer!(input(), { ...question(() => {}), signal: ac.signal });
+    await tick(20);
+    expect(x.p.runners[0]!.requests("answer.run")).toHaveLength(1);
+    ac.abort();
+    expect(x.stats.released).toBe(1);
+    await expect(done).rejects.toThrow("取消");
+    expect(x.sims[0]!.q.closed).toBe(true);
+  });
+
+  it("失败终态仍报告可靠用量，代理计价不重复报告 SDK 花费", async () => {
+    const x = setup({ result: { is_error: true, terminal_reason: "api_error", api_error_status: 402, result: "API Error: 402 opendots_budget_cap: cap" } });
+    const usage: RunnerAnswerUsage[] = [];
+    await expect(x.driver.answer!(input(), question(() => {}, (u) => usage.push(u)))).rejects.toThrow();
+    expect(usage).toEqual([{ inputTokens: 10, outputTokens: 4, cacheReadTokens: 2, cacheWriteTokens: 0 }]);
+    expect(x.stats.released).toBe(1);
+  });
+
+  it("缺失用量不伪造零；发送轮次再次出现工具时停止且不降级", async () => {
+    const x = setup({ result: { usage: {}, total_cost_usd: undefined } });
+    const usage: RunnerAnswerUsage[] = [];
+    await x.driver.answer!(input(), question(() => {}, (u) => usage.push(u)));
+    expect(usage).toEqual([]);
+    const bad = setup({ lateTools: ["Read"] });
+    await expect(bad.driver.answer!(input(), question(() => {}))).rejects.toThrow("dot_tools_not_locked");
+    expect(bad.p.runners).toHaveLength(1);
+    expect(bad.sims[0]!.q.closed).toBe(true);
+  });
+
+  it("旧 runner 缺少能力时直接失败", async () => {
+    const x = setup({ runner: () => ({ rewrite: (f) => f.result && typeof f.result === "object" && "features" in f.result ? { ...f, result: { ...f.result, features: ["dot", "remote"] } } : f }) });
+    await expect(x.driver.answer!(input(), question(() => { throw new Error("不应授权"); }))).rejects.toThrow("不支持独立回答");
+    expect(x.p.runners[0]!.requests("answer.prepare")).toHaveLength(0);
+    expect(x.stats.released).toBe(1);
+  });
+});
 
 /** 跑完一轮：开头、一次只有文字的采样、result。 */
 function oneSample(sim: CliSim, uuid: string, delta = 0.1, over: Partial<SdkResultMessage> = {}): void {

@@ -9,7 +9,7 @@
 export const RUNNER_PROTOCOL_VERSION = 2;
 
 /** initialize 结果里的 features（m5-spec 4.2）。 */
-export const RUNNER_FEATURES: readonly string[] = Object.freeze(["dot", "remote"]);
+export const RUNNER_FEATURES: readonly string[] = Object.freeze(["dot", "remote", "detached_answer"]);
 
 /** runner 认 session.open、probe 里的 `remote`（服务器上的 Claude，m7-spec 8.2）。老 runner 没有这一项。 */
 export const RUNNER_FEATURE_REMOTE = "remote";
@@ -32,6 +32,8 @@ export const RUNNER_METHODS = {
   hookRespond: "hook.respond",
   sessionContextUsage: "session.contextUsage",
   oneshotRun: "oneshot.run",
+  answerPrepare: "answer.prepare",
+  answerRun: "answer.run",
 } as const;
 export type RunnerMethod = (typeof RUNNER_METHODS)[keyof typeof RUNNER_METHODS];
 
@@ -40,6 +42,7 @@ export const RUNNER_NOTIFICATIONS = {
   event: "event",
   output: "output",
   log: "log",
+  answerUsage: "answer.usage",
 } as const;
 export type RunnerNotification = (typeof RUNNER_NOTIFICATIONS)[keyof typeof RUNNER_NOTIFICATIONS];
 
@@ -431,6 +434,8 @@ export interface RunnerMethodMap {
   "hook.respond": { params: HookRespondParams; result: null };
   "session.contextUsage": { params: EmptyParams; result: RunnerContextUsage };
   "oneshot.run": { params: OneshotRunParams; result: OneshotRunResult };
+  "answer.prepare": { params: Omit<OneshotRunParams, "prompt">; result: { ready: true } };
+  "answer.run": { params: { prompt: string }; result: OneshotRunResult };
 }
 
 /** 通知 → 参数。Agent 模式的 event 是 RunnerAgentEvent，Dot 模式的是 RunnerDotEvent。 */
@@ -438,6 +443,7 @@ export interface RunnerNotificationMap {
   event: RunnerAgentEvent | RunnerDotEvent;
   output: RunnerOutputDelta;
   log: RunnerLog;
+  "answer.usage": RunnerAnswerUsage;
 }
 
 export type RunnerRequest = { [M in RunnerMethod]: JsonRpcRequest<M, RunnerMethodMap[M]["params"]> }[RunnerMethod];
@@ -590,6 +596,15 @@ export interface OneshotRunResult {
   text: string;
   usage: RunnerTokenUsage;
   costUsd: number | null;
+}
+
+/** 独立纯文本回答的累计用量；缺失数据不能当作零。 */
+export interface RunnerAnswerUsage {
+  inputTokens?: number | null;
+  outputTokens?: number | null;
+  cacheReadTokens?: number | null;
+  cacheWriteTokens?: number | null;
+  costUsd?: number | null;
 }
 
 /** Dot 模式的对话条目（m5-spec 2.9）：我们推的消息不出条目（核心按 delivered 记）。builtin_tool 说明自带工具没关干净。 */

@@ -118,7 +118,7 @@ export function ItemFields({ item, earlier, d, change, owner, reassign = false }
           {dot && <p>不接事项 · {dot.responsibility?.exclusions || "未注明"}。未授权合并、发布、删除或外发。</p>}
           {dot && <p>{dot.status === "running" && "负责人正在忙，可能需要等待。"}费用暂未知，默认沿用 Dot 和平台预算。</p>}
           {!ready && <p>{executionTarget(d, s).blocked ?? "缺少符合权限的执行器，只能先建单。"}</p>}
-          {dot && dot.brain.kind !== "api" && <p>该负责人的大脑不支持隔离对话。仍可登记任务，派发能力单独核对。</p>}
+          {dot && dot.brain.kind !== "api" && <p>这位负责人可以普通聊天。任务内的持续对话需要 API 大脑，仍可登记任务并单独核对派发权限。</p>}
         </div>
         <TextRow label="交付项" hint={reassign ? "请重新填写标题" : "留空沿用目标标题"} maxLength={160} value={item.title} onChange={(title) => set({ title })} />
         <TextAreaRow label="具体要求与禁止事项" value={item.description} onChange={(description) => set({ description })} />
@@ -158,7 +158,7 @@ function Proposal({ scope, onApply }: { scope: GoalScope | null; onApply: (p: Su
             preview.mutate({ commandId: confirm, receiptOnly: preview.isError }, { onSuccess: () => setConfirm(null) });
         }}>
         {preview.isError ? <p>可在三分钟内查原回执，不会再调用模型。关闭后重新生成可能再次计费。</p> :
-          <p>会向总 Dot 的 API 模型发送需求、范围类型和至多 50 位候选的名字、职责、示例与排除事项摘要，可能产生费用。不会创建任务单或启动执行器。</p>}
+          <p>会向总 Dot 当前配置的大脑发送需求、范围类型和至多 50 位候选的名字、职责、示例与排除事项摘要，会消耗当前大脑用量。不会创建任务单或启动执行器。</p>}
       </ConfirmDialog>
       {preview.data && <>
         <strong>{preview.data.title}</strong>
@@ -259,7 +259,7 @@ export function GoalEditor({ owner, scope, close, origin, request = "", onSaved,
       {followUp && <p className="notice">关联已结束目标 {followUp.goalId}。仅保留来源链接，须重新填写要求并核对范围、负责人、预算与授权。</p>}
       <p className="muted">预览不派发任务。标题由各项共用，私有内容只填在对应的交付项。</p>
       {d.pending ? <Loading /> : d.error ? <ErrorBox error={d.error} /> : <>
-        {d.dots.some((x) => x.role === "chief" && x.brain.kind === "api") && (
+        {d.dots.some((x) => x.role === "chief" && !x.archivedAt) && (
           <Proposal key={JSON.stringify(proposalScope)} scope={proposalScope} onApply={(p) => {
             setTitle(p.title);
             setQuestions(globalProposalQuestions(p));

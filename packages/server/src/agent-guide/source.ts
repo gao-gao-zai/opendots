@@ -45,7 +45,7 @@ export function configSkillFiles(manual: Manual): Map<string, string> {
 export function fingerprint(manual: Manual): string {
   return digest(JSON.stringify([manual.schema, digest(manual.skill), ...manual.entries.map(e => [e.id, e.digest])]));
 }
-export const expected = "190718e470bc67e9ee8f5b8fe340b8b9cf826b29d86ef79fce677597651e241b";
+export const expected = "c7ef2011432319a496e70b10de22052a4cfd984e5c34b9a6eb0c10240544e9b3";
 
 export function matches(manual: Manual, runningBuild = "source"): boolean {
   return manual.build === runningBuild && /^(?:source|[a-f0-9]{40})$/.test(manual.build) &&

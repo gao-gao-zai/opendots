@@ -40,8 +40,13 @@ export function goalCandidateProblem(dot: Dot, scope: GoalScope | undefined, run
     if (scope.machineId !== null && !dot.hostMachineIds.includes(scope.machineId)) return "未允许这台机器";
   }
   const brain = dot.brain;
+  return dotBrainProblem(dot, brain.kind === "api" ? null : runtimes.find(x => x.id === brain.runtimeId && x.kind === brain.kind));
+}
+
+export function dotBrainProblem(dot: Dot, rt: AgentRuntime | null | undefined) {
+  const brain = dot.brain;
   if (brain.kind === "api") return dot.model?.modelId.trim() ? null : "未设置模型";
-  const rt = runtimes.find(x => x.id === brain.runtimeId && x.kind === brain.kind);
+  if (!rt || rt.kind !== brain.kind || rt.id !== brain.runtimeId) return "所选大脑条目不可用";
   if (!rt?.enabled || rt.status.state !== "ready") return "大脑条目未就绪，请核对安装、登录与启用状态";
   if (brain.model && rt.status.models.length && !rt.status.models.includes(brain.model)) return "指定模型不可用";
   const check = rt.status.dotToolCheck;

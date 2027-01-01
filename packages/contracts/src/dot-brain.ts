@@ -231,7 +231,22 @@ export interface DotBrainSession {
  */
 export type DotBrainDetachedSummaryInput = Pick<DotBrainOpenInput, "dotId" | "sessionId" | "model" | "effort" | "dirs" | "readOnlyFallback">;
 
+/** 一次性问答。完成隔离检查后、把问题交给模型前调用 beforeSend 一次。
+ *  回报本轮累计用量。不得复用办事会话、挂载工具或降级到只读命令。 */
+export interface DotBrainAnswerInput extends DotBrainSummarizeInput {
+  beforeSend(): void;
+  onUsage(usage: {
+    costSource?: "unknown_auth" | "unmetered" | "token_estimate";
+    inputTokens?: number | null;
+    outputTokens?: number | null;
+    cacheReadTokens?: number | null;
+    cacheWriteTokens?: number | null;
+    costUsd?: number | null;
+  }): void;
+}
+
 export interface DotBrainDriver {
+  answer?(input: DotBrainDetachedSummaryInput, s: DotBrainAnswerInput): Promise<string>;
   readonly kind: ExternalBrainKind;
   readonly capabilities: DotBrainCapabilities;
   /** 开会话或恢复。selfCheck 不过的，驱动关掉会话后照样返回，由运行时报出原因。 */

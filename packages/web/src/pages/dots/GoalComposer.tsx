@@ -9,7 +9,6 @@ import type { ListPage } from "../../api/keys.ts";
 import type { WorkOrderSummary, WorkOrderSummaryPage } from "../../api/workOrderSummary.ts";
 import { Composer, PREVIEW_ONLY } from "../../components/Composer.tsx";
 import { Button } from "../../components/Button.tsx";
-import { ErrorBox } from "../../components/ui.tsx";
 import { links } from "../../lib/router.ts";
 import { ReadOnlyError, useReadOnly } from "../../lib/readOnly.ts";
 import { GoalEditor } from "../work-orders/GoalButton.tsx";
@@ -20,6 +19,7 @@ import { LazyGoalAction } from "./LazyGoalAction.tsx";
 import type { GoalRequest } from "./GoalAction.tsx";
 import { useGoalStop } from "./useGoalStop.ts";
 import { dialogueDraftKey, dialogueKey, dialogueOrigin, dialoguePath, readDialogueDraft, recentDialogueContext, saveDialogueDraft, useDialogue, type ConversationPlanChoice, type DialogueItem, type ReplyReference } from "./dialogue.ts";
+import { dialogueSendMode, dialogueUsageHint } from "./dialogueSend.ts";
 import { DialogueContextReview } from "./DialogueContextReview.tsx";
 import { planPreviewKey } from "./conversationPlan.ts";
 import { ConversationPlans, type PlanProposal } from "./ConversationPlanCard.tsx";
@@ -48,6 +48,7 @@ export function GoalComposer({ dot, disabledReason, reference, onReferenceChange
   const [config, setConfig] = useState<{ kind: "help" | "edit"; text: string } | null>(null);
   const [billing, setBilling] = useState<Bill | null>(null);
   const [checkingBill, setCheckingBill] = useState(false);
+  const [reviewContext, setReviewContext] = useState(false);
   const [choose, setChoose] = useState<{ text: string; complete: () => void; semantic: Semantic; items: WorkOrderSummary[] } | null>(null);
   const [request, setRequest] = useState<{ request: GoalRequest; current: WorkOrder; orders: WorkOrder[] } | null>(null);
   const [proposal, setProposal] = useState<PlanProposal | null>(null);
@@ -59,7 +60,7 @@ export function GoalComposer({ dot, disabledReason, reference, onReferenceChange
   // A late refresh must not authorize a send after navigation or a change
   // to the current conversation or its ability to post.
   useEffect(() => () => { ++revision.current; }, [draftKey, disabledReason, readOnly]);
-  useEffect(()=> {++revision.current;setBilling(null);setChoose(null);setConfig(null);if(previousDraftKey.current!==draftKey){setProposal(null);setLegacyProposal(null);setResponsibility(null);previousDraftKey.current=draftKey;document.querySelector<HTMLTextAreaElement>("[data-composer]")?.focus();}},[draftKey]);
+  useEffect(()=> {++revision.current;setBilling(null);setChoose(null);setConfig(null);setReviewContext(false);if(previousDraftKey.current!==draftKey){setProposal(null);setLegacyProposal(null);setResponsibility(null);previousDraftKey.current=draftKey;document.querySelector<HTMLTextAreaElement>("[data-composer]")?.focus();}},[draftKey]);
   useEffect(() => {
     if (!disconnected) return;
     ++revision.current; setBilling(null); setChoose(null); setProposal(null);
@@ -77,9 +78,9 @@ export function GoalComposer({ dot, disabledReason, reference, onReferenceChange
     const storage = planPreviewKey(dot, text, undefined, suggestionId);
     setProposal({ draftKey, suggestionId, requestId: readDialogueDraft(storage) || crypto.randomUUID(), text, complete: () => {}, reference: null });
   }, [suggestedPlan, onSuggestionHandled, dialogue.data, disabledReason, readOnly, disconnected, reference, dot, draftKey]);
-  const send = useMutation({ mutationFn: async (body: { material?: string; text: string; reference: ReplyReference | null; confirmed: boolean;modelRevision:string;contextIds:string[];experienceProjectId?:string }) => {
+  const send = useMutation({ mutationFn: async (body: { material?: string; text: string; reference: ReplyReference | null; confirmed: boolean;modelRevision:string;contextIds:string[];experienceProjectId?:string;plain?:true }) => {
     if (readOnly) throw new ReadOnlyError();
-    const payload={ ...origin, ...(body.material ? { material: { text: body.material, confirmExcerpt: true } } : {}), text: body.text, ...(body.reference ? { reference: body.reference.reference } : body.contextIds.length ? { contextIds: body.contextIds } : {}), ...(body.experienceProjectId && body.reference?.reference.kind !== "work_order" ? { experienceProjectId: body.experienceProjectId } : {}), confirmModel: body.confirmed,modelRevision:body.modelRevision };
+    const payload={ ...origin, ...(body.plain && { plain: true }), ...(body.material ? { material: { text: body.material, confirmExcerpt: true } } : {}), text: body.text, ...(body.reference ? { reference: body.reference.reference } : body.contextIds.length ? { contextIds: body.contextIds } : {}), ...(body.experienceProjectId && body.reference?.reference.kind !== "work_order" ? { experienceProjectId: body.experienceProjectId } : {}), confirmModel: body.confirmed,modelRevision:body.modelRevision };
     const encoded=JSON.stringify(payload);
     const attemptKey="opendots:dialogue-attempt:"+sha256Hex(JSON.stringify([dot.id,payload]));
     const attempt=unknown.current?.body===encoded?unknown.current:{body:encoded,id:readDialogueDraft(attemptKey)||crypto.randomUUID()};unknown.current=attempt;saveDialogueDraft(attemptKey,attempt.id);
@@ -94,26 +95,40 @@ export function GoalComposer({ dot, disabledReason, reference, onReferenceChange
     }
     const ticket = ++revision.current;
     if (disconnected || readOnly || disabledReason) { setNotice("当前无法核实回答，请恢复连接或本人权限后重试。原句已保留。"); return PREVIEW_ONLY; }
-    if (confirmed) setCheckingBill(true);
-    const refresh = confirmed || !dialogue.data
-      ? await dialogue.refetch({ cancelRefetch: false }).finally(() => { if (confirmed) setCheckingBill(false); })
-      : null;
+    // The click authorizes this text only. Fetch a fresh capability/revision;
+    // no browser cache or brain change may silently authorize a different model.
+    const shownModel = dialogue.data?.model;
+    setCheckingBill(true);
+    const refresh = await dialogue.refetch({ cancelRefetch: false }).finally(() => setCheckingBill(false));
     if (ticket !== revision.current || live.current !== originKey) return PREVIEW_ONLY;
     if (refresh?.error) {
       setBilling(null);
       setNotice("未能核对最新问答和模型，本次未发送。请重试。");
       return PREVIEW_ONLY;
     }
-    const info = refresh ? refresh.data : dialogue.data;
+    const info = refresh.data;
     if (!info?.model.available || !info.model.revision) {
-      setNotice(info?.model.reason ?? "尚未核实可用回答模型，请重试或查看设置帮助。");
+      setNotice(info ? null : "尚未核实可用回答模型，请重试或查看设置帮助。");
       return PREVIEW_ONLY;
     }
     if (!confirmed) {
+      const mode = dialogueSendMode(shownModel, info, {
+        reference: !!ref, reviewContext,
+        followUp: needsConversationContext(text),
+      });
+      if (mode === "changed") {
+        setNotice("当前大脑配置已变化，请核对用量说明后重新发送。原句已保留。");
+        return PREVIEW_ONLY;
+      }
+      if (mode === "direct") {
+        await send.mutateAsync({ text, reference: null, confirmed: true, modelRevision: info.model.revision, contextIds: [], plain: true });
+        complete();
+        return PREVIEW_ONLY;
+      }
       const context = ref ? [] : recentDialogueContext(info.items);
       const experienceProjects = ref?.reference.kind === "work_order" ? [] : info.experienceProjects ?? [];
       setBilling({ text, complete, reference: ref, modelRevision: info.model.revision, context, contextIds: needsConversationContext(text) ? context.slice(-1).map(item => item.id) : [], experienceProjects,
-        experienceProjectId: initialExperienceProject(experienceProjects, ref?.reference.kind === "work_order") });
+        experienceProjectId: info.model.confirmationRequired === false ? undefined : initialExperienceProject(experienceProjects, ref?.reference.kind === "work_order") });
       return PREVIEW_ONLY;
     }
     if (modelRevision !== info.model.revision) {
@@ -135,7 +150,7 @@ export function GoalComposer({ dot, disabledReason, reference, onReferenceChange
     const orderedContext = context.filter(item => contextIds.includes(item.id)).map(item => item.id);
     await send.mutateAsync({ material, text, reference: ref, confirmed, modelRevision, contextIds: orderedContext, experienceProjectId });
     complete();
-    if (ticket === revision.current) setBilling(null);
+    if (ticket === revision.current) { setBilling(null); setReviewContext(false); }
     return PREVIEW_ONLY;
   };
   const route = async (text: string, complete: () => void, semantic: Semantic, target?: WorkOrderSummary) => {
@@ -268,9 +283,9 @@ export function GoalComposer({ dot, disabledReason, reference, onReferenceChange
   return <>
     <Composer key={draftKey} placeholder="想聊什么，或者需要我做什么？" initialText={readDialogueDraft(draftKey)}
       onDraftChange={(value, submitted) => { if (submitted !== undefined && readDialogueDraft(draftKey) !== submitted) return; saveDialogueDraft(draftKey, value); if (submitted === undefined) { ++revision.current; setChoose(null); setBilling(null); } }}
-      disabledReason={disabledReason} onSend={submit} pending={send.isPending} error={error ?? send.error ?? stop.error}
-      controls={reference ? <span className="dialogue-reference"><span title={reference.title}>回复 · {reference.title}</span><button type="button" aria-label="移除引用，恢复普通草稿" onClick={() => { ++revision.current; setChoose(null); setBilling(null); onReferenceChange(null); }}>×</button><small>更新于 {new Date(reference.updatedAt).toLocaleString()}</small></span> : undefined}
-      hint={<>{notice && <span role="status">{notice}</span>}{!notice && "默认只发送本条。追问时可核对或取消附带的上文。回答在本机保留 24 小时。"}</>} />
+      disabledReason={disabledReason} onSend={submit} pending={send.isPending || checkingBill} error={error}
+      controls={<>{!reference && <Button viewOnly size="sm" aria-pressed={reviewContext} disabled={send.isPending || checkingBill || !!disabledReason || disconnected} onClick={() => { ++revision.current; setBilling(null); setReviewContext(value => !value); }}>{reviewContext ? "已选：核对附加内容" : "附加资料或上下文"}</Button>}{reference ? <span className="dialogue-reference"><span title={reference.title}>回复 · {reference.title}</span><button type="button" aria-label="移除引用，恢复普通草稿" onClick={() => { ++revision.current; setChoose(null); setBilling(null); onReferenceChange(null); }}>×</button><small>更新于 {new Date(reference.updatedAt).toLocaleString()}</small></span> : null}</>}
+      hint={<>{notice && <span role="status">{notice}<br /></span>}{dialogueUsageHint(dialogue.data?.model, dot.brain.kind)}</>} />
     <div className="dialogue-assistance">
       {responsibility?.draftKey === draftKey && <LazyResponsibilityCard key={JSON.stringify([draftKey, responsibility.kind, responsibility.text])} dot={dot} kind={responsibility.kind} text={responsibility.text}
         task={reference?.reference.kind === "work_order" ? { kind: "task", workOrderId: reference.reference.id, revision: reference.reference.revision } : undefined}
@@ -278,11 +293,12 @@ export function GoalComposer({ dot, disabledReason, reference, onReferenceChange
       <ConversationPlans key={draftKey} dot={dot} proposal={proposal?.draftKey === draftKey ? proposal : null} disabledReason={disabledReason || (disconnected ? "连接已中断，请恢复后重新核对计划。" : null)} created={() => setProposal(null)}
         legacy={value => { setLegacyProposal(value); setProposal(null); }} />
       {choose && <fieldset><legend>选择本次原句要核对的事项</legend><p>{choose.text}</p>{choose.items.map(item => <Button key={item.id} viewOnly size="sm" onClick={() => { void route(choose.text, choose.complete, choose.semantic, item).catch(setError); }}>{item.managed.goalTitle} · {item.title} · {item.id} · {new Date(item.updatedAt).toLocaleString()}</Button>)}{!choose.items.length && <p>未找到有权查看的候选。可到高级任务详情核对。</p>}</fieldset>}
-      {billing && <div className="notice dialogue-billing"><p>将用当前 Dot 的模型回答这条消息，可能产生模型费用。只发送本条和本次明确选择的资料。回答和建议不会直接执行操作。</p><p>{billing.text}</p>
+      {billing && <div className="notice dialogue-billing"><p>核对本轮要发送的内容：只附明确选择的引用、问答、资料和项目经验。回答在本机保留 24 小时。</p><p>{billing.text}</p>
         <p>会用当前范围内本人确认的偏好和限制辅助回答，不能授予执行权限。</p>
-        {billing.reference?.reference.kind === "work_order" ? <p>经验范围跟随所引用的任务与版本。</p> : billing.experienceProjects.length === 1 ? <p>项目经验范围：{billing.experienceProjects[0]!.name}</p> : billing.experienceProjects.length > 1 ? <details><summary>选择本次项目经验范围（可选）</summary><label>本次项目<select aria-label="本次回答的经验项目" value={billing.experienceProjectId ?? ""} disabled={checkingBill || send.isPending} onChange={event => {
+        {billing.reference?.reference.kind === "work_order" ? <p>经验范围跟随所引用的任务与版本。</p> : billing.experienceProjects.length > 0 ? <details><summary>选择本次项目经验范围（可选）</summary><label>本次项目<select aria-label="本次回答的经验项目" value={billing.experienceProjectId ?? ""} disabled={checkingBill || send.isPending} onChange={event => {
           ++revision.current; setBilling(current => current ? { ...current, experienceProjectId: event.target.value || undefined } : null);
         }}><option value="">不附加项目经验</option>{billing.experienceProjects.map(project => <option key={project.id} value={project.id} disabled={project.unavailable}>{project.name} · {project.id}{project.unavailable ? "（暂不可用）" : ""}</option>)}</select></label></details> : null}
+        {dialogue.data?.model.confirmationRequired !== false && <p>将消耗当前 Dot 大脑用量，本轮需确认后回答。</p>}
         {billing.reference ? <p>本轮仅附明确引用 · {billing.reference.title}；不附带其他问答。</p> : billing.material === undefined && <DialogueContextReview items={billing.context} selected={billing.contextIds} disabled={send.isPending} onChange={contextIds => {
           ++revision.current;
           setBilling(current => current ? { ...current, contextIds } : null);
@@ -292,11 +308,10 @@ export function GoalComposer({ dot, disabledReason, reference, onReferenceChange
           setBilling(current => current ? { ...current, material, contextIds: [] } : null);
         }} />}
         {checkingBill && <p role="status">正在核对上文与模型。更改选择或放弃会撤销本次确认。</p>}
-        <Button disabled={checkingBill || send.isPending || !!disabledReason || disconnected || (billing.material !== undefined && !billing.material.trim())} onClick={() => { void answer(billing.text, billing.complete, true, billing.reference,billing.modelRevision,billing.contextIds,billing.context,billing.experienceProjectId,billing.experienceProjects,billing.material).catch(setError); }}>{billing.material !== undefined ? "允许附上节选并回答" : "允许本次模型回答"}</Button><Button viewOnly disabled={send.isPending} onClick={() => { ++revision.current; setBilling(null); }}>放弃</Button></div>}
+        <Button disabled={checkingBill || send.isPending || !!disabledReason || disconnected || (billing.material !== undefined && !billing.material.trim())} onClick={() => { void answer(billing.text, billing.complete, true, billing.reference,billing.modelRevision,billing.contextIds,billing.context,billing.experienceProjectId,billing.experienceProjects,billing.material).catch(setError); }}>{billing.material !== undefined ? "确认节选并发送" : "确认本轮内容并发送"}</Button><Button viewOnly disabled={send.isPending} onClick={() => { ++revision.current; setBilling(null); }}>放弃</Button></div>}
       {config?.kind === "help" && (settingsHelpTopic(config.text) === "builtin-agent" ? <MainConsoleSettingsHelp topic="builtin-agent" /> : <div className="notice"><p>可以直接查看对应设置；询问配置方法不需要任务。具体字段可在设置搜索中继续定位。</p><a className="link" href={/QQ/iu.test(config.text)?links.settings("private-bots","qq"):/Telegram/iu.test(config.text)?links.settings("private-bots","telegram"):/Codex|Claude|外部智能体/iu.test(config.text)?links.settings("runtimes"):links.settings("general")}>打开对应设置</a></div>)}
       {config?.kind === "edit" && <MainConsoleConfigDraft key={config.text} text={config.text} />}
       {dialogue.data && !dialogue.data.model.available && <p className="small muted">{dialogue.data.model.reason ?? "当前模型不能进行受限回答。"}仍可查看已有事实和本地设置帮助。</p>}
-      <ErrorBox error={dialogue.error} />
     </div>
     {legacyProposal?.draftKey === draftKey && <GoalEditor owner={dot.role === "chief" ? "" : dot.id} scope={null} origin={{ dotId: dot.id, sessionId: dot.currentSessionId }} request={legacyProposal.text} close={() => setLegacyProposal(null)} onSaved={() => { legacyProposal.complete(); setLegacyProposal(null); }} />}
     {request && <LazyGoalAction {...request} orders={currentGroup.data?.items ?? request.orders} current={currentGroup.data?.items.find(item=>item.id===request.current.id) ?? request.current} origin={{ dotId: dot.id, sessionId: dot.currentSessionId }} close={() => setRequest(null)} done={(message) => { request.request.complete?.(); setRequest(null); setNotice(message); }} />}

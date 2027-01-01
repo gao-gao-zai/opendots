@@ -12,6 +12,8 @@ Inspired by OpenAI's dots, OpenDots keeps orchestration, memory and secrets on y
 
 > On Windows x64, run the installer or extract the portable ZIP. On Linux x64, extract the archive and run `./opendots`. Pair your browser, then configure your model and Agent runtime. The web UI and Windows tray are in Chinese. [Installation](#platforms-and-installation) · [Validation status](#status)
 
+On the owner web console, sending a question uses the selected Dot’s API model, Codex or Claude and may incur charges. Plain chat sends only the current question. Review any attached excerpts or conversation history before sending. Chat has no execution tools. Action requests go through a preview or clarification before approval. You can still stop work in progress.
+
 ## How it works
 
 ```

@@ -144,10 +144,9 @@ async function s6BrowserPerformance({ samples }) {
         setInput(`解释一下普通词语的含义 ${mode} ${i}`);
         await sleep(0);
         get("button.send").click();
-        await until(() => button("允许本次模型回答"));
-        // This benchmark observes receipt through a synthetic answer. The click
-        // remains the real per-question cost approval in the production UI.
-        button("允许本次模型回答").click();
+        await until(() => button("确认本轮内容并发送"));
+        // This fixture keeps the explicit review path of earlier servers.
+        button("确认本轮内容并发送").click();
         await until(() => get("[data-composer]")?.value === "");
         await paint();
         record("ordinary-no-list-" + mode, i, start);

@@ -121,6 +121,7 @@ import { StartupCheckError, argon2Problem, nodeVersionOk, startupProblems } from
 import { PrivateConsole } from "./console/gateway.ts";
 import { ConfigChanges } from "./config-changes/service.ts";
 import { createMessaging } from "./messaging/service.ts";
+import { externalAnswers } from "./http/external-answers.ts";
 import { planGoal, privateChat, type GoalPlanner } from "./http/goal-preview.ts";
 import { planLaunchProblem } from "./http/plan-candidates.ts";
 import { GoalReceipts } from "./http/goal-receipts.ts";
@@ -1533,6 +1534,8 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
   const dialogueQueue = new FairQueue(2, 8, 32);
   const goalPlanner: GoalPlanner = {
     receipts: goalReceipts,
+    external: externalAnswers({ brains, store, tmpDir: paths.tmpDir, modelProxy,
+      credentialRevision: name => db.get<{ revision: string }>("SELECT hex(nonce) AS revision FROM secrets WHERE secret_id=?", name)?.revision ?? null }),
     disablePlans,
     disableDialogue: hostEnv.OPENDOTS_DISABLE_DIALOGUE === "1",
     disableNewGoals,

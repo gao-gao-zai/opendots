@@ -46,6 +46,7 @@ import type {
   CostSource,
   DotBrainCapabilities,
   DotBrainContextUsage,
+  DotBrainAnswerInput,
   DotBrainDetachedSummaryInput,
   DotBrainDeliverHandle,
   DotBrainDeliverMode,
@@ -71,6 +72,7 @@ import {
   type OneshotRunParams,
   type RunnerContextUsage,
   type RunnerLog,
+  type RunnerAnswerUsage,
   type RunnerSteerResult,
 } from "@opendots/claude-runner/protocol";
 import { runnerArgs, runnerProcessEnv, type Timers } from "./launch.ts";
@@ -814,6 +816,102 @@ export function createClaudeDotDriver(deps: ClaudeDotDriverDeps): DotBrainDriver
     }
   }
 
+  /** 独立纯文本回答：私有空目录由运行时准备，不恢复 Dot 会话，也不连接它的 MCP。 */
+  async function answer(input: DotBrainDetachedSummaryInput, s: DotBrainAnswerInput): Promise<string> {
+    const signal = s.signal;
+    const cancelled = (): Error => new Error("独立回答取消了");
+    if (signal?.aborted) throw cancelled();
+    const sdk = deps.sdkEntry();
+    if (!sdk) throw new Error("独立回答失败：还没有安装 Claude Agent SDK");
+    let done = false;
+    let launch: ClaudeDotLaunch | null = null;
+    let child: ManagedChild | null = null;
+    let released = false;
+    let stopping: Promise<void> | null = null;
+    const release = (): void => {
+      if (!launch || released) return;
+      released = true;
+      try { launch.release(); }
+      catch (e) { logger.warn(`作废独立回答的代理令牌失败：${errorMessage(e)}`, { dotId: input.dotId }); }
+    };
+    const cleanup = async (): Promise<void> => {
+      release();
+      if (child) { stopping ??= stop(child); await stopping; }
+    };
+    const active = (): void => { if (done || signal?.aborted) throw cancelled(); };
+    let rejectUsage!: (e: unknown) => void;
+    const usageFailed = new Promise<never>((_, reject) => { rejectUsage = reject; });
+    let onAbort: (() => void) | null = null;
+    const aborted = new Promise<never>((_, reject) => {
+      if (!signal) return;
+      onAbort = () => { done = true; release(); reject(cancelled()); };
+      signal.addEventListener("abort", onAbort, { once: true });
+      if (signal.aborted) onAbort();
+    });
+    const run = async (): Promise<string> => {
+      try {
+        active();
+        launch = await deps.launch(input);
+        active();
+        if (launch.auth === "api_key") fs.mkdirSync(launch.configDir, { recursive: true, mode: 0o700 });
+        child = await startRunner(input.dotId, launch, input.dirs.cwd, sdk);
+        active();
+        const rpc = new RunnerRpc(child, {
+          onNotification: (method, params) => {
+            if (method === "log") logRunner(logger, params as RunnerLog, { dotId: input.dotId, answer: true });
+            if (method === "answer.usage") {
+              // 代理计价以代理账本为准；SDK 只在 agent_reported 模式提供花费。
+              const { costUsd, ...tokens } = params as RunnerAnswerUsage;
+              const usage: RunnerAnswerUsage = { ...tokens };
+              if (launch?.costSource === "agent_reported" && costUsd !== undefined) usage.costUsd = costUsd;
+              if (Object.keys(usage).length) {
+                try { s.onUsage(usage); }
+                catch (e) { done = true; release(); rejectUsage(e); }
+              }
+            }
+          },
+          onProtocolError: (message) => logger.warn(`claude-runner（独立回答）：${message}`, { dotId: input.dotId }),
+        });
+        const init = await rpc.request("initialize", { protocolVersion: CLAUDE_RUNNER_PROTOCOL_VERSION, sdkPath: sdk, executable: launch.executable });
+        active();
+        const problem = claudeDotVersionProblem(init, launch.executable);
+        if (problem) throw new Error(`独立回答失败：${problem}`);
+        if (!init.features?.includes("detached_answer")) throw new Error("Claude runner 不支持独立回答，请重新安装运行时");
+        await rpc.request("answer.prepare", {
+          model: s.model ?? input.model ?? launch.defaultModel,
+          effort: s.effort ?? input.effort,
+          systemPrompt: s.systemPrompt,
+          auth: launch.auth,
+          configDir: launch.configDir,
+          modelApi: launch.modelApi,
+          cwd: input.dirs.cwd,
+          env: { ...launch.env },
+          tmpDir: input.dirs.tmpDir,
+          clientApp, checkText, disallowedTools: [...disallowedTools],
+        });
+        active();
+        // 工具核对已成功；最后一次可抛错授权复核和发送之间没有异步操作。
+        s.beforeSend();
+        active();
+        const result = await rpc.request("answer.run", { prompt: s.prompt });
+        active();
+        if (!result.text.trim()) throw new Error("独立回答没有返回文字");
+        return result.text;
+      } finally {
+        // launch/spawn 在取消或超时之后才完成也必须收回资源。
+        await cleanup();
+      }
+    };
+    const ms = summaryTimeoutMs();
+    try {
+      return await withTimeout(Promise.race([run(), aborted, usageFailed]), ms, timers, `独立回答超时（${ms} 毫秒）`);
+    } finally {
+      done = true;
+      if (signal && onAbort) signal.removeEventListener("abort", onAbort);
+      await cleanup();
+    }
+  }
+
   async function open(input: DotBrainOpenInput): Promise<{ session: DotBrainSession; result: DotBrainOpenResult }> {
     const resume = input.nativeThreadId;
     const what = resume ? "恢复 Claude 大脑会话失败" : "打开 Claude 大脑会话失败";
@@ -955,5 +1053,5 @@ export function createClaudeDotDriver(deps: ClaudeDotDriverDeps): DotBrainDriver
     }
   }
 
-  return { kind: "claude", capabilities: CLAUDE_DOT_CAPABILITIES, open, summarize: summarizeDetached };
+  return { kind: "claude", capabilities: CLAUDE_DOT_CAPABILITIES, open, summarize: summarizeDetached, answer };
 }

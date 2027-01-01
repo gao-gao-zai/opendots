@@ -7,6 +7,7 @@ import { dependenciesReady, hasManagedTurn, managedBinding } from "../managed-co
 // Dot 的命令（2.3、3.2、3.7、3.8）。
 import {
   AGENT_NOT_ARCHIVED,
+  dotBrainProblem,
   INFO_TASK_ACTIVE,
   WORK_ORDER_OPEN,
   PATROL_MIN_INTERVAL_MIN,
@@ -804,8 +805,9 @@ export const dotHandlers: H = {
       if (cmd.actor !== "runtime" || (!chat && dot.role !== "chief") || p.managedDeliveryId ||
           p.sessionId !== (chat ? "managed:chat:" : "managed:preview:") + p.dotTurnId)
         reject("forbidden", "无效的独立轮次");
+      const rt = dot.brain.kind === "api" ? null : d.get("agentRuntimes", dot.brain.runtimeId);
       if (p.phase === "start" && (dot.archivedAt || (chat ? !["idle", "running"].includes(dot.status) : dot.status !== "idle") || dot.rotating || dot.compacting ||
-          dot.brain.kind !== "api" || !dot.model || d.platformState("paused") ||
+          dotBrainProblem(dot, rt) || rt?.machineId || rt?.source === "machine" || d.platformState("paused") ||
           d.find("dotTurns", { dotId: dot.id, endedAt: null }).some(turn => !chat || turn.purpose === "private_chat" || turn.purpose === "goal_preview") ||
           capStatus(d, dot.id, Date.parse(d.now)))) reject("invalid_state", "请检查 Dot 的可用性和预算");
     } else if (managed) {
@@ -866,6 +868,7 @@ export const dotHandlers: H = {
       costUsd: p.costUsd,
       toolCalls: p.toolCalls,
       modelRequests: p.modelRequests,
+      ...((t.purpose === "goal_preview" || t.purpose === "private_chat") && p.costSource && { costSource: p.costSource }),
       errorKind: p.errorKind,
       errorMessage: p.errorMessage,
     });

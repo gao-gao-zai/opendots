@@ -416,7 +416,10 @@ export function createSpendService(deps: BlockDeps): SpendService {
           return;
         case "dot.turn.updated": {
           const t: DotTurn = e.payload;
-          modelProxy.markDotSessionRecorded(t.dotId, t.sessionId);
+          // Isolated turns have no dot_session.ended event to retire their ledger.
+          if (t.purpose === "private_chat" || t.purpose === "goal_preview") {
+            if (t.endedAt) modelProxy.forgetDotSession(t.dotId, t.sessionId);
+          } else modelProxy.markDotSessionRecorded(t.dotId, t.sessionId);
           return;
         }
         case "dot_session.ended": {

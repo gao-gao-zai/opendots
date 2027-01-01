@@ -103,7 +103,7 @@ const reads = new Map([
     allow: [], defaultDot: null, features: { markdown: false, buttons: false, stream: false, template: "" }, dots: [],
   }],
   ["/settings", DEFAULT_SETTINGS], ["/system", {
-    gate: "open", paused: null, platform: "win32", version: "0.3.0-dev.3", dataDir: "OpenDots/data",
+    gate: "open", paused: null, platform: "win32", version: "0.3.0-dev.4", dataDir: "OpenDots/data",
     tray: { connected: true }, maxConcurrentAgents: 6, runningAgents: 0,
     checks: { node: { ok: true, version: "26" }, sqlite: { version: "3.51", fts5: true, trigram: true }, git: { ok: true, version: "2.47" } },
   }], ["/autostart", { status: "off", otherPath: null, limitNote: null }], ["/vault", passVault({ state: "locked" })],
@@ -160,7 +160,7 @@ async function smoke() {
     for(const mode of ["none","unavailable"]) {
       await fetch("/smoke/ordinary-mode?mode="+mode);
       setComposer("解释一下‘暂停’这个词");await settle();get("button.send").click();
-      await check("ordinary no-list "+mode,()=>button("允许本次模型回答"));
+      await check("ordinary no-list "+mode,()=>button("确认本轮内容并发送"));
       button("放弃").click();await settle();
       const observed=await (await fetch("/smoke/observations")).json();
       if(observed.taskListReads!==ordinaryBefore.taskListReads)throw new Error("ordinary question queried tasks in "+mode);
@@ -174,8 +174,8 @@ async function smoke() {
     await check("ordinary settings help", () => get(".dialogue-assistance")?.innerText.includes("轻量") && !get(".goal-picker-toggle") && !get("dialog[open]"));
     setComposer("帮我写一首诗");await settle();
     get("button.send").click();
-    await check("ordinary billing confirmation",()=>button("允许本次模型回答"));
-    button("允许本次模型回答").click();
+    await check("ordinary billing confirmation",()=>button("确认本轮内容并发送"));
+    button("确认本轮内容并发送").click();
     await check("ordinary message queued",()=>button("撤回这条消息") && defaultComposer().value === "");
     setComposer("新的普通草稿");await settle();
     button("撤回这条消息").click();
@@ -186,15 +186,15 @@ async function smoke() {
     await sendInput("概括我随后附上的文字");
     await check("S7 review materials only after ordinary question", () => button("附一段文字或文本附件（替换已选上文）"));
     button("附一段文字或文本附件（替换已选上文）").click();
-    await check("S7 excerpt needs file or explicit text", () => button("允许附上节选并回答")?.disabled);
+    await check("S7 excerpt needs file or explicit text", () => button("确认节选并发送")?.disabled);
     const excerptPicker = get('.dialogue-billing input[type=file]');
     const files = new win.DataTransfer();
     files.items.add(new win.File(["把审批提醒间隔调到半小时"], "personal-note.txt", { type: "text/plain" }));
     excerptPicker.files = files.files;
     excerptPicker.dispatchEvent(new win.Event("change", { bubbles: true }));
-    await check("S7 text attachment preview is inert", () => get(".dialogue-billing textarea")?.value === "把审批提醒间隔调到半小时" && !button("允许附上节选并回答")?.disabled && !button("核对方案差异"));
+    await check("S7 text attachment preview is inert", () => get(".dialogue-billing textarea")?.value === "把审批提醒间隔调到半小时" && !button("确认节选并发送")?.disabled && !button("核对方案差异"));
     button("移除材料").click();
-    await check("S7 removal restores question and ordinary review", () => button("允许本次模型回答") && defaultComposer().value === "概括我随后附上的文字");
+    await check("S7 removal restores question and ordinary review", () => button("确认本轮内容并发送") && defaultComposer().value === "概括我随后附上的文字");
     button("放弃").click();
     await settle();
     const removed = await (await fetch("/smoke/observations")).json();
@@ -204,8 +204,8 @@ async function smoke() {
     await sendInput("审批提醒间隔怎么配置？");
     await check("S7 X01 zero-task configuration help", () => get('.dialogue-assistance')?.innerText.includes("询问配置方法不需要任务"));
     await sendInput("首次提醒和重复提醒有什么区别，半小时会太频繁吗？");
-    await check("S7 X01 follow-up has independent fee confirmation", () => button("允许本次模型回答"));
-    button("允许本次模型回答").click();
+    await check("S7 X01 follow-up has independent fee confirmation", () => button("确认本轮内容并发送"));
+    button("确认本轮内容并发送").click();
     await check("S7 X01 follow-up answered without creating work", () => get('.restricted-dialogue')?.innerText.includes("合成提醒间隔解释"));
     await sendInput("把审批提醒间隔调到半小时");
     await check("S7 X01 spoken request opens one scalar draft", () => get('.dialogue-assistance textarea')?.value.includes('"watchdog.approvalRepeatMin"') && JSON.parse(get('.dialogue-assistance textarea').value).value === 30);
@@ -220,18 +220,18 @@ async function smoke() {
     await sendInput("如何配置轻量级agent？");
     await check("S7 X01 lightweight help while unrelated work runs", () => get(".dialogue-assistance")?.innerText.includes("轻量"));
     await sendInput("后台工作时审批提醒还能查看吗？");
-    await check("S7 X01 background working still allows ordinary question", () => button("允许本次模型回答"));
-    button("允许本次模型回答").click();
+    await check("S7 X01 background working still allows ordinary question", () => button("确认本轮内容并发送"));
+    button("确认本轮内容并发送").click();
     await check("S7 X01 background question answered independently", () => get('.restricted-dialogue')?.innerText.includes("合成后台问答仍可用"));
     await fetch("/smoke/ordinary-mode?mode=normal");
     await sendInput("解释一下‘暂停’");
-    await check("S1 pause explanation", () => button("允许本次模型回答"));
+    await check("S1 pause explanation", () => button("确认本轮内容并发送"));
     button("放弃").click(); await settle();
     await sendInput("先不改");
     await check("S1 refusal", () => /不做变更|不修改设置/.test(get("main").innerText));
     await fetch("/smoke/ordinary-mode?mode=single");
     await sendInput("解释一下下面这句话：\n暂停当前任务");
-    await check("S1 multiline quoted stop is material", () => button("允许本次模型回答"));
+    await check("S1 multiline quoted stop is material", () => button("确认本轮内容并发送"));
     button("放弃").click(); await settle();
     await sendInput("停止当前检查");
     await check("S1 immediate stop", () => get("main").innerText.includes("停止指令已生效") && !get("dialog[open]"));
@@ -295,22 +295,22 @@ async function smoke() {
     await check("intent recent visible answers loaded", () => get('.restricted-dialogue')?.innerText.includes("第三个合成方案") && defaultComposer()?.disabled === false);
     const intentBefore = await (await fetch("/smoke/observations")).json();
     await sendInput("我想比较两种普通说法");
-    await check("intent ordinary question defaults to no history", () => button("允许本次模型回答") && get('.dialogue-context-review legend')?.innerText.includes("已选 0/3"));
+    await check("intent ordinary question defaults to no history", () => button("确认本轮内容并发送") && get('.dialogue-context-review legend')?.innerText.includes("已选 0/3"));
     button("放弃").click(); await settle();
     await sendInput("那就按你说的改吧");
     await check("intent follow-up lists three visible answers and selects only the latest", () => get('.dialogue-context-review legend')?.innerText.includes("已选 1/3") && get('.dialogue-context-review')?.textContent.includes("第三个合成方案") && !get('.dialogue-context-review')?.textContent.includes("不得夹带的引用回答"));
     const contextChecks = () => [...win.document.querySelectorAll('.dialogue-context-review input[type=checkbox]')];
     for (const action of ["deselect", "dismiss"]) {
       await fetch("/smoke/bill-hold");
-      button("允许本次模型回答").click();
-      await check("intent billing refresh " + action, () => button("允许本次模型回答")?.disabled && get(".dialogue-billing")?.innerText.includes("正在核对上文"));
+      button("确认本轮内容并发送").click();
+      await check("intent billing refresh " + action, () => button("确认本轮内容并发送")?.disabled && get(".dialogue-billing")?.innerText.includes("正在核对上文"));
       if (action === "deselect") contextChecks()[2].click();
       else button("放弃").click();
       await settle();
       const count = await (await fetch("/smoke/bill-release")).text();
       if (count !== "1") throw Error("Expected one paused dialogue refresh, saw " + count);
       if (action === "dismiss") await sendInput("那就按你说的改吧");
-      await check("intent re-confirm after " + action, () => button("允许本次模型回答")?.disabled === false && contextChecks().length === 3);
+      await check("intent re-confirm after " + action, () => button("确认本轮内容并发送")?.disabled === false && contextChecks().length === 3);
       if ((await (await fetch("/smoke/observations")).json()).dialogueBodies.length !== intentBefore.dialogueBodies.length)
         throw Error("Retracted confirmation sent a model request");
       if (action === "deselect") {
@@ -322,7 +322,7 @@ async function smoke() {
     await check("intent can add context", () => contextChecks().filter(input => input.checked).length === 2);
     contextChecks()[0].click(); await settle();
     await check("intent user narrows context", () => contextChecks().filter(input => input.checked).length === 1);
-    button("允许本次模型回答").click();
+    button("确认本轮内容并发送").click();
     await check("intent answer suggests without opening a plan", () => get('[data-suggestion-kind=proposal]') && button("核对建议计划，尚不执行"));
     let intentObserved = await (await fetch("/smoke/observations")).json();
     const firstFollowUp = intentObserved.dialogueBodies.at(-1);
@@ -337,21 +337,21 @@ async function smoke() {
     await sendInput("后者呢");
     await check("intent next follow-up can select a context-bearing answer", () => get('.dialogue-context-review')?.innerText.includes("那就按你说的改吧") && get('.dialogue-context-review legend')?.innerText.includes("已选 1/3"));
     setComposer("修改后的新问题"); await settle();
-    await check("intent editing invalidates prior billing", () => !button("允许本次模型回答") && defaultComposer().value === "修改后的新问题");
+    await check("intent editing invalidates prior billing", () => !button("确认本轮内容并发送") && defaultComposer().value === "修改后的新问题");
     if ((await (await fetch("/smoke/observations")).json()).dialogueBodies.length !== intentObserved.dialogueBodies.length)
       throw Error("Editing an unconfirmed follow-up sent a model request");
     await sendInput("后者呢");
     await check("intent follow-up can cancel every attached answer", () => contextChecks().length === 3);
     for (const input of contextChecks()) { if (input.checked) { input.click(); await settle(); } }
-    button("允许本次模型回答").click();
+    button("确认本轮内容并发送").click();
     await check("intent clarified answer uses no hidden context", () => get('[data-suggestion-kind=clarify]'));
     intentObserved = await (await fetch("/smoke/observations")).json();
     if (intentObserved.dialogueBodies.at(-1).contextIds?.length) throw Error("Cancelled context was still sent");
     button("引用回复").click();
     await check("intent explicit reference opens isolated draft", () => get('.dialogue-reference'));
     await sendInput("继续解释这条回复");
-    await check("intent explicit reference excludes automatic history", () => button("允许本次模型回答") && !get('.dialogue-context-review') && get('.dialogue-billing')?.innerText.includes("不附带其他问答"));
-    button("允许本次模型回答").click();
+    await check("intent explicit reference excludes automatic history", () => button("确认本轮内容并发送") && !get('.dialogue-context-review') && get('.dialogue-billing')?.innerText.includes("不附带其他问答"));
+    button("确认本轮内容并发送").click();
     await check("intent referenced reply recorded", () => get('.restricted-dialogue')?.innerText.includes("引用材料的合成说明"));
     intentObserved = await (await fetch("/smoke/observations")).json();
     if (!intentObserved.dialogueBodies.at(-1).reference || intentObserved.dialogueBodies.at(-1).contextIds?.length)
@@ -359,8 +359,8 @@ async function smoke() {
     get('[aria-label="移除引用，恢复普通草稿"]').click();
     await check("intent reference removal preserves ordinary draft", () => !get('.dialogue-reference') && defaultComposer().value === "");
     await sendInput("我希望全局同时工作的 Agent 上限变成 4 个");
-    await check("intent ambiguous configuration goes through model review", () => button("允许本次模型回答"));
-    button("允许本次模型回答").click();
+    await check("intent ambiguous configuration goes through model review", () => button("确认本轮内容并发送"));
+    button("确认本轮内容并发送").click();
     await check("intent configuration suggestion names an unapplied field", () => get('[data-suggestion-kind=config_edit]')?.innerText.includes("全局智能体并发") && get('[data-suggestion-kind=config_edit]')?.innerText.includes("尚未应用") && button("核对建议配置"));
     if (get('[data-suggestion-kind=config_edit] textarea')) throw Error("A model configuration suggestion opened a form automatically");
     button("核对建议配置").click();
@@ -669,12 +669,12 @@ async function smoke() {
     win.location.hash = '#/dots/dot_1';
     await check('S5 ordinary chat remains usable after revoke and purge', () => get('[data-composer]:enabled') && !get('[aria-label="经验保存预览"]'));
     await sendInput('后者呢');
-    await check('S5 ordinary answer retains explicit model confirmation', () => button('允许本次模型回答') && get('.dialogue-billing').innerText.includes('本人确认的偏好和限制'));
+    await check('S5 ordinary answer retains explicit model confirmation', () => button('确认本轮内容并发送') && get('.dialogue-billing').innerText.includes('本人确认的偏好和限制'));
     get('.dialogue-billing details').open = true;
     await check('S5 multiple projects do not auto-select by name', () => get('[aria-label="本次回答的经验项目"]')?.value === '');
     s5Field('本次回答的经验项目', 's5-project-a'); await settle();
-    button('允许本次模型回答').click();
-    await check('S5 authorized model question completes normally', () => !button('允许本次模型回答') && defaultComposer().value === '');
+    button('确认本轮内容并发送').click();
+    await check('S5 authorized model question completes normally', () => !button('确认本轮内容并发送') && defaultComposer().value === '');
     const s5After = await observations();
     if (s5After.dialogueBodies.at(-1)?.experienceProjectId !== 's5-project-a') throw Error('S5 explicit project was not bound to the paid answer');
     if (s5After.s5WatchActions.join(',') !== 'create,pause,resume,read,edit,delete' || s5After.s5ExperienceActions.filter(action => action !== 'preview').join(',') !== 'save,revoke,source_delete')

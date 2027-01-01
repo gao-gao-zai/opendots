@@ -36,10 +36,10 @@ it("W02 W04 ordinary language has no task-list dependency or executable operatio
 });
 
 it("W04 text deliverables allow descriptive words between the verb and output type", () => {
-  for (const text of ["写一首四行短诗给秋天", "帮我写一段邀请文案", "写一个关于春天的故事", "生成一份道歉信草稿",
+  for (const text of ["写一个 Python 函数计算斐波那契数列", "帮我写一段 Python 代码将列表去重", "写一首四行短诗给秋天", "帮我写一段邀请文案", "写一个关于春天的故事", "生成一份道歉信草稿",
     "起草一封给同学的感谢信", "写一份介绍如何部署的说明", "帮我写封邮件，先不要发送"])
     expect(conversationIntent(text), text).toMatchObject({ kind: "answer" });
-  for (const text of ["写一首诗并保存到项目目录", "写一封邮件，然后发送给同学"])
+  for (const text of ["写一段 Python 代码并运行", "写一个登录函数并添加到项目", "写一首诗并保存到项目目录", "写一封邮件，然后发送给同学"])
     expect(conversationIntent(text).kind, text).not.toBe("answer");
 });
 

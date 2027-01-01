@@ -34,12 +34,12 @@ function payload(context: Parameters<StreamFn>[1]): Captured {
   try { return JSON.parse(text); } catch { return {}; }
 }
 
-async function fixture() {
+async function fixture(projectIds = ["project-A", "project-B"]) {
   const db = openDatabase(":memory:"), store = new SqliteStore(db), projector = new Projector(db);
   const clock = { now: () => "2026-12-01T00:00:00.000Z", nowMs: () => Date.parse("2026-12-01T00:00:00.000Z") };
   const sessions = new SqliteWebSessionStore(db), token = "s5-experience-owner";
   sessions.put({ sessionHash: sessionHashOf(token), createdAt: clock.now(), lastSeenAt: clock.now(), expiresAt: "2026-12-02T00:00:00.000Z" });
-  const dot = fx.dot({ projectIds: ["project-A", "project-B"] });
+  const dot = fx.dot({ projectIds });
   projector.upsert("dots", dot); projector.upsert("dotSessions", fx.dotSession());
   for (const id of ["project-A", "project-B"]) projector.upsert("projects", fx.project({ id, name: "同名", rootPath: "/offline/" + id }));
   let next = 0;
@@ -197,5 +197,21 @@ it("同名多个项目只使用显式 experienceProjectId，未选时不猜项�
     expect(JSON.stringify(f.inputs[1])).toContain("project-A-only-marker");
     expect(JSON.stringify(f.inputs[1])).not.toContain("project-B-only-marker");
     expect(f.inputs).toHaveLength(2);
+  } finally { await f.close(); }
+});
+
+it("普通直发不带个人经验或自动推断唯一项目，也不能夹带引用", async () => {
+  const f = await fixture(["project-A"]);
+  try {
+    f.save("personal-only-marker");
+    f.save("project-only-marker", { kind: "project", projectId: "project-A" });
+    f.faux.setResponses([fauxAssistantMessage("你好！")]);
+    const body = { ...await f.body("你好？"), plain: true };
+    expect((await f.request("POST", f.base, { ...body, experienceProjectId: "project-A" })).status).toBe(400);
+    expect((await f.request("POST", f.base, body)).status).toBe(200);
+    await expect.poll(async () => (await f.read()).items.find(row => row.id === body.requestId)?.state).toBe("answered");
+    expect(f.inputs).toHaveLength(1);
+    expect(f.inputs[0]?.experience).toBeUndefined();
+    expect((await f.request("POST", f.base, { ...body, plain: undefined })).status).toBe(409);
   } finally { await f.close(); }
 });

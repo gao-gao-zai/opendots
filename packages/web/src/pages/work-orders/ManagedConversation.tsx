@@ -184,7 +184,7 @@ export function ManagedConversation({ dot, workOrderId, m, ready, initialText, o
           }} placeholder="仅发给本项负责人" pending={send.isPending || stop.isPending}
           disabledReason={dot.status === "paused" ? "负责人已暂停" : null} error={send.error}
           hint="明确停止或收紧要求会先经平台暂停；其他消息调用 API 大脑可能产生费用，不会授权派发。" onSend={followUp} /> :
-          <p>{ready ? "本版隔离会话仅支持 API 大脑。" : "当前任务暂不可发送消息。"}</p>}
+          <p>{ready ? "任务内的持续对话需要 API 大脑。普通提问可在 Dot 页直接发送。" : "当前任务暂不可发送消息。"}</p>}
         <Button viewOnly size="sm" disabled={context.isFetching} onClick={reload}>刷新会话</Button>
         {dot.brain.kind === "api" && <details className="fold" ref={panel} open={review} onToggle={e => expand(e.currentTarget.open)}>
           <summary>授权与回执</summary>
