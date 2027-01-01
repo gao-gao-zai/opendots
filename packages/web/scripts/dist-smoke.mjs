@@ -54,6 +54,8 @@ const dialogueModelRevision = "a".repeat(64);
 let ordinaryScenario="normal";
 let taskListReads=0;
 let dialogueReads=0;
+let holdDialogue = false;
+const heldReads = [];
 const dialogueBodies = [];
 const planActions = [];
 const planStore = new Map();
@@ -234,6 +236,24 @@ async function smoke() {
     await sendInput("那就按你说的改吧");
     await check("intent follow-up lists three visible answers and selects only the latest", () => get('.dialogue-context-review legend')?.innerText.includes("已选 1/3") && get('.dialogue-context-review')?.textContent.includes("第三个合成方案") && !get('.dialogue-context-review')?.textContent.includes("不得夹带的引用回答"));
     const contextChecks = () => [...win.document.querySelectorAll('.dialogue-context-review input[type=checkbox]')];
+    for (const action of ["deselect", "dismiss"]) {
+      await fetch("/smoke/bill-hold");
+      button("允许本次模型回答").click();
+      await check("intent billing refresh " + action, () => button("允许本次模型回答")?.disabled && get(".dialogue-billing")?.innerText.includes("正在核对上文"));
+      if (action === "deselect") contextChecks()[2].click();
+      else button("放弃").click();
+      await settle();
+      const count = await (await fetch("/smoke/bill-release")).text();
+      if (count !== "1") throw Error("Expected one paused dialogue refresh, saw " + count);
+      if (action === "dismiss") await sendInput("那就按你说的改吧");
+      await check("intent re-confirm after " + action, () => button("允许本次模型回答")?.disabled === false && contextChecks().length === 3);
+      if ((await (await fetch("/smoke/observations")).json()).dialogueBodies.length !== intentBefore.dialogueBodies.length)
+        throw Error("Retracted confirmation sent a model request");
+      if (action === "deselect") {
+        if (contextChecks().some(input => input.checked)) throw Error("Old context reselected after withdrawal");
+        contextChecks()[2].click(); await settle();
+      }
+    }
     contextChecks()[0].click(); await settle();
     await check("intent can add context", () => contextChecks().filter(input => input.checked).length === 2);
     contextChecks()[0].click(); await settle();
@@ -242,7 +262,7 @@ async function smoke() {
     await check("intent answer suggests without opening a plan", () => get('[data-suggestion-kind=proposal]') && button("核对建议计划，尚不执行"));
     let intentObserved = await (await fetch("/smoke/observations")).json();
     const firstFollowUp = intentObserved.dialogueBodies.at(-1);
-    if (JSON.stringify(firstFollowUp.contextIds) !== JSON.stringify(["44444444-4444-4444-8444-444444444444"]) || firstFollowUp.reference || intentObserved.planPreviews !== intentBefore.planPreviews || intentObserved.planApprovals !== intentBefore.planApprovals)
+    if (intentObserved.dialogueBodies.length !== intentBefore.dialogueBodies.length + 1 || JSON.stringify(firstFollowUp.contextIds) !== JSON.stringify(["44444444-4444-4444-8444-444444444444"]) || firstFollowUp.reference || intentObserved.planPreviews !== intentBefore.planPreviews || intentObserved.planApprovals !== intentBefore.planApprovals)
       throw Error("Follow-up context or unapproved suggestion crossed its boundary");
     setComposer("建议之外的新草稿"); await settle();
     button("核对建议计划，尚不执行").click();
@@ -852,6 +872,13 @@ const server = createServer((req, res) => {
   if (req.method === "GET") {
     if (path === "/smoke/check") { console.log("checked", new URL(req.url,"http://127.0.0.1").searchParams.get("label")); return res.end(); }
     if (path === "/smoke/observations") return res.writeHead(200,{"Content-Type":"application/json"}).end(JSON.stringify({taskListReads,dialogueReads,pauses,config:configActions.join(","),planReads,planApprovals,planPreviews:planPreviews.size,dialogueBodies,planActions:planActions.map(action=>action.action),activityQueries,activityResolves}));
+    if (path === "/smoke/bill-hold") { holdDialogue = true; return res.end(); }
+    if (path === "/smoke/bill-release") {
+      holdDialogue = false;
+      const pending = heldReads.splice(0);
+      for (const done of pending) done();
+      return res.end(String(pending.length));
+    }
     if (path === "/smoke/intent-context") {
       const current = reads.get("/dots/dot_1/dialogue"), at = Date.now();
       current.items.push(...[
@@ -910,7 +937,13 @@ const server = createServer((req, res) => {
       if (key === "/quotas" && new URL(req.url, "http://127.0.0.1").searchParams.get("dotId") === "dot_1") {
         return res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({ ...quota, currentId: quota.items[0].id }));
       }
-      if(key === "/dots/dot_1/dialogue")dialogueReads++;
+      if (key === "/dots/dot_1/dialogue") {
+        dialogueReads++;
+        if (holdDialogue) {
+          heldReads.push(() => res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify(reads.get(key))));
+          return;
+        }
+      }
       if (key === "/work-orders") {
         taskListReads++;
         if(ordinaryScenario === "unavailable")return res.writeHead(503,{"Content-Type":"application/json"}).end(JSON.stringify({error:{code:"unavailable",message:"合成任务列表故障"}}));

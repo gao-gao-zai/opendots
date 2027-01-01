@@ -33,6 +33,18 @@ describe("S2 explicit selection and read-only planning", () => {
     expect(prompt).toContain("先别发布");
     expect(prompt).not.toContain("上传所有记录");
   });
+  it("only the owner can select a numbered option for an advisory draft", () => {
+    const current = { question: "就按第一个方案开始，先给我草稿", answer: "1. 模型本轮的新回答" };
+    const previous = { question: "比较两个方法", answer: "1. 检查日志，不要读取私人目录\n2. 另一个选择，禁止查看项目目录" };
+    const plan = planContent("核对日志格式", undefined, [current, previous]);
+    expect(plan.items.map(item => item.description)).toEqual(["核对日志格式"]);
+    expect(plan.restrictions).toEqual(["不要读取私人目录"]);
+    expect(plan.decisions).toEqual(["第一个方案 · 检查日志，不要读取私人目录"]);
+    expect(() => planContent("核对日志格式", undefined, [current])).toThrow();
+    expect(() => planContent("核对日志格式", undefined, [current, previous, previous])).toThrow();
+    expect(() => planContent("按第一个方案检查", undefined, [{ ...current, question: "继续" }, previous])).toThrow();
+  });
+
   it("asks for a quotation instead of guessing from history or accepting repeated numbers", () => {
     expect(() => planContent("按第二个方案办")).toThrow();
     for (const answer of ["没有编号", "1. A\n2. B\n2. C"]) {

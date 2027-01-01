@@ -44,6 +44,7 @@ export function GoalComposer({ dot, disabledReason, reference, onReferenceChange
   const [notice, setNotice] = useState<string | null>(null);
   const [config, setConfig] = useState<{ kind: "help" | "edit"; text: string } | null>(null);
   const [billing, setBilling] = useState<Bill | null>(null);
+  const [checkingBill, setCheckingBill] = useState(false);
   const [choose, setChoose] = useState<{ text: string; complete: () => void; semantic: Semantic; items: WorkOrderSummary[] } | null>(null);
   const [request, setRequest] = useState<{ request: GoalRequest; current: WorkOrder; orders: WorkOrder[] } | null>(null);
   const [proposal, setProposal] = useState<PlanProposal | null>(null);
@@ -51,6 +52,9 @@ export function GoalComposer({ dot, disabledReason, reference, onReferenceChange
   const currentGroup = useGoalWorkOrders(request?.current.managed?.goalId ?? null);
   const draftKey = dialogueDraftKey(dot, reference?.reference);
   const previousDraftKey=useRef(draftKey);
+  // A late refresh must not authorize a send after navigation or a change
+  // to the current conversation or its ability to post.
+  useEffect(() => () => { ++revision.current; }, [draftKey, disabledReason, readOnly]);
   useEffect(()=> {++revision.current;setBilling(null);setChoose(null);setConfig(null);if(previousDraftKey.current!==draftKey){setProposal(null);setLegacyProposal(null);previousDraftKey.current=draftKey;document.querySelector<HTMLTextAreaElement>("[data-composer]")?.focus();}},[draftKey]);
   useEffect(() => {
     if (!disconnected) return;
@@ -84,10 +88,19 @@ export function GoalComposer({ dot, disabledReason, reference, onReferenceChange
       setNotice("每条问题最多 1500 字，请分段后发送。原文已保留。");
       return PREVIEW_ONLY;
     }
-    const ticket = revision.current;
-    if (disconnected || readOnly) { setNotice("当前无法核实回答，请恢复连接或本人权限后重试。原句已保留。"); return PREVIEW_ONLY; }
-    const info = confirmed ? (await dialogue.refetch({ cancelRefetch: false })).data : dialogue.data ?? (await dialogue.refetch({ cancelRefetch: false })).data;
+    const ticket = ++revision.current;
+    if (disconnected || readOnly || disabledReason) { setNotice("当前无法核实回答，请恢复连接或本人权限后重试。原句已保留。"); return PREVIEW_ONLY; }
+    if (confirmed) setCheckingBill(true);
+    const refresh = confirmed || !dialogue.data
+      ? await dialogue.refetch({ cancelRefetch: false }).finally(() => { if (confirmed) setCheckingBill(false); })
+      : null;
     if (ticket !== revision.current || live.current !== originKey) return PREVIEW_ONLY;
+    if (refresh?.error) {
+      setBilling(null);
+      setNotice("未能核对最新问答和模型，本次未发送。请重试。");
+      return PREVIEW_ONLY;
+    }
+    const info = refresh ? refresh.data : dialogue.data;
     if (!info?.model.available || !info.model.revision) {
       setNotice(info?.model.reason ?? "尚未核实可用回答模型，请重试或查看设置帮助。");
       return PREVIEW_ONLY;
@@ -246,8 +259,12 @@ export function GoalComposer({ dot, disabledReason, reference, onReferenceChange
         legacy={value => { setLegacyProposal(value); setProposal(null); }} />
       {choose && <fieldset><legend>选择本次原句要核对的事项</legend><p>{choose.text}</p>{choose.items.map(item => <Button key={item.id} viewOnly size="sm" onClick={() => { void route(choose.text, choose.complete, choose.semantic, item).catch(setError); }}>{item.managed.goalTitle} · {item.title} · {item.id} · {new Date(item.updatedAt).toLocaleString()}</Button>)}{!choose.items.length && <p>未找到有权查看的候选。可到高级任务详情核对。</p>}</fieldset>}
       {billing && <div className="notice dialogue-billing"><p>将用当前 Dot 的模型回答这条消息，可能产生模型费用。仅发送本条、明确引用或下方勾选的问答；回答和建议不会直接执行操作。</p><p>{billing.text}</p>
-        {billing.reference ? <p>本轮仅附明确引用 · {billing.reference.title}；不附带其他问答。</p> : <DialogueContextReview items={billing.context} selected={billing.contextIds} disabled={send.isPending} onChange={contextIds => setBilling(current => current ? { ...current, contextIds } : null)} />}
-        <Button disabled={send.isPending || !!disabledReason || disconnected} onClick={() => { void answer(billing.text, billing.complete, true, billing.reference,billing.modelRevision,billing.contextIds,billing.context).catch(setError); }}>允许本次模型回答</Button><Button viewOnly onClick={() => setBilling(null)}>放弃</Button></div>}
+        {billing.reference ? <p>本轮仅附明确引用 · {billing.reference.title}；不附带其他问答。</p> : <DialogueContextReview items={billing.context} selected={billing.contextIds} disabled={send.isPending} onChange={contextIds => {
+          ++revision.current;
+          setBilling(current => current ? { ...current, contextIds } : null);
+        }} />}
+        {checkingBill && <p role="status">正在核对上文与模型。更改选择或放弃会撤销本次确认。</p>}
+        <Button disabled={checkingBill || send.isPending || !!disabledReason || disconnected} onClick={() => { void answer(billing.text, billing.complete, true, billing.reference,billing.modelRevision,billing.contextIds,billing.context).catch(setError); }}>允许本次模型回答</Button><Button viewOnly disabled={send.isPending} onClick={() => { ++revision.current; setBilling(null); }}>放弃</Button></div>}
       {config?.kind === "help" && (settingsHelpTopic(config.text) === "builtin-agent" ? <MainConsoleSettingsHelp topic="builtin-agent" /> : <div className="notice"><p>可以直接查看对应设置；询问配置方法不需要任务。具体字段可在设置搜索中继续定位。</p><a className="link" href={/QQ/iu.test(config.text)?links.settings("private-bots","qq"):/Telegram/iu.test(config.text)?links.settings("private-bots","telegram"):/Codex|Claude|外部智能体/iu.test(config.text)?links.settings("runtimes"):links.settings("general")}>打开对应设置</a></div>)}
       {config?.kind === "edit" && <MainConsoleConfigDraft key={config.text} text={config.text} />}
       {dialogue.data && !dialogue.data.model.available && <p className="small muted">{dialogue.data.model.reason ?? "当前模型不能进行受限回答。"}仍可查看已有事实和本地设置帮助。</p>}

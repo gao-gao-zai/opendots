@@ -105,10 +105,10 @@ test("guidance: preview binds a suggestion to its answer, retains scope, and onl
     const api = await dialogue(sc);
     const path = api.path.replace(/dialogue$/, "plans");
     const draft = "核对导出格式";
-    const original = "按你说的改一下，硬预算 3 美元，仅用当前账号";
-    sc.model.script(fauxAssistantMessage("可以检查导出格式。"),
+    const original = "就按第一个方案开始，先给我草稿，硬预算 3 美元，仅用当前账号";
+    sc.model.script(fauxAssistantMessage("1. 检查导出格式，不要读取私人目录。\n2. 禁止核对任何文件。"),
       fauxAssistantMessage(JSON.stringify({ intent: "proposal", reply: "请先核对", draft })));
-    const seed = await api.done("如何检查数据，禁止发布，不要读取私人目录");
+    const seed = await api.done("如何检查数据，禁止发布");
     const item = await api.done(original, { contextIds: [seed.id] });
     expect(item.suggestion).toEqual({ kind: "proposal", draft });
     const body = { commandId: undefined, ...api.scope, action: "preview", requestId: crypto.randomUUID(), text: draft, suggestionId: item.id };
@@ -123,6 +123,8 @@ test("guidance: preview binds a suggestion to its answer, retains scope, and onl
     expect(plan.sourceLabel).toBe(original);
     expect(plan.items.map(item => item.description)).toEqual([draft]);
     expect(plan.restrictions).toEqual(expect.arrayContaining(["硬预算 3 美元", "仅用当前账号", "禁止发布", "不要读取私人目录"]));
+    expect(plan.restrictions).not.toContain("禁止核对任何文件");
+    expect(plan.items[0]!.issues.join(" ")).toContain("读取范围限制");
     expect(plan.items[0]!.issues.join(" ")).toContain("硬上限");
     expect((await api.web.post(path, body)).body).toMatchObject({ id: plan.id, version: plan.version });
     expect((await api.web.post(path, { ...body, suggestionId: undefined })).status).toBe(409);

@@ -200,7 +200,7 @@ export function registerConversationPlans(app: Hono, deps: HttpAppDeps) {
       if (planner.receipts.hasPlanDecision(id)) throw stale();
       const quotes = quoted(body);
       [body.text, ...quotes.flatMap(q => [q.question, q.answer])].forEach(checkText);
-      const content = body.suggestionId ? planContent(body.text, undefined, quotes.map(q => q.question))
+      const content = body.suggestionId ? planContent(body.text, undefined, quotes)
         : planContent(body.text, quotes[0]);
       const row: PlanRecord = { ...content, text: body.text, suggestionId: body.suggestionId, reference: body.reference, referenceHash: digest(quotes),
         createdAt: now, id, seed: randomUUID(), bindings: [], labels: [], approveUntil: now + launchWindow };

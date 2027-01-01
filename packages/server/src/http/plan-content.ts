@@ -14,20 +14,29 @@ export function readLimit(text: string) {
 }
 const ordinal = /第([一二三四五六七八九十\d]+)(?:个|种)?方案/u;
 const counter = /(?:^|[\n，,；;。])\s*(?:[-*#]+\s*)?(?:\*\*)?(?:(?:方案\s*|第)([一二三四五六七八九十\d]+)(?:[个种]?方案)?|([一二三四五六七八九十\d]+))(?:\*\*)?\s*(?:[.、:：)）]|\s)(?:\*\*)?\s*/gu;
-function chosen(answer: string, n: number) {
-  const positions = [...answer.matchAll(counter)];
-  const matches = positions.flatMap((m, i) => numeral(m[1] ?? m[2]!) === n
-    ? [answer.slice(m.index + m[0].length, positions[i + 1]?.index).trim()] : []);
+function chosen(answers: string[], n: number) {
+  const matches = answers.flatMap(answer => {
+    const positions = [...answer.matchAll(counter)];
+    return positions.flatMap((m, i) => numeral(m[1] ?? m[2]!) === n
+      ? [answer.slice(m.index + m[0].length, positions[i + 1]?.index).trim()] : []);
+  });
   if (matches.length !== 1 || !matches[0] || matches[0].length > 4000)
     throw badRequest("无法唯一识别所选方案，请引用带编号的回答，或直接写明要做什么。");
   return matches[0];
 }
 
 /** Deterministic preparation. No tools, model call, history scan or consent from quoted text. */
-export function planContent(text: string, quote?: { question: string; answer: string }, sourceQuestions: string[] = []) {
-  const pick = ordinal.exec(text);
-  if (pick && !quote) throw badRequest("请先引用含有该方案的回答，再生成计划。");
-  const selected = pick && quote ? chosen(quote.answer, numeral(pick[1]!)) : null;
+type Turn = { question: string; answer: string };
+export function planContent(text: string, quote?: Turn, suggestion: Turn[] = []) {
+  const [current, ...previous] = suggestion;
+  // Only the user's own selection can identify a numbered option. Never
+  // look for it inside the new model answer or infer it from its draft.
+  const pick = ordinal.exec(current?.question ?? text);
+  const answers = current ? previous.map(turn => turn.answer) : quote ? [quote.answer] : [];
+  if ((pick && !answers.length) || (current && !pick && ordinal.test(text)))
+    throw badRequest("请先引用含有该方案的回答，再生成计划。");
+  const selected = pick ? chosen(answers, numeral(pick[1]!)) : null;
+  const sourceQuestions = suggestion.map(turn => turn.question);
   const clauses = (s: string) => s.split(/[，,。；;\n]/u).map(t => t.trim()).filter(Boolean);
   const restrictions = [...new Set([...clauses(text), ...clauses(quote?.question ?? ""), ...clauses(selected ?? ""), ...sourceQuestions.flatMap(clauses)]
     .filter(x => prohibition.test(x) || restrictedClause.test(x) || hardLimit(x) || readLimit(x) || onlyCurrent.test(x)))];
@@ -37,7 +46,7 @@ export function planContent(text: string, quote?: { question: string; answer: st
     .map(t => t.replace(/^\s*(?:[-*]|\d+[.、)）])\s*/u, "").trim()).filter(t => t && !prohibition.test(t));
   if (!work.length || work.length > 64) throw badRequest("请写明需要检查的事项，每张计划最多保留 64 项。");
   const items = work.map((task, index) => {
-    const content = selected && !index ? selected : task;
+    const content = !current && selected && !index ? selected : task;
     const amount = /(?:软预算|预留)\s*(?:USD|\$)?\s*(\d+(?:\.\d+)?)\s*(?:美元|USD)/iu.exec(task);
     // An explicit sequence proposes an acceptance gate, never a grant to share a report.
     const sequence = /^(?:然后|接着|再(?:请|做|查|检查|核对|分析)|上(?:一|个)项(?:通过|完成)后)/u.test(task);
