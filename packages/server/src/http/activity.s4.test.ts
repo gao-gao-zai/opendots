@@ -54,7 +54,9 @@ it("merges pending requests, scopes counts, and resolves a competing decision wi
     expect(first.counts).toEqual({ running: 0, attention: 1, watching: 0, done: 0 });
     expect(first.items).toMatchObject([{ id: "req_1", kind: "request", orderId: "wo_1", revision: 1 }]);
     expect(JSON.stringify(first)).not.toMatch(/PRIVATE-BODY|仅别处可见/);
-    expect((await f.read({ q: "蓝图" })).items).toHaveLength(1);
+    expect((await f.read({ q: "蓝图" })).items).toMatchObject([{ kind: "request", match: "title" }]);
+    expect((await f.read({ q: "检查交付" })).items).toMatchObject([{ id: "req_1", match: "title" }]);
+    expect((await f.read({ q: "允许核查" })).items).toMatchObject([{ id: "req_1", match: "decision" }]);
     expect((await f.read({ q: "PRIVATE-BODY" })).items).toEqual([]);
     expect((await f.read({ all: true })).counts.attention).toBe(2);
     expect((await f.post({ dotId: f.dotId, kind: "request", id: "req_2" }, true)).status).toBe(404);

@@ -152,17 +152,20 @@ export class Conversation {
     const pending = actions.slice(0, 5).map(a => ({ ...a, ref: ref() }));
     const card: BotCard = { title, lines,
       buttons: pending.map(a => ({ label: clip(this.safe(a.label), 46), ref: a.ref })) };
+    // A committed action may advance the order. The new message and every
+    // button it issues must point at the object displayed on this card.
+    const reference = order?.managed ? { target: order.id, revision: order.managed.revision } : ctx.reference;
     this.onSend(ctx.e, ctx.key, {
       question: ctx.question,
       follow: (ctx.follow || ctx.question) && order && !title.startsWith("第 ") ? (ctx.question ? this.progress(order.id) : this.goalProgress(order.id)) : undefined,
-      card, visible: valid, target: ctx.reference?.target ?? order?.id, revision: ctx.reference?.revision ?? order?.managed?.revision, edit,
+      card, visible: valid, target: reference?.target ?? order?.id, revision: reference?.revision, edit,
       register: (ids, buttons = this.binding.features.buttons) => {
         const now = Date.now();
         for (const [key, item] of this.choices) if (item.expires <= now) this.choices.delete(key);
         for (const a of pending) {
           if (this.choices.size >= 150) this.choices.delete(this.choices.keys().next().value!);
           this.choices.set(a.ref, { ...a, ids, buttons, thread: ctx.e.thread, expires: now + 180_000, valid,
-            reference: ctx.reference ?? (order?.managed && { target: order.id, revision: order.managed.revision }) });
+            reference });
         }
       },
     });

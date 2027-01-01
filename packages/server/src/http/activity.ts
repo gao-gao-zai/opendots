@@ -83,10 +83,11 @@ async function collect(db: Db, deps: HttpAppDeps, token: string, input: Query, t
   const term = folded(input.q);
   const items: ActivityItem[] = [];
   const matches = (s?: string | null) => !!s && folded(s).includes(term);
-  const add = (item: ActivityItem, extra?: string | null) => {
+  const add = (item: ActivityItem, ...relatedTitles: (string | null | undefined)[]) => {
     if (term && item.kind !== "dialogue") {
       if (matches(item.id) || matches(item.orderId) || matches(item.goalId)) item.match = "id";
-      else if (matches(item.title) || matches(extra)) item.match = item.kind === "request" ? "decision" : "title";
+      else if (matches(item.title)) item.match = item.kind === "request" ? "decision" : "title";
+      else if (relatedTitles.some(matches)) item.match = "title";
       else return;
     }
     items.push(item);
@@ -122,7 +123,7 @@ async function collect(db: Db, deps: HttpAppDeps, token: string, input: Query, t
       kind: "request", requestId: row.id, id: row.id, dotId: row.dotId, title: row.title,
       updatedAt: row.updatedAt, status: row.status, bucket: pending ? "attention" : "done", next: decisionNext(row.status),
       ...(order && { orderId: order.id, revision: order.revision ?? undefined, goalId: order.goalId ?? undefined }),
-    }, order?.title);
+    }, order?.title, order?.goalTitle);
   }
   const link = target?.kind === "request" ? [...decisions.keys()][0] : undefined;
   if (!target || target.kind === "order" || link) {

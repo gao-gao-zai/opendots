@@ -50,6 +50,10 @@ function fixture(platform: BotPlatform) {
   const submitGuarded = vi.fn(async (envelope: { body: CommandBody }, guard: () => boolean) => {
     if (!guard()) return { status: "rejected", code: "forbidden" };
     const body = envelope.body;
+    if (body.type === "work_order.control" && body.payload.action === "pause") {
+      const order = store.get("workOrders", body.payload.workOrderId)!;
+      projector.upsert("workOrders", { ...order, managed: { ...order.managed!, paused: true, revision: order.managed!.revision + 1 } });
+    }
     if (body.type === "request.respond") {
       const current = store.get("requests", body.payload.requestId)!;
       projector.upsert("requests", { ...current, status: "answered", answeredAt: new Date().toISOString(),
@@ -209,5 +213,21 @@ it.each(["telegram", "qq"] as const)("S4 %s 投递仅记录平台接受，排队
     expect(f.service.get(platform).view().deliveryEvidence).toEqual({ platform: "rejected", visibility: "unknown" });
     f.restart();
     expect(f.service.get(platform).view().deliveryEvidence).toBeUndefined();
+  } finally { f.close(); }
+});
+
+it.each(["telegram", "qq"] as const)("S4 %s 按钮变更后的新卡引用新版本，旧卡不能接续", async platform => {
+  const f = fixture(platform);
+  try {
+    f.projector.upsert("workOrders", fx.workOrder({ id: "work-a", dotId: "dot-a", title: "检查修订", status: "working", managed: {
+      goalId: "goal-a", goalTitle: "检查目标", revision: 1, scope: { kind: "materials" }, criteria: [], dependsOn: [], paused: false, history: [] } }));
+    const status = (await f.send("/status work-a")).message!;
+    const updated = (await f.act("暂停", status)).message!;
+    expect(updated.card.lines.join(" ")).toContain("版本 2");
+    const current = (await f.send("/status", { replyTo: updated.id })).message!;
+    expect(current.card.lines.join(" ")).toContain("版本 2");
+    const old = (await f.send("/status", { replyTo: status.id })).message!;
+    expect(old.card.title).toContain("引用或版本不一致");
+    expect(f.submitGuarded).toHaveBeenCalledTimes(1);
   } finally { f.close(); }
 });
