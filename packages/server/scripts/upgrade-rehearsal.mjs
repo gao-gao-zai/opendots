@@ -121,6 +121,15 @@ try {
     assert.equal(coordination.all("SELECT name FROM sqlite_master WHERE name GLOB 'coordination_*'").length, 0);
     console.log("PASS S3 interrupted 034, retained 033, no partial coordination tables or indexes");
   } finally { coordination.close(); }
+  const activity = openDatabase(current, { migrate: false });
+  try {
+    activity.exec("CREATE TEMP TRIGGER interrupt_activity BEFORE INSERT ON schema_migrations " +
+      "WHEN NEW.version = 35 BEGIN SELECT RAISE(ABORT, 'S4 interrupted activity'); END");
+    assert.throws(() => runMigrations(activity), /S4 interrupted activity/);
+    verify(activity, new SqliteStore(activity), 34);
+    assert.equal(activity.all("SELECT name FROM sqlite_master WHERE name GLOB 'activity_*'").length, 0);
+    console.log("PASS S4 interrupted 035, retained 034, no partial activity projection");
+  } finally { activity.close(); }
   const fallback = join(dir, "interrupted-restore.db");
   copyFileSync(backup, fallback);
   const prior = openOld(fallback);
@@ -132,7 +141,9 @@ try {
       assert.equal(rebuildProjections(db), 7);
       assert.equal(ensureProjections(db), false);
       const store = new SqliteStore(db);
-      verify(db, store, 34);
+      verify(db, store, 35);
+      assert.equal(db.all("SELECT name FROM sqlite_master WHERE name GLOB 'activity_*'").length, 10);
+      assert.deepEqual(db.all("SELECT * FROM activity_invalid_orders"), db.all("SELECT * FROM activity_invalid_evidence"));
       for (const name of ["coordination_consumer", "coordination_pending", "coordination_pending_ready", "coordination_rotation", "coordination_rotation_order"])
         assert.ok(db.get("SELECT 1 FROM sqlite_master WHERE name=?", name), name);
       assert.equal(db.all("SELECT name FROM sqlite_master WHERE name GLOB 'conversation_plan_*'").length, 3);
@@ -141,7 +152,7 @@ try {
       assert.ok(legacyWork(store, "dot_1").length >= 3);
       const indexes = db.all("PRAGMA index_list(work_orders)").map((row) => row.name);
       for (const index of ["work_orders_by_updated", "work_orders_by_dot_updated", "work_orders_by_goal"]) assert.ok(indexes.includes(index));
-      console.log("PASS schema 34, projection rebuild", round);
+      console.log("PASS schema 35, projection rebuild", round);
     } finally { db.close(); }
   }
   assert.throws(() => openOld(current), /数据库比程序新/);
@@ -151,7 +162,7 @@ try {
   try {
     verify(rollback, new OldStore(rollback), 18);
   } finally { rollback.close(); }
-  const migratedQueue = join(dir, "queue-034.db");
+  const migratedQueue = join(dir, "queue-035.db");
   const restoredQueue = join(dir, "queue-018.db");
   copyFileSync(current, migratedQueue);
   copyFileSync(restored, restoredQueue);
@@ -163,10 +174,10 @@ try {
     EffectExecutor: (await load("executor/executor.ts")).EffectExecutor,
     SqliteEffectStore: (await load("executor/store.ts")).SqliteEffectStore,
   }, true);
-  console.log("PASS C80 reconciled 034 and restored 018, two starts each, one safe wake, no process replay");
+  console.log("PASS C80 reconciled 035 and restored 018, two starts each, one safe wake, no process replay");
   assert.ok(readFileSync(original).equals(readFileSync(restored)));
   assert.ok(readFileSync(original).equals(readFileSync(backup)));
-  console.log("PASS 18 → 34, old app refused migrated database, restored 18, effects unchanged");
+  console.log("PASS 18 → 35, old app refused migrated database, restored 18, effects unchanged");
 } finally {
   rmSync(dir, { recursive: true, force: true });
 }

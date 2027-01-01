@@ -1,0 +1,23 @@
+.activity { display: grid; gap: 16px; min-width: 0; }
+.activity-toolbar, .activity-pagination, .activity-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.activity-toolbar .search { flex: 1 1 210px; width: auto; }
+.activity .tabs { flex-wrap: wrap; }
+.activity-rows { display: grid; gap: 12px; margin: 0; padding: 0; list-style: none; }
+.activity-row { padding: 14px; border: 1px solid var(--border); border-radius: 12px; display: grid; gap: 8px; min-width: 0; }
+.activity-title { font-weight: 600; overflow-wrap: anywhere; }
+.activity-meta, .activity-next, .activity-snippet { margin: 0; overflow-wrap: anywhere; }
+.activity-meta { font-size: 12px; }
+.activity-snippet { white-space: pre-wrap; }
+.activity-summary { font-size: 12px; margin: 0; }
+.activity .drawer-sec { padding: 0; border: 0; }
+.activity-drawer { min-width: 0; }
+.activity-drawer > .activity { padding: 16px 20px; }
+.activity-order-detail { margin-top: 16px; }
+.activity-open { white-space: normal; }
+@media (max-width: 640px) {
+  .activity-toolbar > select, .activity-toolbar .search { width: 100%; flex-basis: 100%; min-width: 0; }
+  .activity .tabs { gap: 4px; }
+  .activity .tab { padding-inline: 8px; }
+  .activity-actions .btn { min-height: 36px; }
+  .activity-drawer > .activity { padding: 12px; }
+}

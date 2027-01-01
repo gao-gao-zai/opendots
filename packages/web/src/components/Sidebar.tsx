@@ -10,6 +10,8 @@ import type { ReactNode } from "react";
 import type { DotListItem, Notification, Request } from "@opendots/contracts";
 import { useAgents, useDots, useNotifications, useRequests } from "../api/queries.ts";
 import { useServices } from "../api/services.ts";
+import { ActivityCount } from "../pages/activity/ActivityView.tsx";
+import { useActivity } from "../api/activity.ts";
 import { t } from "../i18n/zh.ts";
 import { links } from "../lib/router.ts";
 import type { Route } from "../lib/router.ts";
@@ -117,6 +119,7 @@ export function Sidebar({ route, collapsed, onToggle }: { route: Route; collapse
   const agents = useAgents({});
   const requests = useRequests("pending");
   const notifications = useNotifications("unread");
+  const activity = useActivity({ all: true, bucket: "attention", q: "", limit: 1 });
   const dotState = useDotState();
 
   const items = sortDots(dots.data?.items ?? []);
@@ -178,6 +181,9 @@ export function Sidebar({ route, collapsed, onToggle }: { route: Route; collapse
         </nav>
         <div className="sb-divider" />
         <nav className="sb-group" aria-label={t.shell.workSection}>
+          <Item href={links.activity()} active={route.page === "activity"} icon="activity" text="活动" title="本人可见活动">
+            <span className="sub"><ActivityCount /></span>
+          </Item>
           <Item href={links.workOrders()} active={route.page === "workOrders"} icon="clipboard" text={t.nav.workOrders} title={t.nav.workOrders} />
           <Item
             href={links.agents()}
@@ -189,7 +195,7 @@ export function Sidebar({ route, collapsed, onToggle }: { route: Route; collapse
             {running > 0 && <span className="sub">{t.shell.agentsRunning(running)}</span>}
           </Item>
           <Item href={links.inbox()} active={route.page === "inbox"} icon="inbox" text={t.nav.inbox} title={t.nav.inbox}>
-            <Count n={reqItems.length} title={t.shell.inboxRequests(reqItems.length)} />
+            <Count n={activity.error ? 0 : activity.data?.counts.attention ?? 0} title="活动中需要你处理的事项（按统一投影去重）" />
             <Count n={ntfItems.length} quiet title={t.shell.inboxUnread(ntfItems.length)} />
           </Item>
           <Item href={links.infoTasks()} active={route.page === "info"} icon="search" text={t.nav.info} title={t.nav.info} />

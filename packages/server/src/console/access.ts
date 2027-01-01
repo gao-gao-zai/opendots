@@ -3,7 +3,7 @@ import { dependenciesReady, managedBinding, remoteTarget, workOrderCost } from "
 import { randomBytes, randomUUID } from "node:crypto";
 import { setImmediate as yieldToLoop } from "node:timers/promises";
 import { z } from "zod";
-import { naturalExact, naturalCandidates, conversationIntent, GoalControl, OrderControl, OrderDispatch, OrderReview, runtimeDefaultModel, WORK_ORDER_TERMINAL, type CommandBody, type ConsoleAdmin, type ConsoleAudit, type ConsoleInfo,
+import { activityBucket, activityReason, naturalExact, naturalCandidates, conversationIntent, GoalControl, OrderControl, OrderDispatch, OrderReview, runtimeDefaultModel, WORK_ORDER_TERMINAL, type CommandBody, type ConsoleAdmin, type ConsoleAudit, type ConsoleInfo,
   type ConsolePermission, type Delivery, type GoalScope, type Request, type WorkOrder } from "@opendots/contracts";
 import type { Messaging } from "../messaging/service.ts";
 import { candidateKey, challenge, verifyAssertion, type RegisteredKey, type Confirmation, type Enrollment } from "./passkey.ts";
@@ -52,7 +52,7 @@ export const ChatWindow = z.discriminatedUnion("action", [
 export const Thread = z.strictObject({ ...address, target: uid });
 export const Intent = z.discriminatedUnion("op", [
   Thread.extend({ op: z.literal("ask"), text: body.max(1500) }),
-  z.strictObject({ op: z.literal("chat"), ticket: uid, context: z.union([z.literal("new"), z.uuid()]).optional(), prompt: body.max(1500), detailed: z.boolean(), confirmed: z.literal(true) }),
+  z.strictObject({ op: z.literal("chat"), ticket: uid, recover: z.literal(true).optional(), context: z.union([z.literal("new"), z.uuid()]).optional(), prompt: body.max(1500), detailed: z.boolean(), confirmed: z.literal(true) }),
   z.strictObject({ op: z.literal("plan"), target: uid, prompt: body }),
   z.strictObject({ op: z.literal("register"), proposal: z.uuid(), target: uid,
     answers: z.array(body.max(1000)).max(8).optional(),
@@ -101,7 +101,7 @@ type Approval = {
   body: CommandBody; valid(): boolean; target: Target; action: Decision; context: string;
 };
 type Draft = RemotePlan & { target: string };
-type Result = { reply?: string; chatVersion?: string; chatExpires?: number; state: "accepted" | "pending" | "planning" | "rejected" | "unknown"; order?: string; draft?: Draft;
+type Result = { reply?: string; chatTicket?: string; answerExpires?: number; chatVersion?: string; chatExpires?: number; state: "accepted" | "pending" | "planning" | "rejected" | "unknown"; order?: string; draft?: Draft;
   registered?: { index: number; order: string }[];
   remaining?: NonNullable<ReturnType<typeof selectRemotePlan>>["remaining"] };
 const anonymous = { id: "-", label: "未配对" };
@@ -118,6 +118,7 @@ export class Access {
   private ticketKey = random();
   private content = new AbortController();
   private receipts = new Map<string, { digest: string; result: Result; dispatch?: string; inbox?: boolean; botAudience?: string; question?: string;
+    answerForgotten?: boolean; answer?: { ticket: string; expires: number; result: Result; valid(): boolean; timer?: ReturnType<typeof setTimeout> };
     pendingPlan?: { plan: RemotePlan; registered: { index: number; order: string }[]; expires: number } }>();
   private drafts = new Map<string, { command: string; expires: number; draft: Draft;
     origin: { dotId: string; sessionId: string | null; generation: number }; used?: boolean }>();
@@ -142,6 +143,7 @@ export class Access {
   }
   private clean() {
     const now = Date.now();
+    for (const receipt of this.receipts.values()) if (receipt.answer && receipt.answer.expires <= now) this.dropAnswer(receipt);
     for (const [key, p] of this.waiting) if (p.expires <= now) this.waiting.delete(key);
     for (const [key, d] of this.devices) if (d.expires <= now) {
       this.devices.delete(key);
@@ -203,6 +205,7 @@ export class Access {
     this.drafts.clear();
     // Keep the command digest and outcome for idempotency, never a second copy of purged text.
     for (const receipt of this.receipts.values()) {
+      this.dropAnswer(receipt);
       delete receipt.pendingPlan;
       const { state, order } = receipt.result;
       receipt.result = order ? { state, order } : { state };
@@ -221,6 +224,7 @@ export class Access {
     this.waiting.clear();
     this.devices.clear();
     this.approvals.clear();
+    for (const receipt of this.receipts.values()) this.dropAnswer(receipt);
     this.receipts.clear();
   }
   private live(d?: Device) {
@@ -276,6 +280,7 @@ export class Access {
     return token;
   }
   revoke(id: string) {
+    for (const [command, receipt] of this.receipts) if (command.startsWith("cmd:console:" + id + ":")) this.dropAnswer(receipt);
     this.continuationStore().invalidateSource("console:" + id);
     for (const [k, d] of this.devices) if (d.id === id) {
       this.devices.delete(k);
@@ -515,6 +520,7 @@ export class Access {
           !!w.budget.costUsd && w.budget.costUsd <= d.maxUsd && withinBudget(w);
         const choices = canDispatch && showSteps ? dispatchSteps(w) : [];
         return {
+          activity: activityBucket(w.status, m.paused, activityReason(w), execution.get(w.id)?.needsCheck || execution.get(w.id)?.costPending),
           id: w.id, code: shortCode(w.id), title: redact(w.title), target: t.id, revision: m.revision, status: w.status, paused: m.paused,
           onController: !steps || (!!w.plan.length && !showSteps),
           ownerReady: this.ready(t, view), canDispatch,
@@ -776,7 +782,10 @@ export class Access {
     const execution = body.type === "work_order.dispatch" && remoteRuntimeVersion(this.deps, body.payload.runtimeId);
     const proof = order && (action.op === "review" || action.op === "confirmStep") &&
       { attempt: remoteStepAttempt(this.deps.store, order), ...reviewProof(this.deps.store, order) };
-    const stamp = fingerprint([target.id, order, body, execution, proof, this.deps.store.get("dots", target.dotId)?.contextGeneration]);
+    // A stop still pins the exact current revision, scope and device grant.
+    // Background progress within that revision must not invalidate a queued stop.
+    const stamp = action.op === "pause" ? fingerprint([target.id, body, d.targets, d.permissions, d.maxUsd, d.expires]) :
+      fingerprint([target.id, order, body, execution, proof, this.deps.store.get("dots", target.dotId)?.contextGeneration]);
     return { target, body, stamp, order };
   }
   private finish(command: string, result: Result) {
@@ -784,14 +793,30 @@ export class Access {
     if (receipt) receipt.result = result;
     return result;
   }
-  receipt(d: Device, id: string) {
+  private dropAnswer(receipt: { answer?: { timer?: ReturnType<typeof setTimeout> } }) {
+    if (receipt.answer?.timer) clearTimeout(receipt.answer.timer);
+    delete receipt.answer;
+  }
+  receipt(d: Device, id: string, recover = false) {
     if (!this.live(d)) deny();
     this.clean();
     const command = "cmd:console:" + d.id + ":" + id;
     const plan = this.drafts.get(d.id);
     if (plan?.command === command && !plan.used && d.chief && d.chief === this.chief()?.key && this.targets(d).some(t => t.id === plan.draft.target && this.selectable(d, t)))
       return { state: "accepted", draft: plan.draft } as const;
-    return this.receipts.get(command)?.result ?? { state: "unknown" } as const;
+    const receipt = this.receipts.get(command);
+    if (recover && receipt?.answer) {
+      try {
+        if (receipt.answer.expires > Date.now() && receipt.answer.valid()) return receipt.answer.result;
+      } catch { /* The original device, window or model grant is no longer valid. */ }
+      this.dropAnswer(receipt);
+    }
+    return receipt?.result ?? { state: "unknown" } as const;
+  }
+  forgetAnswer(d: Device, id: string) {
+    if (!this.live(d)) deny();
+    const receipt = this.receipts.get("cmd:console:" + d.id + ":" + id);
+    if (receipt) { receipt.answerForgotten = true; this.dropAnswer(receipt); }
   }
   private chatDots(d: Device) {
     if (!this.deps.chat || !d.permissions.includes("talk") || !this.live(d) || this.deps.store.platformState("paused")) return [];
@@ -800,7 +825,7 @@ export class Access {
     if (chief && d.permissions.includes("plan") && chief.key === d.chief) ids.add(chief.id);
     return [...ids].flatMap(id => {
       const dot = this.deps.store.get("dots", id);
-      if (!dot || dot.status !== "idle" || dot.archivedAt || dot.compacting || dot.rotating || dot.brain.kind !== "api" ||
+      if (!dot || !["idle", "running"].includes(dot.status) || dot.archivedAt || dot.compacting || dot.rotating || dot.brain.kind !== "api" ||
           !dot.model || (dot.role === "chief" && (!d.chief || d.chief !== chief?.key || !d.permissions.includes("plan")))) return [];
       return [{ id, label: (dot.role === "chief" ? "总 Dot · " : "专业 Dot · ") + this.deps.redact(dot.name),
         ticket: fingerprint([this.ticketKey, d.id, id, dot.name, dot.role, dot.model, dot.currentSessionId, dot.contextGeneration]) }];
@@ -839,9 +864,25 @@ export class Access {
       const reply = await this.deps.chat(access.dotId, action.prompt, action.detailed, command, signal, valid, current?.history);
       if (!valid()) deny();
       const chatVersion = current?.finish(reply);
+      const chatExpires = current ? dialogues(this.deps.db).read(access)?.expires : undefined;
+      if (!action.recover) {
+        this.audit(d, "chat", "accepted", command);
+        this.finish(command, { state: "accepted" });
+        return { state: "accepted", reply, chatVersion, chatExpires };
+      }
+      const expires = Math.min(Date.now() + 15 * 60_000, d.expires, chatExpires ?? Infinity);
+      const result: Result = { state: "accepted", reply, chatTicket: action.ticket, answerExpires: expires, chatVersion, chatExpires };
+      const receipt = this.receipts.get(command)!;
+      if (receipt.answerForgotten) return this.finish(command, { state: "accepted" });
+      // Keep the full answer volatile and recheck its original grant on every read.
+      // Window answers disappear when cleared, superseded, unlinked or revoked.
+      receipt.answer = { ticket: action.ticket, expires, result, valid: () => access.live() && this.deps.redact(reply) === reply && !sensitiveAnswer(reply) &&
+        (!chatVersion || dialogues(this.deps.db).read(access)?.version === chatVersion) };
+      receipt.answer.timer = setTimeout(() => this.dropAnswer(receipt), Math.max(0, expires - Date.now()));
+      receipt.answer.timer.unref();
       this.audit(d, "chat", "accepted", command);
       this.finish(command, { state: "accepted" });
-      return { state: "accepted", reply, chatVersion, chatExpires: current ? dialogues(this.deps.db).read(access)?.expires : undefined };
+      return this.receipt(d, command.split(":").at(-1)!, true);
     } catch { return deny("未得到可用回答，请核对权限和用量。"); }
     finally { current?.cancel(); }
   }

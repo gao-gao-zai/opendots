@@ -11,7 +11,7 @@ import { join } from "node:path";
 import { json } from "node:stream/consumers";
 import { gzipSync } from "node:zlib";
 import { DEFAULT_SETTINGS } from "@opendots/contracts";
-import { dot, dotCosts, passVault } from "../src/test/fixtures.ts";
+import { dot, dotCosts, passVault, request, agent } from "../src/test/fixtures.ts";
 import { dotSession, hierarchy, workOrder } from "../src/test/m2-f-fixtures.ts";
 
 const page = (...items) => ({ items, nextCursor: null });
@@ -33,6 +33,23 @@ const quota = { at: "2026-12-29T12:00:00Z", refreshing: false, automatic: false,
 const quotaActions = [];
 let pauses = 0;
 const configActions = [];
+// No real activity, credentials, requests or conversations are read by this server.
+const activityQueries = [];
+const activityResolves = [];
+let activityRequestGone = false;
+const activityAt = "2027-01-01T12:00:00.000Z";
+const activityItems = [
+  { kind: "order", id: "activity-cross-dot", dotId: "dot_2", title: "跨 Dot 核对事项", bucket: "attention", status: "input_required", orderId: "activity-cross-dot", revision: 3, next: "请回负责人继续核对" },
+  { kind: "request", id: "req_activity", dotId: "dot_1", title: "合成决定，请重新核实", bucket: "attention", status: "pending", requestId: "req_activity", next: "需要本人决定" },
+  ...["attention", "running", "watching", "done"].map((bucket, i) => ({ kind: "order", id: "search-" + bucket, dotId: "dot_1", title: "跨状态检索 " + bucket,
+    bucket, status: bucket === "done" ? "completed" : "working", orderId: "search-" + bucket, revision: i + 1, next: "搜索命中后仍需核实", match: "dialogue", snippet: "本人问答匹配：跨状态检索" })),
+  { kind: "dialogue", id: "same-dialogue-id", dotId: "dot_1", title: "本人问答 A", bucket: "done", status: "answered", next: "只读核对" },
+  { kind: "dialogue", id: "same-dialogue-id", dotId: "dot_2", title: "本人问答 B", bucket: "done", status: "answered", next: "只读核对" },
+  ...Array.from({ length: 41 }, (_, i) => ({ kind: "order", id: "activity-page-" + i, dotId: "dot_1", title: "活动分页 " + i,
+    bucket: "running", status: "working", orderId: "activity-page-" + i, revision: 1, next: "仅合成分页" })),
+].map(item => ({ ...item, updatedAt: activityAt }));
+const activityRequest = request({ id: "req_activity", title: "刚核实的原决定", body: "合成只读命令，请本人独立决定", agentId: "ag_activity",
+  options: [{ id: "accept", label: "允许" }, { id: "decline", label: "不允许" }] });
 const dialogueModelRevision = "a".repeat(64);
 let ordinaryScenario="normal";
 let taskListReads=0;
@@ -67,6 +84,10 @@ const reads = new Map([
     checks: { node: { ok: true, version: "26" }, sqlite: { version: "3.51", fts5: true, trigram: true }, git: { ok: true, version: "2.47" } },
   }], ["/autostart", { status: "off", otherPath: null, limitNote: null }], ["/vault", passVault({ state: "locked" })],
   ["/dots", page(dot())], ["/dots/dot_1", dot()], ["/dots/dot_1/costs", dotCosts()],
+  ["/dots/dot_2", dot({ id: "dot_2", name: "跨 Dot 助手", currentSessionId: "dss_2" })],
+  ["/dots/dot_2/costs", dotCosts()], ["/dots/dot_2/sessions", page(dotSession({ id: "dss_2", dotId: "dot_2" }))],
+  ["/dots/dot_2/dialogue", { items: [], model: { available: true, revision: dialogueModelRevision, confirmationRequired: true } }],
+  ["/agents/ag_activity", agent({ id: "ag_activity", dotId: "dot_1", workspaceId: null, workOrderId: null })],
   ["/dots/hierarchy", hierarchy()], ["/dots/dot_1/sessions", page(dotSession({ id: "dss_1" }))],
   ["/work-orders", page(order)], ["/work-orders/wo_1", order],
 ]);
@@ -74,6 +95,7 @@ for (const path of [
   "/agents", "/requests", "/notifications", "/projects", "/workspaces", "/runtimes", "/machines",
   "/memory-repos", "/info-tasks", "/schedules", "/dots/dot_1/memories", "/dots/dot_1/compactions",
   "/dots/dot_1/deliveries", "/dots/dot_1/sessions/dss_1/messages",
+  "/dots/dot_2/memories", "/dots/dot_2/compactions", "/dots/dot_2/deliveries", "/dots/dot_2/sessions/dss_2/messages",
 ]) reads.set(path, page());
 
 async function smoke() {
@@ -278,6 +300,86 @@ async function smoke() {
     frame.width="390";
     await check("ordinary narrow stop",()=>win.innerWidth===390 && get('[aria-label="紧急暂停 Dot"]')?.getClientRects().length && get('.composer').scrollWidth<=get('.composer').clientWidth+1);
     frame.width="1100";
+    setComposer("活动前普通草稿"); await settle();
+    get('button[title="活动：需要你、进行中、持续关注、已完成"]').click();
+    await check("S4 activity drawer", () => get('.activity-drawer .activity-row') && get('.activity-drawer input[aria-label="检索当前可见活动"]'));
+    const activityRow = title => [...win.document.querySelectorAll('.activity-row')].find(row => row.innerText.includes(title));
+    const openActivity = title => activityRow(title).querySelector('button').click();
+    frame.width = "390";
+    await check("S4 narrow activity drawer fits", () => win.innerWidth === 390 && get('.activity-drawer').scrollWidth <= get('.activity-drawer').clientWidth + 1 &&
+      [...win.document.querySelectorAll('.activity-row')].every(row => row.scrollWidth <= row.clientWidth + 1));
+    openActivity("跨 Dot 核对事项");
+    await check("S4 cross Dot detail freshly resolved", () => get('[aria-label="核实活动详情"]')?.innerText.includes("第 3 版") && button("继续聊"));
+    button("继续聊").click();
+    await check("S4 cross Dot continuation selects owner", () => win.location.hash.startsWith("#/dots/dot_2?") && get('.dialogue-reference')?.innerText.includes("跨 Dot 核对事项") && defaultComposer()?.value === "");
+    setComposer("跨 Dot 引用独立草稿"); await settle();
+    get('[aria-label="移除引用，恢复普通草稿"]').click();
+    await check("S4 cross Dot remove reference restores plain draft", () => !get('.dialogue-reference') && defaultComposer().value === "");
+    // Reusing a locator must revalidate instead of trusting the URL or a stale row.
+    const continuationHash = win.location.hash;
+    win.location.hash = "#/dots/dot_1";
+    await check("S4 original Dot plain draft preserved", () => !get('.dialogue-reference') && defaultComposer()?.value === "活动前普通草稿");
+    win.location.hash = continuationHash;
+    await check("S4 cross Dot reference draft restored", () => get('.dialogue-reference') && defaultComposer()?.value === "跨 Dot 引用独立草稿");
+    win.location.hash = "#/activity";
+    await check("S4 full activity page", () => get('[aria-label="活动中心"]') && activityRow("合成决定，请重新核实"));
+    openActivity("合成决定，请重新核实");
+    await check("S4 original fresh approval UI retained", () => get('[aria-label="核实活动详情"]')?.innerText.includes("刚核实的原决定") && button("批准") && button("拒绝"));
+    const beforeApproval = await observations();
+    if (beforeApproval.activityResolves.filter(item => item.id === "req_activity").length < 1) throw new Error("S4 approval used an unverified list row");
+    button("返回活动列表").click();
+    await check("S4 detail returns focus to result", () => activityRow("合成决定，请重新核实") && win.document.activeElement === activityRow("合成决定，请重新核实").querySelector('button'));
+    await fetch("/smoke/activity-request-gone");
+    openActivity("合成决定，请重新核实");
+    await check("S4 handled original decision cannot approve", () => get('[aria-label="核实活动详情"]')?.innerText.includes("已处理、失效") && !button("批准") && !button("拒绝"));
+    button("返回活动列表").click();
+    await check("S4 back to search", () => get('input[aria-label="检索当前可见活动"]'));
+    const typeActivitySearch = value => {
+      const input = get('input[aria-label="检索当前可见活动"]');
+      Object.getOwnPropertyDescriptor(Object.getPrototypeOf(input), "value").set.call(input, value);
+      input.dispatchEvent(new win.Event("input", { bubbles: true }));
+    };
+    typeActivitySearch("跨状态检索");
+    await check("S4 search includes all four states automatically", () => ["attention", "running", "watching", "done"].every(bucket => activityRow("跨状态检索 " + bucket)));
+    const searchObserved = await observations();
+    const searchQuery = searchObserved.activityQueries.findLast(query => query.q === "跨状态检索");
+    if (!searchQuery || searchQuery.bucket && searchQuery.bucket !== "all") throw new Error("S4 search remained limited to a prior status");
+    get('[aria-label="按活动状态筛选"] [data-value="done"]').click();
+    await check("S4 search can narrow to a chosen state", () => activityRow("跨状态检索 done") && !activityRow("跨状态检索 attention") && !activityRow("跨状态检索 running"));
+    typeActivitySearch("长".repeat(200));
+    await check("S4 search limits query to 180", () => get('[aria-label="活动中心"]')?.innerText.includes("没有匹配活动"));
+    const longQueries = (await observations()).activityQueries.filter(query => query.q?.startsWith("长"));
+    if (!longQueries.length || longQueries.at(-1).q.length !== 180) throw new Error("S4 query limit differs from server limit 180");
+    typeActivitySearch("");
+    await check("S4 cleared search settled", () => get('input[aria-label="检索当前可见活动"]').value === "" &&
+      !get('[aria-label="活动中心"]').innerText.includes("没有匹配活动"));
+    get('[aria-label="按活动状态筛选"] [data-value="done"]').click();
+    await check("S4 distinct same-id dialogue rows", () => activityRow("本人问答 A") && activityRow("本人问答 B"));
+    openActivity("本人问答 B");
+    await check("S4 duplicate dialogue resolves in its owner scope", () => get('[aria-label="核实活动详情"]')?.innerText.includes("本人问答 B") && !button("继续聊"));
+    if (!(await observations()).activityResolves.some(item => item.kind === "dialogue" && item.id === "same-dialogue-id" && item.dotId === "dot_2" && !item.all))
+      throw new Error("S4 same-id dialogue resolved without its Dot identity");
+    button("返回活动列表").click();
+    await check("S4 dialogue back retains list", () => activityRow("本人问答 A") && activityRow("本人问答 B"));
+    get('[aria-label="按活动状态筛选"] [data-value="running"]').click();
+    await check("S4 first activity page", () => activityRow("活动分页 0") && button("下一页")?.disabled === false);
+    button("下一页").click();
+    await check("S4 activity next page", () => get('[aria-label="活动中心"]')?.innerText.includes("第 2 页") && activityRow("活动分页 40"));
+    button("重新核对第一页").click();
+    await check("S4 activity reset first page", () => get('[aria-label="活动中心"]')?.innerText.includes("第 1 页") && activityRow("活动分页 0"));
+    frame.width = "390";
+    await check("S4 narrow full activity fits", () => win.innerWidth === 390 && get('[aria-label="活动中心"]').scrollWidth <= get('[aria-label="活动中心"]').clientWidth + 1 &&
+      get('.activity-toolbar').scrollWidth <= get('.activity-toolbar').clientWidth + 1);
+    const beforeInbox = scripts().length;
+    win.location.hash = "#/inbox";
+    await check("S4 original Inbox fallback remains available", () => scripts().length > beforeInbox && button("按待办编号或种类查找 · 打开原收件箱"));
+    button("按待办编号或种类查找 · 打开原收件箱").click();
+    await check("S4 original Inbox fallback opens", () => !get('[aria-label="活动中心"]') && get('input[aria-label="按待办编号定位"]') && get('select[aria-label="按种类筛选"]'));
+    button("收起原收件箱").click();
+    await check("S4 original Inbox fallback closes", () => get('[aria-label="活动中心"]') && !get('input[aria-label="按待办编号定位"]'));
+    frame.width = "1100";
+    win.location.hash = "#/dots/dot_1";
+    await check("S4 returning to conversation keeps draft", () => get('[data-composer]:enabled') && defaultComposer().value === "活动前普通草稿");
     get('[aria-label="更多"][aria-haspopup="menu"]').click();
     await check("explicit legacy entry", () => button("高级普通会话（可用工具）"));
     button("高级普通会话（可用工具）").click();
@@ -372,7 +474,8 @@ async function smoke() {
     ]) {
       const before = scripts().length;
       win.location.hash = "#/" + route;
-      await check(route, () => get("main")?.innerText.includes(label) && scripts().length > before);
+      // Inbox was loaded and its lazy chunk checked in the S4 scenario above.
+      await check(route, () => get("main")?.innerText.includes(label) && (route === "inbox" || scripts().length > before));
       if (route === "work-orders") {
         await check("board bounded", () => win.document.querySelectorAll(".aw-table [role=listitem]").length === 40 && !button("下一页")?.disabled);
         button("下一页").click();
@@ -507,6 +610,40 @@ let missing = null;
 let paired = true;
 const server = createServer((req, res) => {
   const path = new URL(req.url, "http://127.0.0.1").pathname;
+  if (req.method === "POST" && path === "/api/v1/dots/dot_2/plans") {
+    json(req).then(body => {
+      assert.equal(body.action, "list", "cross Dot continuation must not create or approve a plan");
+      assert.equal(body.sessionId, "dss_2");
+      res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({ plans: [] }));
+    }).catch(result.reject);
+    return;
+  }
+  if (req.method === "POST" && (path === "/api/v1/activity/query" || path === "/api/v1/activity/resolve")) {
+    json(req).then(body => {
+      assert.ok(!("commandId" in body), "activity projection must never submit a command");
+      const reply = value => res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify(value));
+      if (path.endsWith("/resolve")) {
+        assert.deepEqual(Object.keys(body).filter(key => !["all", "dotId", "kind", "id"].includes(key)), []);
+        activityResolves.push(body);
+        const item = activityItems.find(item => item.kind === body.kind && item.id === body.id &&
+          (!body.dotId || body.all || item.dotId === body.dotId || body.dotId === "dot_1" && item.id === "activity-cross-dot"));
+        assert.ok(item, "unknown or out-of-scope synthetic activity");
+        return reply({ item });
+      }
+      activityQueries.push(body);
+      assert.ok(!body.q || body.q.length <= 180, "activity query exceeds the shared search limit");
+      const scoped = activityItems.filter(item => (!body.dotId || body.all || item.dotId === body.dotId || item.id === "activity-cross-dot") &&
+        (!body.q || [item.title, item.snippet, item.id].some(text => text?.includes(body.q))));
+      const counts = Object.fromEntries(["attention", "running", "watching", "done"].map(bucket => [bucket, scoped.filter(item => item.bucket === bucket).length]));
+      const matches = scoped.filter(item => !body.bucket || body.bucket === "all" || item.bucket === body.bucket);
+      const start = body.cursor ? 40 : 0;
+      const limit = body.limit ?? 40;
+      // A list snapshot is deliberately old: detail and continuation must use the resolved revision.
+      return reply({ items: matches.slice(start, start + limit).map(item => item.id === "activity-cross-dot" ? { ...item, revision: 1 } : item),
+        counts, nextCursor: start + limit < matches.length ? "activity-page-2" : null, checkedAt: activityAt, sequence: 12 });
+    }).catch(result.reject);
+    return;
+  }
   if (req.method === "POST" && path === "/api/v1/dots/dot_1/plans") {
     json(req).then(body => {
       assert.equal(body.sessionId, "dss_1");
@@ -639,7 +776,8 @@ const server = createServer((req, res) => {
   }
   if (req.method === "GET") {
     if (path === "/smoke/check") { console.log("checked", new URL(req.url,"http://127.0.0.1").searchParams.get("label")); return res.end(); }
-    if (path === "/smoke/observations") return res.writeHead(200,{"Content-Type":"application/json"}).end(JSON.stringify({taskListReads,dialogueReads,pauses,config:configActions.join(","),planReads,planApprovals,planActions:planActions.map(action=>action.action)}));
+    if (path === "/smoke/observations") return res.writeHead(200,{"Content-Type":"application/json"}).end(JSON.stringify({taskListReads,dialogueReads,pauses,config:configActions.join(","),planReads,planApprovals,planActions:planActions.map(action=>action.action),activityQueries,activityResolves}));
+    if (path === "/smoke/activity-request-gone") { activityRequestGone = true; return res.end(); }
     if (path === '/smoke/plan-mode') { planMode = new URL(req.url, 'http://127.0.0.1').searchParams.get('mode') ?? 'normal'; return res.end(); }
     if (path === "/smoke/ordinary-mode") { ordinaryScenario=new URL(req.url,"http://127.0.0.1").searchParams.get("mode") ?? "normal";return res.end(); }
     if (path === "/smoke") return res.writeHead(200, { "Content-Type": "text/html" }).end(
@@ -682,6 +820,8 @@ const server = createServer((req, res) => {
         return;
       }
       if (!paired && key === "/system") return res.writeHead(401).end();
+      if (key === "/requests") return res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify(page(...(activityRequestGone ? [] : [activityRequest]))));
+      if (key === "/quotas" && new URL(req.url, "http://127.0.0.1").searchParams.get("dotId") === "dot_2") return res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({ ...quota, currentId: quota.items[0].id }));
       if (key === "/quotas" && new URL(req.url, "http://127.0.0.1").searchParams.get("dotId") === "dot_1") {
         return res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify({ ...quota, currentId: quota.items[0].id }));
       }
@@ -740,6 +880,12 @@ try {
   assert.equal(quotaActions.length, 4, "only three explicit refreshes and one audited settings change");
   assert.equal(planApprovals, 5, 'three individual checks plus one grouped pair');
   assert.ok(planReads > 1, 'plans must reload from structured records');
+  assert.ok(activityResolves.filter(item => item.id === "activity-cross-dot").length >= 4,
+    "cross Dot detail, action and each locator entry must independently revalidate");
+  assert.ok(activityResolves.some(item => item.id === "activity-cross-dot" && item.dotId === "dot_2"),
+    "continuation must revalidate in the owner Dot scope");
+  assert.ok(activityResolves.filter(item => item.id === "req_activity").length >= 2,
+    "original approvals must be reloaded on every detail entry");
   assert.deepEqual(planActions.map(action => action.action), ['save', 'discard', 'approve', 'approve', 'edit', 'approve', 'approve_group']);
   const initial = [...new Set(verdict.initial)];
   const bytes = initial.map(path => assets.get(path).data);

@@ -84,13 +84,18 @@ export interface DotCreateParams {
   proposal?: string;
 }
 
+export interface ActivityReplyTarget {
+  dotId: string; kind: "order" | "request" | "dialogue" | "schedule"; id: string; orderId: string; revision: number;
+}
+
 export type Route =
-  | { page: "dots"; dotId: string | null; sessionId: string | null; creating: boolean; create?: DotCreateParams }
+  | { page: "dots"; dotId: string | null; sessionId: string | null; creating: boolean; create?: DotCreateParams; activityReply?: ActivityReplyTarget }
   | { page: "agents"; agentId: string | null; filter: AgentFilter; creating?: true }
   | { page: "hierarchy" }
   | { page: "workOrders"; workOrderId: string | null; filter: WorkOrderFilter; showConfig?: true }
   | { page: "info"; infoTaskId: string | null; filter: InfoFilter }
   | { page: "inbox" }
+  | { page: "activity"; dotId?: string }
   /**
    * 里程碑 5 的定时任务页（m5-spec 7、11.2）：scheduleId 是打开看、改的那个；creating 是新建；
    * requestId 是"改了再批"：照 Dot 的 schedule_request 预填，提交是带 fromRequestId 的 schedule.create。
@@ -142,7 +147,14 @@ export function parseHash(hash: string): Route {
       }
       const dotId = dec(parts[1]);
       const sessionId = parts[2] === "sessions" ? dec(parts[3]) : null;
-      return { page: "dots", dotId, sessionId, creating: false };
+      const kind = q.get("activityKind");
+      const activityId = q.get("activity");
+      const orderId = q.get("replyOrder");
+      const revision = Number(q.get("replyRevision"));
+      const activityReply: ActivityReplyTarget | undefined = dotId && !sessionId && activityId && orderId &&
+        (kind === "order" || kind === "request" || kind === "dialogue" || kind === "schedule") && Number.isSafeInteger(revision) && revision > 0
+        ? { dotId, kind, id: activityId, orderId, revision } : undefined;
+      return { page: "dots", dotId, sessionId, creating: false, ...(activityReply && { activityReply }) };
     }
     case "agents": {
       const filter: AgentFilter = {};
@@ -174,6 +186,8 @@ export function parseHash(hash: string): Route {
     }
     case "inbox":
       return { page: "inbox" };
+    case "activity":
+      return { page: "activity", ...(q.get("dot") && { dotId: q.get("dot")! }) };
     case "schedules": {
       const filter: ScheduleFilter = {};
       setIf(filter, "dotId", q.get("dot"));
@@ -226,7 +240,13 @@ export function hrefFor(route: Route): string {
         return withQuery("#/dots/new", q);
       }
       if (!route.dotId) return "#/dots";
-      return route.sessionId ? `#/dots/${enc(route.dotId)}/sessions/${enc(route.sessionId)}` : `#/dots/${enc(route.dotId)}`;
+      if (route.sessionId) return `#/dots/${enc(route.dotId)}/sessions/${enc(route.sessionId)}`;
+      if (route.activityReply) {
+        const target = route.activityReply;
+        return withQuery(`#/dots/${enc(route.dotId)}`, new URLSearchParams({ activityKind: target.kind, activity: target.id,
+          replyOrder: target.orderId, replyRevision: String(target.revision) }));
+      }
+      return `#/dots/${enc(route.dotId)}`;
     case "agents": {
       const q = new URLSearchParams();
       if (route.filter.dotId) q.set("dot", route.filter.dotId);
@@ -256,6 +276,8 @@ export function hrefFor(route: Route): string {
     }
     case "inbox":
       return "#/inbox";
+    case "activity":
+      return withQuery("#/activity", new URLSearchParams(route.dotId ? { dot: route.dotId } : {}));
     case "schedules": {
       const q = new URLSearchParams();
       if (route.filter.dotId) q.set("dot", route.filter.dotId);
@@ -291,6 +313,8 @@ export const links = {
   infoTasks: (filter: InfoFilter = {}) => hrefFor({ page: "info", infoTaskId: null, filter }),
   infoTask: (infoTaskId: string) => hrefFor({ page: "info", infoTaskId, filter: {} }),
   inbox: () => "#/inbox",
+  activity: (dotId?: string) => hrefFor({ page: "activity", ...(dotId && { dotId }) }),
+  activityReply: (target: ActivityReplyTarget) => hrefFor({ page: "dots", dotId: target.dotId, sessionId: null, creating: false, activityReply: target }),
   schedules: (filter: ScheduleFilter = {}) => hrefFor({ page: "schedules", scheduleId: null, filter }),
   schedule: (scheduleId: string, filter: ScheduleFilter = {}) => hrefFor({ page: "schedules", scheduleId, filter }),
   newSchedule: (filter: ScheduleFilter = {}) => hrefFor({ page: "schedules", scheduleId: null, filter, creating: true }),

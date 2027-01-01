@@ -1,20 +1,23 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// 收件箱（m1-spec 8、D-161）：上面"等你处理"是要你回复的请求，下面"通知"是只需要你看的。
-// 一栏 960 宽（ListLayout），和任务单、记忆、设置的标题在同一个位置（设计样稿 v2 的 inbox.html）。
-import { useState } from "react";
+// Old inbox URLs remain valid; decisions and managed work use the same activity projection.
 import { WORK_ORDER_TERMINAL, type NotificationKind, type RequestKind, type WorkOrder } from "@opendots/contracts";
-import { links } from "../../lib/router.ts";
-import { useReadOnly } from "../../lib/readOnly.ts";
-import { useDots, useNotifications, useRequests, useWorkOrderSummary } from "../../api/queries.ts";
 import { useMutation } from "@tanstack/react-query";
+import { links } from "../../lib/router.ts";
+import { useDots, useRequests, useWorkOrderSummary, useNotifications } from "../../api/queries.ts";
 import { commands } from "../../api/commands.ts";
 import { useServices } from "../../api/services.ts";
 import { qk } from "../../api/keys.ts";
+import { workOrderSummaryKey } from "../../api/workOrderSummary.ts";
+import { useActivityDisconnected } from "../../api/activity.ts";
+import { ReadOnlyContext, useReadOnly } from "../../lib/readOnly.ts";
 import { Button } from "../../components/Button.tsx";
 import { ListLayout, Section } from "../../components/Layout.tsx";
 import { NotificationCard } from "../../components/NotificationCard.tsx";
-import { RequestCard } from "../../components/RequestCard.tsx";
 import { Empty, ErrorBox, Loading } from "../../components/ui.tsx";
+import { ActivityView } from "../activity/ActivityView.tsx";
+
+import { useState } from "react";
+import { RequestCard } from "../../components/RequestCard.tsx";
 import { requestKind } from "../../i18n/zh.ts";
 import { matchesRequestNumber, requestLookupCode, REQUEST_KIND_ORDER, sortRequests } from "../../lib/requests.ts";
 
@@ -22,7 +25,7 @@ import { matchesRequestNumber, requestLookupCode, REQUEST_KIND_ORDER, sortReques
 const KINDS = (Object.keys(REQUEST_KIND_ORDER) as RequestKind[]).sort((a, b) => REQUEST_KIND_ORDER[a] - REQUEST_KIND_ORDER[b]);
 
 function RequestsSection() {
-  const requests = useRequests("pending");
+  const requests = useRequests("pending", true);
   const [kind, setKind] = useState<RequestKind | "">("");
   const [number, setNumber] = useState("");
   const items = sortRequests((requests.data?.items ?? []).filter((r) =>
@@ -60,7 +63,9 @@ function RequestsSection() {
           {items.map((r) => (
             <div key={r.id}>
               <p className="muted">待办编号 · {requestLookupCode(r.id)} · 请求编号 · {r.id}</p>
-              <RequestCard request={r} />
+              <fieldset disabled={requests.isFetching} aria-busy={requests.isFetching} style={{ border: 0, margin: 0, padding: 0, minWidth: 0 }}>
+                <RequestCard request={r} />
+              </fieldset>
             </div>
           ))}
         </div>
@@ -83,12 +88,15 @@ export function noticeGroup(kind: NotificationKind) {
 
 function NotificationsSection() {
   const notifications = useNotifications("unread");
+  const disconnected = useActivityDisconnected();
+  const readOnly = useReadOnly();
   const items = [...(notifications.data?.items ?? [])].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
   const { api, live, queryClient } = useServices();
   // 一条条标为已读，每条都是独立的命令。
   const readAll = useMutation({
     mutationFn: async (ids: string[]) => {
       for (const id of ids) {
+        if (!live.isLive() || readOnly) throw new Error("连接未核实或当前只读，不能修改通知。");
         const spec = commands.notificationRead(id);
         await api.command(spec.method, spec.path, spec.body);
       }
@@ -108,7 +116,7 @@ function NotificationsSection() {
       }
       actions={
         items.length > 1 && (
-          <Button variant="ghost" size="sm" icon="check" className="inbox-readall" disabled={readAll.isPending} onClick={() => readAll.mutate(items.map((n) => n.id))}>
+          <Button variant="ghost" size="sm" icon="check" className="inbox-readall" disabled={readAll.isPending || disconnected} onClick={() => readAll.mutate(items.map((n) => n.id))}>
             全部标为已读
           </Button>
         )
@@ -127,7 +135,7 @@ function NotificationsSection() {
             const group = items.filter(n => noticeGroup(n.kind) === title);
             return group.length > 0 && <section key={title} aria-label={title}>
               <h3>{title} · {group.length}</h3>
-              {group.map(n => <NotificationCard key={n.id} notification={n} />)}
+              <ReadOnlyContext.Provider value={readOnly || disconnected}>{group.map(n => <NotificationCard key={n.id} notification={n} />)}</ReadOnlyContext.Provider>
             </section>;
           })}
         </div>
@@ -164,7 +172,7 @@ export function managedRows(items: readonly WorkOrder[], owner = "", goal = "") 
     (!goal || w.managed!.goalId === goal)).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
 }
 
-// Managed orders deliberately do not publish their titles in the legacy notification feed.
+
 function ManagedInbox() {
   const locked = useReadOnly();
   const dots = useDots();
@@ -210,11 +218,23 @@ function ManagedInbox() {
 }
 
 export function InboxPage() {
-  return (
-    <ListLayout title="收件箱">
+  const { queryClient } = useServices();
+  // Keep an already loaded inbox usable on handoff, including on older servers.
+  const [original, setOriginal] = useState(() =>
+    queryClient.getQueryData(workOrderSummaryKey({ purpose: "inbox", q: "", limit: 40 })) !== undefined);
+  const disabled = useActivityDisconnected();
+  const readOnly = useReadOnly();
+  return <ListLayout title="收件箱">
+    {!original && <Section title="等你处理" actions={<a className="link" href={links.activity()}>在活动中查看同一结果</a>}>
+      <ActivityView all />
+    </Section>}
+    <Button viewOnly size="sm" aria-expanded={original} onClick={() => setOriginal(!original)}>
+      {original ? "收起原收件箱" : "按待办编号或种类查找 · 打开原收件箱"}
+    </Button>
+    {original && <ReadOnlyContext.Provider value={readOnly || disabled}>
       <RequestsSection />
       <ManagedInbox />
-      <NotificationsSection />
-    </ListLayout>
-  );
+    </ReadOnlyContext.Provider>}
+    <NotificationsSection />
+  </ListLayout>;
 }

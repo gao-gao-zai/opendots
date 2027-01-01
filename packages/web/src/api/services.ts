@@ -12,6 +12,7 @@ import { API_BASE, createApiClient } from "./client.ts";
 import type { ApiClient } from "./client.ts";
 import { applyCacheOps, planCacheOps } from "./cacheUpdates.ts";
 import { qk } from "./keys.ts";
+import { activityPrefix, activityEventInvalidates } from "./activityState.ts";
 import { LiveEvents } from "./eventStream.ts";
 import { OutputStore } from "./outputStore.ts";
 import { DotOutputStore } from "./dotOutputStore.ts";
@@ -47,6 +48,14 @@ export function createBrowserServices(queryClient: QueryClient): Services {
   const toasts = createToastStore();
   // 先建事件流再建通知器：通知器要问事件流是不是 live（回放的不弹）
   let notifier: Notifier | null = null;
+  // Coalesce bursts of progress without postponing the last refresh indefinitely.
+  // Decisions and changes to the source conversation invalidate immediately.
+  let pendingActivity: ReturnType<typeof setTimeout> | undefined;
+  const refreshActivity = () => {
+    clearTimeout(pendingActivity);
+    pendingActivity = undefined;
+    void queryClient.invalidateQueries({ queryKey: activityPrefix });
+  };
   const live = new LiveEvents({
     url: `${API_BASE}/events`,
     createSource: (url) => new EventSource(url, { withCredentials: true }),
@@ -58,6 +67,10 @@ export function createBrowserServices(queryClient: QueryClient): Services {
       // 通知器先看：它要知道这一条在事件来之前是不是已经在缓存里了（只弹新出现的）
       notifier?.handleEvent(event);
       applyCacheOps(queryClient, planCacheOps(event));
+      if (activityEventInvalidates(event.body.type)) {
+        if (/^(request|dot_session|dot\.updated|settings)|purge|cleared/.test(event.body.type)) refreshActivity();
+        else pendingActivity ??= setTimeout(refreshActivity, 250);
+      }
     },
     onOutput: (frame) => output.append(frame),
     onDotOutput: (update) => dotOutput.apply(update),
@@ -81,7 +94,10 @@ export function createBrowserServices(queryClient: QueryClient): Services {
   let prevState = live.status.get().state;
   live.status.subscribe(() => {
     const state = live.status.get().state;
-    if (state === "live" && prevState !== "live" && wasLive) void queryClient.invalidateQueries({ queryKey: qk.system() });
+    if (state === "live" && prevState !== "live" && wasLive) {
+      void queryClient.invalidateQueries({ queryKey: qk.system() });
+      void queryClient.invalidateQueries({ queryKey: activityPrefix });
+    }
     if (state === "live") wasLive = true;
     prevState = state;
   });

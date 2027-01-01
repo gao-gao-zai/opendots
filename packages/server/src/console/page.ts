@@ -5,16 +5,20 @@ export const HTML = `<!doctype html><html lang="zh-CN"><head><meta charset="utf-
 <link rel="stylesheet" href="/app.css"><script src="/app.js" defer></script></head>
 <body><main><header><div><small>OpenDots / 远程任务</small><h1 id="title">正在核对设备</h1></div>
 <button id="sync">同步</button></header><p id="connection" role="status"></p>
+<section id="remoteControls" hidden aria-label="停止与主控入口"><label>本页获准的进行中事项<select id="stopTarget"></select></label>
+<button id="stopNow">停止本项新增动作</button><small id="stopStatus" role="status"></small>
+<p>回到运行 OpenDots 的电脑，打开主控「活动」或「收件箱」，用原完整任务编号核对。停止受理后仍需核实在途动作。</p></section>
 <section id="join" hidden><h2>配对此设备</h2><label>设备名称<input id="device" maxlength="40" autocomplete="off"></label>
 <label>主控邀请<input id="invite" type="password" autocomplete="off"></label><button id="apply">申请配对</button>
 <p id="comparison"></p><button id="claim" hidden>主控已确认，领取访问权</button></section>
 <p role="alert" id="notice"></p><button id="check" hidden>核对原命令回执</button>
 <fieldset id="console" hidden><div id="verification"></div>
+<section id="activity"><h2>本页活动</h2><p id="activityScope">按本设备当前权限与本页筛选展示；完整范围请翻页或查找。点击事项会重新核权，再回到原项。</p><div id="activityList"></div></section>
 <section><label>直接说需求<textarea id="plainInput" maxlength="1500" rows="2" autocomplete="off" aria-controls="commandOptions" aria-expanded="false" aria-describedby="commandHelp" placeholder="输入 / 查找本页操作，或直接说需求"></textarea></label>
 <small id="commandHelp">/ 搜索本页命令；↑↓ 选择，Tab 或 Enter 填入，Esc 收起。再点下方按钮打开对应入口。</small>
 <div id="commandOptions" role="listbox" aria-label="本设备可用命令" hidden></div><p id="commandHint" role="status" hidden></p>
-<button id="plainGo">查任务或填入草稿</button><button id="plainClear">清除输入</button>
-<small>主控按文字分流。先定位并预览。修改、恢复和取消须单独确认；不会代为批准或调用模型。</small><p id="plainNotice" role="status"></p><div id="plainPreview"></div></section>
+<button id="plainGo">发送并预览</button><button id="plainClear">清除输入</button>
+<small>普通问题核对 Dot 与模型费用后回答。任务操作先定位并预览，修改、恢复和取消须单独确认；不会代为批准。</small><p id="plainNotice" role="status"></p><div id="plainPreview"></div></section>
 <section id="privateChat" hidden><details><summary>独立问答</summary>
 <label>选择 Dot<select id="chatDot" autocomplete="off"></select></label>
 <label>本次提问<textarea id="chatInput" rows="3" maxlength="1500" autocomplete="off"></textarea></label>
@@ -80,6 +84,8 @@ ul{padding-left:20px}details[open]{padding-bottom:8px}summary:before{content:"�
 #commandOptions [role=option]{padding:8px 12px;cursor:pointer;border-bottom:1px solid #e4ece9}
 #commandOptions [aria-selected=true]{background:#d7eee8;outline:2px solid #115e56;outline-offset:-2px}
 #commandHint{font-size:14px;color:#436264}
+#remoteControls{position:sticky;top:0;z-index:2;box-shadow:0 4px 12px #17282a18}#remoteControls p{font-size:13px}#activityList button{display:block;width:100%;text-align:left}
+@media(max-width:420px){main{padding:10px 10px 72px}section{padding:12px}#remoteControls{padding:8px 12px}#remoteControls label{font-size:14px;margin:0}#remoteControls p{margin:0}h1{font-size:21px}}
 `;
 export const JS = `"use strict";
 const el=id=>document.getElementById(id);
@@ -88,11 +94,15 @@ const ui=(tag,t,parent)=>{const n=document.createElement(tag);n.textContent=t;pa
 const setNotice=t=>text("notice",t);
 let online=false,busy=false,seq=0,last=null,instance=null,deviceId=null,topic=null,threadSeq=0,expiry;
 let windowInfo=null,offset=0,refreshFilter;
+let stopRows=[],stopping=false,answerReading=false,answerTimer,answerEpoch=0,answerGrant="";
+function reference(key){try{return JSON.parse(sessionStorage.getItem(key)||"null")}catch{return null}}
+function saveReference(key,id,ticket){sessionStorage.setItem(key,JSON.stringify({instance,device:deviceId,id,ticket}))}
 let plainRequest=0,plainContext=null;
 let targetView="",threadView="",reading=0,currentTarget="",preferred="";
 const pendingViews=new Map(),orderViews=new Map();
-function lock(){el("console").disabled=busy||!online}
+function lock(){el("console").disabled=busy||!online;el("stopNow").disabled=!online||stopping||!stopRows.length;el("stopTarget").disabled=!online||stopping}
 function offline(){
+  ++answerEpoch;++chatWindowRequest;
   ++seq;++threadSeq;
   syncCommands(null);
   online=false;lock();
@@ -109,6 +119,7 @@ async function api(path,body={}){
 }
 function guard(fn){return async()=>{try{await fn()}catch(e){setNotice(e.message);if(e.status===401)pairing();else if(!e.status)offline()}}}
 function closeThread(){
+  sessionStorage.removeItem("consoleThread");
   ++threadSeq;topic=null;threadView="";el("conversation").hidden=true;el("messages").replaceChildren();text("topic","");el("question").value="";
 }
 function clearDraft(){
@@ -118,6 +129,8 @@ function clearDraft(){
 }
 function clearPlain(){++plainRequest;plainContext=null;el("plainInput").value="";text("plainNotice","");el("plainPreview").replaceChildren();closeCommands()}
 function pairing(){
+  ++answerEpoch;answerGrant="";
+  sessionStorage.removeItem("consoleAnswer");clearTimeout(answerTimer);stopRows=[];el("remoteControls").hidden=true;el("activityList").replaceChildren();
   syncCommands(null);
   clearPlain();
   comparison="";verificationView="";el("verification").replaceChildren();
@@ -141,6 +154,88 @@ el("claim").onclick=guard(async()=>{
   el("claim").hidden=true;setNotice("");await sync();
 });
 const button=(p,t,fn)=>{const n=ui("button",t,p);n.onclick=guard(fn);return n};
+// Activity uses only the existing scoped, redacted console projection.
+function remoteActivity(d){
+  const rows=d.pinned?[...d.orders.filter(w=>w.id!==d.pinned.id),d.pinned]:d.orders;
+  const selected=el("stopTarget").value;
+  stopRows=d.permissions.includes("control")?rows.filter(w=>!w.closed&&!w.paused):[];
+  const options=el("stopTarget");options.replaceChildren();
+  for(const w of stopRows)ui("option",w.title+" · "+w.code,options).value=w.id;
+  if(stopRows.some(w=>w.id===selected))options.value=selected;
+  el("remoteControls").hidden=false;
+  const list=el("activityList"),key=JSON.stringify([rows,d.inbox]);
+  if(list.dataset.key===key)return;
+  list.dataset.key=key;list.replaceChildren();
+  const pending=new Set((d.inbox||[]).map(r=>r.id));
+  for(const [bucket,label] of [["attention","需要你"],["running","进行中"],["watching","持续关注 / 已暂停"],["done","已完成"]]){
+    const matches=rows.filter(w=>(pending.has(w.id)||w.needsCheck||w.costPending?"attention":w.activity||(w.closed?"done":w.paused?"watching":"running"))===bucket);
+    ui("h3",label+" · "+matches.length,list);
+    for(const w of matches)button(list,w.title+" · "+w.code+" · 继续原项",()=>continueOrder({id:w.id,target:w.target,revision:w.revision}));
+  }
+}
+async function continueOrder(ref){
+  if(!online||busy)return;
+  const source=deviceId,view=await api("/orders",{offset:0,query:ref.id,filter:"all",thread:ref});
+  if(!online||source!==deviceId)return;
+  const w=[...view.orders,...(view.pinned?[view.pinned]:[])].find(w=>w.id===ref.id&&w.target===ref.target&&w.revision===ref.revision);
+  if(!w)return setNotice("原项版本或权限已变化，请重新查找当前事项；未自动改换对象。");
+  el("search").value=w.id;el("filter").value="all";offset=0;
+  await sync();
+  if(!online||source!==deviceId)return;
+  if(view.permissions.includes("ask")){topic={id:w.id,target:w.target,revision:w.revision};showThread(w,view);el("conversation").scrollIntoView();}
+  else setNotice("已回到原项。此设备没有原项问答权限；请用完整编号 "+w.id+" 在主控活动继续。");
+}
+async function stopNow(){
+  if(!online||stopping)return;
+  const w=stopRows.find(w=>w.id===el("stopTarget").value);
+  if(!w||!confirm(w.title+" · "+w.id+" · 第 "+w.revision+" 版。冻结新增动作并请求停止在途执行？"))return;
+  const source=deviceId,id=crypto.randomUUID();record([...ids(),id]);stopping=true;lock();
+  text("stopStatus","正在提交停止，请等待受理回执。");
+  try{
+    const r=await api("/act",{id,action:{op:"pause",id:w.id,revision:w.revision}});
+    if(source!==deviceId)return;
+    if(["accepted","rejected"].includes(r.state))discard(id);
+    text("stopStatus",r.state==="accepted"?"已受理停止新增动作；在途执行及费用仍待核实。":"停止未获确认，请核对原命令回执与当前版本。");
+  }catch(e){
+    if(e.status===401)pairing();
+    else{text("stopStatus","停止结果未知，请核对原命令回执；不能认定已经停止。");if(!e.status)offline();}
+  }finally{stopping=false;await sync();lock();}
+}
+el("stopNow").onclick=guard(stopNow);
+async function recoverAnswer(){
+  const ref=reference("consoleAnswer");
+  if(!ref||!online||answerReading||busy)return;
+  if(ref.instance!==instance||ref.device!==deviceId){sessionStorage.removeItem("consoleAnswer");return;}
+  answerReading=true;
+  const context=answerContext(ref.id);
+  try{
+    const r=await api("/receipt",{id:ref.id,recover:true});
+    if(!answerCurrent(context))return;
+    if(r.reply)presentAnswer(r,context);
+    else if(r.state!=="planning"){sessionStorage.removeItem("consoleAnswer");clearTimeout(answerTimer);text("chatReply","");text("chatNotice","原回答已过期或授权已变化，未恢复正文，也未重复提问。");}
+  }finally{answerReading=false;}
+}
+function answerContext(id){
+  const ref=reference("consoleAnswer");
+  return ref?.id===id&&ref.device===deviceId&&ref.instance===instance?
+    {id,ticket:ref.ticket,device:deviceId,instance,epoch:answerEpoch,grant:answerGrant}:null;
+}
+function answerCurrent(context){
+  const ref=reference("consoleAnswer");
+  return !!context&&online&&context.epoch===answerEpoch&&context.grant===answerGrant&&context.device===deviceId&&
+    context.instance===instance&&ref?.id===context.id&&ref.device===context.device&&ref.instance===context.instance&&
+    ref.ticket===context.ticket&&el("chatDot").value===context.ticket;
+}
+function presentAnswer(r,context){
+  if(!answerCurrent(context)||!r.reply||r.chatTicket!==context.ticket||!(r.answerExpires>Date.now()))return false;
+  displayAnswer(r);return true;
+}
+function displayAnswer(r){
+  text("chatReply",r.reply);text("chatNotice","完整回答已收到。回答仅供参考，不代表执行结果。");
+  clearTimeout(answerTimer);
+  if(r.answerExpires)answerTimer=setTimeout(()=>{text("chatReply","");sessionStorage.removeItem("consoleAnswer");text("chatNotice","本次回答保留已到期。");},Math.max(0,r.answerExpires-Date.now()));
+  if(r.chatVersion)rememberChatWindow({version:r.chatVersion,expires:r.chatExpires});
+}
 let comparison="",verificationView="";
 const bytes=s=>Uint8Array.from(atob(s.replaceAll("-","+").replaceAll("_","/")),c=>c.charCodeAt(0));
 const encode=v=>btoa(String.fromCharCode(...new Uint8Array(v))).replaceAll("+","-").replaceAll("/","_").replaceAll("=","");
@@ -228,6 +323,7 @@ async function readThread(){
   }finally{if(reading===ticket)reading=0}
 }
 function showThread(w,d){
+  saveReference("consoleThread",{id:w.id,target:w.target,revision:w.revision});
   const t=d.targets.find(t=>t.id===w.target);
   text("topic",w.title+" · 版本 "+w.revision+" · "+t.label);
   el("conversation").hidden=false;
@@ -638,6 +734,7 @@ el("plainGo").onclick=guard(async()=>{
     return note("已有规划或登记内容，未混入新需求。");
   draft.value=value;el("plainInput").value="";draft.focus();
   note(create?"已填入草稿。请核对目标、禁止事项与费用，再确认。":"已填入独立问答。请核对所选 Dot，再确认费用。");
+  if(!create)await el("chatSend").onclick();
 });
 el("search").oninput=el("filter").onchange=applyFilters;
 el("reset").onclick=()=>{resetFilters();applyFilters();el("search").focus()};
@@ -760,8 +857,12 @@ async function sync(){
     if(seq!==ticket)return;
     if(instance&&instance!==d.instance){closeThread();clearDraft();if(ids().length)setNotice("主控入口已重启。原操作请在主控核查，不能据此认定已停止。")}
     const first=instance!==d.instance||deviceId!==d.deviceId;
+    const resume=first?reference("consoleThread"):null;
     if(first){clearPlain();resetFilters();closeThread();clearDraft();currentTarget="";targetView=""}
     deviceId=d.deviceId;clearTimeout(expiry);expiry=setTimeout(pairing,Math.max(0,d.expires-d.at));
+    const grant=JSON.stringify([d.instance,d.deviceId,d.permissions,d.targets.map(t=>t.id),d.maxUsd,d.expires,d.chatDots]);
+    if(answerGrant&&answerGrant!==grant){++answerEpoch;++chatWindowRequest;clearTimeout(answerTimer);text("chatReply","");}
+    answerGrant=grant;
     el("check").hidden=!ids().length;
     instance=d.instance;last=new Date(d.at).toLocaleTimeString();
     el("join").hidden=true;el("console").hidden=false;
@@ -789,7 +890,9 @@ async function sync(){
     });
     showSelection();
     el("budget").max=String(d.maxUsd);
-    const chatOptions=d.chatDots||[], chat=el("chatDot"), previous=chat.value;
+    const chatOptions=d.chatDots||[], chat=el("chatDot"), answerRef=reference("consoleAnswer"),
+      restoringAnswer=first&&answerRef?.instance===instance&&answerRef?.device===deviceId,
+      previous=restoringAnswer?answerRef.ticket:chat.value;
     el("privateChat").hidden=!chatOptions.length;
     if(JSON.stringify(chatOptions)!==chat.dataset.key){
       chat.replaceChildren();chat.dataset.key=JSON.stringify(chatOptions);
@@ -802,6 +905,7 @@ async function sync(){
     el("new").hidden=el("registration").hidden&&!d.canPlan;
     el("continuations").hidden=!d.permissions.includes("create")||!d.permissions.includes("plan")||!d.canPlan;
     syncVerification(d);syncInbox(d);syncDotControls(d);
+    remoteActivity(d);
     windowInfo=d.page;
     syncOrders(d);
     if(topic){
@@ -810,6 +914,8 @@ async function sync(){
       else{closeThread();setNotice("任务版本或授权已变化，请重新选择。")}
     }
     online=true;lock();syncCommands(d);
+    if(resume&&resume.instance===instance&&resume.device===deviceId)await continueOrder(resume.id);
+    if(!busy)await recoverAnswer();
     if(chatLinked&&chatVersion&&!busy)await chatWindow("read");
   }catch(e){if(seq!==ticket)return;if(e.status===401)pairing();else offline()}
 }
@@ -853,7 +959,8 @@ function showProposal(draft,proposal){
   });
 }
 function outcome(r,id){
-  setNotice(({accepted:"主控已受理，请核对最新任务状态。",pending:"待本人独立验证，请在主控或已登记通行密钥的本设备核验。",planning:"总 Dot 正在规划，请稍后核对原回执。",rejected:"主控已拒绝，请重新核对权限和版本。",unknown:"尚未确认送达，请查询原回执，不要重复提交。"})[r.state]);
+  const answer=reference("consoleAnswer");
+  setNotice(r.state==="planning"&&answer?.id===id?"正在等待完整回答。可继续核对状态或停止原项，不会自动重复提问。":({accepted:"主控已受理，请核对最新任务状态。",pending:"待本人独立验证，请在主控或已登记通行密钥的本设备核验。",planning:"总 Dot 正在规划，请稍后核对原回执。",rejected:"主控已拒绝，请重新核对权限和版本。",unknown:"尚未确认送达，请查询原回执，不要重复提交。"})[r.state]);
   if(r.draft)showProposal(r.draft,id);
   if(r.remaining&&r.remaining.length){
     const p=el("proposal");p.replaceChildren();ui("h2","其余事项尚未登记",p);
@@ -919,13 +1026,14 @@ async function send(action){
   if(!online||busy)return;
   if(ids().length&&action.op!=="pause"&&!(action.op==="goalControl"&&action.action==="pause"))return setNotice("请先核对上次操作的回执，避免重复提交。在线时仍可单独请求暂停。");
   const id=crypto.randomUUID();record([...ids(),id]);
+  if(action.op==="chat"){++answerEpoch;clearTimeout(answerTimer);saveReference("consoleAnswer",id,action.ticket);}
+  const answer=action.op==="chat"?answerContext(id):null;
   ++seq;busy=true;lock();
   if(["chat","plan","ask"].includes(action.op))setNotice("正在等待主控"+(action.op==="plan"?"规划结果":"问答回执")+"。请保留本页；结果未知时先核对原命令回执，不要重复提交。");
   const source=deviceId;
   try{const r=await api("/act",{id,action});if(source!==deviceId)return;outcome(r,id);
-  if(action.op==="chat"&&r.reply&&action.ticket===el("chatDot").value){
-    text("chatReply",r.reply);el("chatInput").value="";setNotice("本次独立问答已完成，回答仅供参考。");
-    if(r.chatVersion){rememberChatWindow({version:r.chatVersion,expires:r.chatExpires});text("chatNotice","临时问答已更新，可在有效期内回看或继续。");}
+  if(action.op==="chat"&&presentAnswer(r,answer)){
+    el("chatInput").value="";setNotice("本次独立问答已完成，回答仅供参考。");
   }
   if(action.op==="ask"&&r.state==="accepted")el("question").value="";
   if(action.op==="register"&&r.state==="accepted"&&!r.remaining?.length)clearDraft();
@@ -1006,8 +1114,8 @@ el("chatSend").onclick=guard(async()=>{
   const context=mode==="new"?"new":mode==="resume"?chatVersion:undefined;
   if(mode==="resume"&&!context)return setNotice("请先重查上次临时回答。");
   const info=!context?"仅本次问题。":context==="new"?"新建临时问答，默认保留 15 分钟。":chatLinked?"连同两端最新三轮发送，回答会出现在另一端。":"连同最近三轮临时问答发送。";
-  if(confirm(el("chatDot").selectedOptions[0].textContent+" · "+info+"发给 API 模型，可能计费。不读取任务，不执行操作。")){
-    ++chatWindowRequest;text("chatReply","");await send({op:"chat",ticket,prompt,detailed,confirmed:true,context});
+  if(confirm(el("chatDot").selectedOptions[0].textContent+" · "+info+"发给 API 模型，可能计费。不读取任务，不执行操作。主控在内存中暂存本次回答最多 15 分钟，仅供这台设备断线后取回。")){
+    ++chatWindowRequest;text("chatReply","");await send({op:"chat",ticket,prompt,detailed,confirmed:true,context,recover:true});
   }
 });
 el("plan").onclick=guard(async()=>{
@@ -1015,8 +1123,17 @@ el("plan").onclick=guard(async()=>{
   if(!target||!prompt)return setNotice("请选择目标并填写需求。");
   if(confirm("仅将需求与目标类型发给总 Dot 的 API 模型，可能另行计费。不会自动登记或执行。"))await send({op:"plan",target,prompt});
 });
+function forgetAnswerReference(){
+  ++answerEpoch;
+  const ref=reference("consoleAnswer");sessionStorage.removeItem("consoleAnswer");clearTimeout(answerTimer);
+  if(ref&&ref.device===deviceId&&online)void api("/receipt",{id:ref.id,forget:true}).catch(()=>{});
+}
+el("chatClear").onclick=()=>{forgetAnswerReference();clearChat()};
+el("chatDot").onchange=()=>{forgetAnswerReference();clearChat()};
 el("check").onclick=guard(async()=>{const id=ids()[0],source=deviceId;if(!source||!id||busy)return;
-  const r=await api("/receipt",{id});if(deviceId!==source)return;outcome(r,id);
+  const answer=answerContext(id);
+  const r=await api("/receipt",{id,...(answer?{recover:true}:{})});if(deviceId!==source)return;outcome(r,id);
+  presentAnswer(r,answer);
   if(r.state==="unknown"&&confirm("主控尚无回执。请先核对任务，确认后可清除本机提醒。此操作不会重发。")){
     discard(id);
   }await sync()});

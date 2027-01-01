@@ -2,7 +2,7 @@
 import { dependenciesReady, managedBinding, readBotReply, remoteTarget, workOrderCost } from "@opendots/core";
 import { listRuntimes, remoteRuntimeVersion } from "../http/runtimes.ts";
 export { naturalLookup } from "@opendots/contracts";
-import { conversationIntent, naturalExact, naturalCandidates, type NaturalOperation, BOT_MENU, quotedQuery, explanationQuestion, naturalLookup, configBatch, configFollowUp, configTargetClarification, declinedConfigEdit, requestedConfigChange, managedStopIntent, naturalIntent, type CommandBody, goalReport, runtimeDefaultModel, WORK_ORDER_TERMINAL, type BotCard, type BotEvent, type BotView,
+import { activityBucket, activityReason, conversationIntent, naturalExact, naturalCandidates, type NaturalOperation, BOT_MENU, quotedQuery, explanationQuestion, naturalLookup, configBatch, configFollowUp, configTargetClarification, declinedConfigEdit, requestedConfigChange, managedStopIntent, naturalIntent, type CommandBody, goalReport, runtimeDefaultModel, WORK_ORDER_TERMINAL, type BotCard, type BotEvent, type BotView,
   type Dot, type GoalScope, type Request, type WorkOrder } from "@opendots/contracts";
 import { hash as cryptoHash, randomBytes } from "node:crypto";
 import { noSecrets, remoteQuestion, sensitiveAnswer, pages as splitPages } from "./render.ts";
@@ -22,8 +22,9 @@ import { remoteSpawnApproval } from "../managed-context/remote-approval.ts";
 import { remotePlan, selectRemotePlan, type PlanSelection, type RemotePlan } from "../managed-context/remote-plan.ts";
 import { dialogues } from "../managed-context/private-dialogue.ts";
 import { RemoteContinuations, botContinuationSource, type ContinuationAccess } from "../managed-context/remote-continuation.ts";
+import { activityQuery, decisionHint, referencedRequest, requestReference, type CardReference } from "./references.ts";
 
-type Context = { e: BotEvent; key: string; follow?: boolean; question?: string };
+type Context = { e: BotEvent; key: string; follow?: boolean; question?: string; reference?: CardReference };
 interface Output {
   card: BotCard;
   visible(): boolean;
@@ -44,7 +45,8 @@ type ListSnapshot = { epoch: ListReadEpoch; allow: string };
 type MenuView = { view: ReturnType<typeof listView>; withinBudget: ReturnType<typeof listBudget> };
 const sameListSnapshot = (before: ListSnapshot | undefined, after: ListSnapshot | undefined) =>
   !!before && !!after && before.allow === after.allow && sameListReadEpoch(before.epoch, after.epoch);
-type Selection = Action & { expires: number; thread: string; ids: string[]; buttons: boolean; valid: () => boolean };
+type Selection = Action & { expires: number; thread: string; ids: string[]; buttons: boolean; valid: () => boolean;
+  reference?: CardReference; used?: boolean };
 type Pending = NonNullable<BotView["verification"]> & {
   ctx: Context; valid(): boolean; body: CommandBody;
 };
@@ -153,18 +155,19 @@ export class Conversation {
     this.onSend(ctx.e, ctx.key, {
       question: ctx.question,
       follow: (ctx.follow || ctx.question) && order && !title.startsWith("第 ") ? (ctx.question ? this.progress(order.id) : this.goalProgress(order.id)) : undefined,
-      card, visible: valid, target: order?.id, revision: order?.managed?.revision, edit,
+      card, visible: valid, target: ctx.reference?.target ?? order?.id, revision: ctx.reference?.revision ?? order?.managed?.revision, edit,
       register: (ids, buttons = this.binding.features.buttons) => {
         const now = Date.now();
         for (const [key, item] of this.choices) if (item.expires <= now) this.choices.delete(key);
         for (const a of pending) {
           if (this.choices.size >= 150) this.choices.delete(this.choices.keys().next().value!);
-          this.choices.set(a.ref, { ...a, ids, buttons, thread: ctx.e.thread, expires: now + 180_000, valid });
+          this.choices.set(a.ref, { ...a, ids, buttons, thread: ctx.e.thread, expires: now + 180_000, valid,
+            reference: ctx.reference ?? (order?.managed && { target: order.id, revision: order.managed.revision }) });
         }
       },
     });
   }
-  private async execute(ctx: Context, body: CommandBody, valid: () => boolean, remaining?: string[], indices?: number[], pendingPlan?: RemotePlan) {
+  private async execute(ctx: Context, body: CommandBody, valid: () => boolean, remaining?: string[], indices?: number[], pendingPlan?: RemotePlan): Promise<void> {
     if (!this.current() || !valid()) return this.say(ctx, expired);
     const result = await this.deps.bus.submitGuarded({ actor: "user", issuedAt: this.deps.clock.now(),
       commandId: "cmd:bot:" + this.audience(ctx.e.thread) + ":" + ctx.key, body }, () => this.current() && valid());
@@ -176,6 +179,7 @@ export class Conversation {
     if (body.type === "dot.pause" || body.type === "dot.resume") {
       return this.settings(ctx, body.type === "dot.pause" ? "已暂停 Dot" : "已提交恢复");
     }
+    if (body.type === "request.respond") return this.requestStatus(ctx, body.payload.requestId, true);
     if (body.type === "dot.message.send" && body.payload.managed) {
       const order = this.deps.store.get("workOrders", body.payload.managed.workOrderId);
       const question = (result.result as { deliveryId: string }).deliveryId;
@@ -384,8 +388,8 @@ export class Conversation {
   private chat(ctx: Context, prompt: string, literal = false) {
     const selected = () => this.dot(this.chosen.get(ctx.e.thread) ?? this.binding.defaultDot);
     const d = selected(), request = this.deps.chat;
-    if (!request || !readyDot(d) || d.status !== "idle" || !d.model || d.brain.kind !== "api")
-      return this.say(ctx, "请先用 /use 选择已授权且空闲的 API Dot");
+    if (!request || !readyDot(d) || !d.model || d.brain.kind !== "api")
+      return this.say(ctx, "请先用 /use 选择已授权且可回答的 API Dot");
     const help = () => this.say(ctx, "独立与临时问答", [
       "/chat 问题 · 只问一次，不留上下文", "/chat + 问题 · 新建临时问答", "/chat > 问题 · 追问",
       "/chat last · 重查上次临时回答", "/chat history · 回看保留的三轮", "/chat extend · 核对并延长保留",
@@ -394,7 +398,7 @@ export class Conversation {
     if (!prompt || prompt.length > 900 || !literal && /^(?:help|take|[+>])$/i.test(prompt)) return help();
     const stamp = () => {
       const dot = selected();
-      return hash([dot?.id, dot?.name, dot?.status, dot?.model, dot?.contextGeneration,
+      return hash([dot?.id, dot?.name, readyDot(dot), dot?.model, dot?.contextGeneration,
         dot?.currentSessionId, dot?.brain.kind, this.binding.detailed, this.deps.store.platformState("paused")]);
     };
     const before = stamp();
@@ -1403,7 +1407,7 @@ export class Conversation {
     if (!r.dotId || !this.dot(r.dotId) || (!includeClosed && r.status !== "pending") || r.responseCapability === "not_resumable") return false;
     const agent = r.agentId && this.deps.store.get("agents", r.agentId);
     if (r.agentId && (!agent || agent.dotId !== r.dotId)) return false;
-    if (r.kind === "agent_question" && (!agent || !remoteQuestion(this.deps.store, agent, r))) return false;
+    if (r.kind === "agent_question" && (!agent || r.status === "pending" && !remoteQuestion(this.deps.store, agent, r))) return false;
     const data = r.data as { workOrderId?: unknown } | null;
     const ids = [agent && agent.workOrderId, data?.workOrderId];
     return ids.every(id => {
@@ -1415,7 +1419,7 @@ export class Conversation {
   // A lookup code locates a request; it is never a grant or a response ticket.
   // Closed lookups retain every current visibility check and emit no response,
   // native parameters, original body or saved approval action.
-  private requestStatus(ctx: Context, key: string) {
+  private requestStatus(ctx: Context, key: string, readOnly = false, prefix = "待办状态") {
     // Full IDs are direct primary-key reads. Short codes resolve only against
     // cards shown by this live conversation; never scan historical request bodies.
     const exact = this.deps.store.get("requests", key);
@@ -1427,18 +1431,91 @@ export class Conversation {
     if (matches.length !== 1) return this.say(ctx, "无法唯一定位当前可见待办", [
       "短号仅定位本轮已查看的待办。请使用完整请求编号，或重新发送 /inbox 选择待办。已撤权、不可恢复或已移除的请求不会显示状态。"]);
     const r = matches[0]!;
-    if (r.status === "pending") return this.request(ctx, r);
+    if (r.status === "pending" && !readOnly) return this.request(ctx, r);
     const a = r.agentId ? this.deps.store.get("agents", r.agentId) : null;
     const orderId = a?.workOrderId ?? (r.data as { workOrderId?: unknown } | null)?.workOrderId;
     const w = typeof orderId === "string" ? this.deps.store.get("workOrders", orderId) : null;
     const state = { pending: "待处理", answered: "已提交答复", resolved: "已处理", expired: "已过期", cancelled: "已取消" }[r.status];
     const valid = () => this.mayReadRequest(r, true) && hash(this.deps.store.get("requests", r.id)) === hash(r);
-    this.say(ctx, "待办状态 " + code(r.id), ["待办编号 · " + code(r.id), "请求编号 · " + r.id,
+    this.say({ ...ctx, reference: requestReference(r) }, prefix + " " + code(r.id), ["待办编号 · " + code(r.id), "请求编号 · " + r.id,
       "状态 · " + state, "负责人 · " + this.dot(r.dotId!)!.name,
-      "请求已离开待处理列表；本次查询没有提交决定，已处理不代表获准、已启动或执行完成。",
+      r.status === "pending" ? "原操作没有执行。请重新 /inbox " + r.id + " 核对当前请求后决定。" :
+        "请求已离开待处理列表；本次查询没有提交决定，已处理不代表获准、已启动或执行完成。",
       ...(w?.managed ? ["任务进度另查 /status " + code(w.id)] : [])], [], valid);
   }
-  private request(ctx: Context, r: Request) {
+  /** A persisted card is a location only. Always reload its current authorization. */
+  private cardReference(e: BotEvent): CardReference | undefined {
+    if (!e.replyTo) return;
+    try {
+      const row = this.deps.db.get<{ target: string | null; revision: number | null }>(
+        "SELECT target,revision FROM bot_receipts WHERE epoch=? AND thread=? AND state='sent' AND (message=? OR ref=?) ORDER BY at DESC LIMIT 1",
+        this.binding.epoch, e.thread, e.replyTo, e.replyTo);
+      if (row?.target && typeof row.revision === "number" && Number.isFinite(row.revision))
+        return { target: row.target, revision: row.revision };
+    } catch { /* Standalone read fixtures may not have private transport receipts. */ }
+  }
+  private staleAction(ctx: Context, reference = this.cardReference(ctx.e)) {
+    const requestId = referencedRequest(reference);
+    if (requestId) return this.requestStatus(ctx, requestId, true, "操作已失效 · 当前待办");
+    const w = reference && this.deps.store.get("workOrders", reference.target);
+    const latest = w && this.readable(w) && this.progress(w.id);
+    if (latest && w) return this.say(ctx, "操作已失效 · 最新任务状态", [...latest.card.lines,
+      "没有再次提交决定或执行。重新 /status " + code(w.id) + " 核对当前版本。"], [], this.guard(w), w);
+    return this.say(ctx, expired);
+  }
+  private pendingRequests(ctx: Context, title = "待本人处理", requests?: Request[]) {
+    const items = requests ?? this.deps.store.find("requests", { status: "pending" }).filter(r => this.mayReadRequest(r));
+    const stamp = hash(items.map(r => [r.id, hash(r)]));
+    const valid = () => this.current() && hash(items.flatMap(r => {
+      const current = this.deps.store.get("requests", r.id);
+      return current && this.mayReadRequest(current) ? [[current.id, hash(current)]] : [];
+    })) === stamp;
+    return this.list(ctx, title, items.map(r => ({ label: code(r.id) + " · " + r.title,
+      run: c => { const fresh = this.deps.store.get("requests", r.id); if (valid() && fresh) return this.request(c, fresh); return this.say(c, expired); } })), 0, valid);
+  }
+  private activity(ctx: Context, selected = "") {
+    const labels = { attention: "需要你", running: "进行中", watching: "持续关注", done: "已完成" };
+    type Bucket = keyof typeof labels;
+    if (selected && !Object.hasOwn(labels, selected)) return this.say(ctx, "请使用 /activity，或选择 attention、running、watching、done");
+    // Commands only show a bounded recent window. Pending decisions remain
+    // discoverable even when the parent is outside it. /tasks keeps full paging.
+    const snapshot = () => {
+      const candidates = this.deps.store.find("workOrders", { dotId: this.binding.allow, "managed.revision": { gte: 1 } }, { orderBy: "updatedAt", desc: true, limit: 60 });
+      const view = listView(this.deps.store, candidates);
+      const orders = candidates.filter(w => !w.managed?.supersededBy && this.listSession(w, view));
+      const requests = this.deps.store.find("requests", { status: "pending" }).filter(r => this.mayReadRequest(r));
+      const decisions = new Map<string, Request[]>();
+      for (const r of requests) {
+        const agent = r.agentId ? this.deps.store.get("agents", r.agentId) : null;
+        if (!agent?.workOrderId || agent.dotId !== r.dotId) continue;
+        const rows = decisions.get(agent.workOrderId) ?? [];
+        rows.push(r);
+        decisions.set(agent.workOrderId, rows);
+      }
+      const entries: { id: string; bucket: Bucket; label: string; run(c: Context): void }[] = orders.map(w => {
+        const pending = (decisions.get(w.id) ?? []).filter(r => r.dotId === w.dotId);
+        const m = w.managed!;
+        const group = this.execution(w).uncertain ? "执行结果待核实" : activityReason(w);
+        return { id: w.id, bucket: activityBucket(w.status, m.paused, group, !!pending.length),
+          label: code(w.id) + " · " + w.title + (pending.length ? " · " + pending.length + " 项待办" : ""),
+          run: c => { const fresh = this.deps.store.get("workOrders", w.id); if (!fresh || !this.readable(fresh)) return this.say(c, expired);
+            if (pending.length === 1) return this.requestStatus(c, pending[0]!.id);
+            if (pending.length > 1) return this.pendingRequests(c, "原事项待办 " + code(w.id), pending);
+            return this.status(c, fresh); } };
+      });
+      const merged = new Set(orders.flatMap(w => (decisions.get(w.id) ?? []).filter(r => r.dotId === w.dotId).map(r => r.id)));
+      for (const r of requests) if (!merged.has(r.id)) entries.push({ id: "request:" + r.id, bucket: "attention",
+        label: code(r.id) + " · " + r.title, run: c => this.requestStatus(c, r.id) });
+      return { entries, stamp: hash([this.binding.allow, orders.map(w => [w.id, hash(w)]), requests.map(r => [r.id, hash(r)])]) };
+    };
+    const initial = snapshot();
+    const valid = () => this.current() && snapshot().stamp === initial.stamp;
+    if (selected) return this.list(ctx, labels[selected as Bucket] + " · 本人私聊", initial.entries.filter(row => row.bucket === selected)
+      .map(row => ({ label: row.label, run: (c: Context) => valid() ? row.run(c) : this.say(c, expired) })), 0, valid);
+    this.say(ctx, "本人活动 · 最近 60 个候选任务与待办，更多见 /tasks", Object.entries(labels).map(([key, label]) => label + " · " + initial.entries.filter(row => row.bucket === key).length),
+      Object.entries(labels).map(([key, label]) => ({ label, run: c => this.activity(c, key) })), valid);
+  }
+  private request(ctx: Context, r: Request, reply?: string) {
     if (!r.dotId || !this.mayReadRequest(r)) return this.say(ctx, expired);
     const agent = r.agentId ? this.deps.store.get("agents", r.agentId) : null;
     const orderId = agent?.workOrderId ?? (r.data as { workOrderId?: unknown } | null)?.workOrderId;
@@ -1457,9 +1534,16 @@ export class Conversation {
       hash(this.deps.store.get("requests", r.id)) === hash(r) && resources() === before && guard() &&
       (!approval || !!w && !!agent && hash(remoteSpawnApproval(this.deps.store, this.deps.clock.now(), w, r, agent, source => this.readable(source))) === hash(approval));
     if (!valid()) return this.say(ctx, expired);
+    ctx = { ...ctx, reference: requestReference(r) };
     // Keep the system lookup code distinct from an untrusted standalone OTP.
     if (this.requestIds.size >= 150) this.requestIds.delete(this.requestIds.values().next().value!);
     this.requestIds.add(r.id);
+    if (reply && (r.kind === "dot_question" || r.kind === "agent_question")) {
+      if (sensitiveAnswer(reply) || reply.length > 4000) return this.say(ctx, "请移除敏感信息，答复最多 4000 字");
+      return this.say(ctx, "核对原待办答复 " + code(r.id), [r.title, r.body, "本次答复 · " + reply,
+        "仅答复当前原请求，不批准其他动作。请核对后明确提交。"], [{ label: "提交本次答复",
+        run: c => this.execute(c, { type: "request.respond", payload: { requestId: r.id, by: "user", optionId: null, text: reply } }, valid) }], valid);
+    }
     const lines = [r.kind, "待办编号 · " + code(r.id), r.title, "负责人 · " + owner!.name];
     if (w) lines.push("任务 · " + code(w.id) + (w.managed ? " · 版本 " + w.managed.revision : ""));
     const handoff = () => lines.push("主控 → 收件箱 → 等你处理；在「按待办编号定位」输入 " + code(r.id) + "，核对负责人和原始动作后再决定。",
@@ -1533,8 +1617,8 @@ export class Conversation {
       new: specialist && selected.every(id => available.some(d => d.id === id)) &&
         available.some(d => d.id === this.binding.defaultDot),
       chat: !!this.deps.chat && selected.every(id => available.some(d =>
-        d.id === id && d.status === "idle" && d.brain.kind === "api" && d.model)),
-      plan: !!this.deps.plan && chief && specialist, tasks: !!dots.length, status: !!dots.length,
+        d.id === id && d.brain.kind === "api" && d.model)),
+      plan: !!this.deps.plan && chief && specialist, activity: !!dots.length, tasks: !!dots.length, status: !!dots.length,
       evidence: !!orders.length, open: !!orders.length, goal: orders.some(w => w.managed!.members?.every(id => orderIds.has(id))),
       ask: ready.some(askable), reply: orders.some(askable),
       pause: active.some(w => !w.managed!.paused),
@@ -1547,6 +1631,7 @@ export class Conversation {
       dispatch: ready.some(w => this.dispatchOptions(w, undefined, menu)),
     };
     return { ...Object.fromEntries(Object.entries(BOT_MENU).filter(([k]) => allowed[k as keyof typeof BOT_MENU])),
+      ...(dots.length ? { activity: "按权查看活动与原事项待办" } : {}),
       ...(chief ? { pending: "查看已主动保存的分批待办", continue: "按待办编号接续原目标" } : {}),
       ...(active.some(canRemoteAmend) ? { amend: "仅修改要求，保留全部验收规则与步骤" } : {}) };
   }
@@ -1630,33 +1715,44 @@ export class Conversation {
     let [id = "", ...args] = arg.split(/\s+/);
     if (cmd === "do") {
       const a = this.choices.get(id);
-      if (!a || a.thread !== e.thread || a.expires <= Date.now() || !a.valid() ||
+      if (!a) return this.staleAction(ctx);
+      if (a.thread !== e.thread ||
           (e.replyTo && !a.ids.includes(e.replyTo)) || (e.kind === "callback" && (!e.replyTo || !a.buttons)) ||
           (args.length && (!a.answer || e.kind !== "message"))) return this.say(ctx, expired);
+      if (a.used || a.expires <= Date.now() || !a.valid()) return this.staleAction(ctx, a.reference);
       if (a.answer && !args.length) return this.say(ctx, "请在原卡的 /do 引用后填写答案，原引用仍有效");
       const answer = arg.slice(id.length).trim();
       if (a.answer && sensitiveAnswer(answer)) return this.say(ctx, "请勿在聊天中发送密钥、口令或验证码");
-      this.choices.delete(id);
-      return a.run(ctx, answer);
+      a.used = true;
+      return a.run({ ...ctx, reference: a.reference }, answer);
     }
     if (cmd === "start" || cmd === "help") return this.say(ctx, "本人私聊", [
-      ...Object.entries(this.menu(e.thread)).map(([k, v]) => "/" + k + " · " + v), "请勿发送密钥或口令。"]);
+      ...Object.entries(this.menu(e.thread)).map(([k, v]) => "/" + k + " · " + v),
+      "主控对话中的新计划卡仍须在主控核对批准；本端 /new 沿用原受管任务与逐项审批。",
+      "请勿发送密钥或口令。"]);
     if (cmd === "settings") return arg ? this.say(ctx, "请单独发送 /settings，不能在聊天中写入配置") : this.settings(ctx);
     if (cmd === "verification") return this.verificationStatus(ctx);
     if (["use", "default", "dots"].includes(cmd)) return this.choose(ctx, cmd, arg);
     if (cmd === "chat") return this.chat(ctx, arg);
     if (cmd === "plan") return this.plan(ctx, arg);
     if (cmd === "pending" || cmd === "continue") return this.continuePlan(ctx, cmd === "continue" ? arg : "");
+    if (cmd === "activity" || !cmd && !e.replyTo && activityQuery(text)) return this.activity(ctx, arg);
     if (cmd === "inbox") {
       if (arg) return this.requestStatus(ctx, arg);
-      const items = this.deps.store.find("requests", { status: "pending" }).filter(r => this.mayReadRequest(r));
-      return this.list(ctx, "待本人处理", items.map(r => ({ label: code(r.id) + " · " + r.title, run: c => this.request(c, r) })),
-        0, () => items.every(r => this.mayReadRequest(r) && hash(this.deps.store.get("requests", r.id)) === hash(r)));
+      return this.pendingRequests(ctx);
     }
-    const quoted = e.replyTo && this.deps.db.get<{ target: string | null; revision: number }>(
-      "SELECT target,revision FROM bot_receipts WHERE epoch=? AND thread=? AND (message=? OR ref=?) ORDER BY at DESC LIMIT 1",
-      this.binding.epoch, e.thread, e.replyTo, e.replyTo);
+    const quoted = this.cardReference(e);
     if (e.replyTo && (!quoted || !quoted.target)) return this.say(ctx, "无法确认引用，请用 /tasks 选择任务");
+    const requestId = referencedRequest(quoted);
+    if (requestId) {
+      const request = this.deps.store.get("requests", requestId);
+      if (!request || !this.mayReadRequest(request, true)) return this.say(ctx, "无法确认当前可见引用，请重新 /inbox 选择待办");
+      if (request.status !== "pending" || requestReference(request).revision !== quoted!.revision)
+        return this.requestStatus(ctx, requestId, true, "原卡已变化 · 当前待办");
+      const answer = !cmd && !decisionHint(text) && !/[?？]|为什么|怎么|如何|解释|介绍|什么|进度|状态|查看/u.test(text) ? text : undefined;
+      return this.request(ctx, request, answer);
+    }
+    if (!cmd && !quoted && decisionHint(text)) return this.pendingRequests(ctx, "请选择要核对的待办，普通同意尚未提交决定");
     if (cmd === "new") {
       if (!arg) this.chosen.set(e.thread, this.binding.defaultDot);
       return this.begin(ctx, arg);

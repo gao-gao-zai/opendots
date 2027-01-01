@@ -1558,6 +1558,7 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
       messaging,
       goalPlanner,
       dialogueQueue,
+      activityDb: hostEnv.OPENDOTS_DISABLE_ACTIVITY === "1" ? undefined : db,
       sink: bus,
       feed: bus,
       output,

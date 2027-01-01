@@ -299,9 +299,9 @@ export function useTurnReport(agentId: string, turnId: string, enabled: boolean)
 }
 
 /** 服务端只按状态筛选（routes.ts），按 Agent、Dot 筛选在页面里做。 */
-export function useRequests(status: string) {
+export function useRequests(status: string, verifyOnOpen = false) {
   const { api } = useServices();
-  return useQuery({ queryKey: qk.requests({ status }), queryFn: () => api.get<ListPage<Request>>("/requests", { status }) });
+  return useQuery({ queryKey: qk.requests({ status }), ...(verifyOnOpen && { refetchOnMount: "always" as const }), queryFn: () => api.get<ListPage<Request>>("/requests", { status }) });
 }
 
 export function useNotifications(status: string) {

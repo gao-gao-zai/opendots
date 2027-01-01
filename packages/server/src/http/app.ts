@@ -35,6 +35,7 @@ import { registerConsoleSettings } from "../console/gateway.ts";
 import { registerMessaging } from "../messaging/http.ts";
 import { registerGoalPreview } from "./goal-preview.ts";
 import { registerConversationPlans } from "./conversation-plans.ts";
+import { registerActivity } from "./activity.ts";
 import { registerDialogue } from "./dialogue.ts";
 import { registerWebSessionRoutes } from "./web-sessions.ts";
 
@@ -178,6 +179,7 @@ export function createHttpApp(deps: HttpAppDeps & TrayHttpDeps): Hono {
   registerConfigChanges(app, deps);
   registerGoalPreview(app, deps);
   registerDialogue(app, deps);
+  registerActivity(app, deps);
   registerConversationPlans(app, deps);
   registerReadRoutes(app, deps);
   registerManagedContext(app, deps);

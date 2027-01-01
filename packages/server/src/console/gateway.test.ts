@@ -5,6 +5,12 @@ import type { AddressInfo } from "node:net";
 import { getRequestListener } from "@hono/node-server";
 import { TEST_CERT, TEST_KEY } from "../info/testing/tls-fixture.ts";
 import { Script } from "node:vm";
+import { Hono } from "hono";
+import { registerActivity } from "../http/activity.ts";
+import { sessionHashOf } from "../http/auth.ts";
+import { SqliteWebSessionStore } from "../store/web-sessions.ts";
+import type { HttpAppDeps } from "../http/deps.ts";
+import type { ActivityPage } from "@opendots/contracts";
 import { describe, expect, it, vi } from "vitest";
 import { fauxAssistantMessage } from "@earendil-works/pi-ai";
 import { CODEX_CAPABILITIES, CommandBody, remoteProcessContainer, remoteRuntimeId, TOOLSET_VERSION,
@@ -2122,3 +2128,60 @@ for (const platform of ["telegram", "qq"] as const) {
     } finally { env.close(); }
   });
 }
+
+it.each(["telegram", "qq"] as const)("S4 %s 私聊建单、私网与主控抢答、另一端查同一版及撤权", async platform => {
+  const env = await setup();
+  const { store, db, deps, post, access } = env;
+  try {
+    const dot = store.find("dots", { name: "项目助手" })[0]!;
+    const phone = await env.pair(["create", "control", "revise"]);
+    const originChat = privateChat(env, platform, dot.id);
+    const peer = privateChat(env, platform === "telegram" ? "qq" : "telegram", dot.id);
+    await originChat.send("预算 1 检查 | 说明依据");
+    await originChat.click("资料任务");
+    await originChat.click("确认建单");
+    const orders = store.find("workOrders", {});
+    expect(orders).toHaveLength(1);
+    const id = orders[0]!.id;
+    const token = randomUUID(), sessions = new SqliteWebSessionStore(db);
+    sessions.put({ sessionHash: sessionHashOf(token), createdAt: deps.clock.now(), lastSeenAt: deps.clock.now(),
+      expiresAt: new Date(Date.now() + 3600000).toISOString() });
+    const owner = new Hono();
+    registerActivity(owner, { activityDb: db, store, clock: deps.clock, sessions } as unknown as HttpAppDeps);
+    const read = async () => {
+      const r = await owner.request("/api/v1/activity/query", { method: "POST",
+        headers: { cookie: "od_session=" + token, "content-type": "application/json" }, body: JSON.stringify({ dotId: dot.id }) });
+      expect(r.status).toBe(200);
+      return await r.json() as ActivityPage;
+    };
+    const snapshot = async () => (await post("/snapshot", {}, phone.cookie)).json();
+    expect((await read()).items).toMatchObject([{ id, revision: 1, bucket: "attention" }]);
+    expect(await snapshot()).toMatchObject({ orders: [{ id, revision: 1, activity: "attention" }] });
+    await peer.send("/activity");
+    expect(peer.cards.at(-1)?.lines.join(" ")).toMatch(/需要你.*1/);
+    const staleButton = peer.cards.at(-1)?.buttons.find(b => b.label.includes("需要你"));
+    expect(staleButton).toBeDefined();
+    const action = { id: randomUUID(), action: { op: "pause", id, revision: 1 } };
+    const [a,b] = await Promise.all([
+      post("/act", action, phone.cookie),
+      env.bus.submit({ commandId: randomUUID(), actor: "user", issuedAt: deps.clock.now(),
+        body: CommandBody.parse({ type: "work_order.control", payload: { workOrderId: id, action: "pause", revision: 1 } }) }),
+    ]);
+    const remote = await a.json() as { state?: string };
+    expect(Number(remote.state === "accepted") + Number(b.status === "accepted")).toBe(1);
+    const paused = store.get("workOrders", id)!;
+    expect(paused.managed).toMatchObject({ paused: true, revision: 2 });
+    await peer.send("/do " + staleButton!.ref);
+    await originChat.send("/activity");
+    await peer.send("/activity");
+    for (const chat of [originChat, peer]) expect(chat.cards.at(-1)?.lines.join(" ")).toMatch(/持续关注.*1/);
+    expect((await read()).items).toMatchObject([{ id, revision: 2, bucket: "watching" }]);
+    expect(await snapshot()).toMatchObject({ orders: [{ id, revision: 2, activity: "watching" }] });
+    await post("/act", action, phone.cookie);
+    access.revoke(phone.id);
+    expect((await post("/snapshot", {}, phone.cookie)).status).toBe(401);
+    expect(store.find("workOrders", {})).toEqual([paused]);
+    expect(store.find("agentTurns", {})).toHaveLength(0);
+    expect(env.inputs).toHaveLength(0);
+  } finally { env.close(); }
+});

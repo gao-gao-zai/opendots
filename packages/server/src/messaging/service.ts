@@ -119,6 +119,8 @@ class Bot {
     return {
       platform, configVersion: this.configVersion, enabled, botId, configured: !!secretName, allow, defaultDot, features, account,
       connected: this.connected, status: this.status, delivery: this.delivery,
+      deliveryEvidence: this.delivery ? { platform: this.delivery === "sent" ? "accepted" : this.delivery,
+        visibility: "unknown" } : undefined,
       candidate: this.candidate && this.candidate.expires > Date.now() ? this.candidate : null,
       verification: this.conversation?.pending(),
       dots: this.deps.store.find("dots", {}).filter(d => !d.archivedAt).map(({ id, name }) => ({ id, name })),

@@ -21,7 +21,7 @@ const COOKIE = "__Host-od-console";
 const attrs = "; Secure; HttpOnly; SameSite=Strict; Path=/";
 const Join = z.strictObject({ token: z.string().regex(/^[a-f0-9]{32}$/), label: z.string().trim().min(1).max(40) });
 const Action = z.strictObject({ id: z.uuid(), action: Intent });
-const Lookup = z.strictObject({ id: z.uuid() });
+const Lookup = z.strictObject({ id: z.uuid(), recover: z.literal(true).optional(), forget: z.literal(true).optional() });
 export function privateIp(ip: string) {
   if (!isIPv4(ip)) return false;
   const [a, b] = ip.split(".").map(Number);
@@ -141,7 +141,9 @@ export function restrictedApp(origin: string, access: Access) {
   });
   app.post("/receipt", async c => {
     const d = auth(c);
-    return c.json(access.receipt(d, (await parse(c, Lookup)).id));
+    const input = await parse(c, Lookup);
+    if (input.forget) access.forgetAnswer(d, input.id);
+    return c.json(access.receipt(d, input.id, input.recover));
   });
   return app;
 }

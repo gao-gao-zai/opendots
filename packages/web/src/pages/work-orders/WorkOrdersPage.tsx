@@ -14,7 +14,7 @@ import { Drawer, useDrawerStack } from "../../components/Drawer.tsx";
 import { EmptyState, ListLayout } from "../../components/Layout.tsx";
 import { StatusDot } from "../../components/Status.tsx";
 import { ErrorBox, Loading } from "../../components/ui.tsx";
-import { CLOSED_WITHIN, hrefFor, navigate } from "../../lib/router.ts";
+import { CLOSED_WITHIN, hrefFor, links, navigate } from "../../lib/router.ts";
 import type { ClosedWithin, Route, WorkOrderFilter } from "../../lib/router.ts";
 import { label, workOrderOrigin, workOrderStatus } from "../../i18n/zh.ts";
 import { AgentPanel } from "../agents/AgentPanel.tsx";
@@ -155,7 +155,7 @@ function Board({ filter }: { filter: WorkOrderFilter }) {
   );
 
   return (
-    <ListLayout title="任务单" drawer={drawer}>
+    <ListLayout title="任务单" drawer={drawer} actions={<a className="link" href={links.activity(filter.dotId)}>在活动中查看同一结果</a>}>
       <div className="toolbar aw-toolbar">
         <FilterTabs
           label="按状态筛选"

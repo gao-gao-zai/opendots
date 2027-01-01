@@ -21,7 +21,9 @@ import { Menu } from "../../components/Menu.tsx";
 import type { MenuEntry } from "../../components/Menu.tsx";
 import { ErrorBox, Loading } from "../../components/ui.tsx";
 import { dotRole } from "../../i18n/zh.ts";
-import { links, navigate } from "../../lib/router.ts";
+import { links, navigate, type ActivityReplyTarget } from "../../lib/router.ts";
+import { ActivityView, ActivityCount } from "../activity/ActivityView.tsx";
+import { ActivityReply } from "../activity/ActivityReply.tsx";
 import { useStickToBottom } from "../../lib/useStickToBottom.ts";
 import { BrainCard } from "./BrainCard.tsx";
 import { ChiefSidePanel } from "./ChiefSidePanel.tsx";
@@ -42,7 +44,7 @@ import { entityClickHandler } from "./drawer/entityLinks.ts";
 import { friendlyTime } from "./time.ts";
 
 /** 抽屉里的一层：Dot 详情、一张任务单、一个 Agent。 */
-type Panel = { kind: "dot" } | { kind: "wo"; id: string } | { kind: "agent"; id: string };
+type Panel = { kind: "activity" } | { kind: "dot" } | { kind: "wo"; id: string } | { kind: "agent"; id: string };
 
 function composerBlock(dot: Dot, viewingId: string | null): string | null {
   if (viewingId && viewingId !== dot.currentSessionId) return "旧会话只读，回到当前会话才能发消息";
@@ -91,8 +93,10 @@ function DotPanel({ dot, sessions, viewingId }: { dot: Dot; sessions: DotSession
   );
 }
 
-function DotScreen({ dot: d, sessions, sessionId }: { dot: Dot; sessions: DotSession[]; sessionId: string | null }) {
+function DotScreen({ dot: d, sessions, sessionId, activityReply }: { dot: Dot; sessions: DotSession[]; sessionId: string | null; activityReply?: ActivityReplyTarget }) {
   const [legacy, setLegacy] = useState(!!sessionId && sessionId !== d.currentSessionId);
+  const [attached, setAttached] = useState(false);
+  const pendingReply = !attached && activityReply;
   const [reference, setReference] = useState<ReplyReference | null>(null);
   const send = useCommand((text: string) => commands.dotSend(d.id, text), {
     invalidate: () => [qk.deliveries(d.id, "pending")],
@@ -158,7 +162,23 @@ function DotScreen({ dot: d, sessions, sessionId }: { dot: Dot; sessions: DotSes
   };
 
   const panel = (p: Panel) =>
-    p.kind === "dot" ? (
+    p.kind === "activity" ? (
+      <DrawerPanel kicker="活动" title={d.name} footer={<a className="link" href={links.activity(d.id)}>在活动页打开</a>}>
+        <div className="activity-drawer"><ActivityView dotId={d.id} onContinue={item => {
+          if (!item.orderId || !item.revision || !item.dotId) return;
+          if (item.dotId !== d.id) {
+            drawer.close();
+            navigate(links.activityReply({ dotId: item.dotId, kind: item.kind, id: item.id, orderId: item.orderId, revision: item.revision }));
+            return;
+          }
+          setLegacy(false);
+          if (sessionId && sessionId !== d.currentSessionId) {
+            navigate(links.activityReply({ dotId: d.id, kind: item.kind, id: item.id, orderId: item.orderId, revision: item.revision }));
+          } else setReference({ reference: { kind: "work_order", id: item.orderId, revision: item.revision }, title: item.title, updatedAt: item.updatedAt });
+          drawer.close();
+        }} /></div>
+      </DrawerPanel>
+    ) : p.kind === "dot" ? (
       <DotPanel dot={d} sessions={sessions} viewingId={viewingId} />
     ) : p.kind === "wo" ? (
       <WorkOrderPanel key={p.id} workOrderId={p.id} onOpenAgent={(id) => drawer.push({ kind: "agent", id })} />
@@ -168,6 +188,9 @@ function DotScreen({ dot: d, sessions, sessionId }: { dot: Dot; sessions: DotSes
 
   const banner = (
     <>
+      {!legacy && pendingReply && <ActivityReply dot={d} target={pendingReply} onReady={value => {
+        if (value) { setReference(value); setAttached(true); }
+      }} />}
       {legacy && <div className="notice cv-bar">高级普通会话保留原有工具能力，消息可能交给可执行工具。普通对话正文不会自动转入。<Button viewOnly size="sm" onClick={() => setLegacy(false)}>返回普通对话</Button></div>}
       {pause && (
         <div className="notice cv-bar">
@@ -239,6 +262,10 @@ function DotScreen({ dot: d, sessions, sessionId }: { dot: Dot; sessions: DotSes
       actions={
         <>
           <DotQuota key={d.id} dotId={d.id} />
+          <Button viewOnly size="sm" icon="activity" title="活动：需要你、进行中、持续关注、已完成"
+            aria-expanded={drawer.isOpen && drawer.top?.kind === "activity"} onClick={() => drawer.toggle({ kind: "activity" })}>
+            <ActivityCount dotId={d.id} compact />
+          </Button>
           {!legacy && (d.status === "running" || d.status === "idle") && <Button size="sm" icon="pause" aria-label="紧急暂停 Dot" title="阻止本 Dot 新工作。仍需核对在途 Agent 及其他 Dot，不代表全部已经停妥。" disabled={c.busy} onClick={c.pause}><span className="dialogue-stop-label">暂停 Dot</span></Button>}
           {legacy && (!viewingId || isCurrent) && <GoalButton key={JSON.stringify([d.id, viewingId, d.contextGeneration])} owner={chief ? "" : d.id} origin={{ dotId: d.id, sessionId: viewingId }} />}
           <Button
@@ -262,7 +289,7 @@ function DotScreen({ dot: d, sessions, sessionId }: { dot: Dot; sessions: DotSes
           send={(text) => send.mutateAsync(text)}
           pending={send.isPending}
           error={send.error}
-        /> : <GoalComposer key={JSON.stringify([d.id, viewingId, isCurrent, d.contextGeneration])} dot={d} disabledReason={composerBlock(d, viewingId)} reference={reference} onReferenceChange={setReference} />
+        /> : <GoalComposer key={JSON.stringify([d.id, viewingId, isCurrent, d.contextGeneration])} dot={d} disabledReason={pendingReply ? "核实活动引用后才能发送，可取消接续。" : composerBlock(d, viewingId)} reference={reference} onReferenceChange={setReference} />
       }
       drawer={
         <Drawer open={drawer.isOpen} onClose={drawer.close} onBack={drawer.canBack ? drawer.back : undefined} label="详情">
@@ -290,7 +317,7 @@ function DotScreen({ dot: d, sessions, sessionId }: { dot: Dot; sessions: DotSes
   );
 }
 
-export function DotView({ dotId, sessionId }: { dotId: string; sessionId: string | null }) {
+export function DotView({ dotId, sessionId, activityReply }: { dotId: string; sessionId: string | null; activityReply?: ActivityReplyTarget }) {
   const dot = useDot(dotId);
   const sessions = useDotSessions(dotId);
   if (dot.isPending || dot.error) {
@@ -321,5 +348,5 @@ export function DotView({ dotId, sessionId }: { dotId: string; sessionId: string
       </ConversationLayout>
     );
   }
-  return <DotScreen key={JSON.stringify([dot.data.id, sessionId, dot.data.currentSessionId, dot.data.contextGeneration])} dot={dot.data} sessions={sessions.data?.items ?? []} sessionId={sessionId} />;
+  return <DotScreen key={JSON.stringify([dot.data.id, sessionId, dot.data.currentSessionId, dot.data.contextGeneration, activityReply])} dot={dot.data} sessions={sessions.data?.items ?? []} sessionId={sessionId} activityReply={activityReply} />;
 }

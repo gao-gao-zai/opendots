@@ -59,6 +59,7 @@ export interface BotView {
   invitation?: string;
   verification?: { challenge: string; summary: string; expires: number };
   dots: { id: string; name: string }[];
+  deliveryEvidence?: { platform: "accepted" | "rejected" | "unknown" | "expired"; visibility: "unknown" };
   delivery?: "sent" | "rejected" | "unknown" | "expired";
 }
 export const BOT_MENU = {
@@ -66,7 +67,7 @@ export const BOT_MENU = {
   settings: "默认 Dot、问答偏好、暂停或申请恢复",
   chat: "独立问答，+ 新建临时问答，> 追问，help 查看交接",
   verification: "查看或撤回本话题的待验证操作",
-  new: "新建目标", tasks: "列出任务", status: "查看进度", evidence: "查看验收证据",
+  new: "新建目标", activity: "最近任务、待办与状态", tasks: "列出任务", status: "查看进度", evidence: "查看验收证据",
   ask: "向该任务的 Dot 提问", reply: "查看私聊回复", review: "核对验收项",
   goal: "汇总同一目标的交付情况",
   accept: "确认本版负责人接单，不启动执行器",

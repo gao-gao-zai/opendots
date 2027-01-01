@@ -34,7 +34,7 @@ export function DotsPage({ route }: { route: Extract<Route, { page: "dots" }> })
       </ListLayout>
     );
   }
-  if (selectedId) return <DotView key={selectedId} dotId={selectedId} sessionId={route.sessionId} />;
+  if (selectedId) return <DotView key={selectedId} dotId={selectedId} sessionId={route.sessionId} activityReply={route.activityReply} />;
   const hasChief = items.some((d) => d.role === "chief");
   return (
     <ListLayout>

@@ -32,6 +32,7 @@ import { GatedMain, UnlockGate } from "./pages/gate/UnlockGate.tsx";
 // 默认 Dot 页同步显示，按需加载其他页时保留关口、侧栏及全局通知。
 const AgentsPage = lazyView(() => import("./pages/agents/AgentsPage.tsx").then(m => m.AgentsPage));
 const HierarchyPage = lazyView(() => import("./pages/hierarchy/HierarchyPage.tsx").then(m => m.HierarchyPage));
+const ActivityPage = lazyView(() => import("./pages/activity/ActivityPage.tsx").then(m => m.ActivityPage));
 const InboxPage = lazyView(() => import("./pages/inbox/InboxPage.tsx").then(m => m.InboxPage));
 const InfoPage = lazyView(() => import("./pages/info/InfoPage.tsx").then(m => m.InfoPage));
 const MemoryPage = lazyView(() => import("./pages/memory/MemoryPage.tsx").then(m => m.MemoryPage));
@@ -98,6 +99,7 @@ function Shell({ collapsed, toggleSidebar }: { collapsed: boolean; toggleSidebar
       {route.page === "agents" && <AgentsPage route={route} />}
       {route.page === "info" && <InfoPage route={route} />}
       {route.page === "inbox" && <InboxPage />}
+      {route.page === "activity" && <ActivityPage route={route} />}
       {route.page === "memory" && <MemoryPage route={route} />}
       {route.page === "settings" && <SettingsPage route={route} />}
       {route.page === "schedules" && <SchedulesPage route={route} />}
