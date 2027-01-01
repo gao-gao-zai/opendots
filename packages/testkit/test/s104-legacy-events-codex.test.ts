@@ -97,7 +97,7 @@ function downgradeToM3(dataDir: string): void {
         }
       }
       // 在合成库上撤销新结构。重跑 020 至 036 时应与真正的旧库一样。
-      db.exec("DROP TABLE watch_notices; DROP TABLE watch_rules; DROP TABLE watch_receipts; " +
+      db.exec("DROP TABLE watch_notices; DROP TABLE watch_issues; DROP TABLE watch_rules; DROP TABLE watch_receipts; " +
         "DROP TABLE experience_limits; DROP TABLE experience_receipts; DROP TABLE experiences; DROP TABLE experience_sources");
       db.exec("DROP TRIGGER activity_insert; DROP TRIGGER activity_update; DROP TRIGGER activity_delete; " +
         "DROP TABLE activity_invalid_orders; DROP VIEW activity_invalid_evidence; DROP INDEX activity_request_owner; " +

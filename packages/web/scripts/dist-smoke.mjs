@@ -38,6 +38,7 @@ const s5Experiences = new Map();
 const s5ExperienceActions = [];
 const s5CommandReceipts = new Map();
 let s5PreviewCount = 0;
+let s5MissingReceipt = true;
 let s5ExperienceCount = 0;
 let s5Disconnected = false;
 const s5Projects = [{ id: "s5-project-a", name: "同名项目" }, { id: "s5-project-b", name: "同名项目" }];
@@ -495,6 +496,10 @@ async function smoke() {
     frame.width = '390';
     await check('S5 narrow watch form fits', () => win.innerWidth === 390 && get('[aria-label="关注预览"]').scrollWidth <= get('[aria-label="关注预览"]').clientWidth + 1);
     button('确认创建关注').click();
+    await check('S5 lost receipt requires reconfirmation', () => button('核对关注条件')?.disabled === false && button('确认创建关注')?.disabled);
+    button('核对关注条件').click();
+    await check('S5 refreshed proof allows recovery', () => button('确认创建关注')?.disabled === false);
+    button('确认创建关注').click();
     await check('S5 watch creation returns to ordinary composer', () => !get('[aria-label="关注预览"]') && defaultComposer().value === '' && get('[aria-label="查看关注提醒"]'));
     get('[aria-label="查看关注提醒"]').click();
     await check('S5 unread notification opens scoped management', () => get('[aria-label="持续关注管理"]')?.innerText.includes('低余额合成提醒') && button('暂停此关注')?.disabled === false);
@@ -815,13 +820,13 @@ const server = createServer((req, res) => {
             rule: { kind: 'quota', sourceId: '', window: '', unit: 'percent', threshold: 20 } };
           assert.deepEqual(Object.keys(draft).sort(), ['expiresAt', 'rule', 'timeZone', 'title']);
           const missing = draft.rule.sourceId && draft.rule.window ? [] : ['请明确选择账户和额度窗口'];
-          return reply({ draft, proof: missing.length ? null : 's5-proof:' + JSON.stringify(draft), missing, sources: [s5Source], projects: s5Projects,
+          return reply({ draft, proof: missing.length ? null : 's5-proof:' + s5PreviewCount + ':' + JSON.stringify(draft), missing, sources: [s5Source], projects: s5Projects,
             source: '已有本地合成额度上报', nextCheckAt: Date.now() + 60000, explanation: '每分钟检查已有快照；读数过期无法判断；不刷新上游' });
         }
         assert.match(body.commandId, /^[a-f\d-]{36}$/i);
         if (s5CommandReceipts.has(body.commandId)) return reply(s5CommandReceipts.get(body.commandId));
         if (body.action === 'create' || body.action === 'edit') {
-          assert.equal(body.proof, 's5-proof:' + JSON.stringify(body.draft));
+          assert.equal(body.proof, 's5-proof:' + s5PreviewCount + ':' + JSON.stringify(body.draft));
           assert.equal(body.draft.rule.sourceId, 's5-stable-account');
           if (body.action === 'edit') { assert.ok(current); assert.equal(body.revision, current.revision); }
           const item = { ...body.draft, id: current?.id ?? 's5-watch-1', dotId: 'dot_1', revision: (current?.revision ?? 0) + 1,
@@ -837,7 +842,12 @@ const server = createServer((req, res) => {
         }
         s5WatchActions.push(body.action);
         const value = { enabled: true, items: [...s5Watches.values()] };
-        s5CommandReceipts.set(body.commandId, structuredClone(value)); return reply(value);
+        s5CommandReceipts.set(body.commandId, structuredClone(value));
+        if (body.action === 'create' && s5MissingReceipt) {
+          s5MissingReceipt = false;
+          return res.writeHead(503, { 'Content-Type': 'application/json' }).end(JSON.stringify({ error: { code: 'busy', message: '合成回执中断' } }));
+        }
+        return reply(value);
       }).catch(result.reject); return;
     }
   }

@@ -71,6 +71,9 @@ describe("S5 local-only transport", () => {
     const first = ongoingCommandId("/watches", body, () => "id-one");
     expect(ongoingCommandId("/watches", body, () => "id-two")).toEqual(first);
     expect(ongoingCommandId("/watches", { ...body, revision: 2 }, () => "id-two").id).toBe("id-two");
+    const create = { action: "create", draft: { title: "PRIVATE SOURCE TEXT" }, proof: "first" };
+    const original = ongoingCommandId("/watches", create, () => "create-once");
+    expect(ongoingCommandId("/watches", { ...create, proof: "renewed" }, () => "duplicate")).toEqual(original);
     expect(JSON.stringify([...storage])).not.toContain("PRIVATE SOURCE TEXT");
   });
 });

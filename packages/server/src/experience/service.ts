@@ -68,6 +68,32 @@ export class ExperienceService {
     if (project.machineId !== null && (!machine?.enabled || !machine.identity || machine.pendingIdentity || machine.pendingHostKeys)) throw changed();
     return { key: hash(["project", project.id, project.createdAt, project.rootPath, project.machineId, machine?.identity, machine?.hostKeys]), label: "项目 · " + project.name + "（" + project.id + "）" };
   }
+  /** Unavailable projects cannot become the implicit context of an unrelated question. */
+  projects(dot: Dot) {
+    const projects = dot.role === "chief" ? this.deps.store.find("projects", {})
+      : dot.projectIds.map(id => this.deps.store.get("projects", id));
+    return projects.flatMap<{ id: string; name: string; unavailable: boolean }>(p => {
+      if (!p) return [];
+      try { this.scope(dot, { kind: "project", projectId: p.id }); }
+      catch {
+        // Preserve ambiguity when another configured project goes offline.
+        return projects.length > 1 ? [{ id: p.id, name: this.deps.redact(p.name), unavailable: true }] : [];
+      }
+      return [{ id: p.id, name: this.deps.redact(p.name), unavailable: false }];
+    });
+  }
+  /** A derived check may narrow its target, never transfer a project's
+   * advice to a different project or promote task-only facts to a new job. */
+  permitsPlan(dotId: string, refs: readonly string[], projectId: string) {
+    if (!this.active(dotId, refs)) return false;
+    return refs.every(ref => {
+      if (ref.startsWith("limit:")) return true;
+      const row = this.deps.db.get<Row>("SELECT * FROM experiences WHERE id=? AND dot_id=?", ref.split(":")[1]!, dotId);
+      if (!row) return false;
+      const scope: ExperienceScope = JSON.parse(row.scope_json);
+      return scope.kind === "project" ? scope.projectId === projectId : scope.kind !== "task";
+    });
+  }
   private current(row: Row, dot: Dot): boolean {
     try {
       if (row.dot_id !== dot.id || row.generation !== (dot.contextGeneration ?? 1) || dot.archivedAt) return false;
@@ -225,24 +251,40 @@ export class ExperienceService {
     const empty = (): ExperienceSnapshot => ({ items: [], restrictions: [], refs: [], fingerprint: hash([]), valid: () => !this.enabled() });
     if (!this.enabled()) return empty();
     const dot = this.owner(dotId, address), scopes: ExperienceScope[] = [{ kind: "conversation" }, { kind: "personal" }];
-    if (selected) scopes.push(selected);
-    else {
-      const projects = dot.role === "chief" ? this.deps.store.find("projects", {}, { limit: 2 }) : dot.projectIds.map(id => this.deps.store.get("projects", id)).filter(p => !!p);
-      if (projects.length === 1) scopes.push({ kind: "project", projectId: projects[0]!.id });
-    }
     if (selected?.kind === "task") {
+      // Quotation grants the coordinator a few facts, never the assignee's experience.
+      // The dialogue route validates the quotation independently on every read.
       const order = this.deps.store.get("workOrders", selected.workOrderId);
-      if (order?.managed?.scope.kind === "project") scopes.push({ kind: "project", projectId: order.managed.scope.projectId });
+      if (!order?.managed || order.managed.revision !== selected.revision || order.managed.supersededBy) throw changed();
+      if (order.dotId === dot.id) {
+        scopes.push(selected);
+        if (order.managed.scope.kind === "project") scopes.push({ kind: "project", projectId: order.managed.scope.projectId });
+      } else if (order.managed.coordination?.coordinatorId !== dot.id) throw changed();
+    } else if (selected) scopes.push(selected);
+    else {
+      const projects = this.projects(dot);
+      if (projects.length === 1) scopes.push({ kind: "project", projectId: projects[0]!.id });
     }
     const keys = new Set(scopes.map(scope => this.scope(dot, scope).key));
     const rows = this.deps.db.all<Row>("SELECT * FROM experiences WHERE dot_id=? AND generation=? AND state='saved' ORDER BY updated_ms DESC,id LIMIT 500", dotId, address.contextGeneration)
       .filter(row => keys.has(row.scope_key) && this.live(row, dot)).slice(0, 12);
     const limits = this.limits(dot, keys);
-    const refs = [...rows.map(row => this.ref(row)), ...limits.map(row => "limit:" + row.id)];
-    const items: ExperienceContextItem[] = rows.map(row => ({ id: row.id, title: row.title, body: row.body, scope: JSON.parse(row.scope_json),
-      source: { id: row.source_id, version: row.source_version, label: this.source(row)!.label } }));
+    // Reserve space for current restrictions first. Bound the actual serialized payload,
+    // including escapes and metadata. Keep complete entries and their dependencies.
     const restrictions = [...new Set([...limits.map(row => restrictionLabels[row.code]),
       ...rows.flatMap(row => directRestrictions(this.source(row)!.text).map(code => restrictionLabels[code]))])];
+    const refs = limits.map(row => "limit:" + row.id);
+    const items: ExperienceContextItem[] = [];
+    let remaining = 24_000 - JSON.stringify({ items, restrictions }).length;
+    for (const row of rows) {
+      const source = this.source(row)!;
+      const item: ExperienceContextItem = { id: row.id, title: row.title, body: row.body, scope: JSON.parse(row.scope_json),
+        source: { id: row.source_id, version: row.source_version, label: source.label } };
+      const cost = JSON.stringify(item).length + (items.length ? 1 : 0);
+      if (cost <= remaining) { remaining -= cost; items.push(item); }
+      else if (!directRestrictions(source.text).length) continue;
+      refs.push(this.ref(row));
+    }
     const fingerprint = hash([address, keys.size ? [...keys].sort() : [], refs]);
     return { items, restrictions, refs, fingerprint, valid: () => {
       try { return this.context(dotId, address, selected).fingerprint === fingerprint && this.active(dotId, refs); }

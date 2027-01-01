@@ -6,8 +6,12 @@ import { useReadOnly } from "../lib/readOnly.ts";
 
 /** Retain the same opaque command ID after an unknown response, including reloads.
  * Only a hash and UUID are stored; the draft and source text stay out of storage. */
+function signatureOf(path: string, body: unknown) {
+  const watch = path === "/watches" && body && typeof body === "object" && "proof" in body;
+  return JSON.stringify([path, watch ? { ...body, proof: undefined } : body]);
+}
 export function ongoingCommandId(path: string, body: unknown, next: () => string = () => crypto.randomUUID()) {
-  const key = "opendots:ongoing-command:" + sha256Hex(JSON.stringify([path, body]));
+  const key = "opendots:ongoing-command:" + sha256Hex(signatureOf(path, body));
   let id = "";
   try { id = sessionStorage.getItem(key) ?? ""; } catch { /* SSR or unavailable storage. */ }
   if (!id) { id = next(); try { sessionStorage.setItem(key, id); } catch { /* The mounted hook retains it. */ } }
@@ -23,7 +27,7 @@ export function useOngoingCommand() {
   const run = async <T,>(path: string, body: Record<string, unknown>): Promise<T> => {
     if (lock.current || readOnly || !live.isLive()) throw new Error("请恢复连接并重新核对后再操作。");
     lock.current = true; setBusy(true); setError(null);
-    const signature = JSON.stringify([path, body]);
+    const signature = signatureOf(path, body);
     const attempt = unknown.current?.signature === signature ? unknown.current : { signature, ...ongoingCommandId(path, body) };
     unknown.current = attempt;
     try {

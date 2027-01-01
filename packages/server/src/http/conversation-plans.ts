@@ -169,6 +169,8 @@ export function registerConversationPlans(app: Hono, deps: HttpAppDeps) {
     let directory: ReturnType<typeof planDirectory> | undefined;
     const catalog = () => directory ??= planDirectory(deps, current());
     const original = (row: PlanRecord) => [row.text, ...(row.suggestionId ? [row.sourceLabel] : []), ...row.decisions, ...row.restrictions].join("\n");
+    const allowedProject = (row: PlanRecord, projectId?: string | null) =>
+      !row.experienceRefs?.length || !projectId || deps.experiences?.permitsPlan(dotId, row.experienceRefs, projectId);
     const view = (row: PlanRecord): ConversationPlan => {
       const { receipts, version } = decisions(deps, row);
       const items = row.items.map((edit, i): PlanItem => {
@@ -176,6 +178,7 @@ export function registerConversationPlans(app: Hono, deps: HttpAppDeps) {
         if (done && done !== "unconfirmed")
           return { ...edit, ...row.labels[i]!, issues: [], attempt: attempt(deps, done) };
         const { binding, view } = catalog()(edit, original(row));
+        if (!allowedProject(row, edit.projectId)) view.issues.push("引用的经验不适用于此项目。请回到原范围或单独描述新计划。");
         if (done) view.issues.push("已有未确认或拒绝的决定，请查看原记录，不能重复执行。");
         if (binding !== row.bindings[i]) view.issues.push("原范围、负责人或账户已变化，请更新计划并重新核对。");
         return view;
@@ -253,6 +256,7 @@ export function registerConversationPlans(app: Hono, deps: HttpAppDeps) {
           : edit.workspaceId && edit.workspaceId !== prior.workspaceId ? "workspace"
           : edit.dotId && edit.dotId !== prior.dotId ? "owner" : false;
         const refreshed = catalog()(edit, original(row), suggest);
+        if (!allowedProject(row, refreshed.item.projectId)) throw stale();
         body.items[i] = refreshed.item;
         row.labels[i] = selectedLabels(refreshed.view);
         return refreshed.binding;
@@ -274,7 +278,7 @@ export function registerConversationPlans(app: Hono, deps: HttpAppDeps) {
         return { index: j, version: parent.version, workOrderId: proof.orderId, revision: proof.revision, agentId: proof.agentId };
       });
       const { rt, candidate, binding, view: choice } = catalog()(edit, original(row));
-      if (!rt || !candidate || choice.issues.length || binding !== row.bindings[i]) throw stale();
+      if (!allowedProject(row, edit.projectId) || !rt || !candidate || choice.issues.length || binding !== row.bindings[i]) throw stale();
       const budgetUsd = edit.budgetUsd ?? undefined;
       return {
         edit,
@@ -311,7 +315,7 @@ export function registerConversationPlans(app: Hono, deps: HttpAppDeps) {
             return !parent || parent === "unconfirmed" || attempt(deps, parent)?.outcome !== "verified";
           })) return false;
           const check = verify(edit, original(latest));
-          return !check.view.issues.length && check.binding === pin.fingerprint;
+          return allowedProject(latest, edit.projectId) === true && !check.view.issues.length && check.binding === pin.fingerprint;
         });
       } catch { return false; }
     };

@@ -111,10 +111,30 @@ describe("稳定范围与压缩接续", () => {
     expect(service.context("dot_1", address, { kind: "project", projectId: "B" }).items).toEqual([]);
     const old = service.context("dot_1", address, { kind: "project", projectId: "A" });
     expect(old.items).toHaveLength(1);
+    expect(service.permitsPlan("dot_1", old.refs, "A")).toBe(true);
+    expect(service.permitsPlan("dot_1", old.refs, "B")).toBe(false);
     projector.upsert("projects", { ...store.get("projects", "A")!, rootPath: "/replaced/A" });
     expect(old.valid()).toBe(false);
     expect(service.active("dot_1", old.refs)).toBe(false);
   });
+  it("多项目中一台机器失联不会把另一个项目自动选为提问范围", () => {
+    const { service, preview, save, projector, store } = setup();
+    save(preview({ kind: "project", projectId: "A" }));
+    projector.upsert("projects", { ...store.get("projects", "B")!, machineId: "offline" });
+    expect(service.projects(store.get("dots", "dot_1")!)).toContainEqual(expect.objectContaining({ id: "B", unavailable: true }));
+    expect(service.context("dot_1", address).items).toEqual([]);
+    expect(service.context("dot_1", address, { kind: "project", projectId: "A" }).items).toHaveLength(1);
+  });
+  it("只有一个失联项目时仍能问答，但显式指定不可用的机器必须拒绝", () => {
+    const { service, projector, store } = setup();
+    const dot = { ...store.get("dots", "dot_1")!, projectIds: ["A"] };
+    projector.upsert("dots", dot);
+    projector.upsert("projects", { ...store.get("projects", "A")!, machineId: "missing-machine" });
+    expect(service.projects(dot)).toEqual([]);
+    expect(service.context(dot.id, address).items).toEqual([]);
+    expect(() => service.context(dot.id, address, { kind: "project", projectId: "A" })).toThrow();
+  });
+
   it("任务经验只可用于同一办理人和版本，重新修订后原引用失效", () => {
     const { service, preview, save, projector } = setup();
     const managed = { goalId: "goal", goalTitle: "核对", revision: 1, criteria: [], paused: false,

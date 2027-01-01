@@ -7,7 +7,7 @@ import { sensitiveAnswer } from "../messaging/render.ts";
 import type { Clock, ReadStore } from "../types.ts";
 import { checkedZone, day, draft as parseDraft, suggest, type WatchRequest } from "./draft.ts";
 import { evaluate, type WatchEvaluation, type WatchState, type WatchStatus } from "./engine.ts";
-import { observation } from "./observations.ts";
+import { observation, reconcileIncidents } from "./observations.ts";
 
 type Options = { db: Db; store: ReadStore; clock: Pick<Clock, "nowMs">; open(): boolean;
   enabled: boolean; redact(text: string): string; quota(): PlatformQuota[] };
@@ -113,12 +113,23 @@ export class WatchService {
     const sample = checkQuota ? quota().find(q => q.id === rule.sourceId) : undefined;
     const authorized = same && (!checkQuota || !!sample);
     if (authorized && authOnly && now < row.draft.expiresAt) return;
+    const incidents = { id: row.id, changes: new Map<string, string | null>() };
     const result = evaluate({ ...row.draft, state, now, authorized, id: row.id, revision: row.revision,
       status: row.status, createdAt: row.createdAt,
-      observe: () => observation(this.db, dot!, rule, state, sample, now) });
+      observe: () => observation(this.db, dot!, rule, state?.suspended ? null : state, sample, now, incidents) });
     if (!tick && result.status === "revoked") throw conflict();
     const revision = row.revision + Number(tick && (!!result.notice || result.status !== row.status));
     this.persist({ ...row, revision, status: result.status, state: result.state }, result.notice);
+    if (result.status === "revoked" || result.status === "expired" || state && state.ruleKey !== result.state.ruleKey) {
+      this.db.run("DELETE FROM watch_issues WHERE watch_id=?", row.id);
+    } else if (state?.suspended && result.status === "active" && dot && rule.kind === "event" && rule.filter === "issues") {
+      reconcileIncidents(this.db, row.id, dot, rule.projectId);
+    } else if (state && result.state.eventWatermark !== state.eventWatermark) {
+      for (const [id, key] of incidents.changes) {
+        if (!key) this.db.run("DELETE FROM watch_issues WHERE watch_id=? AND order_id=?", row.id, id);
+        else this.db.run("INSERT INTO watch_issues VALUES(?,?,?) ON CONFLICT(watch_id,order_id) DO UPDATE SET fingerprint=excluded.fingerprint", row.id, id, key);
+      }
+    }
   }
 
   list(dotId?: string): WatchPage {
@@ -139,7 +150,9 @@ export class WatchService {
     const { action, dotId } = req;
     if (!this.deps.enabled && !["pause", "read", "delete"].includes(action)) throw new HttpError("maintenance", "持续关注已关闭。");
     return this.db.tx(() => {
-      const digest = hash([owner, req]);
+      // Renewing a short-lived proof does not create a different mutation.
+      // Only already committed commands can short-circuit proof verification.
+      const digest = hash([owner, "proof" in req ? { ...req, proof: undefined } : req]);
       const proofKey = "proof" in req ? hash(req.proof) : null;
       if (action !== "preview") {
         const receipt = this.db.get<{ request_hash: string }>("SELECT request_hash FROM watch_receipts WHERE command_id=?", req.commandId);
@@ -185,7 +198,7 @@ export class WatchService {
     const now = this.deps.clock.nowMs();
     let samples: PlatformQuota[] | undefined;
     const rows = authOnly ? this.db.all<{ id: string }>("SELECT id FROM watch_rules WHERE next_check IS NOT NULL") :
-      this.db.all<{ id: string }>("SELECT id FROM watch_rules WHERE next_check<=? ORDER BY next_check LIMIT 32", now);
+      this.db.all<{ id: string }>("SELECT id FROM watch_rules WHERE next_check<=? ORDER BY next_check,rowid LIMIT 64", now);
     for (const { id } of rows) this.db.tx(() => {
       const row = this.read(id);
       if (row && live(row)) this.run(row, row.state, now, () => samples ??= this.deps.quota(), true, authOnly);

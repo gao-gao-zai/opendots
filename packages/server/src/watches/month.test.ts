@@ -123,3 +123,33 @@ it("预览绑定本人和原项目身份，项目路径改变、过期、停止�
     expect(db.get("SELECT count(*) AS n FROM watch_receipts")).toEqual({ n: 0 });
   } finally { db.close(); }
 });
+
+it("256 条同时到期的关注在一个检查周期内全部得到处理", () => {
+  const db = openDatabase(":memory:");
+  try {
+    let now = 1_800_000_000_000;
+    const writer = new Projector(db);
+    const service = new WatchService({ db, store: new SqliteStore(db), enabled: true, quota: () => [],
+      open: () => true, clock: { nowMs: () => now }, redact: text => text });
+    for (let n = 0; n < 4; n++) {
+      const dotId = "batch-" + n;
+      writer.upsert("dots", fx.dot({ id: dotId, projectIds: [] }));
+      for (let i = 0; i < 64; i++) {
+        const draft: WatchDraft = { title: String(i), expiresAt: now + day, timeZone: "UTC",
+          rule: { kind: "event", projectId: null, filter: "changes" } };
+        const preview = service.submit("owner", { dotId, draft, action: "preview", text: "", timeZone: "UTC" }) as WatchPreview;
+        service.submit("owner", { dotId, draft, action: "create", commandId: randomUUID(), proof: preview.proof! });
+      }
+    }
+    const start = now;
+    const check = () => {
+      for (let slot = 0; slot < 4; slot++) { service.tick(); now += 15_000; }
+      return service.list().items.map(item => item.lastCheckAt!);
+    };
+    now += 60_000;
+    const first = check();
+    expect(first).toHaveLength(256);
+    expect(Math.min(...first)).toBe(start + 60_000);
+    expect(check().every((time, i) => time - first[i]! === 60_000)).toBe(true);
+  } finally { db.close(); }
+});

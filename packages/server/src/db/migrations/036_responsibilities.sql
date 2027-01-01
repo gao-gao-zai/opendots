@@ -18,6 +18,13 @@ CREATE TABLE watch_notices (
   text TEXT NOT NULL,
   seen INTEGER NOT NULL DEFAULT 0
 ) STRICT;
+-- Only unresolved incident fingerprints, never the order body.
+CREATE TABLE watch_issues (
+  watch_id TEXT NOT NULL REFERENCES watch_rules(id) ON DELETE CASCADE,
+  order_id TEXT NOT NULL,
+  fingerprint TEXT NOT NULL,
+  PRIMARY KEY(watch_id,order_id)
+) STRICT;
 CREATE TABLE watch_receipts (
   command_id TEXT PRIMARY KEY,
   request_hash TEXT NOT NULL,

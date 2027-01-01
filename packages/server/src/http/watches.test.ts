@@ -193,6 +193,18 @@ describe("S5 watch HTTP owner authorization and signed confirmation", () => {
     expect(f.db.get<{ n: number }>("SELECT count(*) AS n FROM watch_rules")!.n).toBe(0);
   });
 
+  it("recovers a lost create reply after re-preview without creating a second watch", async () => {
+    const f = fixture();
+    const first = f.createBody(await f.preview());
+    expect((await f.request("POST", first)).status).toBe(200);
+    f.advance(6 * MIN);
+    const renewed = f.createBody(await f.preview(first.draft), first.commandId);
+    expect(renewed.proof).not.toBe(first.proof);
+    expect((await f.request("POST", renewed)).status).toBe(200);
+    expect((await f.page()).items).toHaveLength(1);
+    expect((await f.request("POST", { ...renewed, draft: { ...first.draft, title: "另一项" } })).status).toBe(409);
+  });
+
   it("one approved preview cannot create another subscription merely by changing its delivery command ID", async () => {
     const f = fixture();
     const review = await f.preview();
@@ -378,6 +390,63 @@ describe("S5 watch HTTP events use real durable event shapes", () => {
     f.service.tick();
     expect((await f.read(created.id)).notice?.text).toContain("需要核对");
     expectNoExecution(f);
+  });
+
+  it("retains one open incident across restart, rearms after recovery, ignores confirmed recoveries", async () => {
+    const f = fixture();
+    const created = await f.create(f.draft({ kind: "event", projectId: null, filter: "issues" }));
+    f.advance(MIN);
+    f.work("wo", "input_required");
+    f.service.tick();
+    const first = await f.read(created.id);
+    expect(first.notice).not.toBeNull();
+    f.restart();
+    f.advance(MIN);
+    f.work("wo", "input_required", { description: "更新说明" });
+    f.service.tick();
+    expect((await f.read(created.id)).notice).toEqual(first.notice);
+    f.advance(MIN);
+    f.work("wo", "working");
+    f.work("wo", "input_required");
+    f.service.tick();
+    const second = await f.read(created.id);
+    expect(second.notice?.id).not.toBe(first.notice!.id);
+    const recovery = { detectedAt: f.clock.now(), turnId: "turn", effectId: "effect" };
+    const managed = { goalId: "goal", goalTitle: "检查", revision: 1, criteria: [], paused: false,
+      history: [], dependsOn: [], scope: { kind: "materials" as const }, recovery };
+    f.advance(MIN);
+    f.work("wo-resume", "working", { managed });
+    f.service.tick();
+    const third = await f.read(created.id);
+    expect(third.notice?.id).not.toBe(second.notice!.id);
+    f.advance(MIN);
+    f.work("wo-resume", "working", { managed: { ...managed, recovery: { ...recovery, confirmedAt: f.clock.now() } } });
+    f.service.tick();
+    expect((await f.read(created.id)).notice).toEqual(third.notice);
+    expect((await f.control("delete", third)).status).toBe(200);
+    expect(f.db.all("SELECT * FROM watch_issues")).toEqual([]);
+  });
+
+  it("reconciles an issue that recovered during pause before the next genuine incident", async () => {
+    const f = fixture();
+    const created = await f.create(f.draft({ kind: "event", projectId: null, filter: "issues" }));
+    f.advance(MIN);
+    f.work("wo", "input_required");
+    f.service.tick();
+    const initial = await f.read(created.id);
+    expect(initial.notice).not.toBeNull();
+    expect((await f.control("pause", initial)).status).toBe(200);
+    f.advance(MIN);
+    f.work("wo", "working");
+    expect((await f.control("resume", await f.read(created.id))).status).toBe(200);
+    expect((await f.read(created.id)).notice).toBeNull();
+    f.restart();
+    f.advance(MIN);
+    f.work("wo", "input_required");
+    f.service.tick();
+    const next = await f.read(created.id);
+    expect(next.notice).not.toBeNull();
+    expect(next.notice?.id).not.toBe(initial.notice!.id);
   });
 
   it("keeps event watermarks and a coalesced notice through restart, then accepts genuinely new events", async () => {

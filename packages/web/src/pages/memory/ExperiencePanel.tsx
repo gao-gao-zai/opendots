@@ -116,7 +116,7 @@ export function ExperienceReview({ dot, text, task, onDone, onCancel }: {
         setChecked(null); setScope(event.target.value === "task" && task ? task : event.target.value === "project" ? { kind: "project", projectId: "" } : { kind: event.target.value as "conversation" | "personal" });
       }}>{(["conversation", "project", "personal"] as const).map(kind => <option key={kind} value={kind}>{scopeLabels[kind]}</option>)}{task && <option value="task">引用的任务 · 第 {task.revision} 版</option>}</select></label>
       {scope.kind === "project" && <label>已获准项目<select aria-label="经验项目范围" value={scope.projectId} onChange={event => { setScope({ kind: "project", projectId: event.target.value }); setChecked(null); }}><option value="">请选择具体项目</option>
-        {(projects.data?.experienceProjects ?? []).map(project => <option key={project.id} value={project.id}>{project.name} · {project.id}</option>)}
+        {(projects.data?.experienceProjects ?? []).map(project => <option key={project.id} value={project.id} disabled={project.unavailable}>{project.name} · {project.id}{project.unavailable ? "（暂不可用）" : ""}</option>)}
       </select></label>}
     </fieldset>}
     {needsProject && <p role="status">原句涉及项目，请选择指定项目并重新核对，不能按同名项目自动继承。</p>}

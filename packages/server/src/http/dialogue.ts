@@ -102,9 +102,7 @@ export function registerDialogue(app: Hono, deps: HttpAppDeps) {
       contextGeneration: Number(c.req.query("contextGeneration")) });
     if (!scope.success) throw badRequest("请核对当前会话。");
     const { dot, log, recover } = open(c, scope.data);
-    const experienceProjects = deps.experiences?.enabled() ? (dot.role === "chief"
-      ? deps.store.find("projects", {}) : dot.projectIds.map(id => deps.store.get("projects", id)))
-      .flatMap(p => p ? [{ id: p.id, name: deps.goalPlanner!.redact(p.name) }] : []) : undefined;
+    const experienceProjects = deps.experiences?.enabled() ? deps.experiences.projects(dot) : undefined;
     return c.json({ model: modelInfo(deps, dot, log), experienceProjects, items: log.list().map(recover) });
   });
 

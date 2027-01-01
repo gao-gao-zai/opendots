@@ -65,7 +65,7 @@ async function fixture() {
     expect(result.status).toBe(200);
     return result.json() as Promise<{ model: { available: boolean; revision: string }; items: { id: string; state: string; answer?: string; error?: string }[] }>;
   };
-  const body = async (text: string, id = randomUUID(), extra: { experienceProjectId?: string; reference?: { kind: "reply"; id: string }; contextIds?: string[] } = {}) => ({
+  const body = async (text: string, id = randomUUID(), extra: { experienceProjectId?: string; reference?: { kind: "reply"; id: string } | { kind: "work_order"; id: string; revision: number }; contextIds?: string[] } = {}) => ({
     ...scope, text, requestId: id, modelRevision: (await read(extra.experienceProjectId)).model.revision, confirmModel: true, ...extra,
   });
   const send = async (text: string, id = randomUUID(), extra: Parameters<typeof body>[2] = {}) => {
@@ -152,6 +152,34 @@ it("在途撤销立即中断模型，迟到回答不可见且不会重跑", asyn
     expect(turns[0]?.endedAt).not.toBeNull();
     expect(f.inputs).toHaveLength(1);
   } finally { gate.open(); await f.close(); }
+});
+
+it("协调者只引用可见工作事实，不会借用其他 Dot 的任务经验", async () => {
+  const f = await fixture();
+  try {
+    const order = fx.workOrder({ dotId: "specialist", managed: { goalId: "goal", goalTitle: "核对", revision: 1,
+      criteria: [], paused: false, history: [], dependsOn: [], scope: { kind: "materials" },
+      coordination: { coordinatorId: f.dot.id, origin: { dotId: f.dot.id, sessionId: f.scope.sessionId }, consents: [] } } });
+    new Projector(f.db).upsert("workOrders", order);
+    f.faux.setResponses([fauxAssistantMessage("只解释记录")]);
+    const id = await f.send("解释这条记录", randomUUID(), { reference: { kind: "work_order", id: order.id, revision: 1 } });
+    await expect.poll(async () => (await f.read()).items.find(row => row.id === id)?.state).toBe("answered");
+    expect(f.inputs[0]?.experience).toBeUndefined();
+  } finally { await f.close(); }
+});
+
+it("多条长经验不会挤掉用户提问，按完整条目限制附加量", async () => {
+  const f = await fixture();
+  try {
+    for (let i = 0; i < 8; i++) f.save(String(i) + "字".repeat(3999));
+    f.faux.setResponses([fauxAssistantMessage("已解释")]);
+    const id = await f.send("怎样核对");
+    await expect.poll(async () => (await f.read()).items.find(row => row.id === id)?.state).toMatch(/^(answered|failed)$/);
+    expect((await f.read()).items.find(row => row.id === id)?.state).toBe("answered");
+    expect(f.inputs[0]?.experience?.items.length).toBeGreaterThan(0);
+    expect(JSON.stringify(f.inputs[0]?.experience).length).toBeLessThanOrEqual(24000);
+    expect(f.inputs[0]?.experience?.items.every(item => item.body.length === 4000)).toBe(true);
+  } finally { await f.close(); }
 });
 
 it("同名多个项目只使用显式 experienceProjectId，未选时不猜项目", async () => {

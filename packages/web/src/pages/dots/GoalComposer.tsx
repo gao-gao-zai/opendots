@@ -281,7 +281,7 @@ export function GoalComposer({ dot, disabledReason, reference, onReferenceChange
         <p>会用当前范围内本人确认的偏好和限制辅助回答，不能授予执行权限。</p>
         {billing.reference?.reference.kind === "work_order" ? <p>经验范围跟随所引用的任务与版本。</p> : billing.experienceProjects.length === 1 ? <p>项目经验范围：{billing.experienceProjects[0]!.name}</p> : billing.experienceProjects.length > 1 ? <details><summary>选择本次项目经验范围（可选）</summary><label>本次项目<select aria-label="本次回答的经验项目" value={billing.experienceProjectId ?? ""} disabled={checkingBill || send.isPending} onChange={event => {
           ++revision.current; setBilling(current => current ? { ...current, experienceProjectId: event.target.value || undefined } : null);
-        }}><option value="">不附加项目经验</option>{billing.experienceProjects.map(project => <option key={project.id} value={project.id}>{project.name} · {project.id}</option>)}</select></label></details> : null}
+        }}><option value="">不附加项目经验</option>{billing.experienceProjects.map(project => <option key={project.id} value={project.id} disabled={project.unavailable}>{project.name} · {project.id}{project.unavailable ? "（暂不可用）" : ""}</option>)}</select></label></details> : null}
         {billing.reference ? <p>本轮仅附明确引用 · {billing.reference.title}；不附带其他问答。</p> : <DialogueContextReview items={billing.context} selected={billing.contextIds} disabled={send.isPending} onChange={contextIds => {
           ++revision.current;
           setBilling(current => current ? { ...current, contextIds } : null);

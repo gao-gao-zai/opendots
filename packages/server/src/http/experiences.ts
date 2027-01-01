@@ -25,12 +25,12 @@ export function registerExperiences(app: Hono, deps: HttpAppDeps) {
     return c.json(service.list(c.req.param("id")!, address.data));
   });
   app.post(endpoint + "/preview", async c => {
-    const service = owner(c), request = ExperiencePreviewRequest.safeParse(await readJsonObject(c));
+    const request = ExperiencePreviewRequest.safeParse(await readJsonObject(c)), service = owner(c);
     if (!request.success) throw badRequest("请核对来源陈述、内容和保存范围。");
     return c.json(service.preview(c.req.param("id")!, request.data));
   });
   app.post(endpoint + "/:experienceId/decide", async c => {
-    const service = owner(c), body = await readJsonObject(c);
+    const body = await readJsonObject(c), service = owner(c);
     const commandId = commandIdOf(body, c.req.header("idempotency-key"));
     checkGivenCommandId(commandId, false);
     const decision = ExperienceDecision.safeParse({ ...body, commandId });
@@ -38,7 +38,7 @@ export function registerExperiences(app: Hono, deps: HttpAppDeps) {
     return c.json(service.decide(c.req.param("id")!, c.req.param("experienceId")!, decision.data));
   });
   app.post(endpoint + "/sources/:sourceId/delete", async c => {
-    const service = owner(c), body = await readJsonObject(c);
+    const body = await readJsonObject(c), service = owner(c);
     const commandId = commandIdOf(body, c.req.header("idempotency-key"));
     checkGivenCommandId(commandId, false);
     const request = ExperienceSourceDelete.safeParse({ ...body, commandId });
