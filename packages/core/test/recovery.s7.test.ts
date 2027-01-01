@@ -58,6 +58,25 @@ it("A43 stop keeps its own unsent receipt without unlocking the held attempt", (
   expect(s.pending("agent.send")).toHaveLength(0);
 });
 
+it("S7 A44 only a legacy attempt can use owner review without native settlement evidence", () => {
+  const { s, effect, turnId, workOrderId, managed, address } = fixture();
+  s.fail(effect, "lost", { failureKind: "workflow_outcome_unknown", message: "lost" });
+  for (const terminate of s.pending("process.terminate")) s.succeed(terminate, { terminated: [] });
+  const confirm = { type: "work_order.control", payload: { ...address(), action: "confirm_recovery",
+    checked: true, turnId, effectId: effect.effectId, expectedSeq: 0 } } as const;
+  s.run("user", { type: "work_order.reconcile_cost", payload: { ...address(), turnId, expectedSeq: null,
+    costUsd: 0.3, evidence: "已核对原轮次" } });
+  expect(s.try("user", confirm).ok).toBe(false);
+  const order = s.get("workOrders", workOrderId);
+  const recovery = { turnId, effectId: effect.effectId, detectedAt: managed().recovery!.detectedAt };
+  s.state.applyEvent({ type: "work_order.updated", payload: { ...order, managed: { ...managed(), recovery } } });
+  expect(s.try("user", { ...confirm, payload: { ...confirm.payload, expectedSeq: 1 } }).ok).toBe(false);
+  s.run("user", confirm);
+  expect(managed().recovery?.confirmedAt).toBeTruthy();
+  expect(managed().recovery?.conclusion).toBeUndefined();
+  expect(s.pending("agent.start")).toHaveLength(0);
+});
+
 it("A44 zero-fee evidence comes only from an explicit unsent failure, never from a missing answer", () => {
   const f = fixture(); const { s, effect, turnId, managed, confirm } = f;
   s.fail(effect, "bounded wait exhausted", { failureKind: "managed_not_sent", message: "明确未发" });

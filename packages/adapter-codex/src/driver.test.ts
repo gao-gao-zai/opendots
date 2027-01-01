@@ -176,7 +176,7 @@ it.each(["thread/start", "thread/resume"])("%s 暴露回执中的实际模型，
   player.assertComplete();
 });
 
-it.each(["open", "turn", "paused"])("受管分工在 %s 前核对同一 CLI 的主体，换号或暂停不发送原请求", async (when) => {
+it.each(["open", "turn", "paused", "abort"])("受管分工在 %s 前核对同一 CLI 的主体，换号或暂停不发送原请求", async (when) => {
   const account = (userId: string) => ({ userId, account: { type: "chatgpt", email: "fixture@example.invalid" } });
   const loginTracker = new LoginGeneration();
   const source = { request: async () => account("userA") } as unknown as Pick<JsonRpcConnection, "request">;
@@ -186,7 +186,7 @@ it.each(["open", "turn", "paused"])("受管分工在 %s 前核对同一 CLI 的�
     { type: "emit_inbound", frame: { id, result: account(user) } },
   ];
   const entries = [...init, ...read("$id:open", when === "open" ? "userB" : "userA")];
-  if (when !== "open") entries.push(...startEntries("openai").slice(init.length), ...read("$id:turn", when === "paused" ? "userA" : "userB"));
+  if (when !== "open") entries.push(...startEntries("openai").slice(init.length), ...read("$id:turn", when === "turn" ? "userB" : "userA"));
   const { driver, player } = driverFor(entries, { probe: { loginTracker } });
   let paused = false;
   const opened = driver.openSession({ ...INPUT, model: String(startResult("openai").model), requiredLoginGeneration,
@@ -195,9 +195,11 @@ it.each(["open", "turn", "paused"])("受管分工在 %s 前核对同一 CLI 的�
     await opened;
     paused = true;
   }
-  const result = when === "open" ? opened : (await opened).startTurn({ turnId: "turn", text: "must not send" });
+  const controller = new AbortController();
+  const result = when === "open" ? opened : (await opened).startTurn({ turnId: "turn", text: "must not send", signal: controller.signal });
+  if (when === "abort") controller.abort(); // account/read in flight, no turn/start in transcript
   if (when !== "open") await expect(result).rejects.toMatchObject({ name: "TurnPreflightError" });
-  await expect(result).rejects.toThrow(when === "paused" ? "操作已经暂停" : "无法核对已批准的 Codex 登录主体");
+  await expect(result).rejects.toThrow(when === "abort" ? "未发送 turn/start" : when === "paused" ? "操作已经暂停" : "无法核对已批准的 Codex 登录主体");
   await player.done;
   player.assertComplete();
 });

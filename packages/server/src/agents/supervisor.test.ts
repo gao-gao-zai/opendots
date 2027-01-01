@@ -719,7 +719,7 @@ describe("AgentSupervisor", () => {
 });
 
 // S7 uses the production supervisor and a fake native session; no network or model calls.
-it.each(["success", "stop", "exhausted", "authorization", "deadline"] as const)("A43 original managed preflight waits are bounded and cancellable (%s)", async mode => {
+it.each(["success", "stop", "exhausted", "authorization", "deadline", "preflight"] as const)("A43 original managed preflight waits are bounded and cancellable (%s)", async mode => {
   const t = setup();
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
   try {
@@ -738,6 +738,7 @@ it.each(["success", "stop", "exhausted", "authorization", "deadline"] as const)(
     let calls = 0;
     session.startTurn = async input => {
       calls++;
+      if (mode === "preflight") throw new TurnPreflightError("stopped during login, not sent");
       if (mode !== "success" || calls === 1) throw new TurnPreflightError("temporarily unavailable before turn/start", { retryAfterMs: mode === "deadline" ? 120_000 : 1000 });
       session.turns.push(input);
     };

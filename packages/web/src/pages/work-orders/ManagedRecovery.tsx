@@ -16,6 +16,21 @@ export function ManagedRecovery({ m, turn, disabled, compact, pendingBills, send
   const rec = m.recovery;
   if (!rec || rec.confirmedAt) return null;
   const original = turn?.id === rec.turnId ? turn : undefined;
+  // Historical attempts did not capture generation or native settlement evidence.
+  // Keep their original owner verification route without fabricating a terminal.
+  if (rec.generation === undefined && !rec.conclusion && !original?.recoveryNative?.conflict) {
+    return <section className="notice" role="alert">
+      <h3>旧版执行记录待核实</h3>
+      <p>原轮次 <code>{rec.turnId}</code> · <DayTime iso={rec.detectedAt} />。旧版未保存完整原生回执。
+        请先核对进程、产物、外部操作和完整账单。无法确定时保留限制。</p>
+      {!compact && <Button disabled={disabled || !original?.spend || pendingBills} onClick={() => {
+        if (!disabled && original?.spend && !pendingBills &&
+            window.confirm("已核实原执行停止、产物、外部操作与账单？仅记录核对，不会重新执行。"))
+          send({ action: "confirm_recovery", checked: true, revision: m.revision, turnId: rec.turnId,
+            effectId: rec.effectId, expectedSeq: original.spend.seq });
+      }}>我已核实原轮次</Button>}
+    </section>;
+  }
   const nextMs = next ? Date.parse(next) : NaN;
   const canSubmit = !disabled && !!original && !!note.trim() && note.length <= 500 &&
     (outcome === "unknown" ? Number.isFinite(nextMs) && nextMs > Date.now() :

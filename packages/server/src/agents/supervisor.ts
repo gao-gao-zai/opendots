@@ -828,7 +828,7 @@ export class AgentSupervisor {
       }
       if (error instanceof EffectFatalError && error.failureKind === "managed_not_sent") throw error;
       if (error instanceof TurnPreflightError && start)
-        throw new EffectFatalError(managed && managed.planApproval ? "plan_not_sent" : "config_mismatch", error.message);
+        throw new EffectFatalError(!managed ? "config_mismatch" : managed.planApproval ? "plan_not_sent" : "managed_not_sent", error.message);
       if (error instanceof EffectFatalError && !managed) throw error;
       if (managed || agent?.workflowId) throw new EffectFatalError("workflow_outcome_unknown", "受管请求发送后未得到原生 Agent 确认，原请求可能已经执行；已停止自动重试，请先核对结果");
       throw error;

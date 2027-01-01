@@ -383,7 +383,11 @@ export class EffectExecutor {
     if (this.stopFlagged(run)) {
       // Stop still wins. Preserve only the adapter's explicit no-send fact,
       // never a generic error, the upstream message, or a retry instruction.
-      const notSent = !settled.ok && isFatal(settled.error) && settled.error.failureKind === "managed_not_sent";
+      // A cancelled plan must retain the same evidence even if login was still being
+      // checked when stop won. An ordinary failed plan keeps its S2 settlement.
+      const notSent = !settled.ok && isFatal(settled.error) &&
+        (settled.error.failureKind === "managed_not_sent" ||
+          settled.error.failureKind === "plan_not_sent" && type === "agent.start");
       await this.settle(run, "cancelled", settled.ok ? settled.result :
         notSent ? { failureKind: "managed_not_sent", message: "等待已停止，原尝试明确未发" } : null, STOPPED_MESSAGE);
       return;

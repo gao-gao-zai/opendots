@@ -622,6 +622,37 @@ test("S7 A43 pause during a proven preflight wait reaches the real executor, ret
   assertSourceUnchanged(j);
 });
 
+test("S7 A43 pause with login still pending preserves a zero-request receipt for the original plan", async () => {
+  const j = await setup({ fakeCodex: { costSource: "token_estimate" } });
+  const plan = await preview(j);
+  let checking = false;
+  const start = vi.spyOn(FakeAgentSession.prototype, "startTurn").mockImplementationOnce(async input => {
+    const { signal } = input as typeof input & { signal: AbortSignal };
+    checking = true;
+    if (!signal.aborted) await new Promise<void>(resolve => signal.addEventListener("abort", () => resolve(), { once: true }));
+    throw new TurnPreflightError("原受管尝试已停止，未发送 turn/start");
+  });
+  const { orderId, agentId } = (await approve(j, plan)).items[0]!.attempt!;
+  const managed = () => j.sc.get("workOrders", orderId).managed!;
+  await expect.poll(() => checking, { timeout: 7000 }).toBe(true);
+  const turnId = j.sc.get("agents", agentId).currentTurnId!;
+  const path = "/work-orders/" + encodeURIComponent(orderId) + "/control";
+  const stopped = await j.command(path, { revision: managed().revision, action: "pause" });
+  expect(stopped.status, stopped.text).toBe(200);
+  await j.sc.settle();
+  expect(start).toHaveBeenCalledTimes(1);
+  expect(startsFor(j, agentId)).toBe(0);
+  expect(managed().recovery).toMatchObject({ turnId, notSent: true });
+  expect(j.sc.get("agentTurns", turnId).spend).toMatchObject({ requests: 0, costUsd: 0, complete: true, priceRef: "managed-not-sent" });
+  const result = await j.command(path, { revision: managed().revision, action: "confirm_recovery", turnId,
+    effectId: managed().recovery!.effectId, checked: true, expectedSeq: 0,
+    conclusion: { outcome: "not_sent", note: "原请求未发且费用为零" } });
+  expect(result.status, result.text).toBe(200);
+  expect(managed().recovery?.confirmedAt).toBeTruthy();
+  expect(start).toHaveBeenCalledTimes(1);
+  assertSourceUnchanged(j);
+});
+
 test("S2 final async login preflight rejects before the native call and does not require outcome recovery", async () => {
   const j = await setup({ fakeCodex: { costSource: "token_estimate" } });
   const plan = await preview(j);
