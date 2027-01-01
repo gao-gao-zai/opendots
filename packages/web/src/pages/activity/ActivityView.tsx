@@ -14,6 +14,8 @@ import { Empty, ErrorBox, Loading } from "../../components/ui.tsx";
 import { ReadOnlyContext, useReadOnly } from "../../lib/readOnly.ts";
 import { links, navigate } from "../../lib/router.ts";
 import { WorkOrderPanel } from "../work-orders/WorkOrderPanel.tsx";
+import { LazyWatchManager } from "./LazyWatchManager.tsx";
+import { WatchNotice } from "./WatchNotice.tsx";
 import "./activity.css";
 
 const matchLabels = { title: "标题匹配", decision: "决定匹配", dialogue: "本人问答匹配", id: "编号匹配" };
@@ -150,6 +152,7 @@ export function ActivityView({ dotId, all = !dotId, initialBucket = "attention",
   const page = (q && (disconnected || query.isFetching)) || query.error && !(query.error instanceof ApiRequestError && query.error.status === 0) ? undefined : query.data;
   if (selected) return <ActivityDetail key={JSON.stringify([scope, selected])} identity={selected} scope={selected.kind === "dialogue" && selected.dotId ? { dotId: selected.dotId } : scope} onBack={() => setSelected(null)} onContinue={onContinue} />;
   return <div className="activity" aria-label="活动中心">
+    {bucket !== "watching" && <WatchNotice dotId={scope.all ? undefined : scope.dotId} onOpen={() => setFilter({ term: q, value: "watching" })} />}
     <FilterTabs<ActivityBucket | "all"> label="按活动状态筛选" value={bucket} onChange={value => setFilter({ term: q, value })}
       tabs={[...(q ? [{ value: "all" as const, label: "全部", count: page && Object.values(page.counts).reduce((x, y) => x + y, 0) }] : []),
         ...activityBuckets.map(value => ({ value, label: activityBucketLabels[value], count: page?.counts[value] }))]} />
@@ -163,6 +166,7 @@ export function ActivityView({ dotId, all = !dotId, initialBucket = "attention",
       }}>重新核对第一页</Button>
     </div>
     <p className="muted activity-summary">{scope.all ? "全部本人可见范围" : "当前 Dot、本人指派及协调范围"} · 计数包含当前检索的全部页</p>
+    {bucket === "watching" && <LazyWatchManager key={JSON.stringify(scope)} dotId={scope.all ? undefined : scope.dotId} />}
     {q && <p className="muted">问答仅检索本浏览器各 Dot 当前会话近 24 小时内最近 60 条记录。{search.trim().length > 180 && "仅使用前 180 个字符。"}</p>}
     {disconnected && <p className="notice" role="status">连接已中断，仅显示上次读取的活动。办理与继续聊将在恢复连接后重新核实。</p>}
     {query.error && <ErrorBox error={query.error} />}

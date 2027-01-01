@@ -56,7 +56,15 @@ export function createBrowserServices(queryClient: QueryClient): Services {
     pendingActivity = undefined;
     void queryClient.invalidateQueries({ queryKey: activityPrefix });
   };
+  const refreshExperience = () => {
+    // This ephemeral signal is repeated on reconnect. Discard stale derivatives
+    // before fetching again, including inactive search results.
+    for (const prefix of ["experiences", "restrictedDialogue", "conversationPlans"])
+      void queryClient.resetQueries({ queryKey: [prefix] });
+    void queryClient.resetQueries({ queryKey: activityPrefix });
+  };
   const live = new LiveEvents({
+    onExperienceChanged: refreshExperience,
     url: `${API_BASE}/events`,
     createSource: (url) => new EventSource(url, { withCredentials: true }),
     scheduler: {
@@ -67,6 +75,10 @@ export function createBrowserServices(queryClient: QueryClient): Services {
       // 通知器先看：它要知道这一条在事件来之前是不是已经在缓存里了（只弹新出现的）
       notifier?.handleEvent(event);
       applyCacheOps(queryClient, planCacheOps(event));
+      if (/purge|cleared/.test(event.body.type)) {
+        void queryClient.resetQueries({ queryKey: ["watches"] });
+        refreshExperience();
+      }
       if (activityEventInvalidates(event.body.type)) {
         if (/^(request|dot_session|dot\.updated|settings)|purge|cleared/.test(event.body.type)) refreshActivity();
         else pendingActivity ??= setTimeout(refreshActivity, 250);

@@ -65,6 +65,8 @@ export interface InfoProbeUsage {
 }
 
 export interface HttpAppDeps {
+  watches?: import("../watches/service.ts").WatchService;
+  experiences?: import("../experience/service.ts").ExperienceService;
   quotas?: Pick<import("../quotas/service.ts").QuotaService, "overview" | "refresh"> &
     Partial<Pick<import("../quotas/service.ts").QuotaService, "selectionOverview">>;
   configChanges?: import("../config-changes/service.ts").ConfigChanges;

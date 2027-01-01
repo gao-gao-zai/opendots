@@ -28,6 +28,24 @@ async function open(h: Harness, query = "", headers: Record<string, string> = {}
 const seqOf = (f: ParsedFrame) => (JSON.parse(f.data ?? "{}") as StoredEvent).sequence;
 
 describe("GET /api/v1/events", () => {
+  it("S5 invalidates owner experience without adding identifiers or replay events", async () => {
+    const h = await makeHarness();
+    const listeners = new Set<() => void>();
+    const experiences = { subscribe(listener: () => void) {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    } };
+    const reader = new SseReader(openEventStream({ feed: h.feed, output: h.feed, experiences,
+      store: h.store, after: 0, streams: null, scheduler: h.scheduler }));
+    expect((await reader.frames(1))[0]?.event).toBe("synchronized");
+    for (const listener of listeners) listener();
+    const [frame] = await reader.frames(1);
+    expect(frame?.event).toBe("experience-changed");
+    expect(frame?.data).toBe("{}");
+    expect(frame?.id).toBeUndefined();
+    await reader.cancel();
+    expect(listeners.size).toBe(0);
+  });
   it("Dot 输出按 Dot 筛选，刷新/重连取得当前完整快照，完成后快照不再含旧回答", async () => {
     const h = await makeHarness();
     const dotOutput = new DotOutputFeed({ redactText: (s) => s, secretValues: () => [] });

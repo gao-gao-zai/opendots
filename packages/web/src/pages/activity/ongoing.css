@@ -1,0 +1,11 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+.ongoing-card { display: grid; gap: 12px; min-width: 0; padding: 14px; border: 1px solid var(--border); border-radius: 12px; }
+.ongoing-card p, .ongoing-summary p { margin: 0; overflow-wrap: anywhere; }
+.ongoing-card h3 { margin: 0; }
+.ongoing-summary { display: grid; gap: 8px; min-width: 0; }
+.ongoing-fields { display: grid; gap: 10px; min-width: 0; border: 1px solid var(--border); border-radius: 8px; }
+.ongoing-fields label { display: grid; gap: 5px; min-width: 0; }
+.ongoing-fields input, .ongoing-fields select, .ongoing-fields textarea { width: 100%; max-width: 100%; min-width: 0; box-sizing: border-box; }
+.ongoing-fields textarea { min-height: 90px; resize: vertical; }
+.ongoing-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+@media (max-width: 640px) { .ongoing-card { padding: 12px; } .ongoing-card .btn { white-space: normal; min-height: 36px; } }

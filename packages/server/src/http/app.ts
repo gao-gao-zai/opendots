@@ -36,6 +36,8 @@ import { registerMessaging } from "../messaging/http.ts";
 import { registerGoalPreview } from "./goal-preview.ts";
 import { registerConversationPlans } from "./conversation-plans.ts";
 import { registerActivity } from "./activity.ts";
+import { registerWatches } from "./watches.ts";
+import { registerExperiences } from "./experiences.ts";
 import { registerDialogue } from "./dialogue.ts";
 import { registerWebSessionRoutes } from "./web-sessions.ts";
 
@@ -162,6 +164,7 @@ export function createHttpApp(deps: HttpAppDeps & TrayHttpDeps): Hono {
       feed: deps.feed,
       output: deps.output,
       dotOutput: deps.dotOutput,
+      ...(auth === "web" && { experiences: deps.experiences }),
       store: deps.store,
       after,
       streams,
@@ -178,6 +181,8 @@ export function createHttpApp(deps: HttpAppDeps & TrayHttpDeps): Hono {
   registerMessaging(app, deps);
   registerConfigChanges(app, deps);
   registerGoalPreview(app, deps);
+  registerWatches(app, deps);
+  registerExperiences(app, deps);
   registerDialogue(app, deps);
   registerActivity(app, deps);
   registerConversationPlans(app, deps);

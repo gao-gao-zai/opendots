@@ -61,7 +61,7 @@ function setup(opts: { auth?: () => Promise<boolean>; initialAfter?: number } = 
   const outputs: OutputFrame[] = [];
   const dotOutputs: DotOutputUpdate[] = [];
   const resyncs: number[] = [];
-  let firstSyncs = 0;
+  let firstSyncs = 0, experienceChanges = 0;
   const scheduler = new FakeScheduler();
   const live = new LiveEvents({
     url: "/api/v1/events",
@@ -75,12 +75,13 @@ function setup(opts: { auth?: () => Promise<boolean>; initialAfter?: number } = 
     onOutput: (o) => outputs.push(o),
     onDotOutput: (o) => dotOutputs.push(o),
     onResync: (s) => resyncs.push(s),
+    onExperienceChanged: () => experienceChanges++,
     onFirstSync: () => firstSyncs++,
     checkAuth: opts.auth,
     backoffMs: [100, 200],
     initialAfter: opts.initialAfter ?? null,
   });
-  return { live, sources, events, outputs, dotOutputs, resyncs, scheduler, firstSyncs: () => firstSyncs };
+  return { live, sources, events, outputs, dotOutputs, resyncs, scheduler, experienceChanges: () => experienceChanges, firstSyncs: () => firstSyncs };
 }
 
 /** 等 checkAuth 的 Promise 和后面的 connect 跑完。 */
@@ -105,6 +106,11 @@ describe("LiveEvents", () => {
     expect(t.live.status.get()).toEqual({ state: "live", lastSequence: 7 });
     expect(t.live.hasSeen(7)).toBe(true);
     expect(t.live.hasSeen(8)).toBe(false);
+    expect(t.firstSyncs()).toBe(1);
+    s.emit("experience-changed", {});
+    expect(t.experienceChanges()).toBe(1);
+    s.emit("synchronized", { sequence: 7 });
+    expect(t.experienceChanges()).toBe(2);
     expect(t.firstSyncs()).toBe(1);
     s.emit("event", stored({ type: "agent.updated", payload: agent() }, 8), "8");
     expect(t.live.lastSequence).toBe(8);

@@ -26,6 +26,7 @@ const input = z.discriminatedUnion("action", [
   address.extend({ action: z.literal("approve"), selected: z.tuple([z.int().min(0).max(63)]) }),
 ]);
 export type PlanRecord = ReturnType<typeof planContent> & {
+  experienceRefs?: string[];
   id: string; text: string; seed: string; bindings: string[]; suggestionId?: string; reference?: DialogueRequest["reference"];
   labels: ReturnType<typeof selectedLabels>[];
   referenceHash: string; createdAt: number; approveUntil: number; saved?: boolean; discarded?: boolean;
@@ -143,8 +144,8 @@ export function registerConversationPlans(app: Hono, deps: HttpAppDeps) {
       return dot;
     }
     current();
-    const log = planner.receipts.plans(token, dotId, body);
-    const dialogue = planner.receipts.dialogue(token, dotId, body);
+    const log = planner.receipts.plans(token, dotId, body, deps.experiences);
+    const dialogue = planner.receipts.dialogue(token, dotId, body, deps.experiences);
     // Only the verified draft supplies work items. Original questions can
     // restrict scope, but never become tasks, grants or numbered choices.
     const quoted = (source: Pick<PlanRecord, "suggestionId" | "text" | "reference">) => {
@@ -202,7 +203,9 @@ export function registerConversationPlans(app: Hono, deps: HttpAppDeps) {
       [body.text, ...quotes.flatMap(q => [q.question, q.answer])].forEach(checkText);
       const content = body.suggestionId ? planContent(body.text, undefined, quotes)
         : planContent(body.text, quotes[0]);
-      const row: PlanRecord = { ...content, text: body.text, suggestionId: body.suggestionId, reference: body.reference, referenceHash: digest(quotes),
+      const origin = body.suggestionId ?? (body.reference?.kind === "reply" ? body.reference.id : undefined);
+      const experienceRefs = origin ? dialogue.get(origin)?.experienceRefs : undefined;
+      const row: PlanRecord = { ...content, experienceRefs, text: body.text, suggestionId: body.suggestionId, reference: body.reference, referenceHash: digest(quotes),
         createdAt: now, id, seed: randomUUID(), bindings: [], labels: [], approveUntil: now + launchWindow };
       row.items = content.items.map(edit => {
         const result = catalog()(edit, original(row), "preview");

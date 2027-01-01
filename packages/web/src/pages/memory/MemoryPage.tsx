@@ -27,6 +27,7 @@ import { When } from "../dots/When.tsx";
 import { LazyFold, RepoLagBanner, WriteHistory } from "./MemoryBits.tsx";
 import { DeleteMemoryDialog, MemoryDetailView, NewMemoryForm } from "./MemoryDetail.tsx";
 import { ManagedMemoryArchive } from "./ManagedMemoryArchive.tsx";
+import { ExperienceArchive } from "./ExperiencePanel.tsx";
 import { ProfileView } from "./ProfileView.tsx";
 
 const TYPES = Object.keys(memoryType) as MemoryType[];
@@ -315,6 +316,7 @@ export function MemoryPage({ route }: { route: Extract<Route, { page: "memory" }
     >
       <div className="mem-page">
         {!profile && !dotHistory && <ManagedMemoryArchive key={scope} dotId={scope === "all" ? undefined : scope} />}
+        {!profile && !dotHistory && <ExperienceArchive key={`experience:${scope}`} dotId={scope === "all" ? undefined : scope} />}
         {dots.error && !profile ? (
           <ErrorBox error={dots.error} />
         ) : !profile && !dots.isPending && list.length === 0 && scope === "all" ? (

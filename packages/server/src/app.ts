@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+import { ExperienceService } from "./experience/service.ts";
+import { WatchService } from "./watches/service.ts";
 import { QuotaService } from "./quotas/service.ts";
 import { readLocalQuota } from "./quotas/cli.ts";
 import { ManagedContexts } from "./managed-context/store.ts";
@@ -1511,6 +1513,8 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
     const bot = /^cmd:bot:(bot:[a-f0-9]{64}):[a-f0-9]{64}$/.exec(commandId);
     return bot ? messaging.isBotAudienceCurrent(dotId, bot[1]!) : privateConsole.permitCurrent(commandId, dotId);
   };
+  const experiences = new ExperienceService({ db, store, clock, redact: redactText,
+    enabled: () => hostEnv.OPENDOTS_DISABLE_EXPERIENCE !== "1" });
   const goalReceipts = new GoalReceipts(db, clock);
   let receiptCleanup: ReturnType<typeof setInterval> | undefined;
   const dialogueQueue = new FairQueue(2, 8, 32);
@@ -1532,6 +1536,7 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
   });
   const quotas = new QuotaService({
     store, clock, redact: redactText, reveal: name => vault.reveal(name),
+    credentialRevision: name => db.get<{ revision: string }>("SELECT hex(nonce) AS revision FROM secrets WHERE secret_id=?", name)?.revision ?? null,
     open: () => gate.gate() === "open" && !vault.isLocked(),
     verifiedCodex: (rt, signal) => readLocalQuota("codex", {
       platform, sandbox: winSandbox.effective(), binary: codexBinary(),
@@ -1547,11 +1552,14 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
       spawn: managedProbeSpawn(codexProbes.processes, rt.id, paths.tmpDir),
     }, signal),
   });
+  const watches = new WatchService({ db, store, clock, redact: redactText,
+    open: () => gate.gate() === "open" && !vault.isLocked(),
+    enabled: hostEnv.OPENDOTS_DISABLE_WATCHES !== "1", quota: () => quotas.watchOverview() });
   const startHttp = async (requestedPort: number): Promise<void> => {
     const port = requestedPort === 0 ? await freePort() : requestedPort;
     const pairing = new PairingManager({ port, clock });
     const httpApp = createHttpApp({
-      quotas,
+      quotas, watches, experiences,
       configChanges,
       managedContexts,
       privateConsole,
@@ -1624,6 +1632,9 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
           messaging.invalidateContent();
           privateConsole.invalidateContent();
           goalReceipts.invalidate();
+          const filter = (text: string) => input.values.some(v => v && text.includes(v)) ? "[已清除]" : redactText(text);
+          watches.purge(filter);
+          experiences.purge(filter);
           return purgeLeakEverywhere(db, vault, paths, input, memoryRepos, logger);
         }),
       purgeSettled: (commandId) => dots.purgeSettled(commandId),
@@ -1765,6 +1776,7 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
         if (e.body.type === "settings.updated") quotas.sync();
         if (e.body.type === "secret.updated") quotas.changed(e.body.payload.name);
         if (e.body.type === "settings.updated" || e.body.type === "runtime.updated" || e.body.type === "runtime.deleted" || e.body.type === "dot.updated") quotas.changed();
+        if (/^(?:settings|secret|runtime|dot|machine|project|account)\.(?:updated|deleted|archived)$/.test(e.body.type)) watches.revalidate();
         if (e.body.type === "runtime.updated") drivers.reload(e.body.payload);
         else if (e.body.type === "runtime.deleted") drivers.forget(e.body.payload.id);
       }),
@@ -1865,6 +1877,8 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
   /** 模拟崩溃：不提交任何结果、不结束子进程，HTTP 和数据库直接关掉。 */
   const crashStop = async (): Promise<void> => {
     gate.stopped();
+    watches.stop();
+    experiences.stop();
     quotas.stop();
     privateConsole.stop();
     messaging.stop();
@@ -1951,6 +1965,7 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
         if (gate.phase() !== "starting") return;
         gate.open();
         quotas.sync();
+        watches.start();
         messaging.start();
         resolveOpen();
       })();
@@ -1970,6 +1985,8 @@ function buildOpenDots(opts: OpenDotsOptions, paths: Paths, lock: InstanceLock):
         quiesceRequested = true;
         gate.quiesce();
         const dialogueDrained = dialogueQueue.stop();
+        watches.stop();
+        experiences.stop();
         quotas.stop();
         privateConsole.stop();
         messaging.stop();

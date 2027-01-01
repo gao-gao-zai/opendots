@@ -3,7 +3,7 @@
 // 底部输入框；右边的抽屉放 Dot 的详情（用量、会话、任务单、Agent……），对话里点任务单、Agent 的链接也在抽屉里打开，
 // 抽屉里还能一层层点进去，再返回。总 Dot 和专业 Dot 用同一个对话，抽屉里的内容不同（m2-spec 8.2）。
 import { useState } from "react";
-import type { Dot, DotSession } from "@opendots/contracts";
+import type { ActivityBucket, Dot, DotSession } from "@opendots/contracts";
 import { commands, useCommand } from "../../api/commands.ts";
 import { qk } from "../../api/keys.ts";
 import { useDotCosts } from "../../api/costs.ts";
@@ -24,6 +24,7 @@ import { dotRole } from "../../i18n/zh.ts";
 import { links, navigate, type ActivityReplyTarget } from "../../lib/router.ts";
 import { ActivityView, ActivityCount } from "../activity/ActivityView.tsx";
 import { ActivityReply } from "../activity/ActivityReply.tsx";
+import { WatchNotice } from "../activity/WatchNotice.tsx";
 import { useStickToBottom } from "../../lib/useStickToBottom.ts";
 import { BrainCard } from "./BrainCard.tsx";
 import { ChiefSidePanel } from "./ChiefSidePanel.tsx";
@@ -44,7 +45,7 @@ import { entityClickHandler } from "./drawer/entityLinks.ts";
 import { friendlyTime } from "./time.ts";
 
 /** 抽屉里的一层：Dot 详情、一张任务单、一个 Agent。 */
-type Panel = { kind: "activity" } | { kind: "dot" } | { kind: "wo"; id: string } | { kind: "agent"; id: string };
+type Panel = { kind: "activity"; bucket?: ActivityBucket } | { kind: "dot" } | { kind: "wo"; id: string } | { kind: "agent"; id: string };
 
 function composerBlock(dot: Dot, viewingId: string | null): string | null {
   if (viewingId && viewingId !== dot.currentSessionId) return "旧会话只读，回到当前会话才能发消息";
@@ -165,7 +166,7 @@ function DotScreen({ dot: d, sessions, sessionId, activityReply }: { dot: Dot; s
   const panel = (p: Panel) =>
     p.kind === "activity" ? (
       <DrawerPanel kicker="活动" title={d.name} footer={<a className="link" href={links.activity(d.id)}>在活动页打开</a>}>
-        <div className="activity-drawer"><ActivityView dotId={d.id} onContinue={item => {
+        <div className="activity-drawer"><ActivityView key={p.bucket ?? "attention"} dotId={d.id} initialBucket={p.bucket} onContinue={item => {
           if (!item.orderId || !item.revision || !item.dotId) return;
           if (item.dotId !== d.id) {
             drawer.close();
@@ -189,6 +190,7 @@ function DotScreen({ dot: d, sessions, sessionId, activityReply }: { dot: Dot; s
 
   const banner = (
     <>
+      <WatchNotice dotId={d.id} onOpen={() => drawer.open({ kind: "activity", bucket: "watching" })} />
       {!legacy && pendingReply && <ActivityReply dot={d} target={pendingReply} onReady={value => {
         if (value) { setReference(value); setAttached(true); }
       }} />}

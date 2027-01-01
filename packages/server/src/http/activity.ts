@@ -154,7 +154,7 @@ async function collect(db: Db, deps: HttpAppDeps, token: string, input: Query, t
     for (const d of dots.values()) {
       if (owner && d.id !== owner) continue;
       check();
-      const log = planner.receipts.dialogue(token, d.id, { sessionId: d.sessionId, contextGeneration: d.generation });
+      const log = planner.receipts.dialogue(token, d.id, { sessionId: d.sessionId, contextGeneration: d.generation }, deps.experiences);
       for (const msg of log.list()) {
         if (target && msg.id !== target.id) continue;
         const match = [msg.text, msg.answer].find(t => t && (!term || matches(t)));

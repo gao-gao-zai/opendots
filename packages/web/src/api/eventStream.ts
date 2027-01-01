@@ -34,6 +34,7 @@ export interface LiveEventsOptions {
   scheduler: Scheduler;
   onEvent: (event: StoredEvent) => void;
   onOutput: (frame: OutputFrame) => void;
+  onExperienceChanged?: () => void;
   onDotOutput?: (update: DotOutputUpdate) => void;
   /** 服务端要补发的太多，改发 resync：客户端重新拉读模型。 */
   onResync: (sequence: number) => void;
@@ -131,6 +132,7 @@ export class LiveEvents {
     src.addEventListener("open", mine(() => this.setState("replaying")));
     src.addEventListener("event", mine((ev) => this.handleEvent(ev)));
     src.addEventListener("output", mine((ev) => this.handleOutput(ev)));
+    src.addEventListener("experience-changed", mine(() => this.opts.onExperienceChanged?.()));
     src.addEventListener("dot-output", mine((ev) => this.handleDotOutput(ev)));
     src.addEventListener("resync", mine((ev) => this.handleResync(ev)));
     src.addEventListener("synchronized", mine((ev) => this.handleSynchronized(ev)));
@@ -180,7 +182,7 @@ export class LiveEvents {
     if (!this.synced) {
       this.synced = true;
       this.opts.onFirstSync?.();
-    }
+    } else this.opts.onExperienceChanged?.();
   }
 
   private handleError(src: EventSourceLike): void {

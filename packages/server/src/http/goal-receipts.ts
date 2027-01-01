@@ -28,12 +28,12 @@ export class GoalReceipts {
     return manageDrafts(this.db, this.clock.nowMs(), token, input, store);
   }
 
-  dialogue(token: string, dotId: string, scope: Parameters<typeof dialogueLog>[4]) {
-    return dialogueLog(this.db, this.clock, token, dotId, scope);
+  dialogue(token: string, dotId: string, scope: Parameters<typeof dialogueLog>[4], access?: Parameters<typeof dialogueLog>[5]) {
+    return dialogueLog(this.db, this.clock, token, dotId, scope, access);
   }
 
-  plans(token: string, dotId: string, scope: Parameters<typeof dialogueLog>[4]) {
-    return encryptedLog<PlanRecord>(this.db, this.clock, token, dotId, scope, "plan", 12);
+  plans(token: string, dotId: string, scope: Parameters<typeof dialogueLog>[4], access?: Parameters<typeof dialogueLog>[5]) {
+    return encryptedLog<PlanRecord>(this.db, this.clock, token, dotId, scope, "plan", 12, access);
   }
 
   hasPlanDecision(id: string) {

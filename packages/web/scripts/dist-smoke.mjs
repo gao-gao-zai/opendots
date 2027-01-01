@@ -31,6 +31,18 @@ const quota = { at: "2026-12-29T12:00:00Z", refreshing: false, automatic: false,
   { id: "provider:unknown", name: "未知供应商", kind: "provider", platform: "其他", status: "unsupported", source: "none", at: null, detail: "暂无官方查询接口", limitedUntil: null, refreshable: false, windows: [] },
 ] };
 const quotaActions = [];
+// S5 uses only synthetic local snapshots and explicit owner review.
+const s5Watches = new Map();
+const s5WatchActions = [];
+const s5Experiences = new Map();
+const s5ExperienceActions = [];
+const s5CommandReceipts = new Map();
+let s5PreviewCount = 0;
+let s5ExperienceCount = 0;
+let s5Disconnected = false;
+const s5Projects = [{ id: "s5-project-a", name: "同名项目" }, { id: "s5-project-b", name: "同名项目" }];
+const s5Source = { ...quota.items[0], id: "s5-stable-account", name: "S5 合成账户", at: new Date().toISOString(),
+  windows: [{ label: "每周", remaining: 10, unit: "percent", resetsAt: null }] };
 let pauses = 0;
 const configActions = [];
 // No real activity, credentials, requests or conversations are read by this server.
@@ -461,6 +473,96 @@ async function smoke() {
     frame.width = "1100";
     win.location.hash = "#/dots/dot_1";
     await check("S4 returning to conversation keeps draft", () => get('[data-composer]:enabled') && defaultComposer().value === "活动前普通草稿");
+    const s5Before = await observations();
+    const s5Field = (label, value) => {
+      const el = get('[aria-label="' + label + '"]');
+      Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el), "value").set.call(el, value);
+      el.dispatchEvent(new win.Event(el.tagName === 'SELECT' ? 'change' : 'input', { bubbles: true }));
+    };
+    await fetch('/smoke/s5-projects');
+    frame.src = '/?s5-local#/dots';
+    await check('S5 ordinary entry stays clean', () => win.location.search === '?s5-local' && get('button.send') && get('[data-composer]:enabled') && !get('[aria-label="关注预览"]') && !get('[aria-label="经验保存预览"]') && !get('[aria-label="查看关注提醒"]'));
+    await sendInput('这个账号剩余低于20%提醒我');
+    await check('S5 unknown source requires explicit selection', () => get('[aria-label="关注额度来源"]')?.value === '' && button('确认创建关注')?.disabled);
+    s5Field('关注额度来源', 's5-stable-account'); await settle();
+    s5Field('关注额度窗口', '每周'); await settle();
+    button('核对关注条件').click();
+    await check('S5 local watch preview ready', () => button('确认创建关注')?.disabled === false && get('[aria-label="关注预览"]').innerText.includes('无模型调用及付费'));
+    s5Field('关注阈值', '25'); await settle();
+    await check('S5 hand edits invalidate prior proof', () => button('确认创建关注')?.disabled === true);
+    button('核对关注条件').click();
+    await check('S5 changed watch rechecked', () => button('确认创建关注')?.disabled === false);
+    frame.width = '390';
+    await check('S5 narrow watch form fits', () => win.innerWidth === 390 && get('[aria-label="关注预览"]').scrollWidth <= get('[aria-label="关注预览"]').clientWidth + 1);
+    button('确认创建关注').click();
+    await check('S5 watch creation returns to ordinary composer', () => !get('[aria-label="关注预览"]') && defaultComposer().value === '' && get('[aria-label="查看关注提醒"]'));
+    get('[aria-label="查看关注提醒"]').click();
+    await check('S5 unread notification opens scoped management', () => get('[aria-label="持续关注管理"]')?.innerText.includes('低余额合成提醒') && button('暂停此关注')?.disabled === false);
+    button('暂停此关注').click();
+    await check('S5 pause observed from reloaded record', () => button('恢复此关注')?.disabled === false && get('[aria-label="持续关注管理"]').innerText.includes('已暂停'));
+    await fetch('/smoke/s5-disconnect');
+    await check('S5 disconnected controls are read only', () => button('恢复此关注')?.disabled && get('[aria-label="持续关注管理"]').innerText.includes('连接已中断'));
+    await fetch('/smoke/s5-reconnect');
+    await check('S5 reconnect reloads current watch', () => button('恢复此关注')?.disabled === false);
+    button('恢复此关注').click();
+    await check('S5 resume observed', () => button('暂停此关注')?.disabled === false);
+    button('标记提醒已读').click();
+    await check('S5 read reminder disappears from conversation banner', () => !button('标记提醒已读') && !get('[aria-label="查看关注提醒"]'));
+    button('修改此关注').click();
+    await check('S5 management edit reuses four-field draft', () => button('确认修改关注')?.disabled === false);
+    s5Field('关注标题', 'S5 已修改关注'); await settle();
+    await check('S5 edit requires a fresh proof', () => button('确认修改关注')?.disabled === true);
+    button('核对关注条件').click();
+    await check('S5 edit rechecked', () => button('确认修改关注')?.disabled === false);
+    button('确认修改关注').click();
+    await check('S5 updated watch read back', () => get('[aria-label="持续关注管理"]')?.innerText.includes('S5 已修改关注') && button('删除此关注')?.disabled === false);
+    button('删除此关注').click();
+    await check('S5 delete needs explicit target confirmation', () => button('确认删除关注'));
+    button('确认删除关注').click();
+    await check('S5 delete stops future checks', () => get('[aria-label="持续关注管理"]')?.innerText.includes('已删除') && !button('暂停此关注'));
+    get('.drawer.is-open [data-drawer-focus]').click();
+    await check('S5 close returns to plain chat', () => !get('.drawer.is-open') && get('[data-composer]:enabled'));
+    await sendInput('以后这个项目只跑离线测试');
+    await check('S5 experience preview preserves current restriction', () => get('[aria-label="经验保存预览"]')?.innerText.includes('本轮只跑离线测试') && get('[aria-label="经验保存范围"]:enabled') && button('确认保存经验')?.disabled);
+    s5Field('经验保存范围', 'project'); await settle();
+    await check('S5 project experience requires stable choice', () => get('[aria-label="经验项目范围"]') && [...get('[aria-label="经验项目范围"]').options].some(option => option.value === 's5-project-a') && get('[aria-label="经验项目范围"]').value === '');
+    s5Field('经验项目范围', 's5-project-a'); await settle();
+    button('核对经验保存预览').click();
+    await check('S5 edited experience gets fresh scope preview', () => button('确认保存经验')?.disabled === false && get('[aria-label="经验保存预览"]').innerText.includes('s5-project-a'));
+    await check('S5 narrow experience form fits', () => win.innerWidth === 390 && get('[aria-label="经验保存预览"]').scrollWidth <= get('[aria-label="经验保存预览"]').clientWidth + 1);
+    button('确认保存经验').click();
+    await check('S5 saved experience has revoke receipt', () => get('[aria-label="经验保存回执"]')?.innerText.includes('已保存') && button('撤销刚保存的经验')?.disabled === false && defaultComposer().value === '');
+    button('撤销刚保存的经验').click();
+    await check('S5 revoke leaves current restriction intact', () => get('[aria-label="经验保存回执"]')?.innerText.includes('已撤销') && get('[aria-label="经验保存回执"]').innerText.includes('本轮只跑离线测试'));
+    button('收起经验回执').click();
+    await check('S5 explicit review closes without persistent forms', () => !get('[aria-label="经验保存回执"]') && !get('[aria-label="经验保存预览"]'));
+    const s5Local = await observations();
+    if (s5Local.dialogueBodies.length !== s5Before.dialogueBodies.length || s5Local.quotaActions !== s5Before.quotaActions)
+      throw Error('S5 watch/experience created a model call or upstream refresh');
+    const beforeS5Memory = scripts().length;
+    win.location.hash = '#/memory/dot_1';
+    await check('S5 existing memory entry retained', () => scripts().length > beforeS5Memory && [...win.document.querySelectorAll('summary')].some(el => el.textContent.includes('可复用经验')));
+    [...win.document.querySelectorAll('summary')].find(el => el.textContent.includes('可复用经验')).click();
+    await check('S5 experience management can clear source', () => get('[aria-label="经验管理"]') && button('清除这条经验来源')?.disabled === false);
+    button('清除这条经验来源').click();
+    await check('S5 clearing source has an explicit confirmation', () => button('确认清除经验来源'));
+    button('确认清除经验来源').click();
+    await check('S5 cleared source disappears from current projection', () => get('[aria-label="经验管理"]')?.innerText.includes('来源已不可用') && !get('[aria-label="经验管理"]').innerText.includes('以后这个项目只跑离线测试') && !button('清除这条经验来源'));
+    frame.width = '1100';
+    win.location.hash = '#/dots/dot_1';
+    await check('S5 ordinary chat remains usable after revoke and purge', () => get('[data-composer]:enabled') && !get('[aria-label="经验保存预览"]'));
+    await sendInput('后者呢');
+    await check('S5 ordinary answer retains explicit model confirmation', () => button('允许本次模型回答') && get('.dialogue-billing').innerText.includes('本人确认的偏好和限制'));
+    get('.dialogue-billing details').open = true;
+    await check('S5 multiple projects do not auto-select by name', () => get('[aria-label="本次回答的经验项目"]')?.value === '');
+    s5Field('本次回答的经验项目', 's5-project-a'); await settle();
+    button('允许本次模型回答').click();
+    await check('S5 authorized model question completes normally', () => !button('允许本次模型回答') && defaultComposer().value === '');
+    const s5After = await observations();
+    if (s5After.dialogueBodies.at(-1)?.experienceProjectId !== 's5-project-a') throw Error('S5 explicit project was not bound to the paid answer');
+    if (s5After.s5WatchActions.join(',') !== 'create,pause,resume,read,edit,delete' || s5After.s5ExperienceActions.filter(action => action !== 'preview').join(',') !== 'save,revoke,source_delete')
+      throw Error('Unexpected S5 explicit action sequence');
+    setComposer('活动前普通草稿'); await settle();
     get('[aria-label="更多"][aria-haspopup="menu"]').click();
     await check("explicit legacy entry", () => button("高级普通会话（可用工具）"));
     button("高级普通会话（可用工具）").click();
@@ -555,8 +657,13 @@ async function smoke() {
     ]) {
       const before = scripts().length;
       win.location.hash = "#/" + route;
-      // Inbox was loaded and its lazy chunk checked in the S4 scenario above.
-      await check(route, () => get("main")?.innerText.includes(label) && (route === "inbox" || scripts().length > before));
+      // S5 starts a fresh document. Open the original inbox again, and
+      // verify the memory chunk at its first navigation in S5 above.
+      if (route === "inbox") {
+        await check("reopen original inbox", () => button("按待办编号或种类查找 · 打开原收件箱"));
+        button("按待办编号或种类查找 · 打开原收件箱").click();
+      }
+      await check(route, () => get("main")?.innerText.includes(label) && (route === "memory" || scripts().length > before));
       if (route === "work-orders") {
         await check("board bounded", () => win.document.querySelectorAll(".aw-table [role=listitem]").length === 40 && !button("下一页")?.disabled);
         button("下一页").click();
@@ -691,6 +798,81 @@ let missing = null;
 let paired = true;
 const server = createServer((req, res) => {
   const path = new URL(req.url, "http://127.0.0.1").pathname;
+  if (path === '/api/v1/watches') {
+    const reply = value => res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(value));
+    if (req.method === 'GET') {
+      const dotId = new URL(req.url, 'http://127.0.0.1').searchParams.get('dotId');
+      return reply({ enabled: true, items: [...s5Watches.values()].filter(item => !dotId || item.dotId === dotId) });
+    }
+    if (req.method === 'POST') {
+      json(req).then(body => {
+        assert.equal(body.dotId, 'dot_1');
+        const current = body.id && s5Watches.get(body.id);
+        if (body.action === 'preview') {
+          assert.equal(body.commandId, undefined);
+          s5PreviewCount++;
+          const draft = body.draft ?? { title: 'S5 额度关注', timeZone: body.timeZone, expiresAt: Date.now() + 30 * 86400000,
+            rule: { kind: 'quota', sourceId: '', window: '', unit: 'percent', threshold: 20 } };
+          assert.deepEqual(Object.keys(draft).sort(), ['expiresAt', 'rule', 'timeZone', 'title']);
+          const missing = draft.rule.sourceId && draft.rule.window ? [] : ['请明确选择账户和额度窗口'];
+          return reply({ draft, proof: missing.length ? null : 's5-proof:' + JSON.stringify(draft), missing, sources: [s5Source], projects: s5Projects,
+            source: '已有本地合成额度上报', nextCheckAt: Date.now() + 60000, explanation: '每分钟检查已有快照；读数过期无法判断；不刷新上游' });
+        }
+        assert.match(body.commandId, /^[a-f\d-]{36}$/i);
+        if (s5CommandReceipts.has(body.commandId)) return reply(s5CommandReceipts.get(body.commandId));
+        if (body.action === 'create' || body.action === 'edit') {
+          assert.equal(body.proof, 's5-proof:' + JSON.stringify(body.draft));
+          assert.equal(body.draft.rule.sourceId, 's5-stable-account');
+          if (body.action === 'edit') { assert.ok(current); assert.equal(body.revision, current.revision); }
+          const item = { ...body.draft, id: current?.id ?? 's5-watch-1', dotId: 'dot_1', revision: (current?.revision ?? 0) + 1,
+            status: current?.status ?? 'active', source: '已有本地合成额度上报', lastCheckAt: Date.now(), nextCheckAt: Date.now() + 60000,
+            gap: { from: Date.now() - 600000, to: Date.now() - 300000, reason: '合成离线缺口' }, explanation: '已有快照低于阈值；不主动刷新',
+            notice: current?.notice ?? { id: 's5-notice-1', text: '低余额合成提醒', at: Date.now(), read: false } };
+          s5Watches.set(item.id, item);
+        } else {
+          assert.ok(current); assert.equal(body.revision, current.revision); current.revision++;
+          if (body.action === 'read') current.notice.read = true;
+          else if (body.action === 'delete') s5Watches.delete(body.id);
+          else { assert.ok(['pause', 'resume'].includes(body.action)); current.status = { pause: 'paused', resume: 'active' }[body.action]; }
+        }
+        s5WatchActions.push(body.action);
+        const value = { enabled: true, items: [...s5Watches.values()] };
+        s5CommandReceipts.set(body.commandId, structuredClone(value)); return reply(value);
+      }).catch(result.reject); return;
+    }
+  }
+  if (path.startsWith('/api/v1/dots/dot_1/experiences')) {
+    const reply = value => res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(value));
+    if (req.method === 'GET') return reply({ enabled: true, items: [...s5Experiences.values()] });
+    if (req.method === 'POST') {
+      json(req).then(body => {
+        assert.deepEqual(body.address, { sessionId: 'dss_1', contextGeneration: 1 });
+        if (path.endsWith('/preview')) {
+          assert.equal(body.commandId, undefined); assert.equal(body.sourceText, '以后这个项目只跑离线测试');
+          if (body.previousId) { const old = s5Experiences.get(body.previousId); assert.ok(old); old.state = 'invalidated'; old.version++; old.title = old.body = old.source.text = old.source.label = ''; }
+          const item = { id: 's5-experience-' + (++s5ExperienceCount), version: 1, state: 'preview', title: body.title, body: body.body, scope: body.scope,
+            scopeLabel: body.scope.kind === 'project' ? '同名项目 · ' + body.scope.projectId : '当前会话',
+            source: { id: 's5-source-' + s5ExperienceCount, version: 1, text: body.sourceText, label: '本会话本人直接提交' },
+            expiresAt: Date.now() + 600000, createdAt: Date.now(), updatedAt: Date.now(), notice: '经验只影响建议，不能授予执行权限', currentRestriction: '本轮只跑离线测试' };
+          s5Experiences.set(item.id, item); s5ExperienceActions.push('preview'); return reply(item);
+        }
+        assert.match(body.commandId, /^[a-f\d-]{36}$/i);
+        if (s5CommandReceipts.has(body.commandId)) return reply(s5CommandReceipts.get(body.commandId));
+        if (path.includes('/sources/')) {
+          const item = [...s5Experiences.values()].find(item => path.includes('/sources/' + item.source.id + '/delete'));
+          assert.ok(item); assert.equal(body.version, item.source.version);
+          item.state = 'invalidated'; item.version++; item.title = item.body = item.source.text = ''; item.source.label = '来源已不可用'; item.source.version++;
+          s5ExperienceActions.push('source_delete'); const value = { id: item.source.id, version: item.source.version, state: 'deleted' };
+          s5CommandReceipts.set(body.commandId, value); return reply(value);
+        }
+        const id = decodeURIComponent(path.split('/').at(-2));
+        const item = s5Experiences.get(id); assert.ok(item); assert.equal(body.version, item.version);
+        assert.ok(['save', 'reject', 'revoke'].includes(body.action));
+        item.state = { save: 'saved', reject: 'rejected', revoke: 'revoked' }[body.action]; item.version++; item.updatedAt = Date.now();
+        s5ExperienceActions.push(body.action); s5CommandReceipts.set(body.commandId, structuredClone(item)); return reply(item);
+      }).catch(result.reject); return;
+    }
+  }
   if (req.method === "POST" && path === "/api/v1/dots/dot_2/plans") {
     json(req).then(body => {
       assert.equal(body.action, "list", "cross Dot continuation must not create or approve a plan");
@@ -871,7 +1053,10 @@ const server = createServer((req, res) => {
   }
   if (req.method === "GET") {
     if (path === "/smoke/check") { console.log("checked", new URL(req.url,"http://127.0.0.1").searchParams.get("label")); return res.end(); }
-    if (path === "/smoke/observations") return res.writeHead(200,{"Content-Type":"application/json"}).end(JSON.stringify({taskListReads,dialogueReads,pauses,config:configActions.join(","),planReads,planApprovals,planPreviews:planPreviews.size,dialogueBodies,planActions:planActions.map(action=>action.action),activityQueries,activityResolves}));
+    if (path === "/smoke/observations") return res.writeHead(200,{"Content-Type":"application/json"}).end(JSON.stringify({taskListReads,dialogueReads,pauses,config:configActions.join(","),planReads,planApprovals,planPreviews:planPreviews.size,dialogueBodies,planActions:planActions.map(action=>action.action),activityQueries,activityResolves,quotaActions:quotaActions.length,s5WatchActions,s5ExperienceActions,s5PreviewCount}));
+    if (path === '/smoke/s5-projects') { reads.get('/dots/dot_1/dialogue').experienceProjects = s5Projects; return res.end(); }
+    if (path === '/smoke/s5-disconnect') { s5Disconnected = true; for (const stream of events) stream.end(); return res.end(); }
+    if (path === '/smoke/s5-reconnect') { s5Disconnected = false; return res.end(); }
     if (path === "/smoke/bill-hold") { holdDialogue = true; return res.end(); }
     if (path === "/smoke/bill-release") {
       holdDialogue = false;
@@ -925,6 +1110,7 @@ const server = createServer((req, res) => {
     if (path.startsWith("/api/v1/")) {
       const key = path.slice("/api/v1".length);
       if (key === "/events") {
+        if (s5Disconnected) return res.writeHead(503).end();
         events.add(res);
         res.once("close", () => events.delete(res));
         res.writeHead(200, { "Content-Type": "text/event-stream" });
@@ -1005,6 +1191,9 @@ try {
   assert.ok(activityResolves.filter(item => item.id === "req_activity").length >= 2,
     "original approvals must be reloaded on every detail entry");
   assert.deepEqual(planActions.map(action => action.action), ['save', 'discard', 'approve', 'approve', 'edit', 'approve', 'approve_group']);
+  assert.deepEqual(s5WatchActions, ['create', 'pause', 'resume', 'read', 'edit', 'delete']);
+  assert.deepEqual(s5ExperienceActions.filter(action => action !== 'preview'), ['save', 'revoke', 'source_delete']);
+  assert.ok(s5PreviewCount >= 4, 'S5 manual edits require re-preview');
   const initial = [...new Set(verdict.initial)];
   const bytes = initial.map(path => assets.get(path).data);
   const sum = files => files.reduce((n, file) => n + file.length, 0);

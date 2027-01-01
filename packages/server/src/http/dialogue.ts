@@ -85,7 +85,7 @@ export function registerDialogue(app: Hono, deps: HttpAppDeps) {
       return dot;
     };
     const dot = current();
-    const log = planner.receipts.dialogue(token!, dotId, scope);
+    const log = planner.receipts.dialogue(token!, dotId, scope, deps.experiences);
     const update = (item: DialogueItem, state: DialogueItem["state"], extra?: Partial<DialogueItem>) =>
       log.put({ ...item, ...extra, state, updatedAt: deps.clock.nowMs() });
     const recover = (item: DialogueItem) => {
@@ -102,7 +102,10 @@ export function registerDialogue(app: Hono, deps: HttpAppDeps) {
       contextGeneration: Number(c.req.query("contextGeneration")) });
     if (!scope.success) throw badRequest("请核对当前会话。");
     const { dot, log, recover } = open(c, scope.data);
-    return c.json({ model: modelInfo(deps, dot, log), items: log.list().map(recover) });
+    const experienceProjects = deps.experiences?.enabled() ? (dot.role === "chief"
+      ? deps.store.find("projects", {}) : dot.projectIds.map(id => deps.store.get("projects", id)))
+      .flatMap(p => p ? [{ id: p.id, name: deps.goalPlanner!.redact(p.name) }] : []) : undefined;
+    return c.json({ model: modelInfo(deps, dot, log), experienceProjects, items: log.list().map(recover) });
   });
 
   app.post(endpoint + "/:requestId/cancel", async c => {
@@ -124,17 +127,29 @@ export function registerDialogue(app: Hono, deps: HttpAppDeps) {
   app.post(endpoint, async c => {
     const parsed = dialogueRequest.safeParse(await readJsonObject(c));
     if (!parsed.success) throw badRequest("请核对消息、引用和本次模型费用确认。");
-    const { text, reference, contextIds, modelRevision, requestId } = parsed.data;
+    const { text, reference, contextIds, modelRevision, requestId, experienceProjectId } = parsed.data;
     if (reference && contextIds) throw badRequest("单条引用与近期问答只能选择一种。");
     const { dot, planner, log, update, recover, current } = open(c, parsed.data);
     const key = log.key(requestId);
     const old = log.get(requestId);
     if (old) {
-      if (old.text !== text || digest(old.reference ?? null) !== digest(reference ?? null) ||
+      if (old.text !== text || old.experienceProjectId !== experienceProjectId || digest(old.reference ?? null) !== digest(reference ?? null) ||
           digest(old.contextIds ?? null) !== digest(contextIds ?? null)) throw changed();
       return c.json(recover(old));
     }
+    if (experienceProjectId && (reference?.kind === "work_order" || !deps.experiences?.enabled())) throw changed();
+    const address = { sessionId: parsed.data.sessionId, contextGeneration: parsed.data.contextGeneration };
+    const selection = reference?.kind === "work_order" ? { kind: "task" as const, workOrderId: reference.id, revision: reference.revision }
+      : experienceProjectId ? { kind: "project" as const, projectId: experienceProjectId } : undefined;
+    const snapshot = deps.experiences?.context(dot.id, address, selection);
+    const experienceRefs = snapshot?.refs;
+    const experience = snapshot && experienceRefs?.length ? { items: snapshot.items, restrictions: snapshot.restrictions } : undefined;
+    const inherited = contextIds ? log.selected(contextIds) : reference?.kind === "reply" ? [log.get(reference.id)] : [];
+    // A follow-up cannot carry an earlier project's advice into a different
+    // scope, even if the owner can still read both answers separately.
+    if (inherited.some(row => row?.experienceRefs?.some(ref => !experienceRefs?.includes(ref)))) throw changed();
     const valid = () => {
+      if (snapshot && !snapshot.valid()) throw changed();
       const now = current();
       const model = modelInfo(deps, now, log);
       if (!model.available || model.revision !== modelRevision) throw changed();
@@ -146,11 +161,11 @@ export function registerDialogue(app: Hono, deps: HttpAppDeps) {
       throw badRequest("请移除消息或引用中的敏感内容。");
     if (requests.size(dot.id) >= 8 || requests.size() >= 32) throw new HttpError("busy", "等待回答的问题较多，请稍后再试。");
     const at = deps.clock.nowMs();
-    const item = log.put({ id: requestId, text, reference, contextIds, state: "queued", createdAt: at, updatedAt: at }, true);
+    const item = log.put({ id: requestId, text, reference, contextIds, experienceProjectId, experienceRefs, state: "queued", createdAt: at, updatedAt: at }, true);
     requests.add({ key, flow: dot.id,
       discard: () => update(item, "failed", { error: "等待期间服务已中断，未发送。" }),
       run: async () => {
-        if (log.get(requestId)?.state !== "queued") return;
+        try { if (log.get(requestId)?.state !== "queued") return; } catch { return; }
         let started = false;
         const unchanged = () => digest(valid()) === digest(quoted);
         try {
@@ -162,16 +177,18 @@ export function registerDialogue(app: Hono, deps: HttpAppDeps) {
           const permitted = () => !signal.aborted && log.get(requestId)?.state === "answering" && unchanged();
           // Stops and changed grants bypass the model queue. Only this active turn
           // holds a listener, and usage is still settled by privateChat's finally.
-          const off = deps.feed.subscribe(() => {
+          const verify = () => {
             try { if (!permitted()) controller.abort(); }
             catch { controller.abort(); }
-          });
+          };
+          const off = deps.feed.subscribe(verify);
+          const forget = deps.experiences?.subscribe(verify);
           try {
             let suggestion: DialogueItem["suggestion"];
-            const answer = await privateChat(deps, planner, requests.deadline)(dot.id, text, false, key, signal, permitted, quoted, value => { suggestion = value; });
+            const answer = await privateChat(deps, planner, requests.deadline)(dot.id, text, false, key, signal, permitted, quoted, value => { suggestion = value; }, experience);
             if (!permitted() || sensitiveAnswer(answer)) throw changed();
             update(item, "answered", { answer, suggestion });
-          } finally { off(); }
+          } finally { forget?.(); off(); }
         } catch {
           update(item, "failed", { error: started ? unavailable : "会话、引用或模型已变化，未发送。" });
         }

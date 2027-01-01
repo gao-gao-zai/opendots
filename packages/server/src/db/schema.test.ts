@@ -4,6 +4,8 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
+  ExperienceSourceState,
+  ExperienceState,
   AgentPreset,
   ApiTokenStatus,
   AgentStatus,
@@ -55,6 +57,8 @@ const EXPECTED: Record<string, readonly (string | number)[]> = {
   "config_changes.decision": ["approved", "rejected", "conflict"],
   "command_receipts.status": RECEIPT_STATUS,
   "coordination_pending.state": ["pending", "running", "checked"],
+  "experience_sources.state": ExperienceSourceState.options,
+  "experiences.state": ExperienceState.options,
   "effects.status": EffectStatus.options,
   "command_configs.kind": CommandConfigKind.options,
   "command_configs.status": CommandConfigStatus.options,

@@ -39,6 +39,7 @@ export interface EventStreamOptions {
   feed: EventFeed;
   output: OutputFeed;
   dotOutput?: DotOutputSource;
+  experiences?: { subscribe(listener: () => void): () => void };
   store: ReadStore;
   after: number;
   /** 为空表示不筛选。 */
@@ -256,6 +257,10 @@ export function openEventStream(opts: EventStreamOptions): ReadableStream<Uint8A
           send(formatSse({ event: "output", data: JSON.stringify(chunk) }));
         }),
       );
+      // Non-replayable invalidation, owner web only. No id, body, scope or source in the event log.
+      if (opts.experiences) cleanups.push(opts.experiences.subscribe(() => {
+        send(formatSse({ event: "experience-changed", data: "{}" }));
+      }));
       if (opts.dotOutput) cleanups.push(opts.dotOutput.subscribe((item) => {
         if (live && !closed && wantsDotOutput(item)) sendDotOutput({ type: "update", item });
       }));

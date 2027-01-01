@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-import { createHmac, randomBytes } from "node:crypto";
+import { createHmac, createHash, randomBytes } from "node:crypto";
 import { CODEX_RUNTIME_ID, type AgentRuntime, type ModelRef, type PlatformQuota, type ProviderConfig, type QuotaOverview, type QuotaWindow } from "@opendots/contracts";
 import { allRuntimes } from "@opendots/core";
 import type { Clock, ReadStore } from "../types.ts";
@@ -17,6 +17,8 @@ type Dependencies = {
   open(): boolean;
   redact(text: string): string;
   reveal(name: string): string | null;
+  // Stable, non-secret revision metadata only. Never open the vault for a watch.
+  credentialRevision?(name: string): string | null;
   runtime(rt: AgentRuntime, signal: AbortSignal): Promise<QuotaWindow[]>;
   /** Must verify the expected login generation before AND after the read on the same app-server. */
   verifiedCodex?(rt: AgentRuntime, signal: AbortSignal): Promise<QuotaWindow[]>;
@@ -26,6 +28,7 @@ type Target = {
   row: PlatformQuota;
   runtime?: ExecutionAccountPin;
   current?: true;
+  subscriptionConfig?: ProviderConfig;
   shared?: string;
   selectionTrusted?: true;
   read?: (signal: AbortSignal) => Promise<QuotaWindow[]>;
@@ -104,7 +107,7 @@ export class QuotaService {
       row.refreshable = true;
       row.detail = probe.platform + " · 账户查询";
       return {
-        row, shared: this.id([probe.platform, secret, this.versions.get(secret)]), selectionTrusted: true,
+        row, subscriptionConfig: config, shared: this.id([probe.platform, secret, this.versions.get(secret)]), selectionTrusted: true,
         read: signal => {
           const key = this.deps.reveal(secret);
           if (!key) throw new Error("密钥不可用");
@@ -222,6 +225,29 @@ export class QuotaService {
     }) : [];
     return { at: clock.now(), automatic: active && store.settings().quotaAutoRefresh, refreshing: !!this.flight, intervalSeconds: INTERVAL, items,
       ...(dotId !== undefined && { currentId }) };
+  }
+
+  /** Runtime display IDs deliberately expire on restart. A watch must
+   * instead remain bound to the same account, endpoint and login/credential
+   * generation. Expose only a digest, never the identity inputs. */
+  watchOverview(): PlatformQuota[] {
+    if (this.stopped || !this.deps.open()) return [];
+    const rows = new Map<string, PlatformQuota>();
+    for (const target of this.targets()) {
+      const rt = target.runtime;
+      const config = target.subscriptionConfig;
+      const revision = config?.apiKeySecret && this.deps.credentialRevision?.(config.apiKeySecret);
+      // A display-only session without a verified account generation may
+      // still be shown on the quota page, but cannot back a persistent rule.
+      if (config ? !revision : !rt?.loginGeneration || target.row.status === "unavailable") continue;
+      if (target.row.status === "disabled" || target.row.status === "unsupported") continue;
+      const identity = rt && this.deps.store.get("agentRuntimes", rt.runtimeId);
+      const key = [rt, identity?.kind, identity?.machineId, identity?.createdAt, target.row.platform,
+        config?.provider, config?.baseUrl, config?.apiKeySecret, revision];
+      const id = createHash("sha256").update(JSON.stringify(key)).digest("hex");
+      rows.set(id, { ...this.project(target.row), id });
+    }
+    return [...rows.values()];
   }
 
   /** Same passive cache as web/MCP. Identity joins stay server-side; no probe or secret read. */

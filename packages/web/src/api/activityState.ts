@@ -10,7 +10,7 @@ export const activityResolveKey = (scope: ActivityScope, item: Pick<ActivityItem
 
 /** Only business changes invalidate projections; streamed output and heartbeats do not. */
 export function activityEventInvalidates(type: string): boolean {
-  return !/heartbeat|output|streaming/.test(type) && /^(work_order|agent_turn|request|goal|schedule|dot|dot_session|delivery|coordination|evidence|summary|dialogue|conversation_plan|source)\./.test(type)
+  return !/heartbeat|output|streaming/.test(type) && /^(work_order|agent_turn|request|goal|schedule|dot|dot_session|delivery|coordination|evidence|summary|dialogue|conversation_plan|source|watch|experience)\./.test(type)
     || type === "settings.updated" || /purge|cleared|rebuilt/.test(type);
 }
 
