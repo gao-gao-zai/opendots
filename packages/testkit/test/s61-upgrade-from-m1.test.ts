@@ -5,6 +5,8 @@ import { copyFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   DEFAULT_SETTINGS,
+  ExperienceSourceState,
+  ExperienceState,
   AgentPreset,
   AgentStatus,
   CheckRunKind,
@@ -92,6 +94,8 @@ function open(file: string): Db {
 const EXPECTED_CHECKS: Record<string, readonly (string | number)[]> = {
   "command_receipts.status": ["accepted", "rejected"],
   "coordination_pending.state": ["pending", "running", "checked"],
+  "experience_sources.state": ExperienceSourceState.options,
+  "experiences.state": ExperienceState.options,
   "effects.status": EffectStatus.options,
   "command_configs.kind": CommandConfigKind.options,
   "command_configs.status": CommandConfigStatus.options,

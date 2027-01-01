@@ -37,6 +37,19 @@ export function checkedZone(name: string): string {
   return zone;
 }
 
+// Normalize only numbers adjacent to a supported time unit. Account and
+// project names are still matched against the original owner text.
+function clockText(text: string) {
+  const digits = "零一二三四五六七八九";
+  return text.replace(/[零〇一二两三四五六七八九十]+(?=点|时|分|小时|天)/gu, token => {
+    const n = token.replaceAll("两", "二").replaceAll("〇", "零");
+    if (n.length === 1 && n !== "十") return String(digits.indexOf(n));
+    if (!/^[一二三四五六七八九]?十[一二三四五六七八九]?$/u.test(n)) return token;
+    const [tens, units] = n.split("十");
+    return String((tens ? digits.indexOf(tens) : 1) * 10 + (units ? digits.indexOf(units) : 0));
+  });
+}
+
 function hourOf(text: string) {
   const time = /(\d{1,2})(?:[:：点时](\d{1,2})?分?)/u.exec(text);
   const afternoon = /下午|晚上|晚间|明晚|每晚/u.test(text);
@@ -54,10 +67,11 @@ export function suggest(text: string, timeZone: string, now: number, sources: Pl
     projects: ProjectOption[], prior?: WatchDraft): { draft: WatchDraft; missing: string[] } {
   const missing: string[] = [];
   const zone = checkedZone(prior?.timeZone ?? timeZone);
-  const days = /(?:持续|有效期|接下来|未来|有效)\s*(\d{1,3})\s*天/u.exec(text);
+  const times = clockText(text);
+  const days = /(?:持续|有效期|接下来|未来|有效)\s*(\d{1,3})\s*天/u.exec(times);
   let expiresAt = days ? now + Number(days[1]) * day : prior?.expiresAt ?? now + 30 * day;
   const threshold = /(?:低于|少于|不足|小于|跌破|改成|改为|调整到|<)\s*(\d+(?:\.\d+)?)\s*(%|％|美元|元|次|点|USD|CNY)?/iu.exec(text);
-  const when = /(\d{1,6})\s*(分钟|小时|天)后/u.exec(text);
+  const when = /(\d{1,6})\s*(分钟|小时|天)后/u.exec(times);
   let rule: WatchRule;
   const old = prior?.rule;
   if (/额度|余额|剩余|配额|用量|百分比|%|％/u.test(text) || old?.kind === "quota") {
@@ -79,13 +93,13 @@ export function suggest(text: string, timeZone: string, now: number, sources: Pl
     const local = localParts(now, zone);
     const delta = /明天|明早|明晚/u.test(text) ? 1 : 0;
     const date = new Date(Date.UTC(local.year, local.month - 1, local.day + delta));
-    const { hour, minute } = hourOf(text);
+    const { hour, minute } = hourOf(times);
     const at = when ? now + Number(when[1]) * (when[2] === "分钟" ? 60_000 : when[2] === "小时" ? 3_600_000 : day)
       : localToUtc(zone, date.getUTCFullYear(), date.getUTCMonth() + 1, date.getUTCDate(), hour, minute);
     rule = { kind: "once", at };
     if (!days && !prior && at >= expiresAt) expiresAt = at + day;
   } else if (/每天|每日|每早|每晚|每天早上/u.test(text) || old?.kind === "daily" && /点|:|：/u.test(text)) {
-    rule = { kind: "daily", ...hourOf(text) };
+    rule = { kind: "daily", ...hourOf(times) };
   } else if (old && !/项目|变更|进度|问题|失败/u.test(text)) {
     rule = old;
   } else {

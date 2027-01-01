@@ -10,8 +10,17 @@ import { appendEvent } from "../store/event-log.ts";
 import { fx } from "../store/fixtures.ts";
 import { Projector, rebuildProjections } from "../store/projector.ts";
 import { SqliteStore } from "../store/sqlite-store.ts";
-import { day } from "./draft.ts";
+import { day, suggest } from "./draft.ts";
 import { WatchService } from "./service.ts";
+
+it("中文时间原句按计划时区转换，项目名称保留原样", () => {
+  const now = Date.parse("2026-12-01T00:00:00Z");
+  const parse = (text: string) => suggest(text, "Asia/Shanghai", now, [], [{ id: "p", name: "七点" }]).draft;
+  expect(parse("两小时后提醒我").rule).toEqual({ kind: "once", at: now + 7_200_000 });
+  expect(parse("明天下午三点半提醒我").rule).toEqual({ kind: "once", at: Date.parse("2026-12-02T07:30:00Z") });
+  expect(parse("每天早上八点十五分汇总进度，持续三十天")).toMatchObject({ rule: { kind: "daily", hour: 8, minute: 15 }, expiresAt: now + 30 * day });
+  expect(parse("关注七点项目的失败").rule).toEqual({ kind: "event", projectId: "p", filter: "issues" });
+});
 
 it("S5 · 一个月两次关闭重开、漏查、投影重建、一次撤权，保留读回且不补发重复通知", () => {
   const dir = mkdtempSync(join(tmpdir(), "s5-month-"));

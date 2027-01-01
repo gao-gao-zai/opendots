@@ -112,7 +112,7 @@ it("清除来源后旧回答从 GET 隐藏，重放与显式引用均不再发�
       reference: { kind: "reply", id } };
     const created = await f.request("POST", plans, preview);
     expect(created.status).toBe(200);
-    const list = () => f.request("POST", plans, { ...f.scope, action: "list" }).then(response => response.text());
+    const list = async () => (await f.request("POST", plans, { ...f.scope, action: "list" })).text();
     expect(await list()).toContain("核对本地依赖");
     f.remove(saved);
     expect(await list()).not.toContain("核对本地依赖");
